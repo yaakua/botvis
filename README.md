@@ -177,6 +177,12 @@ Botvis is released under the **MIT License**, consistent with upstream T3 Code a
 
 The MIT License grants permissions for the source code and does not grant trademark or brand rights to the T3 Code, Up.computer, or Botvis names, logos, or visual identities. Botvis is an independent open-source project and is not affiliated with or endorsed by T3 Tools Inc. or Up.computer.
 
+## Code Signing Policy
+
+- **macOS**: Signed with Developer ID Application and notarized via Apple Notary Service.
+- **Windows**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- Full policy, maintainer roles, and privacy statement: [Code signing policy](./SECURITY.md#code-signing-policy).
+
 ## Contributing & Feedback
 
 Contributions, bug reports, and architecture discussions are welcome!
