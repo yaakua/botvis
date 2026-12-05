@@ -32,12 +32,32 @@ function normalizeVersion(raw) {
   return String(raw).trim().replace(/^v/i, "");
 }
 
+const defaultMacEntitlementsPath = NodePath.join(wailsDir, "build", "darwin", "entitlements.plist");
+
+function resolveDefaultMacSignIdentity() {
+  const raw =
+    process.env.BOTVIS_MAC_SIGN_IDENTITY ||
+    process.env.MACOS_SIGN_IDENTITY ||
+    process.env.APPLE_SIGN_IDENTITY ||
+    "";
+  return raw.trim() || "-";
+}
+
+function resolveDefaultEntitlementsPath() {
+  const envPath = (process.env.BOTVIS_MAC_ENTITLEMENTS || "").trim();
+  if (envPath) return envPath;
+  return NodeFS.existsSync(defaultMacEntitlementsPath) ? defaultMacEntitlementsPath : "";
+}
+
 function parseArgs(argv) {
   const args = {
     platform: hostPlatform(),
     arch: hostArch(),
     version: readDefaultVersion(),
     backendUrl: process.env.BOTVIS_BACKEND_URL ?? DEFAULT_BACKEND_URL,
+    signIdentity: resolveDefaultMacSignIdentity(),
+    entitlements: resolveDefaultEntitlementsPath(),
+    dmg: false,
     withWeb: false,
     dev: false,
     standalone: false,
@@ -48,6 +68,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--with-web") {
       args.withWeb = true;
+    } else if (arg === "--dmg") {
+      args.dmg = true;
     } else if (arg === "--dev") {
       args.dev = true;
     } else if (arg === "--standalone") {
@@ -69,6 +91,14 @@ function parseArgs(argv) {
       args.backendUrl = String(argv[++i]).trim();
     } else if (arg.startsWith("--backend-url=")) {
       args.backendUrl = arg.slice("--backend-url=".length).trim();
+    } else if (arg === "--sign-identity" && argv[i + 1] !== undefined) {
+      args.signIdentity = String(argv[++i]).trim() || "-";
+    } else if (arg.startsWith("--sign-identity=")) {
+      args.signIdentity = arg.slice("--sign-identity=".length).trim() || "-";
+    } else if (arg === "--entitlements" && argv[i + 1] !== undefined) {
+      args.entitlements = String(argv[++i]).trim();
+    } else if (arg.startsWith("--entitlements=")) {
+      args.entitlements = arg.slice("--entitlements=".length).trim();
     } else if (arg === "--help" || arg === "-h") {
       printUsage();
       process.exit(0);
@@ -113,6 +143,9 @@ Options:
   --arch arm64|amd64|x64     Target CPU architecture (default: ${hostArch()})
   --version <ver>            App version to embed (default: ${readDefaultVersion()} from apps/server/package.json)
   --backend-url <url>        Default Botvis backend URL (default: ${DEFAULT_BACKEND_URL})
+  --sign-identity <id>       macOS codesign identity (default: BOTVIS_MAC_SIGN_IDENTITY or "-")
+  --entitlements <path>      macOS hardened-runtime entitlements plist path
+  --dmg                      Create macOS .dmg installer in dist/wails/
   --with-web                 Rebuild apps/web/dist before compiling Go binaries
   --dev                      Start Vite dev server + go run ./cmd/botvis-desktop
   --standalone               Pass --standalone in --dev mode
@@ -269,9 +302,54 @@ function packageMac(arch, buildOpts) {
   copyDirRecursive(webDistDir, NodePath.join(resourcesDir, "web"));
 
   if (NodeOS.platform() === "darwin") {
-    run("codesign", ["--force", "--deep", "--sign", "-", appBundle]);
+    const signIdentity = (buildOpts.signIdentity || "-").trim() || "-";
+    if (signIdentity === "-") {
+      run("codesign", ["--force", "--deep", "--sign", "-", appBundle]);
+    } else {
+      const signArgs = ["--force", "--timestamp", "--options", "runtime"];
+      if (buildOpts.entitlements && NodeFS.existsSync(buildOpts.entitlements)) {
+        signArgs.push("--entitlements", buildOpts.entitlements);
+      }
+      run("codesign", [...signArgs, "--sign", signIdentity, bundledServer]);
+      run("codesign", [...signArgs, "--sign", signIdentity, bundledDesktop]);
+      run("codesign", [...signArgs, "--sign", signIdentity, appBundle]);
+      run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appBundle]);
+    }
+
+    if (buildOpts.dmg) {
+      const dmgArch = arch === "amd64" ? "x64" : arch;
+      const dmgPath = NodePath.join(distDir, `Botvis-${buildOpts.version}-darwin-${dmgArch}.dmg`);
+      createMacDmg(appBundle, dmgPath, signIdentity);
+    }
   }
   console.log(`[build-wails] Packaged macOS bundle at ${appBundle}`);
+}
+
+function createMacDmg(appBundle, dmgPath, signIdentity) {
+  const stageDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-dmg-"));
+  try {
+    const stagedApp = NodePath.join(stageDir, "Botvis.app");
+    run("ditto", [appBundle, stagedApp]);
+    NodeFS.symlinkSync("/Applications", NodePath.join(stageDir, "Applications"));
+    NodeFS.rmSync(dmgPath, { force: true });
+    run("hdiutil", [
+      "create",
+      "-volname",
+      "Botvis",
+      "-srcfolder",
+      stageDir,
+      "-ov",
+      "-format",
+      "UDZO",
+      dmgPath,
+    ]);
+    if (signIdentity && signIdentity !== "-") {
+      run("codesign", ["--force", "--timestamp", "--sign", signIdentity, dmgPath]);
+    }
+    console.log(`[build-wails] Packaged macOS DMG at ${dmgPath}`);
+  } finally {
+    NodeFS.rmSync(stageDir, { recursive: true, force: true });
+  }
 }
 
 function packageWin(arch, buildOpts) {
@@ -415,6 +493,9 @@ async function main() {
   const buildOpts = {
     version: args.version,
     backendUrl: args.backendUrl,
+    signIdentity: args.signIdentity,
+    entitlements: args.entitlements,
+    dmg: args.dmg,
   };
   if (args.platform === "mac") {
     packageMac(args.arch, buildOpts);

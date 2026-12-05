@@ -118,3 +118,11 @@ do once it has one.
   public PRs until the fix ships.
 - When a boundary here changes, update this file and the internal doc that
   explains it in the same PR.
+
+## Code Signing Policy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Optional anonymous product telemetry is disabled or explicitly controllable in Settings.
+
+- **macOS releases**: Built from source on GitHub-hosted macOS runners, signed with Developer ID Application (`Guangzhou Youyidian Intelligence Technology Co.,Ltd`, Team ID `YGTQGCDN2W`) with Hardened Runtime enabled, and notarized and stapled via Apple Notary Service (`xcrun notarytool`).
+- **Windows releases**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (when SignPath secrets are configured; otherwise optionally signed via maintainer PFX or released unsigned).
+- **Roles and approvals**: Repository maintainer & release approver: `yaakua`. Official signed releases are built exclusively from tagged commits or explicit maintainer workflow dispatches in `.github/workflows/release-botvis.yml`.

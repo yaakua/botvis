@@ -1,0 +1,15 @@
+{
+  "fixed": {
+    "file_version": "0.1.0.0"
+  },
+  "info": {
+    "0000": {
+      "ProductVersion": "0.1.0",
+      "CompanyName": "Botvis",
+      "FileDescription": "Botvis — Bot-first Multi-Agent Console",
+      "LegalCopyright": "Copyright © Botvis",
+      "ProductName": "Botvis",
+      "Comments": "dev.botvis.desktop"
+    }
+  }
+}

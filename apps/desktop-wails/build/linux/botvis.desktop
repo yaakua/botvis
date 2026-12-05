@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Botvis
+Comment=Bot-first multi-agent project management console
+Exec=botvis-desktop %U
+Icon=botvis
+Terminal=false
+Categories=Development;IDE;
+MimeType=x-scheme-handler/botvis;x-scheme-handler/botvis-dev;
+StartupWMClass=dev.botvis.desktop
+Keywords=AI;Agents;Botvis;Coding;

@@ -158,6 +158,23 @@ function shouldSkipFile(name) {
   return SKIP_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
+function getFormatPriority(targetKey, format) {
+  if (targetKey.startsWith("darwin-")) {
+    if (format === "dmg") return 100;
+    if (format === "zip") return 80;
+    return 50;
+  }
+  if (targetKey.startsWith("win32-")) {
+    if (format === "exe") return 100;
+    if (format === "msi") return 90;
+    if (format === "zip") return 80;
+    return 50;
+  }
+  if (format === "AppImage") return 100;
+  if (format === "tar.gz") return 80;
+  return 50;
+}
+
 function collectArtifacts(artifactsDir, baseDownloadUrl) {
   if (!NodeFS.existsSync(artifactsDir)) {
     throw new Error(`Artifacts directory does not exist: ${artifactsDir}`);
@@ -165,6 +182,7 @@ function collectArtifacts(artifactsDir, baseDownloadUrl) {
   const entries = NodeFS.readdirSync(artifactsDir, { withFileTypes: true });
   const normalizedBase = baseDownloadUrl.replace(/\/+$/, "");
   const artifacts = {};
+  const priorities = new Map();
 
   for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || shouldSkipFile(entry.name)) {
@@ -174,13 +192,20 @@ function collectArtifacts(artifactsDir, baseDownloadUrl) {
     if (!targetKey) {
       continue;
     }
+    const format = detectFormat(entry.name);
+    const priority = getFormatPriority(targetKey, format);
+    const prevPriority = priorities.get(targetKey) ?? -1;
+    if (priority <= prevPriority) {
+      continue;
+    }
     const fullPath = NodePath.join(artifactsDir, entry.name);
     const stat = NodeFS.statSync(fullPath);
+    priorities.set(targetKey, priority);
     artifacts[targetKey] = {
       url: `${normalizedBase}/${encodeURIComponent(entry.name)}`,
       sha256: sha256File(fullPath),
       size: stat.size,
-      format: detectFormat(entry.name),
+      format,
       filename: entry.name,
     };
   }

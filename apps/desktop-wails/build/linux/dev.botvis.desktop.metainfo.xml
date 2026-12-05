@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.botvis.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Botvis</name>
+  <summary>Bot-first multi-agent project management console</summary>
+  <developer id="dev.botvis">
+    <name>Botvis</name>
+  </developer>
+  <description>
+    <p>
+      Botvis is a local-first Bot-first control plane for orchestrating multiple AI coding agents
+      across heterogeneous project portfolios.
+    </p>
+  </description>
+  <launchable type="desktop-id">botvis.desktop</launchable>
+  <icon type="stock">botvis</icon>
+  <provides>
+    <binary>botvis-desktop</binary>
+    <binary>botvis-server</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://botvis.dev</url>
+  <url type="bugtracker">https://github.com/yaakua/botvis/issues</url>
+  <url type="vcs-browser">https://github.com/yaakua/botvis</url>
+</component>

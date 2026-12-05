@@ -11,7 +11,8 @@ infra/*/dist
 packages/*/dist
 .env
 .env.local
-build/
+/build/
+apps/mobile/**/build/
 .logs/
 release/
 release-mock/
