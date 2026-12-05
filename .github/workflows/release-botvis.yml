@@ -237,12 +237,7 @@ jobs:
           echo "Using signing identity: $SIGN_ID"
 
       - name: Build Wails desktop bundle
-        run: |
-          node scripts/build-wails-desktop.mjs \
-            --platform "${{ matrix.platform }}" \
-            --arch "${{ matrix.arch }}" \
-            --version "${{ needs.prepare.outputs.version }}" \
-            --backend-url "https://api.botvis.dev"
+        run: node scripts/build-wails-desktop.mjs --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --version "${{ needs.prepare.outputs.version }}" --backend-url "https://api.botvis.dev"
 
       - name: Package macOS DMG, notarize, staple, and archive ZIP
         if: matrix.platform == 'mac'
