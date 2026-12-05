@@ -133,8 +133,8 @@ function hasPendingProjectAction(metadata: Record<string, unknown> | undefined):
 
 function isSuitablePreviewMessage(msg: {
   readonly senderType: string;
-  readonly kind?: string;
-  readonly metadata?: Record<string, unknown>;
+  readonly kind?: string | undefined;
+  readonly metadata?: Record<string, unknown> | undefined;
 }): boolean {
   if (msg.senderType === "system") return false;
   if (msg.kind === "status" || msg.kind === "event") return false;

@@ -74,7 +74,12 @@ jobs:
           run-install: true
 
       - name: Typecheck Botvis packages
-        run: vp run --filter '@botvis/*' typecheck
+        run: |
+          for pkg in @botvis/contracts @botvis/discovery @botvis/execution @botvis/server @botvis/web; do
+            echo "::group::Typecheck $pkg"
+            vp run --filter "$pkg" typecheck
+            echo "::endgroup::"
+          done
 
       - name: Test Botvis packages
         run: vp run --filter '@botvis/*' test
