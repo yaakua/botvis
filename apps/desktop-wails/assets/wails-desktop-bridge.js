@@ -1,0 +1,818 @@
+(() => {
+  "use strict";
+
+  const init = (typeof window !== "undefined" && window.__BOTVIS_WAILS_INIT__) || {};
+  const bridgeNonce = typeof init.nonce === "string" ? init.nonce : "";
+  if (init && typeof init === "object") {
+    try {
+      delete init.nonce;
+    } catch {}
+  }
+
+  const listeners = {
+    notificationBadgeClear: new Set(),
+    trackpadScrollBegin: new Set(),
+    trackpadScrollEnd: new Set(),
+    sshPasswordPrompt: new Set(),
+    sshPasswordPromptSettled: new Set(),
+    menuAction: new Set(),
+    snapShotEvent: new Set(),
+    quitShortcut: new Set(),
+    windowFullscreen: new Set(),
+    updateState: new Set(),
+    webLinkOpen: new Set(),
+    appActivationRequest: new Set(),
+    previewTunnelAccessRequest: new Set(),
+    previewPortForwards: new Set(),
+    previewAnnotationVoiceEvent: new Set(),
+    previewStateChange: new Set(),
+    previewPointerEvent: new Set(),
+    previewOpenLink: new Set(),
+    previewFindResult: new Set(),
+    previewRecordingInput: new Set(),
+  };
+
+  function subscribe(set, fn) {
+    if (typeof fn !== "function") {
+      return () => {};
+    }
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+    };
+  }
+
+  function emit(set, ...args) {
+    for (const fn of Array.from(set)) {
+      try {
+        fn(...args);
+      } catch (err) {
+        console.error("[botvis-wails-bridge] listener error:", err);
+      }
+    }
+  }
+
+  let updateEventSource = null;
+
+  function ensureUpdateEventSource() {
+    if (
+      updateEventSource !== null ||
+      !bridgeNonce ||
+      typeof window === "undefined" ||
+      typeof window.EventSource !== "function"
+    ) {
+      return;
+    }
+    const url = `/__botvis_desktop_ipc/updateEvents?nonce=${encodeURIComponent(bridgeNonce)}`;
+    try {
+      const es = new window.EventSource(url);
+      es.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed && typeof parsed === "object") {
+            emit(listeners.updateState, parsed);
+          }
+        } catch {}
+      };
+      updateEventSource = es;
+    } catch {}
+  }
+
+  function closeUpdateEventSourceIfUnused() {
+    if (listeners.updateState.size === 0 && updateEventSource !== null) {
+      try {
+        updateEventSource.close();
+      } catch {}
+      updateEventSource = null;
+    }
+  }
+
+  let localEnvironmentEnabled = init.localEnvironmentEnabled !== false;
+  let fullscreenState = Boolean(init.fullscreen);
+  let zoomFactor = typeof init.zoomFactor === "number" && init.zoomFactor > 0 ? init.zoomFactor : 1;
+
+  const clientPlatform =
+    typeof init.clientPlatform === "string" && init.clientPlatform ? init.clientPlatform : "darwin";
+
+  if (typeof document !== "undefined" && clientPlatform === "darwin") {
+    const syncWindowControlInset = () => {
+      if (document.documentElement) {
+        document.documentElement.style.setProperty(
+          "--desktop-window-controls-inset",
+          `${90 / (zoomFactor || 1)}px`,
+        );
+      }
+    };
+    if (document.readyState === "loading") {
+      window.addEventListener("DOMContentLoaded", syncWindowControlInset, { once: true });
+    } else {
+      syncWindowControlInset();
+    }
+    window.addEventListener("resize", syncWindowControlInset);
+  }
+
+  async function ipcPost(action, payload) {
+    const headers = {
+      "Content-Type": "application/json",
+    };
+    if (bridgeNonce) {
+      headers["X-Botvis-Bridge-Nonce"] = bridgeNonce;
+    }
+    const response = await fetch(`/__botvis_desktop_ipc/${encodeURIComponent(action)}`, {
+      method: "POST",
+      headers,
+      credentials: "same-origin",
+      body: payload === undefined ? "{}" : JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      let msg = `Desktop IPC ${action} failed with HTTP ${response.status}`;
+      try {
+        const errBody = await response.json();
+        if (errBody && typeof errBody.error === "string" && errBody.error) {
+          msg = errBody.error;
+        }
+      } catch {}
+      throw new Error(msg);
+    }
+    if (response.status === 204) {
+      return undefined;
+    }
+    const text = await response.text();
+    if (!text) {
+      return undefined;
+    }
+    return JSON.parse(text);
+  }
+
+  function decodeBase64ToBytes(b64) {
+    if (!b64) return new Uint8Array(0);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function showDomContextMenu(items, position) {
+    if (
+      typeof document === "undefined" ||
+      !document.body ||
+      !Array.isArray(items) ||
+      items.length === 0
+    ) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve) => {
+      const existing = document.getElementById("__botvis-wails-context-menu");
+      if (existing) existing.remove();
+
+      const overlay = document.createElement("div");
+      overlay.id = "__botvis-wails-context-menu";
+      overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:transparent;";
+
+      const menu = document.createElement("div");
+      const isDark = document.documentElement.classList.contains("dark");
+      menu.setAttribute("role", "menu");
+      menu.style.cssText = [
+        "position:fixed",
+        "min-width:180px",
+        "max-width:300px",
+        "padding:4px",
+        "border-radius:8px",
+        "box-shadow:0 10px 30px rgba(0,0,0,0.28)",
+        "font:13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif",
+        isDark
+          ? "background:#1e1e20;color:#f4f4f5;border:1px solid rgba(255,255,255,0.12);"
+          : "background:#ffffff;color:#18181b;border:1px solid rgba(0,0,0,0.12);",
+      ].join(";");
+
+      const x = Math.max(
+        8,
+        Math.min(
+          position && typeof position.x === "number" ? position.x : 16,
+          window.innerWidth - 220,
+        ),
+      );
+      const y = Math.max(
+        8,
+        Math.min(
+          position && typeof position.y === "number" ? position.y : 16,
+          window.innerHeight - 240,
+        ),
+      );
+      menu.style.left = `${x}px`;
+      menu.style.top = `${y}px`;
+
+      let settled = false;
+      const close = (result) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener("keydown", onKeyDown, true);
+        overlay.remove();
+        resolve(result);
+      };
+
+      const onKeyDown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close(null);
+        }
+      };
+      window.addEventListener("keydown", onKeyDown, true);
+      overlay.addEventListener("mousedown", (e) => {
+        if (e.target === overlay) close(null);
+      });
+
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        if (item.separatorBefore) {
+          const sep = document.createElement("div");
+          sep.style.cssText = isDark
+            ? "height:1px;margin:4px 6px;background:rgba(255,255,255,0.1);"
+            : "height:1px;margin:4px 6px;background:rgba(0,0,0,0.08);";
+          menu.appendChild(sep);
+        }
+        if (item.header) {
+          const hdr = document.createElement("div");
+          hdr.textContent = String(item.label || "");
+          hdr.style.cssText =
+            "padding:4px 10px;font-size:11px;font-weight:600;opacity:0.6;user-select:none;";
+          menu.appendChild(hdr);
+          continue;
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.disabled = Boolean(item.disabled);
+        btn.style.cssText = [
+          "display:flex",
+          "align-items:center",
+          "justify-content:space-between",
+          "gap:12px",
+          "width:100%",
+          "padding:6px 10px",
+          "border:0",
+          "border-radius:5px",
+          "background:transparent",
+          "text-align:left",
+          "font:inherit",
+          item.disabled ? "opacity:0.4;cursor:default;" : "cursor:pointer;",
+          item.destructive ? "color:#ef4444;" : "color:inherit;",
+        ].join(";");
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = `${item.checked ? "✓ " : ""}${String(item.label || item.id || "")}`;
+        btn.appendChild(labelSpan);
+        if (item.detail) {
+          const detailSpan = document.createElement("span");
+          detailSpan.textContent = String(item.detail);
+          detailSpan.style.cssText = "font-size:11px;opacity:0.6;";
+          btn.appendChild(detailSpan);
+        }
+        if (!item.disabled) {
+          btn.addEventListener("mouseenter", () => {
+            btn.style.background = isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.06)";
+          });
+          btn.addEventListener("mouseleave", () => {
+            btn.style.background = "transparent";
+          });
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            close(item.id);
+          });
+        }
+        menu.appendChild(btn);
+      }
+
+      overlay.appendChild(menu);
+      document.body.appendChild(overlay);
+    });
+  }
+
+  const noopPromiseVoid = () => Promise.resolve();
+  const unavailableSnapShotState = {
+    mode: "unavailable",
+    shortcut: "alt+shift+s",
+    shortcutRegistered: false,
+    shortcutMessage: null,
+    message: "Screen capture shortcut is unavailable in Wails desktop mode.",
+  };
+  const unavailableWslState = {
+    enabled: false,
+    distro: null,
+    available: false,
+    wslOnly: false,
+    distros: [],
+    preflightError: null,
+  };
+
+  const desktopBridge = {
+    // Sync getters
+    getAppBranding: () => {
+      if (init.branding && typeof init.branding === "object") {
+        return init.branding;
+      }
+      return {
+        baseName: "Botvis",
+        stageLabel: "Alpha",
+        displayName: "Botvis (Alpha)",
+      };
+    },
+    getRelayTelemetryEnabled: () =>
+      init.relayTelemetryEnabled === undefined ? false : init.relayTelemetryEnabled,
+    getPathForFile: (file) => (file && typeof file.path === "string" ? file.path : ""),
+    getClientPlatform: () => clientPlatform,
+    getSystemLocale: () => {
+      if (typeof init.systemLocale === "string" && init.systemLocale) {
+        return init.systemLocale;
+      }
+      if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
+        return navigator.language;
+      }
+      return "en-US";
+    },
+    getPreferredSystemLanguages: () => {
+      if (
+        Array.isArray(init.preferredSystemLanguages) &&
+        init.preferredSystemLanguages.length > 0
+      ) {
+        return init.preferredSystemLanguages.filter((item) => typeof item === "string");
+      }
+      if (
+        typeof navigator !== "undefined" &&
+        Array.isArray(navigator.languages) &&
+        navigator.languages.length > 0
+      ) {
+        return navigator.languages.slice();
+      }
+      return ["en-US"];
+    },
+    getPrimaryPasteEnabled: () => init.primaryPasteEnabled !== false,
+    getLocalEnvironmentBootstraps: () =>
+      Array.isArray(init.localEnvironmentBootstraps) ? init.localEnvironmentBootstraps : [],
+    getLocalEnvironmentEnabled: () => localEnvironmentEnabled,
+    getWindowFullscreenState: () => fullscreenState,
+    getWindowZoomFactor: () => zoomFactor,
+
+    // Core async IPC methods
+    restartAudioService: () => Promise.resolve(false),
+    setNotificationBadge: (badge) =>
+      ipcPost("setNotificationBadge", badge || { count: 0, image: null }).then(() => undefined),
+    onNotificationBadgeClear: (listener) => subscribe(listeners.notificationBadgeClear, listener),
+    onTrackpadScrollBegin: (listener) => subscribe(listeners.trackpadScrollBegin, listener),
+    onTrackpadScrollEnd: (listener) => subscribe(listeners.trackpadScrollEnd, listener),
+    revealWindow: () => ipcPost("revealWindow").then(() => undefined),
+    setLocalEnvironmentEnabled: async (enabled) => {
+      localEnvironmentEnabled = Boolean(enabled);
+      await ipcPost("setLocalEnvironmentEnabled", { enabled: localEnvironmentEnabled });
+    },
+    getHostEnvironmentId: () => ipcPost("getHostEnvironmentId"),
+    getLocalEnvironmentBearerToken: () => ipcPost("getLocalEnvironmentBearerToken"),
+    getClientSettings: () => ipcPost("getClientSettings"),
+    setClientSettings: (settings) => ipcPost("setClientSettings", settings).then(() => undefined),
+    getConnectionCatalog: () => ipcPost("getConnectionCatalog"),
+    setConnectionCatalog: async (catalog) => {
+      const res = await ipcPost("setConnectionCatalog", { catalog });
+      return Boolean(res);
+    },
+    discoverSshHosts: () => ipcPost("discoverSshHosts"),
+    resolveSshHost: (alias) => ipcPost("resolveSshHost", { alias }),
+
+    // SnapShot stubs
+    requestSnapShotPermissions: noopPromiseVoid,
+    getSnapShotState: () => Promise.resolve(unavailableSnapShotState),
+    setupSnapShot: noopPromiseVoid,
+    previewSnapShotConfig: () => Promise.resolve(null),
+    applySnapShotConfig: () =>
+      Promise.resolve({ backupPath: null, warning: "Unavailable in Wails desktop mode." }),
+    checkSnapShotShortcut: () => Promise.resolve({ available: false, message: null }),
+    setSnapShotShortcutSuppressed: noopPromiseVoid,
+    listPendingSnapShots: () => Promise.resolve([]),
+    readSnapShot: () => Promise.reject(new Error("SnapShot unavailable in Wails desktop mode.")),
+    setSnapShotAnimationDestination: noopPromiseVoid,
+    dismissSnapShotAnimation: noopPromiseVoid,
+    acknowledgeSnapShot: noopPromiseVoid,
+
+    // SSH environment stubs / IPC hooks
+    ensureSshEnvironment: (target, options) =>
+      ipcPost("ensureSshEnvironment", { target, ...(options ? { options } : {}) }),
+    disconnectSshEnvironment: noopPromiseVoid,
+    fetchSshEnvironmentDescriptor: (httpBaseUrl) =>
+      ipcPost("fetchSshEnvironmentDescriptor", { httpBaseUrl }),
+    bootstrapSshBearerSession: (httpBaseUrl, credential) =>
+      ipcPost("bootstrapSshBearerSession", { httpBaseUrl, credential }),
+    fetchSshSessionState: (httpBaseUrl, bearerToken) =>
+      ipcPost("fetchSshSessionState", { httpBaseUrl, bearerToken }),
+    onSshPasswordPrompt: (listener) => subscribe(listeners.sshPasswordPrompt, listener),
+    onSshPasswordPromptSettled: (listener) =>
+      subscribe(listeners.sshPasswordPromptSettled, listener),
+    resolveSshPasswordPrompt: noopPromiseVoid,
+
+    getServerExposureState: () => ipcPost("getServerExposureState"),
+    setServerExposureMode: (mode) => ipcPost("setServerExposureMode", { mode }),
+    setTailscaleServeEnabled: (input) => ipcPost("setTailscaleServeEnabled", input || {}),
+    getAdvertisedEndpoints: () => ipcPost("getAdvertisedEndpoints"),
+
+    // WSL stubs (Windows-only Electron legacy)
+    getWslState: () => Promise.resolve(unavailableWslState),
+    setWslBackendEnabled: () => Promise.resolve(unavailableWslState),
+    setWslDistro: () => Promise.resolve(unavailableWslState),
+    setWslOnly: () => Promise.resolve(unavailableWslState),
+
+    // Dialogs, theme, shell, media, editors
+    pickFolder: (options) => ipcPost("pickFolder", options || {}),
+    toLocalBackendPath: (_backendId, targetPath) =>
+      Promise.resolve(typeof targetPath === "string" ? targetPath : null),
+    pickProjectFavicon: (initialPath) =>
+      ipcPost("pickProjectFavicon", { initialPath: initialPath ?? null }),
+    pickThemeFiles: () => ipcPost("pickThemeFiles"),
+    setTheme: (theme) => ipcPost("setTheme", { theme }).then(() => undefined),
+    showContextMenu: async (items, position, source) => {
+      try {
+        const res = await ipcPost("showContextMenu", { items, position, source });
+        if (res && typeof res === "object" && res.fallback) {
+          return showDomContextMenu(items, position);
+        }
+        return res ?? null;
+      } catch {
+        return showDomContextMenu(items, position);
+      }
+    },
+    receiveProviderAuthCallback: () => Promise.resolve(""),
+    cancelProviderAuthCallback: noopPromiseVoid,
+    startFileDrag: () => Promise.resolve(false),
+    openExternal: (url) => ipcPost("openExternal", { url }).then(Boolean),
+    readMedia: async (url) => {
+      const res = await ipcPost("readMedia", { url });
+      if (!res || typeof res !== "object") {
+        return null;
+      }
+      return {
+        status: Number(res.status || 0),
+        mimeType: String(res.mimeType || ""),
+        data: decodeBase64ToBytes(res.dataBase64 || ""),
+      };
+    },
+    openSystemSettings: (pane) => ipcPost("openSystemSettings", { pane }).then(Boolean),
+    checkSystemPermission: (pane) => ipcPost("checkSystemPermission", { pane }).then(Boolean),
+    probeRemoteEditors: () => ipcPost("probeRemoteEditors"),
+    pasteAsText: async () => {
+      await ipcPost("pasteAsText").catch(() => undefined);
+      try {
+        if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+          document.execCommand("paste");
+        }
+      } catch {}
+    },
+
+    // Listeners & window events
+    onMenuAction: (listener) => subscribe(listeners.menuAction, listener),
+    onSnapShotEvent: (listener) => subscribe(listeners.snapShotEvent, listener),
+    onQuitShortcut: (listener) => subscribe(listeners.quitShortcut, listener),
+    onWindowFullscreenStateChange: (listener) => subscribe(listeners.windowFullscreen, listener),
+
+    getUpdateState: () => ipcPost("getUpdateState"),
+    setUpdateChannel: async (channel, minimumVersion) => {
+      const res = await ipcPost("setUpdateChannel", { channel, minimumVersion });
+      if (res && typeof res === "object") {
+        emit(listeners.updateState, res.state && typeof res.state === "object" ? res.state : res);
+      }
+      return res;
+    },
+    checkForUpdate: async () => {
+      const res = await ipcPost("checkForUpdate");
+      if (res && res.state && typeof res.state === "object") {
+        emit(listeners.updateState, res.state);
+      }
+      return res;
+    },
+    downloadUpdate: async () => {
+      const res = await ipcPost("downloadUpdate");
+      if (res && res.state && typeof res.state === "object") {
+        emit(listeners.updateState, res.state);
+      }
+      return res;
+    },
+    installUpdate: async (expectedVersion) => {
+      const res = await ipcPost("installUpdate", { expectedVersion });
+      if (res && res.state && typeof res.state === "object") {
+        emit(listeners.updateState, res.state);
+      }
+      return res;
+    },
+    onUpdateState: (listener) => {
+      const unsubscribe = subscribe(listeners.updateState, listener);
+      if (listeners.updateState.size > 0) {
+        ensureUpdateEventSource();
+      }
+      return () => {
+        unsubscribe();
+        closeUpdateEventSourceIfUnused();
+      };
+    },
+
+    // CLI command management
+    cliCommand: {
+      getState: () => ipcPost("cliCommand.getState"),
+      install: () => ipcPost("cliCommand.install"),
+      uninstall: () => ipcPost("cliCommand.uninstall"),
+      addToPath: () => ipcPost("cliCommand.addToPath"),
+    },
+
+    // Web links & app activation
+    webLinks: {
+      setReady: (ready) =>
+        ipcPost("webLinks.setReady", { ready: Boolean(ready) }).then(() => undefined),
+      onOpen: (listener) => subscribe(listeners.webLinkOpen, listener),
+    },
+    appActivation: {
+      setReady: (ready) =>
+        ipcPost("appActivation.setReady", { ready: Boolean(ready) }).then(() => undefined),
+      complete: (response) =>
+        ipcPost("appActivation.complete", response || {}).then(() => undefined),
+      onRequest: (listener) => subscribe(listeners.appActivationRequest, listener),
+    },
+
+    // Safe non-throwing DesktopPreviewBridge stubs (Electron webview guest internals)
+    preview: {
+      setForwardedShortcuts: noopPromiseVoid,
+      createTab: noopPromiseVoid,
+      closeTab: noopPromiseVoid,
+      registerWebview: noopPromiseVoid,
+      navigate: noopPromiseVoid,
+      goBack: noopPromiseVoid,
+      goForward: noopPromiseVoid,
+      refresh: noopPromiseVoid,
+      stopLoading: noopPromiseVoid,
+      zoomIn: noopPromiseVoid,
+      zoomOut: noopPromiseVoid,
+      resetZoom: noopPromiseVoid,
+      setZoomFactor: noopPromiseVoid,
+      hardReload: noopPromiseVoid,
+      setColorScheme: noopPromiseVoid,
+      setAudioMuted: noopPromiseVoid,
+      findInPage: noopPromiseVoid,
+      stopFindInPage: noopPromiseVoid,
+      setShown: noopPromiseVoid,
+      setCaptureDrawn: noopPromiseVoid,
+      openDevTools: noopPromiseVoid,
+      clearCookies: noopPromiseVoid,
+      clearCache: noopPromiseVoid,
+      getPreviewConfig: () =>
+        Promise.resolve({
+          partition: "default",
+          webPreferences: "",
+          preloadUrl: null,
+        }),
+      onTunnelAccessRequest: (listener) =>
+        subscribe(listeners.previewTunnelAccessRequest, listener),
+      resolveTunnelAccess: noopPromiseVoid,
+      forwardPort: (_envId, remotePort) =>
+        Promise.resolve({
+          environmentId: _envId,
+          remotePort,
+          localPort: remotePort,
+        }),
+      stopPortForward: noopPromiseVoid,
+      listPortForwards: () => Promise.resolve([]),
+      sharesLoopback: () => Promise.resolve(true),
+      onPortForwards: (listener) => subscribe(listeners.previewPortForwards, listener),
+      listBrowserImportSources: () => Promise.resolve([]),
+      importBrowserCookies: () =>
+        Promise.resolve({
+          importedCount: 0,
+          skippedCount: 0,
+        }),
+      setAnnotationTheme: noopPromiseVoid,
+      setAnnotationSendEnabled: noopPromiseVoid,
+      annotationVoice: {
+        onEvent: (listener) => subscribe(listeners.previewAnnotationVoiceEvent, listener),
+        update: noopPromiseVoid,
+      },
+      pickElement: () => Promise.resolve(null),
+      cancelPickElement: noopPromiseVoid,
+      captureScreenshot: () =>
+        Promise.resolve({
+          ok: false,
+          reason: "unsupported",
+          message: "Preview capture is unavailable in Wails desktop mode.",
+        }),
+      revealArtifact: noopPromiseVoid,
+      copyArtifactToClipboard: noopPromiseVoid,
+      pictureInPicture: {
+        open: noopPromiseVoid,
+        close: noopPromiseVoid,
+      },
+      recording: {
+        onInput: (listener) => subscribe(listeners.previewRecordingInput, listener),
+        startScreencast: noopPromiseVoid,
+        stopScreencast: noopPromiseVoid,
+        save: (tabId, mimeType) =>
+          Promise.resolve({
+            id: "",
+            tabId,
+            path: "",
+            mimeType: mimeType || "video/webm",
+            sizeBytes: 0,
+            createdAt: new Date().toISOString(),
+          }),
+      },
+      onStateChange: (listener) => subscribe(listeners.previewStateChange, listener),
+      onPointerEvent: (listener) => subscribe(listeners.previewPointerEvent, listener),
+      onOpenLink: (listener) => subscribe(listeners.previewOpenLink, listener),
+      onFindResult: (listener) => subscribe(listeners.previewFindResult, listener),
+    },
+  };
+
+  Object.defineProperty(window, "desktopBridge", {
+    value: desktopBridge,
+    writable: false,
+    enumerable: true,
+    configurable: true,
+  });
+
+  // Automatically authenticate UI requests from packages/botvis-web (fetch + EventSource)
+  // targeting the local Botvis control-plane endpoints without modifying upstream web sources.
+  const botvisOrigins = new Set();
+  if (Array.isArray(init.localEnvironmentBootstraps)) {
+    for (const entry of init.localEnvironmentBootstraps) {
+      if (entry && typeof entry.httpBaseUrl === "string" && entry.httpBaseUrl) {
+        try {
+          botvisOrigins.add(new URL(entry.httpBaseUrl, window.location.href).origin);
+        } catch {}
+      }
+    }
+  }
+  if (
+    window.location &&
+    typeof window.location.origin === "string" &&
+    /^(https?|wails):\/\//i.test(window.location.origin)
+  ) {
+    botvisOrigins.add(window.location.origin);
+  }
+
+  function primaryBootstrapToken() {
+    if (!Array.isArray(init.localEnvironmentBootstraps)) return "";
+    const primary =
+      init.localEnvironmentBootstraps.find((entry) => entry && entry.id === "primary") ||
+      init.localEnvironmentBootstraps[0];
+    return primary && typeof primary.bootstrapToken === "string" ? primary.bootstrapToken : "";
+  }
+
+  function isProtectedBotvisApiUrl(rawUrl) {
+    if (!rawUrl || botvisOrigins.size === 0) return false;
+    try {
+      const base =
+        window.location && typeof window.location.href === "string"
+          ? window.location.href
+          : "http://127.0.0.1";
+      const parsed = new URL(String(rawUrl), base);
+      if (!botvisOrigins.has(parsed.origin)) return false;
+      const pathname = parsed.pathname.replace(/^\/+/, "/");
+      return (
+        pathname.startsWith("/api/extensions/botvis.core/") || pathname.startsWith("/api/botvis/")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  let cachedBotvisBearerToken = "";
+  let pendingBotvisBearerPromise = null;
+  function resolveBotvisAuthToken() {
+    if (cachedBotvisBearerToken) {
+      return Promise.resolve(cachedBotvisBearerToken);
+    }
+    if (!pendingBotvisBearerPromise) {
+      pendingBotvisBearerPromise = desktopBridge
+        .getLocalEnvironmentBearerToken()
+        .then((tok) => {
+          if (typeof tok === "string" && tok.trim()) {
+            cachedBotvisBearerToken = tok.trim();
+            return cachedBotvisBearerToken;
+          }
+          return primaryBootstrapToken();
+        })
+        .catch(() => primaryBootstrapToken())
+        .finally(() => {
+          pendingBotvisBearerPromise = null;
+        });
+    }
+    return pendingBotvisBearerPromise;
+  }
+
+  function hasExplicitAuthHeader(headers) {
+    return (
+      headers.has("authorization") ||
+      headers.has("x-botvis-bootstrap-token") ||
+      headers.has("x-desktop-bootstrap-token") ||
+      headers.has("x-botvis-local-secret")
+    );
+  }
+
+  if (typeof window.fetch === "function") {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async function botvisAuthenticatedFetch(input, reqInit) {
+      const rawUrl =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input && typeof input.url === "string"
+              ? input.url
+              : "";
+      if (!isProtectedBotvisApiUrl(rawUrl)) {
+        return origFetch(input, reqInit);
+      }
+
+      const mergedHeaders = new Headers(
+        typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined,
+      );
+      if (reqInit && reqInit.headers) {
+        new Headers(reqInit.headers).forEach((val, key) => {
+          mergedHeaders.set(key, val);
+        });
+      }
+      if (hasExplicitAuthHeader(mergedHeaders)) {
+        return origFetch(input, reqInit);
+      }
+
+      const token = await resolveBotvisAuthToken();
+      if (!token) {
+        return origFetch(input, reqInit);
+      }
+      mergedHeaders.set("Authorization", `Bearer ${token}`);
+      if (typeof Request !== "undefined" && input instanceof Request) {
+        const nextInit = reqInit
+          ? { ...reqInit, headers: mergedHeaders }
+          : { headers: mergedHeaders };
+        return origFetch(new Request(input, nextInit));
+      }
+      return origFetch(input, { ...reqInit, headers: mergedHeaders });
+    };
+  }
+
+  if (typeof window.EventSource === "function") {
+    const OrigEventSource = window.EventSource;
+    const rewriteBotvisSseUrl = (rawUrl) => {
+      if (!isProtectedBotvisApiUrl(rawUrl)) {
+        return rawUrl;
+      }
+      try {
+        const base =
+          window.location && typeof window.location.href === "string"
+            ? window.location.href
+            : "http://127.0.0.1";
+        const parsed = new URL(String(rawUrl), base);
+        if (parsed.searchParams.has("token") || parsed.searchParams.has("access_token")) {
+          return rawUrl;
+        }
+        const tok = primaryBootstrapToken() || cachedBotvisBearerToken;
+        if (tok) {
+          parsed.searchParams.set("token", tok);
+          return parsed.toString();
+        }
+      } catch {}
+      return rawUrl;
+    };
+
+    class BotvisEventSource extends OrigEventSource {
+      constructor(url, eventSourceInitDict) {
+        super(rewriteBotvisSseUrl(url), eventSourceInitDict);
+      }
+    }
+    window.EventSource = BotvisEventSource;
+  }
+
+  // Internal runtime hooks used by Wails native Go menus and window events.
+  window.__BOTVIS_WAILS__ = {
+    emitMenuAction: (action) => {
+      if (typeof action === "string" && action) {
+        emit(listeners.menuAction, action);
+      }
+    },
+    navigate: (routePath) => {
+      if (typeof routePath !== "string" || !routePath) return;
+      const normalized = routePath.startsWith("/") ? routePath : `/${routePath}`;
+      if (window.location.hash !== `#${normalized}`) {
+        window.location.hash = `#${normalized}`;
+      }
+    },
+    setFullscreenState: (next) => {
+      const flag = Boolean(next);
+      if (flag !== fullscreenState) {
+        fullscreenState = flag;
+        emit(listeners.windowFullscreen, flag);
+      }
+    },
+    setZoomFactor: (next) => {
+      if (typeof next === "number" && next > 0) {
+        zoomFactor = next;
+      }
+    },
+    emitWebLink: (url) => {
+      if (typeof url === "string" && url) {
+        emit(listeners.webLinkOpen, url);
+      }
+    },
+  };
+})();

@@ -1,0 +1,913 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
+import { BOTVIS_HTTP_BASE_PATH, BOTVIS_HTTP_ROUTES, BOTVIS_RPC_NAMESPACE } from "@botvis/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { HttpRouter } from "effect/http";
+import {
+  ServerProduct,
+  composeExperimentalServerFeatures,
+  productFeatureLayer,
+  productHttpRoutesLayer,
+} from "../../../apps/server/src/extensionApi.ts";
+import { ServerConfig } from "../../../apps/server/src/config.ts";
+import { PUBLIC_SERVER_PRODUCT } from "../../../apps/server/src/product/publicProduct.ts";
+import {
+  BotvisControlPlane,
+  BotvisControlPlaneService,
+  makeBotvisControlPlaneLayer,
+} from "./runtime.ts";
+import { BOTVIS_SERVER_FEATURE } from "./serverFeature.ts";
+
+function makeTempWorkspace(): { rootDir: string; stateDir: string; cleanup: () => void } {
+  const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-server-test-"));
+  const rootDir = NodePath.join(base, "repos");
+  const stateDir = NodePath.join(base, "state");
+  NodeFS.mkdirSync(rootDir, { recursive: true });
+  NodeFS.mkdirSync(stateDir, { recursive: true });
+
+  // 1. High-confidence Next.js git project -> auto-promoted on scan
+  const alphaDir = NodePath.join(rootDir, "web-alpha");
+  NodeFS.mkdirSync(NodePath.join(alphaDir, ".git"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(alphaDir, "package.json"),
+    JSON.stringify({ name: "web-alpha", dependencies: { next: "15.0.0" } }),
+  );
+  NodeFS.writeFileSync(NodePath.join(alphaDir, "next.config.mjs"), "export default {};\n");
+
+  // 2. High-confidence Vite git project -> auto-promoted on scan
+  const betaDir = NodePath.join(rootDir, "web-beta");
+  NodeFS.mkdirSync(NodePath.join(betaDir, ".git"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(betaDir, "package.json"),
+    JSON.stringify({ name: "web-beta", devDependencies: { vite: "6.0.0" } }),
+  );
+  NodeFS.writeFileSync(NodePath.join(betaDir, "vite.config.ts"), "export default {};\n");
+
+  // 3. Lower-confidence pending candidate (requirements.txt only -> weight 0.65 -> conf 0.43)
+  const pendingDir = NodePath.join(rootDir, "pending-tool");
+  NodeFS.mkdirSync(pendingDir, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(pendingDir, "requirements.txt"), "fastapi==0.115.0\n");
+
+  // 4. Lower-confidence candidate we will mark ignored & verify persistence across re-scan
+  const ignoredDir = NodePath.join(rootDir, "ignored-scratch");
+  NodeFS.mkdirSync(ignoredDir, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(ignoredDir, "Dockerfile"), "FROM node:24-alpine\n");
+
+  return {
+    rootDir,
+    stateDir,
+    cleanup: () => NodeFS.rmSync(base, { recursive: true, force: true }),
+  };
+}
+
+describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
+  const prevKeychainMode = process.env.BOTVIS_KEYCHAIN_MODE;
+  let workspace: ReturnType<typeof makeTempWorkspace>;
+  let webApp: {
+    readonly handler: (request: Request) => Promise<Response>;
+    readonly dispose: () => Promise<void>;
+  };
+  let dbPath = "";
+
+  const api = async (
+    path: string,
+    init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+  ) => {
+    const headers: Record<string, string> = { ...init.headers };
+    let bodyStr: string | undefined;
+    if (init.body !== undefined) {
+      headers["content-type"] = "application/json";
+      bodyStr = JSON.stringify(init.body);
+    }
+    const req = new Request(`http://127.0.0.1${path}`, {
+      method: init.method ?? "GET",
+      headers,
+      ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+    });
+    const res = await webApp.handler(req);
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = text;
+    }
+    return {
+      status: res.status,
+      headers: res.headers,
+      json: json as Record<string, unknown>,
+      text,
+    };
+  };
+
+  beforeAll(() => {
+    process.env.BOTVIS_KEYCHAIN_MODE = "mock";
+    workspace = makeTempWorkspace();
+    dbPath = NodePath.join(workspace.stateDir, "botvis-core.sqlite");
+    const artifactsDir = NodePath.join(workspace.stateDir, "botvis-artifacts");
+
+    const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
+    const cpLayer = makeBotvisControlPlaneLayer({ dbPath, artifactsDir });
+    const appLayer = productHttpRoutesLayer.pipe(
+      Layer.provideMerge(cpLayer),
+      Layer.provide(Layer.succeed(ServerProduct, composed)),
+    ) as unknown as Layer.Layer<never, never, HttpRouter.HttpRouter>;
+    webApp = HttpRouter.toWebHandler(appLayer);
+  });
+
+  afterAll(async () => {
+    await webApp.dispose();
+    workspace.cleanup();
+    if (prevKeychainMode === undefined) delete process.env.BOTVIS_KEYCHAIN_MODE;
+    else process.env.BOTVIS_KEYCHAIN_MODE = prevKeychainMode;
+  });
+
+  it("registers cleanly in ServerProduct and PUBLIC_SERVER_PRODUCT with 1 editable default Bot, 1 unbound conversation, and optional templates", async () => {
+    expect(PUBLIC_SERVER_PRODUCT.features.some((f) => f.id === "botvis.core")).toBe(true);
+    expect(PUBLIC_SERVER_PRODUCT.rpc.some((r) => r.namespace === BOTVIS_RPC_NAMESPACE)).toBe(true);
+
+    // v0.2: fresh state seeds exactly 1 editable/deletable personal Bot ("Botvis") and 1 unbound conversation
+    const botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
+    expect(botsRes.status).toBe(200);
+    const bots = botsRes.json.bots as Array<{
+      id: string;
+      name: string;
+      customRoleLabel?: string | null;
+      projectScope?: { mode: string };
+      defaultProvider?: string;
+      defaultModel?: string;
+      permissionMode?: string;
+    }>;
+    expect(bots).toHaveLength(1);
+    expect(bots[0]?.id).toBe("bot-default");
+    expect(bots[0]?.name).toBe("Botvis");
+    expect(bots[0]?.customRoleLabel).toBe("Personal Agent");
+    expect(bots[0]?.projectScope?.mode).toBe("all");
+    expect(bots[0]?.defaultProvider).toBe("claude");
+    expect(bots[0]?.defaultModel).toBe("claude-sonnet-4-5");
+    expect(bots[0]?.permissionMode).toBe("approval_required");
+
+    const convsRes = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=bot-default`);
+    expect(convsRes.status).toBe(200);
+    const convs = convsRes.json.conversations as Array<{
+      id: string;
+      botId: string | null;
+      title: string;
+      scope: string;
+      projectId: string | null;
+    }>;
+    expect(convs).toHaveLength(1);
+    expect(convs[0]).toMatchObject({
+      id: "conv-default",
+      botId: "bot-default",
+      title: "Botvis Chat",
+      scope: "bot",
+      projectId: null,
+    });
+
+    // Optional starter templates are available via API
+    const tplRes = await api(BOTVIS_HTTP_ROUTES.botTemplates);
+    expect(tplRes.status).toBe(200);
+    expect((tplRes.json.templates as unknown[]).length).toBeGreaterThanOrEqual(3);
+
+    const accountsRes = await api(BOTVIS_HTTP_ROUTES.accounts);
+    expect(accountsRes.status).toBe(200);
+    const accounts = accountsRes.json.accounts as Array<{ credentialRef: string }>;
+    expect(accounts).toEqual([]);
+
+    const providersRes = await api(BOTVIS_HTTP_ROUTES.providers);
+    expect(providersRes.status).toBe(200);
+    expect((providersRes.json.providers as unknown[]).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("protects bot-default from deletion via runtime and HTTP API", async () => {
+    const deleteRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-default`, {
+      method: "DELETE",
+    });
+    expect(deleteRes.status).toBe(400);
+    expect(deleteRes.json.code).toBe("VALIDATION_ERROR");
+
+    const botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
+    expect(botsRes.status).toBe(200);
+    const bots = botsRes.json.bots as Array<{ id: string }>;
+    expect(bots.some((b) => b.id === "bot-default")).toBe(true);
+  });
+
+  it("initializes bot-default and cleans up untouched legacy bots on historical DBs", () => {
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-legacy-upgrade-"));
+    try {
+      // Simulate an older installation with legacy seeded bots and default_bot_seeded already set.
+      const legacy = new BotvisControlPlane({ dataDir: tempDir, skipSeed: true });
+      legacy.store.setMeta("default_bot_seeded", "1");
+      legacy.store.saveBot({
+        id: "bot-infra-worker",
+        name: "Infra Worker",
+        role: "worker",
+        enabled: true,
+        avatar: "server",
+        description:
+          "Backend and infrastructure worker for Go, Rust, Python, Java, Docker, and CI tasks.",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        permissionMode: "approval_required",
+      });
+      legacy.store.saveBot({
+        id: "bot-observer",
+        name: "Observer",
+        role: "observer",
+        enabled: true,
+        avatar: "eye",
+        description:
+          "Read-only continuous health observer for repository status and portfolio anomalies.",
+        provider: "local",
+        model: "local-deterministic-v1",
+        permissionMode: "read_only",
+      });
+      legacy.store.saveBot({
+        id: "bot-release",
+        name: "ReleaseBot",
+        role: "domain",
+        enabled: true,
+        avatar: "rocket",
+        description: "Deployment, release automation, container, and infrastructure specialist.",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        permissionMode: "approval_required",
+      });
+      // Give bot-release a user message so it is treated as actively used and preserved.
+      const releaseConv = legacy.store.inbox.createConversation({
+        title: "Release Chat",
+        botId: "bot-release",
+        scope: "bot",
+        projectId: null,
+      });
+      legacy.store.inbox.addConversationMessage({
+        conversationId: releaseConv.id,
+        senderType: "user",
+        senderId: "user-1",
+        taskId: null,
+        kind: "text",
+        content: "Keep this release bot",
+      });
+      // Also add a custom user-created bot.
+      legacy.store.saveBot({
+        id: "bot-custom",
+        name: "My Custom Bot",
+        enabled: true,
+        description: "User-created bot",
+      });
+      legacy.close();
+
+      // Reopen normally -> seeds bot-default + conv-default, removes untouched legacy bots, keeps used/custom bots.
+      const upgraded = new BotvisControlPlane({ dataDir: tempDir });
+      const botIds = upgraded.store
+        .listBots()
+        .map((b) => b.id)
+        .sort();
+      expect(botIds).toEqual(["bot-custom", "bot-default", "bot-release"]);
+      expect(
+        upgraded.store.inbox.listConversations().some((c) => c.id === "conv-default" && c.botId === "bot-default"),
+      ).toBe(true);
+      expect(() => upgraded.deleteBot("bot-default")).toThrow(/cannot be deleted/i);
+      upgraded.close();
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("scans root group, auto-promotes high-confidence projects, confirms pending, and preserves ignored on rescan", async () => {
+    const createRes = await api(BOTVIS_HTTP_ROUTES.rootGroups, {
+      method: "POST",
+      body: { name: "Test Workspace", path: workspace.rootDir, maxDepth: 3 },
+    });
+    expect(createRes.status).toBe(201);
+    const rootGroupId = String(createRes.json.id);
+
+    const scanRes = await api(`${BOTVIS_HTTP_BASE_PATH}/project-root-groups/${rootGroupId}/scan`, {
+      method: "POST",
+      body: {},
+    });
+    expect(scanRes.status).toBe(200);
+    const promoted = scanRes.json.promotedProjects as Array<{ id: string; name: string }>;
+    expect(promoted.map((p) => p.name)).toEqual(expect.arrayContaining(["web-alpha", "web-beta"]));
+
+    const pendingRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/project-root-groups/${rootGroupId}/candidates?reviewState=pending`,
+    );
+    expect(pendingRes.status).toBe(200);
+    const pending = pendingRes.json.candidates as Array<{ id: string; name: string }>;
+    const pendingTool = pending.find((c) => c.name === "pending-tool");
+    const ignoredScratch = pending.find((c) => c.name === "ignored-scratch");
+    expect(pendingTool).toBeDefined();
+    expect(ignoredScratch).toBeDefined();
+
+    // Confirm pending-tool
+    const confirmRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/project-candidates/${pendingTool!.id}/confirm`,
+      {
+        method: "POST",
+        body: { decision: "confirmed_project", userTags: ["python-api"], aliases: ["ptool"] },
+      },
+    );
+    expect(confirmRes.status).toBe(200);
+    expect((confirmRes.json.project as { name: string }).name).toBe("pending-tool");
+
+    // Ignore ignored-scratch and re-scan -> must stay ignored & never auto-promote
+    const ignoreRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/project-candidates/${ignoredScratch!.id}/ignore`,
+      { method: "POST", body: {} },
+    );
+    expect(ignoreRes.status).toBe(200);
+
+    const rescanRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/project-root-groups/${rootGroupId}/scan`,
+      {
+        method: "POST",
+        body: {},
+      },
+    );
+    expect(rescanRes.status).toBe(200);
+    const rescanCandidates = rescanRes.json.candidates as Array<{
+      name: string;
+      reviewState: string;
+    }>;
+    expect(rescanCandidates.find((c) => c.name === "ignored-scratch")?.reviewState).toBe("ignored");
+
+    const searchRes = await api(`${BOTVIS_HTTP_ROUTES.projectsSearch}?tag=web`);
+    expect(searchRes.status).toBe(200);
+    const webProjects = searchRes.json.projects as Array<{ id: string; name: string }>;
+    expect(webProjects.map((p) => p.name)).toEqual(
+      expect.arrayContaining(["web-alpha", "web-beta"]),
+    );
+
+    // Update project userTags & aliases + check health
+    const alpha = webProjects.find((p) => p.name === "web-alpha")!;
+    const patchRes = await api(`${BOTVIS_HTTP_BASE_PATH}/projects/${alpha.id}`, {
+      method: "PATCH",
+      body: { userTags: ["prod-web"], aliases: ["alpha-site"] },
+    });
+    expect(patchRes.status).toBe(200);
+    expect((patchRes.json.project as { aliases: string[] }).aliases).toContain("alpha-site");
+
+    const healthRes = await api(`${BOTVIS_HTTP_BASE_PATH}/projects/${alpha.id}/health`, {
+      method: "POST",
+      body: {},
+    });
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.json.observation).toBeDefined();
+  });
+
+  it("supports Bot CRUD, unbound Bot chat, @Bot @Project routing, and managed portfolio fan-out", async () => {
+    const createBotRes = await api(BOTVIS_HTTP_ROUTES.bots, {
+      method: "POST",
+      body: {
+        id: "bot-web",
+        name: "WebBot",
+        customRoleLabel: "Web Maintainer",
+        instructions: "Manage all web projects",
+        projectScope: { mode: "filter", tags: ["web"] },
+        defaultProvider: "claude",
+        defaultModel: "claude-sonnet-4-5",
+        permissionMode: "workspace_write",
+      },
+    });
+    expect(createBotRes.status).toBe(201);
+
+    const patchBotRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web`, {
+      method: "PATCH",
+      body: { description: "Updated web fleet maintainer" },
+    });
+    expect(patchBotRes.status).toBe(200);
+    expect((patchBotRes.json.bot as { description: string }).description).toBe(
+      "Updated web fleet maintainer",
+    );
+
+    const managedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/projects`);
+    expect(managedRes.status).toBe(200);
+    expect((managedRes.json.projects as Array<{ name: string }>).map((p) => p.name)).toEqual(
+      expect.arrayContaining(["web-alpha", "web-beta"]),
+    );
+
+    // Create unbound Bot conversation (scope: "bot")
+    const convRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+      method: "POST",
+      body: { title: "WebBot Chat", botId: "bot-web", scope: "bot" },
+    });
+    expect(convRes.status).toBe(201);
+    const convId = (convRes.json.conversation as { id: string }).id;
+
+    // 1. Unbound pure Bot chat does NOT force project selection or needs_user task
+    const chatRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
+      method: "POST",
+      body: { content: "Remember that I prefer pnpm for all web builds" },
+    });
+    expect(chatRes.status).toBe(201);
+    expect((chatRes.json.routePlan as { intentKind: string }).intentKind).toBe("bot_chat");
+    expect(chatRes.json.task).toBeNull();
+    expect((chatRes.json.autoRecordedMemories as unknown[]).length).toBe(1);
+
+    // 2. Direct @Bot @Project route
+    const directRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
+      method: "POST",
+      body: { content: "@WebBot @web-alpha fix hero button spacing" },
+    });
+    expect(directRes.status).toBe(201);
+    const directPlan = directRes.json.routePlan as {
+      status: string;
+      bot: { name: string };
+      project: { name: string };
+    };
+    expect(directPlan.status).toBe("ready");
+    expect(directPlan.bot.name).toBe("WebBot");
+    expect(directPlan.project.name).toBe("web-alpha");
+
+    // 3. Portfolio fan-out across managed projects (explicit forceFanout; normal Bot chat stays with the Bot)
+    const naturalChatRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
+      method: "POST",
+      body: { content: "Check all web projects for broken CSS links" },
+    });
+    expect(naturalChatRes.status).toBe(201);
+    expect((naturalChatRes.json.routePlan as { intentKind: string }).intentKind).toBe("bot_chat");
+
+    const portfolioRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
+      method: "POST",
+      body: { content: "Check all web projects for broken CSS links", forceFanout: true },
+    });
+    expect(portfolioRes.status).toBe(201);
+    const portfolioPlan = portfolioRes.json.routePlan as { status: string; taskScope: string };
+    expect(portfolioPlan.status).toBe("ready");
+    expect(portfolioPlan.taskScope).toBe("portfolio");
+    expect((portfolioRes.json.childTasks as unknown[]).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports Bot memories, proposals, skills, conflict resolution, Bot-owned schedules, Secret Vault, and asset migration", async () => {
+    // Bot Skills CRUD
+    const skillRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/skills`, {
+      method: "POST",
+      body: {
+        name: "Frontend Release SOP",
+        content: "Always install packages with npm and deploy via docker.",
+        triggers: ["release"],
+      },
+    });
+    expect(skillRes.status).toBe(201);
+    const skillId = (skillRes.json.skill as { id: string }).id;
+
+    // Bot Memory + Proposal resolve
+    const memRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/memories`, {
+      method: "POST",
+      body: {
+        scope: "bot",
+        content: "Use bun for fast local dev",
+        userLocked: true,
+      },
+    });
+    expect(memRes.status).toBe(201);
+    const memId = (memRes.json.memory as { id: string }).id;
+
+    const propRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/memory-proposals`, {
+      method: "POST",
+      body: {
+        action: "promote_to_skill",
+        targetScope: "skill",
+        proposedSkillName: "SEO Health Check",
+        proposedContent: "Check canonical URLs and sitemap.xml",
+        reason: "Reusable SEO check",
+      },
+    });
+    expect(propRes.status).toBe(201);
+    const propId = (propRes.json.proposal as { id: string }).id;
+
+    const resolvePropRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/memory-proposals/${propId}/resolve`,
+      { method: "POST", body: { decision: "accept" } },
+    );
+    expect(resolvePropRes.status).toBe(200);
+    expect((resolvePropRes.json.skill as { name: string }).name).toBe("SEO Health Check");
+
+    // Context preview detects soft conflict (bun bot memory vs npm skill) + resolveConflict
+    const previewRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/context/preview`, {
+      method: "POST",
+      body: {},
+    });
+    expect(previewRes.status).toBe(200);
+    const previewCtx = previewRes.json.context as { conflicts: Array<{ tier: string }> };
+    expect(previewCtx.conflicts.some((c) => c.tier === "soft_conflict")).toBe(true);
+
+    const resolveConfRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/conflicts/resolve`, {
+      method: "POST",
+      body: { choice: "prefer_memory_update_skill", memoryId: memId, skillId },
+    });
+    expect(resolveConfRes.status).toBe(200);
+    expect((resolveConfRes.json.updatedSkill as { version: string }).version).toBe("1.0.1");
+
+    // Bot-owned schedule with inherit_bot
+    const botSchedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/schedules`, {
+      method: "POST",
+      body: {
+        name: "Inherit Bot Web Check",
+        promptTemplate: "Check all managed web repos",
+        cron: "0 9 * * *",
+        projectScopeMode: "inherit_bot",
+        inheritBotMemory: true,
+        inheritBotSkills: true,
+      },
+    });
+    expect(botSchedRes.status).toBe(201);
+    const botSchedId = (botSchedRes.json.schedule as { id: string }).id;
+
+    const botTrigRes = await api(`${BOTVIS_HTTP_BASE_PATH}/schedules/${botSchedId}/trigger`, {
+      method: "POST",
+      body: {},
+    });
+    expect(botTrigRes.status).toBe(200);
+    expect((botTrigRes.json.resolvedProjectIds as string[]).length).toBeGreaterThanOrEqual(2);
+    expect(String(botTrigRes.json.contextSummary)).toContain("Memories:");
+
+    const delSchedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/schedules/${botSchedId}`, {
+      method: "DELETE",
+    });
+    expect(delSchedRes.status).toBe(200);
+
+    // Secret Vault CRUD + export + import preview/apply + access logs
+    const secCreateRes = await api(BOTVIS_HTTP_ROUTES.secrets, {
+      method: "POST",
+      body: {
+        key: "cf/token",
+        label: "Cloudflare Token",
+        value: "cf_secret_abc123456789",
+        kind: "api_key",
+        scope: "global",
+      },
+    });
+    expect(secCreateRes.status).toBe(201);
+    expect(secCreateRes.text).not.toContain("cf_secret_abc123456789");
+    const secretId = (secCreateRes.json.secret as { id: string }).id;
+
+    const secListRes = await api(BOTVIS_HTTP_ROUTES.secrets);
+    expect(secListRes.status).toBe(200);
+    expect(secListRes.text).not.toContain("cf_secret_abc123456789");
+
+    const exportVaultRes = await api(BOTVIS_HTTP_ROUTES.secretsExport, {
+      method: "POST",
+      body: { passphrase: "export-passphrase-123" },
+    });
+    expect(exportVaultRes.status).toBe(200);
+    expect(exportVaultRes.text).not.toContain("cf_secret_abc123456789");
+
+    const previewImportRes = await api(BOTVIS_HTTP_ROUTES.secretsImportPreview, {
+      method: "POST",
+      body: {
+        format: "dotenv",
+        payload: "TEST_SERVICE_KEY=my-dotenv-val",
+        strategy: "skip",
+      },
+    });
+    expect(previewImportRes.status).toBe(200);
+    expect((previewImportRes.json.preview as { total: number }).total).toBe(1);
+
+    const applyImportRes = await api(BOTVIS_HTTP_ROUTES.secretsImport, {
+      method: "POST",
+      body: {
+        format: "dotenv",
+        payload: "TEST_SERVICE_KEY=my-dotenv-val",
+        strategy: "skip",
+      },
+    });
+    expect(applyImportRes.status).toBe(200);
+    expect((applyImportRes.json.result as { imported: number }).imported).toBe(1);
+
+    const logsRes = await api(`${BOTVIS_HTTP_BASE_PATH}/secrets/${secretId}/access-logs`);
+    expect(logsRes.status).toBe(200);
+    expect((logsRes.json.logs as unknown[]).length).toBeGreaterThanOrEqual(1);
+
+    // External Data Dir status & Asset Migration export/import
+    const dataDirRes = await api(BOTVIS_HTTP_ROUTES.systemDataDir);
+    expect(dataDirRes.status).toBe(200);
+    expect((dataDirRes.json.dataDir as { upgradeSafe: boolean }).upgradeSafe).toBe(true);
+
+    const migExportRes = await api(BOTVIS_HTTP_ROUTES.migrationExport, {
+      method: "POST",
+      body: {},
+    });
+    expect(migExportRes.status).toBe(200);
+    expect(migExportRes.text).not.toContain("cf_secret_abc123456789");
+    expect(
+      (migExportRes.json.bundle as { excludedPlaintextSecrets: boolean }).excludedPlaintextSecrets,
+    ).toBe(true);
+
+    const migImportRes = await api(BOTVIS_HTTP_ROUTES.migrationImport, {
+      method: "POST",
+      body: { bundle: migExportRes.json.bundle, validatePaths: true },
+    });
+    expect(migImportRes.status).toBe(200);
+    expect(
+      (migImportRes.json.report as { botsImported: number }).botsImported,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it("executes Claude -> Codex handoff with Idempotency-Key replay header", async () => {
+    for (const acct of [
+      {
+        provider: "claude",
+        displayName: "Claude Test",
+        credentialRef: "keychain://botvis/test/claude",
+      },
+      {
+        provider: "codex",
+        displayName: "Codex Test 1",
+        credentialRef: "keychain://botvis/test/codex-1",
+      },
+      {
+        provider: "codex",
+        displayName: "Codex Test 2",
+        credentialRef: "keychain://botvis/test/codex-2",
+      },
+    ]) {
+      const res = await api(BOTVIS_HTTP_ROUTES.accounts, { method: "POST", body: acct });
+      expect(res.status).toBe(201);
+    }
+
+    const projectsRes = await api(`${BOTVIS_HTTP_ROUTES.projectsSearch}?q=web-alpha`);
+    const alpha = (projectsRes.json.projects as Array<{ id: string }>)[0]!;
+
+    const taskRes = await api(BOTVIS_HTTP_ROUTES.tasks, {
+      method: "POST",
+      body: { title: "Refactor navbar", primaryProjectId: alpha.id, assignedBotId: "bot-web" },
+    });
+    expect(taskRes.status).toBe(201);
+    const taskId = (taskRes.json.task as { id: string }).id;
+
+    const runRes = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${taskId}/runs`, {
+      method: "POST",
+      body: { provider: "claude", goal: "Refactor navbar" },
+    });
+    expect(runRes.status).toBe(201);
+    const sourceRunId = (runRes.json.run as { id: string }).id;
+
+    const idemKey = "handoff-claude-to-codex-001";
+    const first = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${taskId}/handoffs`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idemKey },
+      body: { sourceRunId, targetProvider: "codex", reason: "Cross-provider continuation" },
+    });
+    expect(first.status).toBe(201);
+    expect(first.headers.get("x-idempotent-replayed")).toBeNull();
+    const firstHandoff = first.json.handoff as { id: string; targetProvider: string };
+    expect(firstHandoff.targetProvider).toBe("codex");
+
+    const replay = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${taskId}/handoffs`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idemKey },
+      body: { sourceRunId, targetProvider: "codex", reason: "Cross-provider continuation" },
+    });
+    expect(replay.status).toBe(201);
+    expect(replay.headers.get("x-idempotent-replayed")).toBe("true");
+    expect((replay.json.handoff as { id: string }).id).toBe(firstHandoff.id);
+
+    // Regression (#58): handoff with live upstream model slug (e.g. gpt-6.2-sol) & claudeAgent alias
+    const liveCodexModel = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${taskId}/handoffs`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "handoff-live-model-002" },
+      body: {
+        sourceRunId: (first.json.targetRun as { id: string }).id,
+        targetProvider: "codex",
+        targetModel: "gpt-6.2-sol",
+        reason: "Upstream live Codex model",
+      },
+    });
+    expect(liveCodexModel.status).toBe(201);
+    expect((liveCodexModel.json.targetRun as { model: string }).model).toBe("gpt-6.2-sol");
+
+    const claudeAgentAlias = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${taskId}/handoffs`, {
+      method: "POST",
+      headers: { "Idempotency-Key": "handoff-claude-agent-003" },
+      body: {
+        sourceRunId: (liveCodexModel.json.targetRun as { id: string }).id,
+        targetProvider: "claudeAgent",
+        targetModel: "claude-opus-4-6",
+        reason: "Upstream claudeAgent alias",
+      },
+    });
+    expect(claudeAgentAlias.status).toBe(201);
+    expect((claudeAgentAlias.json.targetRun as { provider: string; model: string }).provider).toBe(
+      "claude",
+    );
+    expect((claudeAgentAlias.json.targetRun as { provider: string; model: string }).model).toBe(
+      "claude-opus-4-6",
+    );
+  });
+
+  it("triggers schedules into occurrences + child tasks visible in Inbox & Project Sessions, with independent read receipts & guarded batch actions", async () => {
+    const projectsRes = await api(`${BOTVIS_HTTP_ROUTES.projectsSearch}?tag=web`);
+    const webProjects = projectsRes.json.projects as Array<{ id: string }>;
+    const projectIds = webProjects.map((p) => p.id);
+
+    const schedRes = await api(BOTVIS_HTTP_ROUTES.schedules, {
+      method: "POST",
+      body: {
+        name: "Nightly Web Audit",
+        promptTemplate: "Audit links and bundle size",
+        cron: "0 2 * * *",
+        timezone: "UTC",
+        botId: "bot-web",
+        targetScope: "portfolio",
+        targetProjectIds: projectIds,
+        concurrencyPolicy: "skip",
+        misfirePolicy: "run_once",
+        maxActiveOccurrences: 1,
+      },
+    });
+    expect(schedRes.status).toBe(201);
+    const scheduleId = (schedRes.json.schedule as { id: string }).id;
+
+    const trigRes = await api(`${BOTVIS_HTTP_ROUTES.schedules}/${scheduleId}/trigger`, {
+      method: "POST",
+      body: {},
+    });
+    expect(trigRes.status).toBe(200);
+    expect((trigRes.json.childTasks as unknown[]).length).toBe(projectIds.length);
+
+    const occRes = await api(`${BOTVIS_HTTP_BASE_PATH}/schedules/${scheduleId}/occurrences`);
+    expect(occRes.status).toBe(200);
+    expect((occRes.json.occurrences as unknown[]).length).toBe(1);
+
+    const sessionsRes = await api(`${BOTVIS_HTTP_BASE_PATH}/projects/${projectIds[0]}/sessions`);
+    expect(sessionsRes.status).toBe(200);
+    const sessionTasks = sessionsRes.json.tasks as Array<{ scheduleId: string | null }>;
+    expect(sessionTasks.some((t) => t.scheduleId === scheduleId)).toBe(true);
+
+    // Create approval task -> verify read receipt does NOT alter status/needsAction, and batch archive is guarded
+    const aprTaskRes = await api(BOTVIS_HTTP_ROUTES.tasks, {
+      method: "POST",
+      body: { title: "Deploy production", assignedBotId: "bot-release" },
+    });
+    const aprTaskId = (aprTaskRes.json.task as { id: string }).id;
+
+    const createAprRes = await api(BOTVIS_HTTP_ROUTES.approvals, {
+      method: "POST",
+      body: { taskId: aprTaskId, actor: "bot-release", action: "deploy", summary: "Deploy v1.0" },
+    });
+    expect(createAprRes.status).toBe(201);
+
+    const readRes = await api(BOTVIS_HTTP_ROUTES.taskReadReceipts, {
+      method: "POST",
+      body: { taskIds: [aprTaskId], userId: "local-user" },
+    });
+    expect(readRes.status).toBe(200);
+
+    const detailRes = await api(`${BOTVIS_HTTP_BASE_PATH}/tasks/${aprTaskId}/timeline`);
+    const detailTask = detailRes.json.task as {
+      isRead: boolean;
+      status: string;
+      needsAction: boolean;
+    };
+    expect(detailTask.isRead).toBe(true);
+    expect(detailTask.status).toBe("approval");
+    expect(detailTask.needsAction).toBe(true);
+
+    const guardedBatchRes = await api(BOTVIS_HTTP_ROUTES.taskBatch, {
+      method: "POST",
+      headers: { "Idempotency-Key": "batch-archive-guard-1" },
+      body: { action: "archive", taskIds: [aprTaskId] },
+    });
+    expect(guardedBatchRes.status).toBe(200);
+    expect((guardedBatchRes.json.items as Array<{ status: string }>)[0]?.status).toBe(
+      "invalid_state",
+    );
+  });
+
+  it("rejects plaintext secrets (400), invalid approval actions (400), streams SSE, and exports/restores zero-secret backup", async () => {
+    const badAccount = await api(BOTVIS_HTTP_ROUTES.accounts, {
+      method: "POST",
+      body: {
+        provider: "claude",
+        displayName: "Leaked",
+        credentialRef: "sk-ant-api03-1234567890abcdefghijklmnop",
+      },
+    });
+    expect(badAccount.status).toBe(400);
+
+    const badMemory = await api(BOTVIS_HTTP_ROUTES.memories, {
+      method: "POST",
+      body: {
+        botId: "bot-supervisor",
+        scope: "global",
+        contentRef: "mem/bad",
+        content: "api_key=sk-proj-1234567890abcdefghijklmnop",
+      },
+    });
+    expect(badMemory.status).toBe(400);
+
+    const taskRes = await api(BOTVIS_HTTP_ROUTES.tasks, {
+      method: "POST",
+      body: { title: "Validation task" },
+    });
+    const taskId = (taskRes.json.task as { id: string }).id;
+
+    const badAction = await api(BOTVIS_HTTP_ROUTES.approvals, {
+      method: "POST",
+      body: { taskId, actor: "bot-web", action: "drop_all_tables", summary: "Invalid action" },
+    });
+    expect(badAction.status).toBe(400);
+    expect(badAction.json.code).toBe("INVALID_RISK_ACTION");
+
+    // SSE stream check
+    const sseRes = await webApp.handler(
+      new Request(`http://127.0.0.1${BOTVIS_HTTP_BASE_PATH}/events/stream`),
+    );
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const reader = sseRes.body!.getReader();
+    const firstChunk = await reader.read();
+    const sseText = new TextDecoder().decode(firstChunk.value);
+    expect(sseText).toContain("retry: 3000");
+    await reader.cancel();
+
+    // Backup export (zero secrets) & restore
+    const exportRes = await api(BOTVIS_HTTP_ROUTES.backupExport, { method: "POST", body: {} });
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.json.format).toBe("botvis-backup-v1");
+    expect(exportRes.text).not.toContain("sk-ant-");
+    expect(exportRes.text).not.toContain("sk-proj-");
+
+    const restoreRes = await api(BOTVIS_HTTP_ROUTES.backupRestore, {
+      method: "POST",
+      body: { bundle: exportRes.json, validatePaths: true },
+    });
+    expect(restoreRes.status).toBe(200);
+    const report = restoreRes.json.report as { restoredBots: number; restoredProjects: number };
+    expect(report.restoredBots).toBeGreaterThanOrEqual(1);
+    expect(report.restoredProjects).toBeGreaterThanOrEqual(2);
+  });
+
+  it("syncs imported workspace projects idempotently without overwriting existing projects", async () => {
+    const firstSync = await api(BOTVIS_HTTP_ROUTES.projectsSync, {
+      method: "POST",
+      body: {
+        projects: [
+          { name: "Imported Repo", path: "/tmp/botvis-workspace-imported-repo" },
+          { name: "Duplicate Entry", path: "/tmp/botvis-workspace-imported-repo/" },
+        ],
+      },
+    });
+    expect(firstSync.status).toBe(200);
+    expect(firstSync.json.syncedCount).toBe(1);
+    const syncedList = firstSync.json.projects as Array<{ name: string; realPath: string }>;
+    expect(
+      syncedList.some(
+        (p) => p.name === "Imported Repo" && p.realPath.endsWith("/botvis-workspace-imported-repo"),
+      ),
+    ).toBe(true);
+
+    const secondSync = await api(BOTVIS_HTTP_ROUTES.projectsSync, {
+      method: "POST",
+      body: {
+        projects: [{ name: "Renamed Attempt", path: "/tmp/botvis-workspace-imported-repo" }],
+      },
+    });
+    expect(secondSync.status).toBe(200);
+    expect(secondSync.json.syncedCount).toBe(0);
+  });
+
+  it.effect(
+    "derives DB path from ServerConfig.stateDir and closes SQLite cleanly via Effect Scope finalizer",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-scope-close-"));
+        let handleRef: { dbPath: string; store: { database: { isOpen: () => boolean } } } | null =
+          null;
+        try {
+          const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
+          const mockConfigLayer = Layer.succeed(ServerConfig, {
+            stateDir: tempDir,
+          } as unknown as ServerConfig["Service"]);
+          yield* Effect.gen(function* () {
+            const cp = yield* Effect.serviceOption(BotvisControlPlaneService);
+            expect(cp._tag).toBe("Some");
+            if (cp._tag === "Some") {
+              handleRef = cp.value;
+              expect(cp.value.dbPath).toBe(NodePath.join(tempDir, "state", "botvis.db"));
+              expect(cp.value.store.database.isOpen()).toBe(true);
+            }
+          }).pipe(
+            Effect.provide(
+              productFeatureLayer.pipe(
+                Layer.provide(mockConfigLayer),
+                Layer.provide(Layer.succeed(ServerProduct, composed)),
+              ),
+            ),
+          );
+          expect(handleRef).not.toBeNull();
+          expect(handleRef!.store.database.isOpen()).toBe(false);
+          expect(NodeFS.existsSync(NodePath.join(tempDir, "state", "botvis.db"))).toBe(true);
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+});

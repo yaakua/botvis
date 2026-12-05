@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": {
+      "@botvis/contracts": ["../botvis-contracts/src/index.ts"],
+      "@botvis/contracts/*": ["../botvis-contracts/src/*"]
+    }
+  },
+  "include": ["src"]
+}

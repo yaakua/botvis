@@ -1,0 +1,227 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  classifySidebarThreadFilterState,
+  filterSidebarThreads,
+} from "./sidebarThreadFilter.logic";
+
+const ENV_ID = EnvironmentId.make("env-local");
+const PROJECT_ID = ProjectId.make("project-1");
+
+function makeThread(
+  id: string,
+  overrides: Partial<EnvironmentThreadShell> = {},
+): EnvironmentThreadShell {
+  return {
+    environmentId: ENV_ID,
+    id: ThreadId.make(id),
+    codexThreadId: null,
+    projectId: PROJECT_ID,
+    title: `Thread ${id}`,
+    modelSelection: { provider: "codex", model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    session: null,
+    error: null,
+    createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:00:00.000Z",
+    archivedAt: null,
+    lastVisitedAt: "2026-12-01T10:05:00.000Z",
+    branch: null,
+    worktreePath: null,
+    latestTurn: null,
+    latestRun: null,
+    runtime: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingGuestMessageCount: 0,
+    blockedOnThreadWait: false,
+    pinnedAt: null,
+    pinOrderKey: null,
+    settledOverride: null,
+    snoozedUntil: null,
+    wokeAt: null,
+    autoSettleDisabledAt: null,
+    titleRegeneration: null,
+    lineage: { kind: "root" },
+    latestUserMessageAt: "2026-12-01T10:00:00.000Z",
+    ...overrides,
+  } as unknown as EnvironmentThreadShell;
+}
+
+const keyOf = (id: string) => scopedThreadKey(scopeThreadRef(ENV_ID, ThreadId.make(id)));
+
+describe("sidebarThreadFilter.logic", () => {
+  it("classifies running, attention, unread, and idle threads", () => {
+    const running = makeThread("running", {
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+    });
+    const approval = makeThread("approval", { hasPendingApprovals: true });
+    const unread = makeThread("unread", {
+      lastVisitedAt: "2026-12-01T10:00:00.000Z",
+      latestRun: {
+        runId: "run-1",
+        status: "completed",
+        completedAt: "2026-12-01T10:02:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const idle = makeThread("idle");
+
+    expect(classifySidebarThreadFilterState(running, undefined)).toMatchObject({
+      isRunning: true,
+      needsAttention: false,
+    });
+    expect(classifySidebarThreadFilterState(approval, undefined)).toMatchObject({
+      isRunning: false,
+      needsAttention: true,
+    });
+    expect(classifySidebarThreadFilterState(unread, undefined)).toMatchObject({
+      isRunning: false,
+      needsAttention: true,
+      isUnread: true,
+    });
+    expect(classifySidebarThreadFilterState(idle, undefined)).toMatchObject({
+      isRunning: false,
+      needsAttention: false,
+      isUnread: false,
+    });
+  });
+
+  it("focus mode keeps running, needs-attention, pinned, recent N, and hides older idle threads", () => {
+    const threads = [
+      makeThread("idle-1"),
+      makeThread("idle-2"),
+      makeThread("idle-3"),
+      makeThread("idle-4"),
+      makeThread("running-late", {
+        runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread("approval-late", { hasPendingApprovals: true }),
+      makeThread("pinned-late", { pinnedAt: "2026-12-01T09:00:00.000Z" }),
+    ];
+
+    const result = filterSidebarThreads({
+      threads,
+      mode: "focus",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+      recentLimit: 2,
+    });
+
+    expect(result.threads.map((t) => t.id)).toEqual([
+      "idle-1",
+      "idle-2",
+      "running-late",
+      "approval-late",
+      "pinned-late",
+    ]);
+    expect(result.hiddenCount).toBe(2);
+    expect(result.counts).toEqual({ total: 7, running: 1, attention: 1 });
+  });
+
+  it("keeps threads viewed or handled during the current filter session visible instead of vanishing", () => {
+    const handledThread = makeThread("handled-1");
+    const otherIdle = makeThread("idle-2");
+    const stillPending = makeThread("pending-3", { hasPendingUserInput: true });
+
+    const result = filterSidebarThreads({
+      threads: [handledThread, otherIdle, stillPending],
+      mode: "attention",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set([keyOf("handled-1")]),
+      selectedThreadKeys: new Set(),
+    });
+
+    expect(result.threads.map((t) => t.id)).toEqual(["handled-1", "pending-3"]);
+    expect(result.hiddenCount).toBe(1);
+    expect(result.counts).toEqual({ total: 3, running: 0, attention: 1 });
+  });
+
+  it("keeps multi-selected threads and active route thread visible in every filter mode", () => {
+    const threads = [makeThread("a"), makeThread("b"), makeThread("c")];
+
+    const result = filterSidebarThreads({
+      threads,
+      mode: "running",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: keyOf("a"),
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set([keyOf("c")]),
+    });
+
+    expect(result.threads.map((t) => t.id)).toEqual(["a", "c"]);
+    expect(result.hiddenCount).toBe(1);
+  });
+
+  it("all mode returns every thread with hiddenCount 0", () => {
+    const threads = [makeThread("a"), makeThread("b")];
+    const result = filterSidebarThreads({
+      threads,
+      mode: "all",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(result.threads.map((t) => t.id)).toEqual(["a", "b"]);
+    expect(result.hiddenCount).toBe(0);
+  });
+
+  it("sorts threads by status, created time, and title", () => {
+    const idleNewest = makeThread("idle-new", {
+      title: "Zeta task",
+      createdAt: "2026-12-03T10:00:00.000Z",
+    });
+    const attention = makeThread("attention", {
+      title: "Alpha task",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const running = makeThread("running", {
+      title: "Beta task",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+    });
+    const threads = [idleNewest, attention, running];
+
+    const byStatus = filterSidebarThreads({
+      threads,
+      mode: "all",
+      sortMode: "status",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(byStatus.threads.map((t) => t.id)).toEqual(["running", "attention", "idle-new"]);
+
+    const byCreated = filterSidebarThreads({
+      threads: [running, attention, idleNewest],
+      mode: "all",
+      sortMode: "created",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(byCreated.threads.map((t) => t.id)).toEqual(["idle-new", "attention", "running"]);
+
+    const byTitle = filterSidebarThreads({
+      threads,
+      mode: "all",
+      sortMode: "title",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(byTitle.threads.map((t) => t.id)).toEqual(["attention", "running", "idle-new"]);
+  });
+});

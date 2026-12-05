@@ -1,0 +1,959 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import { id } from "./id.ts";
+import { SqliteExecutionPersistence, type DomainEvent, type IdempotencyRecord } from "./types.ts";
+
+export interface BotvisDatabaseOptions {
+  busyTimeoutMs?: number | undefined;
+  readOnly?: boolean | undefined;
+  backupsDir?: string | undefined;
+}
+
+export const PROJECTION_SCHEMA_VERSION = 3;
+
+const PROJECTION_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_metadata (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_root_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  max_depth INTEGER NOT NULL DEFAULT 3,
+  include_patterns TEXT NOT NULL DEFAULT '[]',
+  exclude_patterns TEXT NOT NULL DEFAULT '[]',
+  scan_mode TEXT NOT NULL DEFAULT 'manual_review_then_incremental',
+  status TEXT NOT NULL DEFAULT 'idle',
+  last_scan_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(host_id, path)
+);
+
+CREATE TABLE IF NOT EXISTS project_candidates (
+  id TEXT PRIMARY KEY,
+  root_group_id TEXT NOT NULL,
+  name TEXT,
+  real_path TEXT NOT NULL,
+  workspace_root TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  project_kind TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  evidence TEXT NOT NULL DEFAULT '[]',
+  derived_tags TEXT NOT NULL DEFAULT '[]',
+  review_state TEXT NOT NULL DEFAULT 'pending',
+  fingerprint TEXT NOT NULL,
+  git_common_dir TEXT,
+  remote_url TEXT,
+  default_branch TEXT,
+  logo_ref TEXT,
+  logo_candidates TEXT NOT NULL DEFAULT '[]',
+  discovered_at TEXT NOT NULL,
+  UNIQUE(root_group_id, real_path)
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  root_group_id TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  stable_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  real_path TEXT NOT NULL,
+  workspace_root TEXT NOT NULL,
+  git_common_dir TEXT,
+  remote_url TEXT,
+  default_branch TEXT,
+  scan_fingerprint TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  derived_tags TEXT NOT NULL DEFAULT '[]',
+  user_tags TEXT NOT NULL DEFAULT '[]',
+  aliases TEXT NOT NULL DEFAULT '[]',
+  logo_ref TEXT,
+  user_logo_ref TEXT,
+  logo_artifact_id TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  health_status TEXT NOT NULL DEFAULT 'unknown',
+  health_source TEXT,
+  health_summary TEXT,
+  health_observed_at TEXT,
+  last_seen_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
+
+CREATE TABLE IF NOT EXISTS project_tags (
+  project_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('derived', 'user')),
+  PRIMARY KEY (project_id, tag, source),
+  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_health (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  health_status TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  last_error TEXT,
+  details_ref TEXT,
+  summary TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS bots (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  avatar TEXT,
+  description TEXT,
+  policy_ref TEXT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  capabilities TEXT NOT NULL DEFAULT '[]',
+  provider TEXT,
+  model TEXT,
+  allowed_root_group_ids TEXT NOT NULL DEFAULT '[]',
+  allowed_tags TEXT NOT NULL DEFAULT '[]',
+  tool_whitelist TEXT NOT NULL DEFAULT '[]',
+  skills TEXT NOT NULL DEFAULT '[]',
+  permission_mode TEXT,
+  trigger_statuses TEXT NOT NULL DEFAULT '[]',
+  fallback_bot_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT,
+  title TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'global',
+  project_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversation_messages (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  sender_type TEXT NOT NULL,
+  sender_id TEXT NOT NULL,
+  target_bot_id TEXT,
+  source_conversation_id TEXT,
+  linked_subconversation_id TEXT,
+  task_id TEXT,
+  run_id TEXT,
+  handoff_id TEXT,
+  approval_id TEXT,
+  kind TEXT NOT NULL,
+  content_ref TEXT NOT NULL,
+  content TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  UNIQUE(conversation_id, sequence),
+  FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'global',
+  primary_project_id TEXT,
+  parent_task_id TEXT,
+  source_conversation_id TEXT,
+  schedule_id TEXT,
+  occurrence_id TEXT,
+  assigned_bot_id TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'queued',
+  needs_action INTEGER NOT NULL DEFAULT 0,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  archived_at TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_needs_updated ON tasks(status, needs_action, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON tasks(schedule_id);
+
+CREATE TABLE IF NOT EXISTS task_project_links (
+  task_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (task_id, project_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_task_project_links_project ON task_project_links(project_id, task_id);
+
+CREATE TABLE IF NOT EXISTS read_receipts (
+  task_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  read_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, user_id),
+  FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  prompt_template TEXT NOT NULL,
+  cron TEXT NOT NULL,
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  target_scope TEXT NOT NULL DEFAULT 'portfolio',
+  target_project_ids TEXT NOT NULL DEFAULT '[]',
+  bot_id TEXT NOT NULL,
+  concurrency_policy TEXT NOT NULL DEFAULT 'skip',
+  misfire_policy TEXT NOT NULL DEFAULT 'run_once',
+  max_active_occurrences INTEGER NOT NULL DEFAULT 1,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schedule_occurrences (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  root_task_id TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL,
+  started_at TEXT,
+  completed_at TEXT,
+  status TEXT NOT NULL,
+  error TEXT,
+  FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  run_id TEXT,
+  conversation_id TEXT,
+  project_id TEXT,
+  worktree_id TEXT,
+  bot_id TEXT,
+  provider TEXT,
+  account_id TEXT,
+  model TEXT,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  risk_level TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  summary TEXT NOT NULL,
+  request_payload TEXT NOT NULL DEFAULT '{}',
+  untrusted_source INTEGER NOT NULL DEFAULT 0,
+  decided_by TEXT,
+  decision_note TEXT,
+  decided_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id);
+
+CREATE TABLE IF NOT EXISTS audit_records (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  bot_id TEXT,
+  agent TEXT,
+  project_id TEXT,
+  worktree_id TEXT,
+  provider TEXT,
+  account_id TEXT,
+  model TEXT,
+  action TEXT NOT NULL,
+  original_request TEXT,
+  approved_by TEXT,
+  approved_at TEXT,
+  tool_calls TEXT NOT NULL DEFAULT '[]',
+  result TEXT,
+  error TEXT,
+  task_id TEXT,
+  run_id TEXT,
+  handoff_id TEXT,
+  approval_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_records_task ON audit_records(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_memories (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT,
+  owner_id TEXT NOT NULL DEFAULT 'local',
+  source_bot_id TEXT,
+  scope TEXT NOT NULL CHECK (scope IN ('bot', 'global', 'project', 'task', 'conversation')),
+  project_id TEXT,
+  task_id TEXT,
+  conversation_id TEXT,
+  category TEXT NOT NULL DEFAULT 'fact',
+  summary TEXT,
+  source_ref TEXT NOT NULL,
+  content_ref TEXT NOT NULL,
+  content TEXT,
+  created_by TEXT NOT NULL DEFAULT 'system',
+  user_locked INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  supersedes_memory_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ontology_entities (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL DEFAULT 'local',
+  kind TEXT NOT NULL,
+  ref_type TEXT,
+  ref_id TEXT,
+  name TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  metadata TEXT NOT NULL DEFAULT '{}',
+  origin TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ontology_entities_ref
+  ON ontology_entities(ref_type, ref_id) WHERE ref_type IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ontology_entities_owner_kind_status
+  ON ontology_entities(owner_id, kind, status);
+
+CREATE TABLE IF NOT EXISTS ontology_relations (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL DEFAULT 'local',
+  source_entity_id TEXT NOT NULL,
+  target_entity_id TEXT NOT NULL,
+  relation_type TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  confidence REAL NOT NULL DEFAULT 1.0,
+  origin TEXT NOT NULL DEFAULT 'manual',
+  source_ref TEXT,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(source_entity_id, target_entity_id, relation_type)
+);
+CREATE INDEX IF NOT EXISTS idx_ontology_relations_source ON ontology_relations(source_entity_id);
+CREATE INDEX IF NOT EXISTS idx_ontology_relations_target ON ontology_relations(target_entity_id);
+
+CREATE TABLE IF NOT EXISTS memory_entity_links (
+  memory_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'subject',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (memory_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_entity_links_entity ON memory_entity_links(entity_id);
+
+CREATE TABLE IF NOT EXISTS bot_skills (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '1.0.0',
+  triggers TEXT NOT NULL DEFAULT '[]',
+  content_ref TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  parameters TEXT NOT NULL DEFAULT '{}',
+  secret_refs TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_skills_bot ON bot_skills(bot_id, enabled);
+
+CREATE TABLE IF NOT EXISTS bot_memory_proposals (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  conversation_id TEXT,
+  task_id TEXT,
+  action TEXT NOT NULL,
+  target_scope TEXT NOT NULL,
+  target_project_id TEXT,
+  target_memory_id TEXT,
+  target_skill_id TEXT,
+  proposed_content TEXT NOT NULL,
+  proposed_summary TEXT,
+  proposed_skill_name TEXT,
+  category TEXT NOT NULL DEFAULT 'fact',
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_bot ON bot_memory_proposals(bot_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS secret_metadata (
+  id TEXT PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'other',
+  scope TEXT NOT NULL DEFAULT 'global',
+  bot_id TEXT,
+  project_id TEXT,
+  allowed_bot_ids TEXT NOT NULL DEFAULT '[]',
+  allowed_skill_ids TEXT NOT NULL DEFAULT '[]',
+  require_approval INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_secret_metadata_scope ON secret_metadata(scope, project_id);
+
+CREATE TABLE IF NOT EXISTS secret_access_logs (
+  id TEXT PRIMARY KEY,
+  secret_id TEXT NOT NULL,
+  secret_key TEXT NOT NULL,
+  action TEXT NOT NULL,
+  bot_id TEXT,
+  skill_id TEXT,
+  project_id TEXT,
+  task_id TEXT,
+  run_id TEXT,
+  actor TEXT NOT NULL DEFAULT 'system',
+  allowed INTEGER NOT NULL DEFAULT 1,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_secret_access_logs_secret ON secret_access_logs(secret_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  scope TEXT NOT NULL DEFAULT 'default',
+  key TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response TEXT NOT NULL,
+  resource_type TEXT,
+  resource_id TEXT,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  PRIMARY KEY (scope, key)
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  relative_path TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  metadata TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  global_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  aggregate_type TEXT NOT NULL,
+  aggregate_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  UNIQUE(aggregate_id, sequence)
+);
+CREATE INDEX IF NOT EXISTS idx_events_aggregate ON events(aggregate_type, aggregate_id, sequence);
+`;
+
+export function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export class BotvisDatabase {
+  readonly dbPath: string;
+  readonly handle: NodeSqlite.DatabaseSync;
+  readonly backupsDir: string | null;
+  lastPreUpgradeBackupDir: string | null = null;
+  private closed = false;
+  private txDepth = 0;
+
+  constructor(dbPath = ":memory:", options: BotvisDatabaseOptions = {}) {
+    this.dbPath = dbPath;
+    this.backupsDir = options.backupsDir ?? null;
+    const busyTimeoutMs = options.busyTimeoutMs ?? 5000;
+    if (dbPath !== ":memory:") {
+      NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
+    }
+    this.handle = new NodeSqlite.DatabaseSync(dbPath, {
+      timeout: busyTimeoutMs,
+      enableForeignKeyConstraints: true,
+      readOnly: options.readOnly ?? false,
+    });
+    this.handle.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))};`);
+    this.handle.exec("PRAGMA foreign_keys = ON;");
+    if (!options.readOnly && dbPath !== ":memory:") {
+      this.handle.exec("PRAGMA journal_mode = WAL;");
+      this.handle.exec("PRAGMA synchronous = NORMAL;");
+    }
+    if (!options.readOnly) {
+      this.migrate();
+    }
+  }
+
+  getSchemaVersion(): number {
+    try {
+      const row = this.handle.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as
+        | { v?: number | null }
+        | undefined;
+      return typeof row?.v === "number" ? row.v : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private hasColumn(table: string, column: string): boolean {
+    const rows = this.handle.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+      name?: string;
+    }>;
+    return rows.some((r) => r.name === column);
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    if (!this.hasColumn(table, column)) {
+      this.handle.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  private createPreUpgradeSnapshot(fromVersion: number, toVersion: number): string | null {
+    if (this.dbPath === ":memory:" || !NodeFS.existsSync(this.dbPath)) return null;
+    const backupRoot =
+      this.backupsDir ?? NodePath.join(NodePath.dirname(this.dbPath), "..", "backups");
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const destDir = NodePath.join(
+      backupRoot,
+      `pre-upgrade-v${fromVersion}-to-v${toVersion}-${stamp}`,
+    );
+    NodeFS.mkdirSync(destDir, { recursive: true });
+    NodeFS.copyFileSync(this.dbPath, NodePath.join(destDir, NodePath.basename(this.dbPath)));
+    for (const suffix of ["-wal", "-shm"]) {
+      const sidecar = `${this.dbPath}${suffix}`;
+      if (NodeFS.existsSync(sidecar)) {
+        NodeFS.copyFileSync(
+          sidecar,
+          NodePath.join(destDir, `${NodePath.basename(this.dbPath)}${suffix}`),
+        );
+      }
+    }
+    this.lastPreUpgradeBackupDir = destDir;
+    return destDir;
+  }
+
+  private migrate(): void {
+    const priorVersion = this.getSchemaVersion();
+    if (priorVersion > 0 && priorVersion < PROJECTION_SCHEMA_VERSION) {
+      this.createPreUpgradeSnapshot(priorVersion, PROJECTION_SCHEMA_VERSION);
+    }
+
+    const _execSchema = new SqliteExecutionPersistence(this.handle);
+    void _execSchema;
+    this.handle.exec(PROJECTION_SCHEMA_SQL);
+
+    // Forward-only v2 column additions for existing v1 databases
+    this.ensureColumn("bots", "instructions", "TEXT");
+    this.ensureColumn("bots", "custom_role_label", "TEXT");
+    this.ensureColumn("bots", "project_scope_json", `TEXT NOT NULL DEFAULT '{"mode":"all"}'`);
+    this.ensureColumn("bots", "skill_ids", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("bots", "memory_policy_json", "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn("bots", "default_provider", "TEXT");
+    this.ensureColumn("bots", "default_model", "TEXT");
+
+    this.ensureColumn("schedules", "project_scope_mode", "TEXT NOT NULL DEFAULT 'inherit_bot'");
+    this.ensureColumn("schedules", "filter_tags", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("schedules", "inherit_bot_memory", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("schedules", "inherit_bot_skills", "INTEGER NOT NULL DEFAULT 1");
+    this.ensureColumn("schedules", "executor_override_json", "TEXT");
+    this.ensureColumn("schedules", "report_conversation_id", "TEXT");
+
+    this.ensureColumn("schedule_occurrences", "bot_id", "TEXT");
+    this.ensureColumn("schedule_occurrences", "resolved_project_ids", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("schedule_occurrences", "context_summary", "TEXT");
+
+    this.ensureColumn("runs", "executor_spec_json", "TEXT");
+
+    // Upgrade v1/v2 bot_memories table so bot_id is nullable, owner_id & source_bot_id exist,
+    // and legacy bot-owned scope='global' rows migrate to scope='bot'
+    const tableSqlRow = this.handle
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bot_memories'")
+      .get() as { sql?: string } | undefined;
+    const memCols = this.handle.prepare("PRAGMA table_info(bot_memories)").all() as Array<{
+      name?: string;
+      notnull?: number;
+    }>;
+    const botIdCol = memCols.find((c) => c.name === "bot_id");
+    const needsBotMemoriesRebuild =
+      (tableSqlRow?.sql && !tableSqlRow.sql.includes("'bot'")) || botIdCol?.notnull === 1;
+
+    if (needsBotMemoriesRebuild) {
+      const colNames = new Set(memCols.map((c) => c.name));
+      const ownerExpr = colNames.has("owner_id") ? "COALESCE(owner_id, 'local')" : "'local'";
+      const sourceBotExpr = colNames.has("source_bot_id")
+        ? "COALESCE(source_bot_id, bot_id)"
+        : "bot_id";
+      const categoryExpr = colNames.has("category") ? "COALESCE(category, 'fact')" : "'fact'";
+      const summaryExpr = colNames.has("summary") ? "summary" : "NULL";
+      const statusExpr = colNames.has("status") ? "COALESCE(status, 'active')" : "'active'";
+      const supersedesExpr = colNames.has("supersedes_memory_id") ? "supersedes_memory_id" : "NULL";
+      const scopeExpr =
+        priorVersion > 0 && priorVersion < 3
+          ? "CASE WHEN scope = 'global' AND bot_id IS NOT NULL THEN 'bot' ELSE scope END"
+          : "scope";
+
+      this.transaction(() => {
+        this.handle.exec(`
+          CREATE TABLE bot_memories_v3 (
+            id TEXT PRIMARY KEY,
+            bot_id TEXT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
+            source_bot_id TEXT,
+            scope TEXT NOT NULL CHECK (scope IN ('bot', 'global', 'project', 'task', 'conversation')),
+            project_id TEXT,
+            task_id TEXT,
+            conversation_id TEXT,
+            category TEXT NOT NULL DEFAULT 'fact',
+            summary TEXT,
+            source_ref TEXT NOT NULL,
+            content_ref TEXT NOT NULL,
+            content TEXT,
+            created_by TEXT NOT NULL DEFAULT 'system',
+            user_locked INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'active',
+            supersedes_memory_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO bot_memories_v3 (
+            id, bot_id, owner_id, source_bot_id, scope, project_id, task_id, conversation_id,
+            category, summary, source_ref, content_ref, content, created_by, user_locked,
+            status, supersedes_memory_id, created_at, updated_at
+          )
+          SELECT
+            id, bot_id, ${ownerExpr}, ${sourceBotExpr}, ${scopeExpr}, project_id, task_id, conversation_id,
+            ${categoryExpr}, ${summaryExpr}, source_ref, content_ref, content, created_by, user_locked,
+            ${statusExpr}, ${supersedesExpr}, created_at, updated_at
+          FROM bot_memories;
+          DROP TABLE bot_memories;
+          ALTER TABLE bot_memories_v3 RENAME TO bot_memories;
+        `);
+      });
+    } else {
+      this.ensureColumn("bot_memories", "owner_id", "TEXT NOT NULL DEFAULT 'local'");
+      this.ensureColumn("bot_memories", "source_bot_id", "TEXT");
+      this.ensureColumn("bot_memories", "category", "TEXT NOT NULL DEFAULT 'fact'");
+      this.ensureColumn("bot_memories", "summary", "TEXT");
+      this.ensureColumn("bot_memories", "status", "TEXT NOT NULL DEFAULT 'active'");
+      this.ensureColumn("bot_memories", "supersedes_memory_id", "TEXT");
+      if (priorVersion > 0 && priorVersion < 3) {
+        this.handle.exec(`
+          UPDATE bot_memories
+          SET scope = 'bot', source_bot_id = COALESCE(source_bot_id, bot_id)
+          WHERE scope = 'global' AND bot_id IS NOT NULL;
+        `);
+      }
+    }
+    this.handle.exec(`
+      CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
+      CREATE INDEX IF NOT EXISTS idx_bot_memories_project_scope ON bot_memories(scope, project_id, status);
+      CREATE INDEX IF NOT EXISTS idx_bot_memories_owner_scope ON bot_memories(owner_id, scope, status);
+    `);
+
+    const nowIso = new Date().toISOString();
+    for (let v = 1; v <= PROJECTION_SCHEMA_VERSION; v += 1) {
+      this.handle
+        .prepare("INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)")
+        .run(v, nowIso);
+    }
+  }
+
+  getJournalMode(): string {
+    const row = this.handle.prepare("PRAGMA journal_mode;").get() as
+      | { journal_mode?: string }
+      | undefined;
+    return row?.journal_mode ?? "unknown";
+  }
+
+  transaction<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      const sp = `sp_${this.txDepth}`;
+      this.txDepth += 1;
+      this.handle.exec(`SAVEPOINT ${sp}`);
+      try {
+        const res = fn();
+        this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
+        return res;
+      } catch (error) {
+        this.handle.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
+        throw error;
+      } finally {
+        this.txDepth -= 1;
+      }
+    }
+
+    this.txDepth = 1;
+    this.handle.exec("BEGIN IMMEDIATE");
+    try {
+      const res = fn();
+      this.handle.exec("COMMIT");
+      return res;
+    } catch (error) {
+      this.handle.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.txDepth = 0;
+    }
+  }
+
+  async backupTo(destinationPath: string): Promise<void> {
+    NodeFS.mkdirSync(NodePath.dirname(destinationPath), { recursive: true });
+    await NodeSqlite.backup(this.handle, destinationPath);
+  }
+
+  isOpen(): boolean {
+    return !this.closed;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.handle.close();
+  }
+}
+
+export function openDatabase(
+  dbPath = ":memory:",
+  options: BotvisDatabaseOptions = {},
+): BotvisDatabase {
+  return new BotvisDatabase(dbPath, options);
+}
+
+export class EventLogStore {
+  private readonly db: NodeSqlite.DatabaseSync;
+
+  constructor(db: NodeSqlite.DatabaseSync) {
+    this.db = db;
+  }
+
+  append(
+    aggregateType: string,
+    aggregateId: string,
+    type: string,
+    payload: Record<string, unknown>,
+    occurredAt = new Date().toISOString(),
+  ): DomainEvent {
+    const row = this.db
+      .prepare("SELECT COALESCE(MAX(sequence), 0) AS max_seq FROM events WHERE aggregate_id = ?")
+      .get(aggregateId) as { max_seq: number };
+    const sequence = Number(row.max_seq) + 1;
+    const eventId = id("evt");
+    const res = this.db
+      .prepare(
+        `INSERT INTO events (id, aggregate_type, aggregate_id, sequence, type, payload, occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        eventId,
+        aggregateType,
+        aggregateId,
+        sequence,
+        type,
+        JSON.stringify(payload),
+        occurredAt,
+      );
+    return {
+      id: eventId,
+      globalSeq: Number(res.lastInsertRowid),
+      aggregateType,
+      aggregateId,
+      sequence,
+      type,
+      payload,
+      occurredAt,
+    };
+  }
+
+  list(
+    filter: {
+      aggregateType?: string | undefined;
+      aggregateId?: string | undefined;
+      afterGlobalSeq?: number | undefined;
+    } = {},
+  ): DomainEvent[] {
+    const clauses: string[] = [];
+    const params: NodeSqlite.SQLInputValue[] = [];
+    if (filter.aggregateType) {
+      clauses.push("aggregate_type = ?");
+      params.push(filter.aggregateType);
+    }
+    if (filter.aggregateId) {
+      clauses.push("aggregate_id = ?");
+      params.push(filter.aggregateId);
+    }
+    if (filter.afterGlobalSeq !== undefined) {
+      clauses.push("global_seq > ?");
+      params.push(filter.afterGlobalSeq);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM events ${where} ORDER BY global_seq ASC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      globalSeq: Number(r.global_seq),
+      aggregateType: String(r.aggregate_type),
+      aggregateId: String(r.aggregate_id),
+      sequence: Number(r.sequence),
+      type: String(r.type),
+      payload: parseJson<Record<string, unknown>>(r.payload, {}),
+      occurredAt: String(r.occurred_at),
+    }));
+  }
+}
+
+const DEFAULT_IDEMPOTENCY_SCOPE = "default";
+
+export class IdempotencyStore {
+  private readonly db: NodeSqlite.DatabaseSync;
+  private readonly hasScopeColumn: boolean;
+
+  constructor(db: NodeSqlite.DatabaseSync) {
+    this.db = db;
+    const columns = this.db.prepare("PRAGMA table_info(idempotency_keys)").all() as Array<{
+      name?: string;
+    }>;
+    this.hasScopeColumn = columns.some((c) => c.name === "scope");
+  }
+
+  get(key: string): IdempotencyRecord | null {
+    const row = (
+      this.hasScopeColumn
+        ? this.db
+            .prepare("SELECT * FROM idempotency_keys WHERE scope = ? AND key = ?")
+            .get(DEFAULT_IDEMPOTENCY_SCOPE, key)
+        : this.db.prepare("SELECT * FROM idempotency_keys WHERE key = ?").get(key)
+    ) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (row.expires_at && String(row.expires_at) <= new Date().toISOString()) {
+      return null;
+    }
+    return {
+      key: String(row.key),
+      operation: String(row.operation),
+      statusCode: Number(row.status_code),
+      response: parseJson(row.response, null),
+      resourceType: row.resource_type ? String(row.resource_type) : null,
+      resourceId: row.resource_id ? String(row.resource_id) : null,
+      createdAt: String(row.created_at),
+      expiresAt: row.expires_at ? String(row.expires_at) : null,
+    };
+  }
+
+  save(record: IdempotencyRecord): IdempotencyRecord {
+    if (this.hasScopeColumn) {
+      this.db
+        .prepare(
+          `INSERT INTO idempotency_keys (scope, key, operation, status_code, response, resource_type, resource_id, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(scope, key) DO UPDATE SET
+             operation = excluded.operation,
+             status_code = excluded.status_code,
+             response = excluded.response,
+             resource_type = excluded.resource_type,
+             resource_id = excluded.resource_id,
+             expires_at = excluded.expires_at`,
+        )
+        .run(
+          DEFAULT_IDEMPOTENCY_SCOPE,
+          record.key,
+          record.operation,
+          record.statusCode,
+          JSON.stringify(record.response),
+          record.resourceType,
+          record.resourceId,
+          record.createdAt,
+          record.expiresAt,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO idempotency_keys (key, operation, status_code, response, resource_type, resource_id, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET
+             status_code = excluded.status_code,
+             response = excluded.response,
+             resource_type = excluded.resource_type,
+             resource_id = excluded.resource_id`,
+        )
+        .run(
+          record.key,
+          record.operation,
+          record.statusCode,
+          JSON.stringify(record.response),
+          record.resourceType,
+          record.resourceId,
+          record.createdAt,
+          record.expiresAt,
+        );
+    }
+    return { ...record };
+  }
+
+  async withIdempotency<T>(
+    key: string | null | undefined,
+    operation: string,
+    fn: () => Promise<{
+      response: T;
+      statusCode?: number | undefined;
+      resourceType?: string | undefined;
+      resourceId?: string | undefined;
+    }>,
+  ): Promise<{ replayed: boolean; response: T; statusCode: number }> {
+    if (key) {
+      const existing = this.get(key);
+      if (existing) {
+        return {
+          replayed: true,
+          response: existing.response as T,
+          statusCode: existing.statusCode,
+        };
+      }
+    }
+    const executed = await fn();
+    const statusCode = executed.statusCode ?? 200;
+    if (key) {
+      this.save({
+        key,
+        operation,
+        statusCode,
+        response: executed.response,
+        resourceType: executed.resourceType ?? null,
+        resourceId: executed.resourceId ?? null,
+        createdAt: new Date().toISOString(),
+        expiresAt: null,
+      });
+    }
+    return { replayed: false, response: executed.response, statusCode };
+  }
+}

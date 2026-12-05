@@ -1,0 +1,1537 @@
+package router
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
+)
+
+var _ domain.RouterService = (*Service)(nil)
+
+var validPermissionModes = map[string]struct{}{
+	"read_only":         {},
+	"workspace_write":   {},
+	"approval_required": {},
+	"full":              {},
+}
+
+var validScopeModes = map[string]struct{}{
+	"all":      {},
+	"filter":   {},
+	"explicit": {},
+}
+
+const botSelectCols = `id, name, role, enabled, avatar, description, instructions, custom_role_label,
+	project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
+	policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
+	tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at`
+
+// Service implements domain.RouterService backed by store.Store and optional domain.DiscoveryService.
+type Service struct {
+	st   *store.Store
+	disc domain.DiscoveryService
+}
+
+// NewService constructs a RouterService using st and disc (disc may be nil, falling back to SQLite).
+func NewService(st *store.Store, disc domain.DiscoveryService) *Service {
+	return &Service{
+		st:   st,
+		disc: disc,
+	}
+}
+
+// ListBots returns all configured bot profiles ordered by name.
+func (s *Service) ListBots(ctx context.Context) ([]domain.BotProfile, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT `+botSelectCols+` FROM bots ORDER BY name ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list bots: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.BotProfile{}
+	for rows.Next() {
+		b, err := scanBotRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetBot fetches a single bot profile by ID, returning nil if absent.
+func (s *Service) GetBot(ctx context.Context, botID string) (*domain.BotProfile, error) {
+	row := s.st.DB().QueryRowContext(
+		ctx,
+		`SELECT `+botSelectCols+` FROM bots WHERE id = ?`,
+		strings.TrimSpace(botID),
+	)
+	b, err := scanBotRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get bot %q: %w", botID, err)
+	}
+	return &b, nil
+}
+
+// CreateBot creates a new BotProfile with v0.2 defaults, mirrors it to assets/bots/, and emits bot.created.
+func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (domain.BotProfile, error) {
+	name := strings.TrimSpace(input.Name)
+	if name == "" {
+		return domain.BotProfile{}, domain.NewValidationError("bot name is required")
+	}
+
+	botID := strings.TrimSpace(input.ID)
+	if botID == "" {
+		botID = "bot_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+
+	enabled := true
+	if input.Enabled != nil {
+		enabled = *input.Enabled
+	}
+
+	scope := domain.DefaultBotProjectScope()
+	if input.ProjectScope != nil && strings.TrimSpace(input.ProjectScope.Mode) != "" {
+		scope = *input.ProjectScope
+	}
+	if _, ok := validScopeModes[scope.Mode]; !ok {
+		return domain.BotProfile{}, domain.NewValidationError("invalid projectScope mode %q", scope.Mode)
+	}
+
+	memPolicy := domain.DefaultBotMemoryPolicy()
+	if input.MemoryPolicy != nil {
+		memPolicy = *input.MemoryPolicy
+	}
+
+	permMode := strings.TrimSpace(input.PermissionMode)
+	if permMode == "" {
+		permMode = "workspace_write"
+	}
+	if _, ok := validPermissionModes[permMode]; !ok {
+		return domain.BotProfile{}, domain.NewValidationError("invalid permissionMode %q", permMode)
+	}
+
+	provider := firstNonEmptyStr(input.DefaultProvider, input.Provider)
+	model := firstNonEmptyStr(input.DefaultModel, input.Model)
+
+	bot := domain.BotProfile{
+		ID:                  botID,
+		Name:                name,
+		Enabled:             enabled,
+		Avatar:              input.Avatar,
+		Description:         strings.TrimSpace(input.Description),
+		Instructions:        strings.TrimSpace(input.Instructions),
+		CustomRoleLabel:     input.CustomRoleLabel,
+		Role:                strings.TrimSpace(input.Role),
+		ProjectScope:        &scope,
+		SkillIDs:            nonNilSlice(input.SkillIDs),
+		MemoryPolicy:        &memPolicy,
+		DefaultProvider:     provider,
+		DefaultModel:        model,
+		Provider:            provider,
+		Model:               model,
+		PermissionMode:      permMode,
+		ToolWhitelist:       nonNilSlice(input.ToolWhitelist),
+		Tags:                nonNilSlice(input.Tags),
+		Capabilities:        nonNilSlice(input.Capabilities),
+		AllowedRootGroupIDs: nonNilSlice(input.AllowedRootGroupIDs),
+		AllowedTags:         nonNilSlice(input.AllowedTags),
+	}
+
+	saved, err := s.SaveBot(ctx, bot)
+	if err != nil {
+		return domain.BotProfile{}, err
+	}
+	if ev, evErr := s.st.Events().Append(ctx, "bot", saved.ID, "bot.created", map[string]any{"bot": saved}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+	return saved, nil
+}
+
+// UpdateBot partially updates an existing BotProfile, mirrors it to assets/bots/, and emits bot.updated.
+func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.UpdateBotInput) (domain.BotProfile, error) {
+	existing, err := s.GetBot(ctx, botID)
+	if err != nil {
+		return domain.BotProfile{}, err
+	}
+	if existing == nil {
+		return domain.BotProfile{}, domain.NewNotFoundError("bot %q not found", botID)
+	}
+
+	updated := *existing
+	if input.Name != nil {
+		n := strings.TrimSpace(*input.Name)
+		if n == "" {
+			return domain.BotProfile{}, domain.NewValidationError("bot name cannot be empty")
+		}
+		updated.Name = n
+	}
+	if input.Enabled != nil {
+		updated.Enabled = *input.Enabled
+	}
+	if input.Avatar != nil {
+		updated.Avatar = input.Avatar
+	}
+	if input.Description != nil {
+		updated.Description = strings.TrimSpace(*input.Description)
+	}
+	if input.Instructions != nil {
+		updated.Instructions = strings.TrimSpace(*input.Instructions)
+	}
+	if input.CustomRoleLabel != nil {
+		updated.CustomRoleLabel = input.CustomRoleLabel
+	}
+	if input.Role != nil {
+		updated.Role = strings.TrimSpace(*input.Role)
+	}
+	if input.ProjectScope != nil {
+		if _, ok := validScopeModes[input.ProjectScope.Mode]; !ok {
+			return domain.BotProfile{}, domain.NewValidationError("invalid projectScope mode %q", input.ProjectScope.Mode)
+		}
+		sc := *input.ProjectScope
+		updated.ProjectScope = &sc
+	}
+	if input.SkillIDs != nil {
+		updated.SkillIDs = nonNilSlice(input.SkillIDs)
+	}
+	if input.MemoryPolicy != nil {
+		mp := *input.MemoryPolicy
+		updated.MemoryPolicy = &mp
+	}
+	if input.DefaultProvider != nil {
+		updated.DefaultProvider = strings.TrimSpace(*input.DefaultProvider)
+		updated.Provider = updated.DefaultProvider
+	} else if input.Provider != nil {
+		updated.Provider = strings.TrimSpace(*input.Provider)
+		updated.DefaultProvider = updated.Provider
+	}
+	if input.DefaultModel != nil {
+		updated.DefaultModel = strings.TrimSpace(*input.DefaultModel)
+		updated.Model = updated.DefaultModel
+	} else if input.Model != nil {
+		updated.Model = strings.TrimSpace(*input.Model)
+		updated.DefaultModel = updated.Model
+	}
+	if input.PermissionMode != nil {
+		pm := strings.TrimSpace(*input.PermissionMode)
+		if pm != "" {
+			if _, ok := validPermissionModes[pm]; !ok {
+				return domain.BotProfile{}, domain.NewValidationError("invalid permissionMode %q", pm)
+			}
+		}
+		updated.PermissionMode = pm
+	}
+	if input.ToolWhitelist != nil {
+		updated.ToolWhitelist = nonNilSlice(input.ToolWhitelist)
+	}
+	if input.Tags != nil {
+		updated.Tags = nonNilSlice(input.Tags)
+	}
+	if input.Capabilities != nil {
+		updated.Capabilities = nonNilSlice(input.Capabilities)
+	}
+	if input.AllowedRootGroupIDs != nil {
+		updated.AllowedRootGroupIDs = nonNilSlice(input.AllowedRootGroupIDs)
+	}
+	if input.AllowedTags != nil {
+		updated.AllowedTags = nonNilSlice(input.AllowedTags)
+	}
+
+	saved, err := s.SaveBot(ctx, updated)
+	if err != nil {
+		return domain.BotProfile{}, err
+	}
+	if ev, evErr := s.st.Events().Append(ctx, "bot", saved.ID, "bot.updated", map[string]any{"bot": saved}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+	return saved, nil
+}
+
+// SaveBot inserts or updates a bot profile in SQLite and mirrors it to assets/bots/.
+func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.BotProfile, error) {
+	if strings.TrimSpace(bot.ID) == "" {
+		bot.ID = "bot_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	if strings.TrimSpace(bot.Name) == "" {
+		return domain.BotProfile{}, domain.NewValidationError("bot name is required")
+	}
+
+	if bot.ProjectScope == nil || strings.TrimSpace(bot.ProjectScope.Mode) == "" {
+		sc := domain.DefaultBotProjectScope()
+		bot.ProjectScope = &sc
+	}
+	if _, ok := validScopeModes[bot.ProjectScope.Mode]; !ok {
+		return domain.BotProfile{}, domain.NewValidationError("invalid projectScope mode %q", bot.ProjectScope.Mode)
+	}
+	if bot.MemoryPolicy == nil {
+		mp := domain.DefaultBotMemoryPolicy()
+		bot.MemoryPolicy = &mp
+	}
+
+	provider := firstNonEmptyStr(bot.DefaultProvider, bot.Provider)
+	model := firstNonEmptyStr(bot.DefaultModel, bot.Model)
+	bot.DefaultProvider = provider
+	bot.Provider = provider
+	bot.DefaultModel = model
+	bot.Model = model
+
+	if bot.PermissionMode == "" {
+		bot.PermissionMode = "workspace_write"
+	}
+
+	now := nowISO()
+	if bot.CreatedAt == "" {
+		bot.CreatedAt = now
+	}
+	bot.UpdatedAt = now
+
+	scopeJSON, _ := json.Marshal(bot.ProjectScope)
+	policyJSON, _ := json.Marshal(bot.MemoryPolicy)
+
+	_, err := s.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO bots (
+			id, name, role, enabled, avatar, description, instructions, custom_role_label,
+			project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
+			policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
+			tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			role = excluded.role,
+			enabled = excluded.enabled,
+			avatar = excluded.avatar,
+			description = excluded.description,
+			instructions = excluded.instructions,
+			custom_role_label = excluded.custom_role_label,
+			project_scope_json = excluded.project_scope_json,
+			skill_ids = excluded.skill_ids,
+			memory_policy_json = excluded.memory_policy_json,
+			default_provider = excluded.default_provider,
+			default_model = excluded.default_model,
+			policy_ref = excluded.policy_ref,
+			tags = excluded.tags,
+			capabilities = excluded.capabilities,
+			provider = excluded.provider,
+			model = excluded.model,
+			allowed_root_group_ids = excluded.allowed_root_group_ids,
+			allowed_tags = excluded.allowed_tags,
+			tool_whitelist = excluded.tool_whitelist,
+			skills = excluded.skills,
+			permission_mode = excluded.permission_mode,
+			trigger_statuses = excluded.trigger_statuses,
+			fallback_bot_id = excluded.fallback_bot_id,
+			updated_at = excluded.updated_at`,
+		bot.ID,
+		bot.Name,
+		bot.Role,
+		boolToInt(bot.Enabled),
+		nullPtrArg(bot.Avatar),
+		nullStringArg(bot.Description),
+		nullStringArg(bot.Instructions),
+		nullPtrArg(bot.CustomRoleLabel),
+		string(scopeJSON),
+		mustMarshalStrings(bot.SkillIDs),
+		string(policyJSON),
+		nullStringArg(bot.DefaultProvider),
+		nullStringArg(bot.DefaultModel),
+		nullPtrArg(bot.PolicyRef),
+		mustMarshalStrings(bot.Tags),
+		mustMarshalStrings(bot.Capabilities),
+		nullStringArg(bot.Provider),
+		nullStringArg(bot.Model),
+		mustMarshalStrings(bot.AllowedRootGroupIDs),
+		mustMarshalStrings(bot.AllowedTags),
+		mustMarshalStrings(bot.ToolWhitelist),
+		mustMarshalStrings(bot.Skills),
+		nullStringArg(bot.PermissionMode),
+		mustMarshalStrings(bot.TriggerStatuses),
+		nullPtrArg(bot.FallbackBotID),
+		bot.CreatedAt,
+		bot.UpdatedAt,
+	)
+	if err != nil {
+		return domain.BotProfile{}, fmt.Errorf("save bot %q: %w", bot.ID, err)
+	}
+	if s.st.Assets() != nil {
+		_ = s.st.Assets().SyncBot(bot)
+	}
+	return bot, nil
+}
+
+// DeleteBot removes a BotProfile and its mirrored asset file.
+func (s *Service) DeleteBot(ctx context.Context, botID string) error {
+	trimmed := strings.TrimSpace(botID)
+	if trimmed == "" {
+		return domain.NewValidationError("botId is required")
+	}
+	res, err := s.st.DB().ExecContext(ctx, "DELETE FROM bots WHERE id = ?", trimmed)
+	if err != nil {
+		return fmt.Errorf("delete bot %q: %w", trimmed, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return domain.NewNotFoundError("bot %q not found", trimmed)
+	}
+	if s.st.Assets() != nil {
+		_ = s.st.Assets().DeleteBot(trimmed)
+	}
+	if ev, evErr := s.st.Events().Append(ctx, "bot", trimmed, "bot.deleted", map[string]any{"botId": trimmed}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+	return nil
+}
+
+// ListBotTemplates returns optional starter templates for UI/API bot creation (never auto-seeded).
+func (s *Service) ListBotTemplates(_ context.Context) []domain.BotTemplate {
+	return store.BotTemplates()
+}
+
+// ResolveBotProjects dynamically resolves all active projects governed by botID's projectScope.
+func (s *Service) ResolveBotProjects(ctx context.Context, botID string) (domain.BotManagedProjectsResult, error) {
+	bot, err := s.GetBot(ctx, botID)
+	if err != nil {
+		return domain.BotManagedProjectsResult{}, err
+	}
+	if bot == nil {
+		return domain.BotManagedProjectsResult{}, domain.NewNotFoundError("bot %q not found", botID)
+	}
+	projects, err := s.loadProjects(ctx)
+	if err != nil {
+		return domain.BotManagedProjectsResult{}, err
+	}
+	scope := domain.DefaultBotProjectScope()
+	if bot.ProjectScope != nil && bot.ProjectScope.Mode != "" {
+		scope = *bot.ProjectScope
+	}
+	managed := ResolveProjectScope(&scope, projects)
+	return domain.BotManagedProjectsResult{
+		BotID:        bot.ID,
+		ProjectScope: scope,
+		Projects:     managed,
+	}, nil
+}
+
+// ListBotRoster aggregates live unread, needsAction, pending approvals, active runs, and lastRunStatus
+// from SQLite tables for each bot profile.
+func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, error) {
+	bots, err := s.ListBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	type taskSummary struct {
+		id          string
+		botID       string
+		needsAction bool
+	}
+
+	tRows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, COALESCE(assigned_bot_id, ''), needs_action
+		 FROM tasks
+		 WHERE archived_at IS NULL AND assigned_bot_id IS NOT NULL AND assigned_bot_id != ''`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query tasks for bot roster: %w", err)
+	}
+	tasks := []taskSummary{}
+	for tRows.Next() {
+		var ts taskSummary
+		var na int
+		if err := tRows.Scan(&ts.id, &ts.botID, &na); err != nil {
+			tRows.Close()
+			return nil, err
+		}
+		ts.needsAction = na != 0
+		tasks = append(tasks, ts)
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return nil, err
+	}
+	tRows.Close()
+
+	readSet := map[string]struct{}{}
+	rrRows, err := s.st.DB().QueryContext(ctx, `SELECT task_id FROM read_receipts WHERE user_id = 'local-user'`)
+	if err != nil {
+		return nil, fmt.Errorf("query read receipts for bot roster: %w", err)
+	}
+	for rrRows.Next() {
+		var tid string
+		if err := rrRows.Scan(&tid); err != nil {
+			rrRows.Close()
+			return nil, err
+		}
+		readSet[tid] = struct{}{}
+	}
+	if err := rrRows.Err(); err != nil {
+		rrRows.Close()
+		return nil, err
+	}
+	rrRows.Close()
+
+	type approvalSummary struct {
+		id     string
+		taskID string
+		botID  string
+	}
+	aRows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, task_id, COALESCE(bot_id, '') FROM approvals WHERE status = 'pending'`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query approvals for bot roster: %w", err)
+	}
+	pendingApprovals := []approvalSummary{}
+	for aRows.Next() {
+		var a approvalSummary
+		if err := aRows.Scan(&a.id, &a.taskID, &a.botID); err != nil {
+			aRows.Close()
+			return nil, err
+		}
+		pendingApprovals = append(pendingApprovals, a)
+	}
+	if err := aRows.Err(); err != nil {
+		aRows.Close()
+		return nil, err
+	}
+	aRows.Close()
+
+	type runSummary struct {
+		taskID  string
+		status  string
+		sortKey string
+	}
+	runRows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT task_id, status, COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, ''), created_at)
+		 FROM runs`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query runs for bot roster: %w", err)
+	}
+	runs := []runSummary{}
+	for runRows.Next() {
+		var r runSummary
+		if err := runRows.Scan(&r.taskID, &r.status, &r.sortKey); err != nil {
+			runRows.Close()
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	if err := runRows.Err(); err != nil {
+		runRows.Close()
+		return nil, err
+	}
+	runRows.Close()
+
+	sort.SliceStable(runs, func(i, j int) bool {
+		return runs[i].sortKey > runs[j].sortKey
+	})
+
+	tasksByBot := make(map[string][]taskSummary, len(bots))
+	taskSetByBot := make(map[string]map[string]struct{}, len(bots))
+	for _, t := range tasks {
+		tasksByBot[t.botID] = append(tasksByBot[t.botID], t)
+		if taskSetByBot[t.botID] == nil {
+			taskSetByBot[t.botID] = make(map[string]struct{})
+		}
+		taskSetByBot[t.botID][t.id] = struct{}{}
+	}
+
+	roster := make([]domain.BotRosterItem, 0, len(bots))
+	for _, bot := range bots {
+		botTasks := tasksByBot[bot.ID]
+		botTaskSet := taskSetByBot[bot.ID]
+
+		unread := 0
+		needsAction := 0
+		for _, t := range botTasks {
+			if _, isRead := readSet[t.id]; !isRead {
+				unread++
+			}
+			if t.needsAction {
+				needsAction++
+			}
+		}
+
+		approvalsCount := 0
+		for _, a := range pendingApprovals {
+			_, taskMatch := botTaskSet[a.taskID]
+			if a.botID == bot.ID || taskMatch {
+				approvalsCount++
+			}
+		}
+
+		runningCount := 0
+		var lastRunStatus *string
+		for _, r := range runs {
+			if _, ok := botTaskSet[r.taskID]; !ok {
+				continue
+			}
+			if lastRunStatus == nil {
+				st := r.status
+				lastRunStatus = &st
+			}
+			if r.status == "running" || r.status == "checkpointing" || r.status == "handoff" {
+				runningCount++
+			}
+		}
+
+		roster = append(roster, domain.BotRosterItem{
+			BotProfile:    bot,
+			Unread:        unread,
+			NeedsAction:   needsAction,
+			Approvals:     approvalsCount,
+			Running:       runningCount,
+			LastRunStatus: lastRunStatus,
+		})
+	}
+
+	return roster, nil
+}
+
+// GetBotActivity returns a bot's roster summary along with its tasks, runs, approvals, conversations, and memories.
+func (s *Service) GetBotActivity(ctx context.Context, botID string) (domain.BotActivity, error) {
+	roster, err := s.ListBotRoster(ctx)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	var target *domain.BotRosterItem
+	for i := range roster {
+		if roster[i].ID == botID {
+			target = &roster[i]
+			break
+		}
+	}
+	if target == nil {
+		return domain.BotActivity{}, domain.NewNotFoundError("bot %q not found", botID)
+	}
+
+	tasks, err := s.loadBotTasks(ctx, botID, 200)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	taskSet := make(map[string]struct{}, len(tasks))
+	for _, t := range tasks {
+		taskSet[t.ID] = struct{}{}
+	}
+
+	runs, err := s.loadRunsForTaskSet(ctx, taskSet)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	approvals, err := s.loadBotApprovals(ctx, botID, taskSet)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	convs, err := s.loadBotConversations(ctx, botID)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	memories, err := s.loadBotMemories(ctx, botID)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	skills, err := s.loadBotSkills(ctx, botID)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	proposals, err := s.loadBotMemoryProposals(ctx, botID)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	schedules, err := s.loadBotSchedules(ctx, botID)
+	if err != nil {
+		return domain.BotActivity{}, err
+	}
+	managedRes, _ := s.ResolveBotProjects(ctx, botID)
+	managedProjects := managedRes.Projects
+	if managedProjects == nil {
+		managedProjects = []domain.ProjectInstance{}
+	}
+
+	return domain.BotActivity{
+		Bot:             *target,
+		Tasks:           tasks,
+		Runs:            runs,
+		Approvals:       approvals,
+		Conversations:   convs,
+		Memories:        memories,
+		Skills:          skills,
+		Proposals:       proposals,
+		Schedules:       schedules,
+		ManagedProjects: managedProjects,
+	}, nil
+}
+
+// PlanRoute resolves @Bot/@Project mentions, weighted project scoring, ambiguity detection,
+// and single vs multi-project portfolio routing plans.
+func (s *Service) PlanRoute(ctx context.Context, input domain.RouteInput) (domain.RoutePlan, error) {
+	projects, err := s.loadProjects(ctx)
+	if err != nil {
+		return domain.RoutePlan{}, err
+	}
+	bots, err := s.ListBots(ctx)
+	if err != nil {
+		return domain.RoutePlan{}, err
+	}
+	healthMap, err := s.loadLatestHealthMap(ctx)
+	if err != nil {
+		return domain.RoutePlan{}, err
+	}
+	return BuildRoutePlan(input, projects, bots, PlanOptions{ProjectHealth: healthMap}), nil
+}
+
+// RouteTask assigns a task to projectId (and optionally botId), clears needs_user -> queued when confirmed,
+// writes task_project_links, emits task.routed, and returns the updated InboxTask and RoutePlan.
+func (s *Service) RouteTask(ctx context.Context, taskID string, input domain.RouteTaskInput) (domain.RouteTaskResult, error) {
+	if strings.TrimSpace(input.ProjectID) == "" {
+		return domain.RouteTaskResult{}, domain.NewValidationError("projectId is required")
+	}
+
+	task, err := s.getTask(ctx, taskID)
+	if err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+	if task == nil {
+		return domain.RouteTaskResult{}, domain.NewNotFoundError("task %q not found", taskID)
+	}
+
+	project, err := s.getProject(ctx, input.ProjectID)
+	if err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+	if project == nil {
+		return domain.RouteTaskResult{}, domain.NewNotFoundError("project %q not found", input.ProjectID)
+	}
+
+	assignedBotID := task.AssignedBotID
+	if input.BotID != nil {
+		trimmed := strings.TrimSpace(*input.BotID)
+		if trimmed == "" {
+			assignedBotID = nil
+		} else {
+			assignedBotID = &trimmed
+		}
+	}
+
+	confirmed := input.Confirmed == nil || *input.Confirmed
+	nextStatus := task.Status
+	if task.Status == "needs_user" && confirmed {
+		nextStatus = "queued"
+	}
+	needsAction := nextStatus == "needs_user" ||
+		nextStatus == "approval" ||
+		nextStatus == "blocked" ||
+		nextStatus == "failed"
+
+	now := nowISO()
+	var ev domain.DomainEvent
+	if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE tasks
+			 SET scope = 'project',
+			     primary_project_id = ?,
+			     assigned_bot_id = ?,
+			     status = ?,
+			     needs_action = ?,
+			     updated_at = ?
+			 WHERE id = ?`,
+			project.ID,
+			nullPtrArg(assignedBotID),
+			nextStatus,
+			boolToInt(needsAction),
+			now,
+			taskID,
+		); err != nil {
+			return fmt.Errorf("update routed task %q: %w", taskID, err)
+		}
+
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO task_project_links (task_id, project_id, relation, display_order)
+			 VALUES (?, ?, 'primary', 0)
+			 ON CONFLICT(task_id, project_id, relation) DO UPDATE SET display_order = excluded.display_order`,
+			taskID,
+			project.ID,
+		); err != nil {
+			return fmt.Errorf("upsert task_project_links: %w", err)
+		}
+
+		var evErr error
+		ev, evErr = s.st.Events().AppendTx(
+			ctx,
+			tx,
+			"task",
+			taskID,
+			"task.routed",
+			map[string]any{
+				"taskId":        taskID,
+				"projectId":     project.ID,
+				"assignedBotId": assignedBotID,
+				"status":        nextStatus,
+				"confirmed":     confirmed,
+			},
+		)
+		return evErr
+	}); err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+
+	s.st.Events().Publish(ev)
+
+	inboxTask, err := s.loadInboxTask(ctx, taskID)
+	if err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+
+	bots, err := s.ListBots(ctx)
+	if err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+	healthMap, err := s.loadLatestHealthMap(ctx)
+	if err != nil {
+		return domain.RouteTaskResult{}, err
+	}
+
+	plan := BuildRoutePlan(
+		domain.RouteInput{
+			Text:              inboxTask.Title,
+			CurrentProjectID:  &project.ID,
+			CurrentBotID:      assignedBotID,
+			ConversationScope: "project",
+		},
+		[]domain.ProjectInstance{*project},
+		bots,
+		PlanOptions{ProjectHealth: healthMap},
+	)
+
+	return domain.RouteTaskResult{
+		Task:      inboxTask,
+		RoutePlan: plan,
+	}, nil
+}
+
+// --- Internal DB Helpers ---
+
+func (s *Service) loadProjects(ctx context.Context) ([]domain.ProjectInstance, error) {
+	if s.disc != nil {
+		return s.disc.SearchProjects(ctx, domain.ProjectSearchFilter{})
+	}
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, root_group_id, host_id, stable_key, name, real_path, workspace_root, git_common_dir,
+		        remote_url, default_branch, scan_fingerprint, kind, derived_tags, user_tags, aliases,
+		        logo_ref, user_logo_ref, logo_artifact_id, status, health_status, health_source,
+		        health_summary, health_observed_at, last_seen_at, created_at, updated_at
+		 FROM projects ORDER BY name ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.ProjectInstance{}
+	for rows.Next() {
+		p, err := scanProjectRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) getProject(ctx context.Context, projectID string) (*domain.ProjectInstance, error) {
+	if s.disc != nil {
+		return s.disc.GetProject(ctx, projectID)
+	}
+	row := s.st.DB().QueryRowContext(
+		ctx,
+		`SELECT id, root_group_id, host_id, stable_key, name, real_path, workspace_root, git_common_dir,
+		        remote_url, default_branch, scan_fingerprint, kind, derived_tags, user_tags, aliases,
+		        logo_ref, user_logo_ref, logo_artifact_id, status, health_status, health_source,
+		        health_summary, health_observed_at, last_seen_at, created_at, updated_at
+		 FROM projects WHERE id = ?`,
+		projectID,
+	)
+	p, err := scanProjectRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get project %q: %w", projectID, err)
+	}
+	return &p, nil
+}
+
+func (s *Service) loadLatestHealthMap(ctx context.Context) (map[string]domain.ProjectHealthObservation, error) {
+	var list []domain.ProjectHealthObservation
+	var err error
+	if s.disc != nil {
+		list, err = s.disc.ListProjectHealth(ctx, "", 500)
+	} else {
+		list, err = s.queryHealthList(ctx, 500)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]domain.ProjectHealthObservation, len(list))
+	for _, obs := range list {
+		if _, exists := out[obs.ProjectID]; !exists {
+			out[obs.ProjectID] = obs
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) queryHealthList(ctx context.Context, limit int) ([]domain.ProjectHealthObservation, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, project_id, source, health_status, observed_at, last_error, details_ref, summary, metadata
+		 FROM project_health ORDER BY observed_at DESC, rowid DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query project health: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.ProjectHealthObservation{}
+	for rows.Next() {
+		var obs domain.ProjectHealthObservation
+		var lastErr, detailsRef, summary sql.NullString
+		var metaRaw string
+		if err := rows.Scan(
+			&obs.ID, &obs.ProjectID, &obs.Source, &obs.HealthStatus, &obs.ObservedAt,
+			&lastErr, &detailsRef, &summary, &metaRaw,
+		); err != nil {
+			return nil, err
+		}
+		obs.LastError = nullStrPtr(lastErr)
+		obs.DetailsRef = nullStrPtr(detailsRef)
+		obs.Summary = nullStrPtr(summary)
+		obs.Metadata = map[string]any{}
+		if metaRaw != "" {
+			_ = json.Unmarshal([]byte(metaRaw), &obs.Metadata)
+		}
+		out = append(out, obs)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) getTask(ctx context.Context, taskID string) (*domain.Task, error) {
+	row := s.st.DB().QueryRowContext(
+		ctx,
+		`SELECT id, title, description, scope, primary_project_id, parent_task_id,
+		        source_conversation_id, schedule_id, occurrence_id, assigned_bot_id,
+		        source, status, needs_action, priority, archived_at, metadata,
+		        created_at, updated_at, completed_at
+		 FROM tasks WHERE id = ?`,
+		taskID,
+	)
+	t, err := scanTaskRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get task %q: %w", taskID, err)
+	}
+	return &t, nil
+}
+
+func (s *Service) loadInboxTask(ctx context.Context, taskID string) (domain.InboxTask, error) {
+	t, err := s.getTask(ctx, taskID)
+	if err != nil {
+		return domain.InboxTask{}, err
+	}
+	if t == nil {
+		return domain.InboxTask{}, domain.NewNotFoundError("task %q not found", taskID)
+	}
+
+	var readAtStr string
+	var readAtPtr *string
+	isRead := false
+	err = s.st.DB().QueryRowContext(
+		ctx,
+		`SELECT read_at FROM read_receipts WHERE task_id = ? AND user_id = 'local-user'`,
+		taskID,
+	).Scan(&readAtStr)
+	if err == nil {
+		isRead = true
+		readAtPtr = &readAtStr
+	}
+
+	lRows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT project_id FROM task_project_links WHERE task_id = ? ORDER BY display_order ASC`,
+		taskID,
+	)
+	if err != nil {
+		return domain.InboxTask{}, err
+	}
+	linked := []string{}
+	for lRows.Next() {
+		var pid string
+		if err := lRows.Scan(&pid); err != nil {
+			lRows.Close()
+			return domain.InboxTask{}, err
+		}
+		if !containsString(linked, pid) {
+			linked = append(linked, pid)
+		}
+	}
+	lRows.Close()
+	if len(linked) == 0 && t.PrimaryProjectID != nil && *t.PrimaryProjectID != "" {
+		linked = []string{*t.PrimaryProjectID}
+	}
+
+	var childCount, activeRuns, pendingApprovals int
+	_ = s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?`, taskID).Scan(&childCount)
+	_ = s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE task_id = ? AND status IN ('queued','running','checkpointing','handoff')`, taskID).Scan(&activeRuns)
+	_ = s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE task_id = ? AND status = 'pending'`, taskID).Scan(&pendingApprovals)
+
+	return domain.InboxTask{
+		Task:                 *t,
+		IsRead:               isRead,
+		ReadAt:               readAtPtr,
+		LinkedProjectIds:     linked,
+		ChildCount:           childCount,
+		ActiveRunCount:       activeRuns,
+		PendingApprovalCount: pendingApprovals,
+	}, nil
+}
+
+func (s *Service) loadBotTasks(ctx context.Context, botID string, limit int) ([]domain.Task, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, title, description, scope, primary_project_id, parent_task_id,
+		        source_conversation_id, schedule_id, occurrence_id, assigned_bot_id,
+		        source, status, needs_action, priority, archived_at, metadata,
+		        created_at, updated_at, completed_at
+		 FROM tasks
+		 WHERE assigned_bot_id = ? AND archived_at IS NULL
+		 ORDER BY updated_at DESC
+		 LIMIT ?`,
+		botID,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot tasks: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Task{}
+	for rows.Next() {
+		t, err := scanTaskRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadRunsForTaskSet(ctx context.Context, taskSet map[string]struct{}) ([]domain.Run, error) {
+	if len(taskSet) == 0 {
+		return []domain.Run{}, nil
+	}
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, task_id, conversation_id, provider, account_id, model, native_session_id,
+		        worktree_id, status, continues_run_id, started_at, completed_at, project_id,
+		        request_id, error, error_code, estimated_cost, tool_call_count, changed_files_count,
+		        metrics, created_at, updated_at
+		 FROM runs ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot runs: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Run{}
+	for rows.Next() {
+		var r domain.Run
+		var convID, nativeSess, wtID, contRun, startedAt, completedAt, projID, reqID, errStr, errCode sql.NullString
+		var estCost sql.NullFloat64
+		var metricsRaw string
+		if err := rows.Scan(
+			&r.ID, &r.TaskID, &convID, &r.Provider, &r.AccountID, &r.Model, &nativeSess,
+			&wtID, &r.Status, &contRun, &startedAt, &completedAt, &projID,
+			&reqID, &errStr, &errCode, &estCost, &r.ToolCallCount, &r.ChangedFilesCount,
+			&metricsRaw, &r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if _, ok := taskSet[r.TaskID]; !ok {
+			continue
+		}
+		r.ConversationID = nullStrPtr(convID)
+		r.NativeSessionID = nullStrPtr(nativeSess)
+		r.WorktreeID = nullStrPtr(wtID)
+		r.ContinuesRunID = nullStrPtr(contRun)
+		r.StartedAt = nullStrPtr(startedAt)
+		r.CompletedAt = nullStrPtr(completedAt)
+		r.ProjectID = nullStrPtr(projID)
+		r.RequestID = nullStrPtr(reqID)
+		r.Error = nullStrPtr(errStr)
+		r.ErrorCode = nullStrPtr(errCode)
+		if estCost.Valid {
+			v := estCost.Float64
+			r.EstimatedCost = &v
+		}
+		r.Metrics = map[string]any{}
+		if metricsRaw != "" {
+			_ = json.Unmarshal([]byte(metricsRaw), &r.Metrics)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotApprovals(ctx context.Context, botID string, taskSet map[string]struct{}) ([]domain.ApprovalRequest, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, task_id, run_id, conversation_id, project_id, worktree_id, bot_id, provider,
+		        account_id, model, actor, action, risk_level, status, summary, request_payload,
+		        untrusted_source, decided_by, decision_note, decided_at, created_at, updated_at
+		 FROM approvals ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot approvals: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.ApprovalRequest{}
+	for rows.Next() {
+		var a domain.ApprovalRequest
+		var runID, convID, projID, wtID, aBotID, provider, acctID, model, decidedBy, decNote, decAt sql.NullString
+		var payloadRaw string
+		var untrusted int
+		if err := rows.Scan(
+			&a.ID, &a.TaskID, &runID, &convID, &projID, &wtID, &aBotID, &provider,
+			&acctID, &model, &a.Actor, &a.Action, &a.RiskLevel, &a.Status, &a.Summary,
+			&payloadRaw, &untrusted, &decidedBy, &decNote, &decAt, &a.CreatedAt, &a.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		a.RunID = nullStrPtr(runID)
+		a.ConversationID = nullStrPtr(convID)
+		a.ProjectID = nullStrPtr(projID)
+		a.WorktreeID = nullStrPtr(wtID)
+		a.BotID = nullStrPtr(aBotID)
+		a.Provider = nullStrPtr(provider)
+		a.AccountID = nullStrPtr(acctID)
+		a.Model = nullStrPtr(model)
+		a.UntrustedSource = untrusted != 0
+		a.DecidedBy = nullStrPtr(decidedBy)
+		a.DecisionNote = nullStrPtr(decNote)
+		a.DecidedAt = nullStrPtr(decAt)
+		a.RequestPayload = map[string]any{}
+		if payloadRaw != "" {
+			_ = json.Unmarshal([]byte(payloadRaw), &a.RequestPayload)
+		}
+		_, taskMatch := taskSet[a.TaskID]
+		if (a.BotID != nil && *a.BotID == botID) || taskMatch {
+			out = append(out, a)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotConversations(ctx context.Context, botID string) ([]domain.Conversation, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, bot_id, title, scope, project_id, created_at, updated_at
+		 FROM conversations WHERE bot_id = ? ORDER BY updated_at DESC`,
+		botID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot conversations: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Conversation{}
+	for rows.Next() {
+		var c domain.Conversation
+		var bID, pID sql.NullString
+		if err := rows.Scan(&c.ID, &bID, &c.Title, &c.Scope, &pID, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		c.BotID = nullStrPtr(bID)
+		c.ProjectID = nullStrPtr(pID)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotMemories(ctx context.Context, botID string) ([]domain.BotMemoryEntry, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
+		        source_ref, content_ref, content, created_by, user_locked, status,
+		        supersedes_memory_id, created_at, updated_at
+		 FROM bot_memories WHERE bot_id = ? ORDER BY updated_at DESC`,
+		botID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot memories: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.BotMemoryEntry{}
+	for rows.Next() {
+		var m domain.BotMemoryEntry
+		var pID, tID, cID, content, supID sql.NullString
+		var userLocked int
+		if err := rows.Scan(
+			&m.ID, &m.BotID, &m.Scope, &pID, &tID, &cID, &m.Category, &m.Summary,
+			&m.SourceRef, &m.ContentRef, &content, &m.CreatedBy, &userLocked, &m.Status,
+			&supID, &m.CreatedAt, &m.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		m.ProjectID = nullStrPtr(pID)
+		m.TaskID = nullStrPtr(tID)
+		m.ConversationID = nullStrPtr(cID)
+		m.SupersedesMemoryID = nullStrPtr(supID)
+		if content.Valid {
+			m.Content = content.String
+		}
+		m.UserLocked = userLocked != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotSkills(ctx context.Context, botID string) ([]domain.BotSkill, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, bot_id, name, description, version, triggers, content_ref, content,
+		        parameters, secret_refs, enabled, created_at, updated_at
+		 FROM bot_skills WHERE bot_id = ? ORDER BY updated_at DESC`,
+		botID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot skills: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.BotSkill{}
+	for rows.Next() {
+		var sk domain.BotSkill
+		var triggersRaw, paramsRaw, refsRaw string
+		var enabled int
+		if err := rows.Scan(
+			&sk.ID, &sk.BotID, &sk.Name, &sk.Description, &sk.Version, &triggersRaw,
+			&sk.ContentRef, &sk.Content, &paramsRaw, &refsRaw, &enabled, &sk.CreatedAt, &sk.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		sk.Triggers = parseStrings(triggersRaw)
+		sk.SecretRefs = parseStrings(refsRaw)
+		sk.Enabled = enabled != 0
+		sk.Parameters = map[string]string{}
+		if paramsRaw != "" {
+			_ = json.Unmarshal([]byte(paramsRaw), &sk.Parameters)
+		}
+		out = append(out, sk)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotMemoryProposals(ctx context.Context, botID string) ([]domain.MemoryProposal, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, bot_id, conversation_id, task_id, action, target_scope, target_project_id,
+		        target_memory_id, target_skill_id, proposed_content, proposed_summary,
+		        proposed_skill_name, category, reason, status, created_at, resolved_at
+		 FROM bot_memory_proposals WHERE bot_id = ? ORDER BY created_at DESC`,
+		botID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot memory proposals: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.MemoryProposal{}
+	for rows.Next() {
+		var p domain.MemoryProposal
+		var convID, taskID, projID, memID, skillID, propSum, propSkill, resolvedAt sql.NullString
+		if err := rows.Scan(
+			&p.ID, &p.BotID, &convID, &taskID, &p.Action, &p.TargetScope, &projID,
+			&memID, &skillID, &p.ProposedContent, &propSum, &propSkill,
+			&p.Category, &p.Reason, &p.Status, &p.CreatedAt, &resolvedAt,
+		); err != nil {
+			return nil, err
+		}
+		p.ConversationID = nullStrPtr(convID)
+		p.TaskID = nullStrPtr(taskID)
+		p.TargetProjectID = nullStrPtr(projID)
+		p.TargetMemoryID = nullStrPtr(memID)
+		p.TargetSkillID = nullStrPtr(skillID)
+		p.ProposedSummary = nullStrPtr(propSum)
+		p.ProposedSkillName = nullStrPtr(propSkill)
+		p.ResolvedAt = nullStrPtr(resolvedAt)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) loadBotSchedules(ctx context.Context, botID string) ([]domain.Schedule, error) {
+	rows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, name, prompt_template, cron, timezone, enabled, target_scope,
+		        project_scope_mode, filter_tags, target_project_ids, bot_id,
+		        inherit_bot_memory, inherit_bot_skills, executor_override_json, report_conversation_id,
+		        concurrency_policy, misfire_policy, max_active_occurrences,
+		        next_run_at, last_run_at, created_at, updated_at
+		 FROM schedules WHERE bot_id = ? ORDER BY created_at DESC`,
+		botID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load bot schedules: %w", err)
+	}
+	defer rows.Close()
+
+	out := []domain.Schedule{}
+	for rows.Next() {
+		var sc domain.Schedule
+		var enabled, inhMem, inhSkills int
+		var filterTagsRaw, targetProjsRaw string
+		var execOverRaw, repConv, nextRun, lastRun sql.NullString
+		if err := rows.Scan(
+			&sc.ID, &sc.Name, &sc.PromptTemplate, &sc.Cron, &sc.Timezone, &enabled, &sc.TargetScope,
+			&sc.ProjectScopeMode, &filterTagsRaw, &targetProjsRaw, &sc.BotID,
+			&inhMem, &inhSkills, &execOverRaw, &repConv,
+			&sc.ConcurrencyPolicy, &sc.MisfirePolicy, &sc.MaxActiveOccurrences,
+			&nextRun, &lastRun, &sc.CreatedAt, &sc.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		sc.Enabled = enabled != 0
+		sc.InheritBotMemory = inhMem != 0
+		sc.InheritBotSkills = inhSkills != 0
+		sc.FilterTags = parseStrings(filterTagsRaw)
+		sc.TargetProjectIDs = parseStrings(targetProjsRaw)
+		sc.ReportConversationID = nullStrPtr(repConv)
+		sc.NextRunAt = nullStrPtr(nextRun)
+		sc.LastRunAt = nullStrPtr(lastRun)
+		if execOverRaw.Valid && strings.TrimSpace(execOverRaw.String) != "" && execOverRaw.String != "null" {
+			var spec domain.DynamicExecutorSpec
+			if json.Unmarshal([]byte(execOverRaw.String), &spec) == nil {
+				sc.ExecutorOverride = &spec
+			}
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanBotRow(row rowScanner) (domain.BotProfile, error) {
+	var b domain.BotProfile
+	var enabledInt int
+	var avatar, desc, instructions, customRole, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
+	var scopeRaw, skillIDsRaw, memPolicyRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
+	if err := row.Scan(
+		&b.ID, &b.Name, &b.Role, &enabledInt, &avatar, &desc, &instructions, &customRole,
+		&scopeRaw, &skillIDsRaw, &memPolicyRaw, &defProvider, &defModel,
+		&policyRef, &tagsRaw, &capsRaw,
+		&provider, &model, &allowedGroupsRaw, &allowedTagsRaw, &whitelistRaw, &skillsRaw,
+		&permMode, &triggerRaw, &fallback, &b.CreatedAt, &b.UpdatedAt,
+	); err != nil {
+		return domain.BotProfile{}, err
+	}
+	b.Enabled = enabledInt != 0
+	b.Avatar = nullStrPtr(avatar)
+	if desc.Valid {
+		b.Description = desc.String
+	}
+	if instructions.Valid {
+		b.Instructions = instructions.String
+	}
+	b.CustomRoleLabel = nullStrPtr(customRole)
+	sc := domain.DefaultBotProjectScope()
+	if strings.TrimSpace(scopeRaw) != "" {
+		_ = json.Unmarshal([]byte(scopeRaw), &sc)
+	}
+	if sc.Mode == "" {
+		sc.Mode = "all"
+	}
+	b.ProjectScope = &sc
+
+	b.SkillIDs = parseStrings(skillIDsRaw)
+
+	mp := domain.DefaultBotMemoryPolicy()
+	if strings.TrimSpace(memPolicyRaw) != "" {
+		_ = json.Unmarshal([]byte(memPolicyRaw), &mp)
+	}
+	b.MemoryPolicy = &mp
+
+	b.PolicyRef = nullStrPtr(policyRef)
+	b.Tags = parseStrings(tagsRaw)
+	b.Capabilities = parseStrings(capsRaw)
+	pVal := firstNonEmptyStr(defProvider.String, provider.String)
+	mVal := firstNonEmptyStr(defModel.String, model.String)
+	b.DefaultProvider = pVal
+	b.Provider = pVal
+	b.DefaultModel = mVal
+	b.Model = mVal
+	b.AllowedRootGroupIDs = parseStrings(allowedGroupsRaw)
+	b.AllowedTags = parseStrings(allowedTagsRaw)
+	b.ToolWhitelist = parseStrings(whitelistRaw)
+	b.Skills = parseStrings(skillsRaw)
+	if permMode.Valid {
+		b.PermissionMode = permMode.String
+	}
+	b.TriggerStatuses = parseStrings(triggerRaw)
+	b.FallbackBotID = nullStrPtr(fallback)
+	return b, nil
+}
+
+func nonNilSlice(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	cp := make([]string, len(s))
+	copy(cp, s)
+	return cp
+}
+
+func scanProjectRow(row rowScanner) (domain.ProjectInstance, error) {
+	var p domain.ProjectInstance
+	var gitCommon, remoteURL, defBranch, logoRef, userLogoRef, logoArtID sql.NullString
+	var healthSource, healthSummary, healthObsAt, lastSeenAt sql.NullString
+	var derivedRaw, userTagsRaw, aliasesRaw string
+	if err := row.Scan(
+		&p.ID, &p.RootGroupID, &p.HostID, &p.StableKey, &p.Name, &p.RealPath, &p.WorkspaceRoot,
+		&gitCommon, &remoteURL, &defBranch, &p.ScanFingerprint, &p.Kind,
+		&derivedRaw, &userTagsRaw, &aliasesRaw, &logoRef, &userLogoRef, &logoArtID,
+		&p.Status, &p.HealthStatus, &healthSource, &healthSummary, &healthObsAt,
+		&lastSeenAt, &p.CreatedAt, &p.UpdatedAt,
+	); err != nil {
+		return domain.ProjectInstance{}, err
+	}
+	p.GitCommonDir = nullStrPtr(gitCommon)
+	p.RemoteURL = nullStrPtr(remoteURL)
+	p.DefaultBranch = nullStrPtr(defBranch)
+	p.LogoRef = nullStrPtr(logoRef)
+	p.UserLogoRef = nullStrPtr(userLogoRef)
+	p.LogoArtifactID = nullStrPtr(logoArtID)
+	p.HealthSource = nullStrPtr(healthSource)
+	p.HealthSummary = nullStrPtr(healthSummary)
+	p.HealthObservedAt = nullStrPtr(healthObsAt)
+	p.LastSeenAt = nullStrPtr(lastSeenAt)
+	p.DerivedTags = parseStrings(derivedRaw)
+	p.UserTags = parseStrings(userTagsRaw)
+	p.Aliases = parseStrings(aliasesRaw)
+	return p, nil
+}
+
+func scanTaskRow(row rowScanner) (domain.Task, error) {
+	var t domain.Task
+	var primaryProj, parentTask, sourceConv, schedID, occID, botID, archivedAt, completedAt sql.NullString
+	var needsActionInt int
+	var metaRaw string
+	if err := row.Scan(
+		&t.ID, &t.Title, &t.Description, &t.Scope, &primaryProj, &parentTask,
+		&sourceConv, &schedID, &occID, &botID, &t.Source, &t.Status,
+		&needsActionInt, &t.Priority, &archivedAt, &metaRaw, &t.CreatedAt, &t.UpdatedAt, &completedAt,
+	); err != nil {
+		return domain.Task{}, err
+	}
+	t.PrimaryProjectID = nullStrPtr(primaryProj)
+	t.ParentTaskID = nullStrPtr(parentTask)
+	t.SourceConversationID = nullStrPtr(sourceConv)
+	t.ScheduleID = nullStrPtr(schedID)
+	t.OccurrenceID = nullStrPtr(occID)
+	t.AssignedBotID = nullStrPtr(botID)
+	t.NeedsAction = needsActionInt != 0
+	t.ArchivedAt = nullStrPtr(archivedAt)
+	t.CompletedAt = nullStrPtr(completedAt)
+	t.Metadata = map[string]any{}
+	if metaRaw != "" {
+		_ = json.Unmarshal([]byte(metaRaw), &t.Metadata)
+	}
+	return t, nil
+}
+
+func parseStrings(raw string) []string {
+	out := []string{}
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func mustMarshalStrings(s []string) string {
+	if s == nil {
+		return "[]"
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func nullStrPtr(ns sql.NullString) *string {
+	if !ns.Valid {
+		return nil
+	}
+	v := ns.String
+	return &v
+}
+
+func nullPtrArg(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func nullStringArg(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nowISO() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}

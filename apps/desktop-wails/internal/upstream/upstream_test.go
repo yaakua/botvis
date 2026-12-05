@@ -1,0 +1,436 @@
+package upstream
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSupervisorStandaloneMode(t *testing.T) {
+	t.Setenv("BOTVIS_UPSTREAM_URL", "")
+	sup := NewSupervisor(Options{
+		Standalone: true,
+		BaseDir:    t.TempDir(),
+	})
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start standalone: %v", err)
+	}
+	defer func() { _ = sup.Stop(context.Background()) }()
+
+	st := sup.Status()
+	if st.Mode != "standalone" || st.Enabled || st.Ready {
+		t.Fatalf("unexpected standalone status: %+v", st)
+	}
+	if sup.IsReady() {
+		t.Fatalf("expected IsReady() == false in standalone")
+	}
+
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/t3/environment", nil)
+	sup.ReverseProxy().ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 in standalone ReverseProxy, got %d", rr.Code)
+	}
+
+	provs, err := sup.FetchProviders(context.Background())
+	if err != nil || len(provs) != 0 {
+		t.Fatalf("expected empty providers in standalone, got (%v, %v)", provs, err)
+	}
+}
+
+func TestSupervisorExternalURLProxyWebSocketAndFetchProviders(t *testing.T) {
+	// Mock upstream HTTP + WebSocket upgrade server.
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/t3/environment":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"environmentId":"env-ext-1","serverVersion":"0.0.45"}`))
+		case "/api/extensions/botvis.core/providers":
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				http.Error(w, "missing auth", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"providers":[{"id":"codex","name":"Codex CLI","available":true,"authenticated":true,"installed":true,"models":["gpt-5.3-codex"]}]}`))
+		case "/ws":
+			if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				http.Error(w, "expected websocket upgrade", http.StatusBadRequest)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			key := r.Header.Get("Sec-WebSocket-Key")
+			h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept := base64.StdEncoding.EncodeToString(h[:])
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n" +
+				"Upgrade: websocket\r\n" +
+				"Connection: Upgrade\r\n" +
+				"Sec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = rw.Flush()
+			// Echo bytes back over the upgraded raw socket to prove bidirectional WS tunneling.
+			_, _ = io.Copy(conn, conn)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSrv.Close()
+
+	sup := NewSupervisor(Options{
+		ExternalURL:      mockSrv.URL,
+		BootstrapSecret:  "test-boot-secret",
+		BaseDir:          t.TempDir(),
+		ReadinessTimeout: 5 * time.Second,
+		PollInterval:     20 * time.Millisecond,
+	})
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start external: %v", err)
+	}
+	defer func() { _ = sup.Stop(context.Background()) }()
+
+	st := sup.Status()
+	if st.Mode != "external" || !st.Ready || st.EnvironmentID != "env-ext-1" || st.ServerVersion != "0.0.45" {
+		t.Fatalf("unexpected external status: %+v", st)
+	}
+
+	providers, err := sup.FetchProviders(context.Background())
+	if err != nil {
+		t.Fatalf("FetchProviders: %v", err)
+	}
+	if len(providers) != 1 || providers[0].ID != "codex" || providers[0].Source != "upcomputer" {
+		t.Fatalf("unexpected providers: %+v", providers)
+	}
+
+	// Verify stdlib httputil.ReverseProxy handles WebSocket 101 upgrade & bidirectional tunnel.
+	proxySrv := httptest.NewServer(sup.ReverseProxy())
+	defer proxySrv.Close()
+
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(proxySrv.URL, "http://"), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxySrv: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+	_, err = conn.Write([]byte("GET /ws HTTP/1.1\r\n" +
+		"Host: localhost\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Sec-WebSocket-Version: 13\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+	if err != nil {
+		t.Fatalf("write upgrade request: %v", err)
+	}
+
+	reader := bufio.NewReader(conn)
+	statusLine, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101 Switching Protocols") {
+		t.Fatalf("expected 101 Switching Protocols, got %q (err=%v)", statusLine, err)
+	}
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read upgrade headers: %v", err)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+
+	const pingPayload = "hello-ws-tunnel"
+	if _, err := conn.Write([]byte(pingPayload)); err != nil {
+		t.Fatalf("write ws payload: %v", err)
+	}
+	echoBuf := make([]byte, len(pingPayload))
+	if _, err := io.ReadFull(reader, echoBuf); err != nil {
+		t.Fatalf("read echoed ws payload: %v", err)
+	}
+	if string(echoBuf) != pingPayload {
+		t.Fatalf("expected echoed %q, got %q", pingPayload, string(echoBuf))
+	}
+}
+
+func TestSupervisorManagedNodeProcessBootstrapAndShutdownHandshake(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node binary not available in PATH")
+	}
+	t.Setenv("BOTVIS_UPSTREAM_URL", "")
+
+	tmpDir := t.TempDir()
+	markerFile := filepath.Join(tmpDir, "shutdown-marker.txt")
+	entryScript := filepath.Join(tmpDir, "fake-upstream.mjs")
+
+	// Realistic Node script implementing --bootstrap-fd <fd> (matching apps/server/src/bootstrap.ts
+	// /dev/fd/<fd> + readline), fd 4 telemetry shutdown, /oauth/token, and /api/auth/session.
+	script := `
+import http from "node:http";
+import fs from "node:fs";
+import net from "node:net";
+import readline from "node:readline";
+
+const markerFile = process.env.TEST_MARKER_FILE;
+const fdArgIdx = process.argv.indexOf("--bootstrap-fd");
+const bootFd = fdArgIdx >= 0 ? Number(process.argv[fdArgIdx + 1]) : 0;
+const streamFd = fs.openSync("/dev/fd/" + bootFd, "r");
+const bootStream = fs.createReadStream("", { fd: streamFd, encoding: "utf8", autoClose: true });
+const rl = readline.createInterface({ input: bootStream, crlfDelay: Infinity });
+rl.once("line", (line) => {
+  const boot = JSON.parse(line);
+  rl.close();
+  bootStream.destroy();
+
+  const issuedTokens = new Set(["up_tok_desktop_1"]);
+  const server = http.createServer((req, res) => {
+    if (req.url === "/.well-known/t3/environment") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ environmentId: "env-node-mock", serverVersion: "1.2.3", t3Home: boot.t3Home }));
+      return;
+    }
+    if (req.url === "/oauth/token" && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c) => { raw += c; });
+      req.on("end", () => {
+        const params = new URLSearchParams(raw);
+        if (params.get("subject_token") !== boot.desktopBootstrapToken) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "invalid_credential" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          access_token: "up_tok_desktop_1",
+          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+          token_type: "Bearer",
+          expires_in: 3600,
+          scope: "access:write orchestration:operate orchestration:read"
+        }));
+      });
+      return;
+    }
+    if (req.url === "/api/auth/session") {
+      const authz = req.headers.authorization || "";
+      const tok = authz.startsWith("Bearer ") ? authz.slice(7) : "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (issuedTokens.has(tok)) {
+        res.end(JSON.stringify({
+          authenticated: true,
+          scopes: ["access:write", "orchestration:operate", "orchestration:read"],
+          permissions: ["access:write", "orchestration:operate", "orchestration:read"],
+          sessionMethod: "bearer-access-token"
+        }));
+      } else {
+        res.end(JSON.stringify({ authenticated: false }));
+      }
+      return;
+    }
+    if (req.url === "/api/extensions/botvis.core/providers") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ providers: [{ id: "claude", name: "Claude", available: true, models: ["claude-sonnet-4-5"] }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  server.listen(boot.port, boot.host, () => {
+    if (boot.desktopTelemetryFd) {
+      const sock = new net.Socket({ fd: boot.desktopTelemetryFd, readable: true, writable: false });
+      let buf = "";
+      sock.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        for (const msgLine of buf.split("\n")) {
+          if (!msgLine.trim()) continue;
+          const msg = JSON.parse(msgLine);
+          if (msg.type === "desktopShutdownRequest") {
+            fs.writeFileSync(markerFile, JSON.stringify({ t3Home: boot.t3Home, type: msg.type, bootFd }));
+            server.close(() => process.exit(0));
+          }
+        }
+      });
+    }
+  });
+});
+`
+	if err := os.WriteFile(entryScript, []byte(script), 0o600); err != nil {
+		t.Fatalf("write fake-upstream.mjs: %v", err)
+	}
+	t.Setenv("TEST_MARKER_FILE", markerFile)
+
+	sup := NewSupervisor(Options{
+		EntryPath:        entryScript,
+		RepoRoot:         tmpDir,
+		BaseDir:          tmpDir,
+		BootstrapSecret:  "managed-secret",
+		ReadinessTimeout: 8 * time.Second,
+		PollInterval:     25 * time.Millisecond,
+		StopGraceTimeout: 4 * time.Second,
+	})
+
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start managed node: %v", err)
+	}
+
+	st := sup.Status()
+	if st.Mode != "managed" || !st.Running || !st.Ready || st.PID == 0 || st.EnvironmentID != "env-node-mock" {
+		t.Fatalf("unexpected managed status: %+v", st)
+	}
+
+	provs, err := sup.FetchProviders(context.Background())
+	if err != nil || len(provs) != 1 || provs[0].ID != "claude" {
+		t.Fatalf("FetchProviders managed mismatch: (%+v, %v)", provs, err)
+	}
+
+	tok, err := sup.ExchangeDesktopBearerToken(context.Background())
+	if err != nil || tok != "up_tok_desktop_1" {
+		t.Fatalf("ExchangeDesktopBearerToken mismatch: (%q, %v)", tok, err)
+	}
+	if scopes, ok := sup.ValidateAccessToken(context.Background(), tok); !ok || len(scopes) == 0 {
+		t.Fatalf("ValidateAccessToken failed for exchanged token: (%v, %v)", scopes, ok)
+	}
+	if _, ok := sup.ValidateAccessToken(context.Background(), "invalid-token"); ok {
+		t.Fatalf("ValidateAccessToken should reject unknown token")
+	}
+
+	if err := sup.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop managed node: %v", err)
+	}
+
+	markerBytes, err := os.ReadFile(markerFile)
+	if err != nil {
+		t.Fatalf("expected graceful shutdown marker file written via desktopShutdownRequest: %v", err)
+	}
+	var marker map[string]any
+	if err := json.Unmarshal(markerBytes, &marker); err != nil {
+		t.Fatalf("decode marker: %v", err)
+	}
+	if marker["t3Home"] != tmpDir || marker["type"] != "desktopShutdownRequest" {
+		t.Fatalf("unexpected marker contents: %+v", marker)
+	}
+}
+
+func TestSupervisorRealUpstreamBinMjs(t *testing.T) {
+	if os.Getenv("BOTVIS_TEST_REAL_UPSTREAM") != "1" {
+		t.Skip("set BOTVIS_TEST_REAL_UPSTREAM=1 to run live apps/server/dist/bin.mjs integration test")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repoRoot: %v", err)
+	}
+	entryPath := filepath.Join(repoRoot, "apps", "server", "dist", "bin.mjs")
+	if _, err := os.Stat(entryPath); err != nil {
+		t.Skipf("real upstream entry %s not built: %v", entryPath, err)
+	}
+
+	tmpDir := t.TempDir()
+	t.Setenv("BOTVIS_UPSTREAM_URL", "")
+	t.Setenv("BOTVIS_HOME", tmpDir)
+	t.Setenv("BOTVIS_HOME_DIR", tmpDir)
+	t.Setenv("UPCOMPUTER_HOME", tmpDir)
+	t.Setenv("T3CODE_HOME", tmpDir)
+
+	sup := NewSupervisor(Options{
+		EntryPath:        entryPath,
+		RepoRoot:         repoRoot,
+		BaseDir:          tmpDir,
+		BootstrapSecret:  "real-upstream-test-secret",
+		ReadinessTimeout: 30 * time.Second,
+		PollInterval:     100 * time.Millisecond,
+		StopGraceTimeout: 6 * time.Second,
+	})
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start real bin.mjs: %v (status=%+v)", err, sup.Status())
+	}
+	defer func() {
+		if err := sup.Stop(context.Background()); err != nil {
+			t.Errorf("Stop real bin.mjs: %v", err)
+		}
+	}()
+
+	st := sup.Status()
+	if !st.Ready || st.EnvironmentID == "" {
+		t.Fatalf("expected ready real upstream with environmentId, got %+v", st)
+	}
+
+	provs, err := sup.FetchProviders(context.Background())
+	if err != nil {
+		t.Fatalf("FetchProviders real bin.mjs: %v", err)
+	}
+	t.Logf("Real upstream status=%+v providers=%d", st, len(provs))
+
+	tok, err := sup.ExchangeDesktopBearerToken(context.Background())
+	if err != nil || tok == "" {
+		t.Fatalf("ExchangeDesktopBearerToken real bin.mjs: (%q, %v)", tok, err)
+	}
+	if scopes, ok := sup.ValidateAccessToken(context.Background(), tok); !ok || len(scopes) == 0 {
+		t.Fatalf("ValidateAccessToken real bin.mjs failed: (%v, %v)", scopes, ok)
+	}
+}
+
+func TestSupervisorBuildChildEnvPassesBackendURLAndDesktopVersion(t *testing.T) {
+	envMap := func(entries []string) map[string]string {
+		m := make(map[string]string, len(entries))
+		for _, e := range entries {
+			if k, v, ok := strings.Cut(e, "="); ok {
+				m[k] = v
+			}
+		}
+		return m
+	}
+
+	t.Run("injects backend URL and desktop version when unset in env", func(t *testing.T) {
+		orig, had := os.LookupEnv("BOTVIS_BACKEND_URL")
+		_ = os.Unsetenv("BOTVIS_BACKEND_URL")
+		t.Cleanup(func() {
+			if had {
+				_ = os.Setenv("BOTVIS_BACKEND_URL", orig)
+			} else {
+				_ = os.Unsetenv("BOTVIS_BACKEND_URL")
+			}
+		})
+
+		sup := NewSupervisor(Options{
+			BaseDir:        t.TempDir(),
+			BackendURL:     "https://api.botvis.dev",
+			DesktopVersion: "0.2.0",
+		})
+		got := envMap(sup.buildChildEnv())
+		if got["BOTVIS_BACKEND_URL"] != "https://api.botvis.dev" {
+			t.Fatalf("expected BOTVIS_BACKEND_URL=https://api.botvis.dev, got %q", got["BOTVIS_BACKEND_URL"])
+		}
+		if got["T3CODE_DESKTOP_VERSION"] != "0.2.0" {
+			t.Fatalf("expected T3CODE_DESKTOP_VERSION=0.2.0, got %q", got["T3CODE_DESKTOP_VERSION"])
+		}
+	})
+
+	t.Run("preserves existing BOTVIS_BACKEND_URL in env including empty string", func(t *testing.T) {
+		t.Setenv("BOTVIS_BACKEND_URL", "")
+		sup := NewSupervisor(Options{
+			BaseDir:        t.TempDir(),
+			BackendURL:     "https://api.botvis.dev",
+			DesktopVersion: "0.2.0",
+		})
+		got := envMap(sup.buildChildEnv())
+		if val, ok := got["BOTVIS_BACKEND_URL"]; !ok || val != "" {
+			t.Fatalf("expected explicit empty BOTVIS_BACKEND_URL preserved, got ok=%v val=%q", ok, val)
+		}
+	})
+}

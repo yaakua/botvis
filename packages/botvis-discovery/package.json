@@ -1,0 +1,46 @@
+{
+  "name": "@botvis/discovery",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./id": {
+      "types": "./src/id.ts",
+      "import": "./src/id.ts"
+    },
+    "./artifact-store": {
+      "types": "./src/artifact-store.ts",
+      "import": "./src/artifact-store.ts"
+    },
+    "./discovery": {
+      "types": "./src/discovery.ts",
+      "import": "./src/discovery.ts"
+    },
+    "./health": {
+      "types": "./src/health.ts",
+      "import": "./src/health.ts"
+    },
+    "./router": {
+      "types": "./src/router.ts",
+      "import": "./src/router.ts"
+    },
+    "./ontology-discovery": {
+      "types": "./src/ontology-discovery.ts",
+      "import": "./src/ontology-discovery.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "dependencies": {
+    "@botvis/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

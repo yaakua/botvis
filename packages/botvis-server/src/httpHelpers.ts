@@ -1,0 +1,164 @@
+// @effect-diagnostics globalDate:off
+import { BOTVIS_EXTENSION_OWNER_ID } from "@botvis/contracts";
+import * as Effect from "effect/Effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  defineHttpRouteContribution,
+  type HttpRouteContribution,
+} from "../../../apps/server/src/extensionApi.ts";
+import { ValidationError, mapErrorToHttp } from "./errors.ts";
+import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
+
+export type BotvisHttpMethod = HttpRouteContribution["method"];
+
+export function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers?: Readonly<Record<string, string>>,
+): HttpServerResponse.HttpServerResponse {
+  return HttpServerResponse.jsonUnsafe(body, {
+    status,
+    headers: { "cache-control": "no-store", ...headers },
+  });
+}
+
+export function getQueryParams(request: HttpServerRequest.HttpServerRequest): URLSearchParams {
+  const idx = request.url.indexOf("?");
+  return new URLSearchParams(idx === -1 ? "" : request.url.slice(idx + 1));
+}
+
+export function getPathname(request: HttpServerRequest.HttpServerRequest): string {
+  const idx = request.url.indexOf("?");
+  return idx === -1 ? request.url : request.url.slice(0, idx);
+}
+
+export function getHeader(
+  request: HttpServerRequest.HttpServerRequest,
+  name: string,
+): string | null {
+  const val = request.headers[name.toLowerCase()];
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function getIdempotencyKey(request: HttpServerRequest.HttpServerRequest): string | null {
+  return getHeader(request, "idempotency-key") ?? getHeader(request, "x-request-id");
+}
+
+export function parseJsonString<T extends Record<string, unknown> = Record<string, unknown>>(
+  rawBody: string,
+): T {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return {} as T;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new ValidationError(`Invalid JSON body: ${(err as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ValidationError("Request body must be a JSON object");
+  }
+  return parsed as T;
+}
+
+export function requireParam(
+  params: Readonly<Record<string, string | undefined>>,
+  name: string,
+): string {
+  const raw = params[name];
+  if (!raw) throw new ValidationError(`Missing route parameter ":${name}"`);
+  return decodeURIComponent(raw);
+}
+
+export interface BotvisRequestContext {
+  readonly cp: BotvisControlPlane;
+  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly params: Readonly<Record<string, string | undefined>>;
+  readonly query: URLSearchParams;
+  readonly requestId: string | null;
+  readonly idempotencyKey: string | null;
+  readonly readBody: <T extends Record<string, unknown> = Record<string, unknown>>() => T;
+}
+
+export function defineBotvisRoute(
+  id: string,
+  method: BotvisHttpMethod,
+  path: HttpRouteContribution["path"],
+  handler: (
+    ctx: BotvisRequestContext,
+  ) => HttpServerResponse.HttpServerResponse | Promise<HttpServerResponse.HttpServerResponse>,
+): HttpRouteContribution {
+  const shouldReadBody = method !== "GET" && method !== "OPTIONS";
+  const effectHandler = Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const params = yield* HttpRouter.params;
+    const query = getQueryParams(request);
+    const requestId = getHeader(request, "x-request-id");
+    const idempotencyKey = getIdempotencyKey(request);
+    const rawBody = shouldReadBody ? yield* request.text.pipe(Effect.orElseSucceed(() => "")) : "";
+    const readBody = <T extends Record<string, unknown> = Record<string, unknown>>(): T =>
+      parseJsonString<T>(rawBody);
+
+    const outcome = yield* Effect.tryPromise({
+      try: async () =>
+        await handler({ cp, request, params, query, requestId, idempotencyKey, readBody }),
+      catch: (err) => err,
+    }).pipe(
+      Effect.catch((err) => {
+        const mapped = mapErrorToHttp(err);
+        return Effect.succeed(
+          jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+        );
+      }),
+    );
+
+    return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+  });
+
+  return defineHttpRouteContribution({
+    id,
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method,
+    path,
+    handler: effectHandler as unknown as HttpRouteContribution["handler"],
+  });
+}
+
+export async function runWithIdempotency<T>(
+  ctx: BotvisRequestContext,
+  operation: string,
+  fn: () => Promise<{
+    readonly body: T;
+    readonly status?: number | undefined;
+    readonly resourceType?: string | undefined;
+    readonly resourceId?: string | undefined;
+  }>,
+): Promise<HttpServerResponse.HttpServerResponse> {
+  const scopedKey = ctx.idempotencyKey
+    ? `${ctx.request.method}:${getPathname(ctx.request)}:${ctx.idempotencyKey}`
+    : null;
+
+  const result = await ctx.cp.store.idempotency.withIdempotency<T>(
+    scopedKey,
+    operation,
+    async () => {
+      const executed = await fn();
+      return {
+        response: executed.body,
+        statusCode: executed.status ?? 200,
+        resourceType: executed.resourceType,
+        resourceId: executed.resourceId,
+      };
+    },
+  );
+
+  const headers: Record<string, string> = {};
+  if (result.replayed) {
+    headers["x-idempotent-replayed"] = "true";
+  }
+  return jsonResponse(result.response, result.statusCode, headers);
+}

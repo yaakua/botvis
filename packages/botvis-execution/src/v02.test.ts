@@ -1,0 +1,553 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import {
+  AssetFileMirror,
+  BotContextAssembler,
+  BotvisProjectionsStore,
+  PlaintextSecretError,
+  SecretAccessDeniedError,
+  SecretVaultService,
+  ensureExternalDataDirLayout,
+  resolveExternalDataDir,
+} from "./index.ts";
+
+const FIXED_NOW = new Date("2026-12-04T09:00:00.000Z");
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && NodeFS.existsSync(dir)) {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Precedence & Bot Schedules", () => {
+  it("resolves external data dir precedence (--data-dir > BOTVIS_DATA_DIR > default), mirrors readable assets, and snapshots before v1->v3 migration", () => {
+    const cliDir = makeTempDir("botvis-cli-dir-");
+    const envDir = makeTempDir("botvis-env-dir-");
+
+    const fromCli = resolveExternalDataDir({
+      argv: ["node", "botvis", "--data-dir", cliDir],
+      env: { BOTVIS_DATA_DIR: envDir },
+    });
+    expect(fromCli.source).toBe("cli_arg");
+    expect(fromCli.dataDir).toBe(NodePath.resolve(cliDir));
+
+    const fromEnv = resolveExternalDataDir({
+      argv: ["node", "botvis"],
+      env: { BOTVIS_DATA_DIR: envDir },
+    });
+    expect(fromEnv.source).toBe("env");
+    expect(fromEnv.dataDir).toBe(NodePath.resolve(envDir));
+
+    const layout = ensureExternalDataDirLayout(fromCli);
+    expect(NodeFS.existsSync(layout.stateDir)).toBe(true);
+    expect(NodeFS.existsSync(layout.botsAssetsDir)).toBe(true);
+    expect(NodeFS.existsSync(layout.memoriesAssetsDir)).toBe(true);
+    expect(NodeFS.existsSync(layout.skillsAssetsDir)).toBe(true);
+    expect(NodeFS.existsSync(layout.vaultDir)).toBe(true);
+
+    // Simulate a legacy v1 SQLite database before opening with v2 store
+    const v1Db = new NodeSqlite.DatabaseSync(layout.stateDbPath);
+    v1Db.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000Z');
+      CREATE TABLE bots (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        avatar TEXT, description TEXT, policy_ref TEXT, tags TEXT NOT NULL DEFAULT '[]',
+        capabilities TEXT NOT NULL DEFAULT '[]', provider TEXT, model TEXT,
+        allowed_root_group_ids TEXT NOT NULL DEFAULT '[]', allowed_tags TEXT NOT NULL DEFAULT '[]',
+        tool_whitelist TEXT NOT NULL DEFAULT '[]', skills TEXT NOT NULL DEFAULT '[]',
+        permission_mode TEXT, trigger_statuses TEXT NOT NULL DEFAULT '[]', fallback_bot_id TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE bot_memories (
+        id TEXT PRIMARY KEY, bot_id TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('global', 'project', 'task', 'conversation')),
+        project_id TEXT, task_id TEXT, conversation_id TEXT,
+        source_ref TEXT NOT NULL, content_ref TEXT NOT NULL, content TEXT,
+        created_by TEXT NOT NULL DEFAULT 'system', user_locked INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      INSERT INTO bot_memories (id, bot_id, scope, source_ref, content_ref, content, created_at, updated_at)
+      VALUES ('mem_v1', 'bot_1', 'global', 'manual', 'inline:v1', 'Legacy global memory', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    v1Db.close();
+
+    const store = new BotvisProjectionsStore({
+      dbPath: layout.stateDbPath,
+      backupsDir: layout.backupsDir,
+      now: () => FIXED_NOW,
+    });
+    expect(store.database.getSchemaVersion()).toBe(3);
+    expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
+    expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
+    expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
+    expect(store.governance.getBotMemory("mem_v1")?.botId).toBe("bot_1");
+
+    // Upgraded DB preserves v1 'global' memory and now accepts 'bot' scope as alias
+    const memV2 = store.governance.saveBotMemory({
+      botId: "bot_1",
+      scope: "bot",
+      sourceRef: "manual",
+      contentRef: "inline:v2",
+      content: "Use pnpm across all projects",
+      createdBy: "user",
+    });
+    const botLevelMemories = store.governance.listBotMemories({ botId: "bot_1", scope: "bot" });
+    expect(botLevelMemories.map((m) => m.id)).toEqual(expect.arrayContaining(["mem_v1", memV2.id]));
+
+    // Mirror bots, memories, and skills to human-readable files and verify readback
+    const bot = store.saveBot({
+      id: "bot_1",
+      name: "OpsBot",
+      enabled: true,
+      instructions: "Manage websites safely",
+      projectScope: { mode: "all" },
+    });
+    const skill = store.governance.saveBotSkill({
+      botId: bot.id,
+      name: "Deploy Check",
+      content: "1. Run tests\n2. Verify health",
+    });
+    const mirror = new AssetFileMirror(layout);
+    mirror.writeBot(bot);
+    mirror.writeMemory(memV2);
+    mirror.writeSkill(skill);
+
+    const readBack = mirror.readAllMirroredAssets();
+    expect(readBack.bots.map((b) => b.id)).toEqual(["bot_1"]);
+    expect(readBack.memories.map((m) => m.id)).toEqual([memV2.id]);
+    expect(readBack.skills.map((s) => s.id)).toEqual([skill.id]);
+    store.close();
+  });
+
+  it("supports dual-track memory evolution (silent auto-record + MemoryProposal resolve for all 5 actions)", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const bot = store.saveBot({
+      id: "bot_mem",
+      name: "MemoryBot",
+      enabled: true,
+      memoryPolicy: {
+        autoRecordRoutineFacts: true,
+        confirmOnConflictUpdate: true,
+        confirmOnForget: true,
+        confirmOnCrossProjectPromote: true,
+      },
+    });
+
+    // 1. Silent auto-record for routine non-conflicting fact
+    const first = store.governance.autoRecordRoutineMemory({
+      botId: bot.id,
+      scope: "bot",
+      content: "Always use npm for web builds",
+      memoryPolicy: bot.memoryPolicy,
+    });
+    expect(first.recorded).not.toBeNull();
+    expect(first.recorded?.createdBy).toBe("bot_auto");
+    expect(first.proposal).toBeNull();
+
+    // Plaintext secret is still rejected during auto-record
+    expect(() =>
+      store.governance.autoRecordRoutineMemory({
+        botId: bot.id,
+        scope: "bot",
+        content: "Use token sk-ant-api03-1234567890abcdefghijklmnop",
+        memoryPolicy: bot.memoryPolicy,
+      }),
+    ).toThrow(PlaintextSecretError);
+
+    // 2. Conflicting statement creates an 'update' MemoryProposal instead of overwriting
+    const conflicting = store.governance.autoRecordRoutineMemory({
+      botId: bot.id,
+      scope: "bot",
+      content: "Switch to pnpm across all web repos",
+      memoryPolicy: bot.memoryPolicy,
+    });
+    expect(conflicting.recorded).toBeNull();
+    expect(conflicting.proposal?.action).toBe("update");
+    expect(conflicting.proposal?.targetMemoryId).toBe(first.recorded!.id);
+
+    const resolvedUpdate = store.governance.resolveMemoryProposal(conflicting.proposal!.id, {
+      decision: "edit",
+      editedContent: "Always use pnpm v10 for all web repos",
+    });
+    expect(resolvedUpdate.proposal.status).toBe("edited");
+    expect(resolvedUpdate.memory?.content).toBe("Always use pnpm v10 for all web repos");
+    expect(store.governance.getBotMemory(first.recorded!.id)?.status).toBe("superseded");
+
+    // 3. promote_memory (project -> bot) & promote_to_skill & forget
+    const projMem = store.governance.saveBotMemory({
+      botId: bot.id,
+      scope: "project",
+      projectId: "proj_1",
+      sourceRef: "chat",
+      contentRef: "inline:pm1",
+      content: "Always verify /healthz endpoint after container switch",
+    });
+    const promoteProp = store.governance.createMemoryProposal({
+      botId: bot.id,
+      action: "promote_memory",
+      targetScope: "bot",
+      targetMemoryId: projMem.id,
+      proposedContent: "Always verify /healthz endpoint after container switch",
+      reason: "Reusable across all container services",
+    });
+    const promoted = store.governance.resolveMemoryProposal(promoteProp.id, { decision: "accept" });
+    expect(promoted.memory?.scope).toBe("bot");
+
+    const skillProp = store.governance.createMemoryProposal({
+      botId: bot.id,
+      action: "promote_to_skill",
+      targetScope: "skill",
+      proposedSkillName: "Container Health SOP",
+      proposedContent: "Step 1: Check container logs\nStep 2: Curl /healthz",
+      reason: "Repeatable multi-step troubleshooting checklist",
+    });
+    const promotedSkill = store.governance.resolveMemoryProposal(skillProp.id, {
+      decision: "accept",
+    });
+    expect(promotedSkill.skill?.name).toBe("Container Health SOP");
+
+    const forgetProp = store.governance.createMemoryProposal({
+      botId: bot.id,
+      action: "forget",
+      targetScope: "bot",
+      targetMemoryId: promoted.memory!.id,
+      proposedContent: "Obsolete health check rule",
+      reason: "No longer needed",
+    });
+    const forgotten = store.governance.resolveMemoryProposal(forgetProp.id, { decision: "accept" });
+    expect(forgotten.memory?.status).toBe("forgotten");
+
+    store.close();
+  });
+
+  it("enforces 7-level BotContextAssembler precedence and 3-tier conflict detection & resolution", () => {
+    let clockMs = FIXED_NOW.getTime();
+    const store = new BotvisProjectionsStore({ now: () => new Date(clockMs) });
+    const bot = store.saveBot({
+      id: "bot_ctx",
+      name: "ContextBot",
+      enabled: true,
+      instructions: "Follow guardrails first",
+    });
+
+    // Older skill specifying pnpm + docker + safe deploy
+    const skill = store.governance.saveBotSkill({
+      botId: bot.id,
+      name: "Web Release SOP",
+      version: "1.0.0",
+      content: "Install deps with pnpm, run in docker, deploy via cnb registry image.",
+    });
+
+    clockMs += 60_000;
+
+    // Tier 1: Project memory overrides Skill default (systemd vs docker)
+    store.governance.saveBotMemory({
+      botId: bot.id,
+      scope: "project",
+      projectId: "proj_legacy",
+      sourceRef: "manual",
+      contentRef: "inline:pm_systemd",
+      content: "This legacy server runs with systemd on port 8080",
+    });
+
+    // Tier 2: Newer userLocked Bot memory conflicts with Skill (bun vs pnpm)
+    const botMem = store.governance.saveBotMemory({
+      botId: bot.id,
+      scope: "bot",
+      sourceRef: "manual",
+      contentRef: "inline:bm_bun",
+      content: "Use bun across all repositories now",
+      userLocked: true,
+      createdBy: "user",
+    });
+
+    const assembler = new BotContextAssembler(store.governance);
+    const ctx = assembler.assemble({
+      bot,
+      projectId: "proj_legacy",
+    });
+
+    expect(ctx.precedenceOrder).toEqual([
+      "guardrails",
+      "current_turn_and_conversation",
+      "project_memory",
+      "related_project_memory",
+      "skill",
+      "bot_memory",
+      "global_memory",
+    ]);
+    expect(ctx.autoOverrideNotes.length).toBeGreaterThanOrEqual(1);
+    expect(
+      ctx.conflicts.some((c) => c.tier === "local_override" && c.status === "auto_resolved"),
+    ).toBe(true);
+    expect(ctx.conflicts.some((c) => c.tier === "soft_conflict" && c.status === "pending")).toBe(
+      true,
+    );
+    expect(ctx.blockedByHighRiskConflict).toBe(false);
+
+    // Resolve Tier 2 conflict by preferring memory and updating skill
+    const resolved = assembler.resolveConflict({
+      botId: bot.id,
+      choice: "prefer_memory_update_skill",
+      memoryId: botMem.id,
+      skillId: skill.id,
+    });
+    expect(resolved.updatedSkill?.version).toBe("1.0.1");
+    expect(resolved.updatedSkill?.content).toContain("Use bun across all repositories now");
+
+    // Tier 3: High-risk conflict (direct prod docker build vs cnb registry deploy) blocks execution
+    store.governance.saveBotMemory({
+      botId: bot.id,
+      scope: "project",
+      projectId: "proj_prod",
+      sourceRef: "manual",
+      contentRef: "inline:pm_risk",
+      content: "Run docker build directly on production server",
+    });
+    const highRiskCtx = assembler.assemble({ bot, projectId: "proj_prod" });
+    expect(highRiskCtx.blockedByHighRiskConflict).toBe(true);
+    expect(
+      highRiskCtx.conflicts.some(
+        (c) => c.tier === "high_risk_conflict" && c.blocking && c.requiresApproval,
+      ),
+    ).toBe(true);
+
+    store.close();
+  });
+
+  it("dynamically resolves Bot projectScope and inherits Bot memories & skills on inherit_bot schedule trigger", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const bot = store.saveBot({
+      id: "bot_fleet",
+      name: "WebFleetBot",
+      enabled: true,
+      instructions: "Keep all web sites healthy",
+      projectScope: { mode: "filter", tags: ["web"] },
+    });
+    store.governance.saveBotMemory({
+      botId: bot.id,
+      scope: "bot",
+      sourceRef: "manual",
+      contentRef: "inline:m1",
+      content: "Report SSL expiry under 14 days",
+    });
+    store.governance.saveBotSkill({
+      botId: bot.id,
+      name: "SSL Audit",
+      content: "Verify TLS certificate chain and HTTP 200 status",
+    });
+
+    const conv = store.inbox.createConversation({
+      botId: bot.id,
+      title: "Fleet Ops",
+      scope: "bot",
+    });
+
+    const makeProj = (idVal: string, name: string, tags: string[]) =>
+      store.saveProject({
+        id: idVal,
+        rootGroupId: "rg_1",
+        hostId: "local",
+        name,
+        realPath: `/tmp/${name}`,
+        workspaceRoot: `/tmp/${name}`,
+        gitCommonDir: null,
+        remoteUrl: null,
+        defaultBranch: "main",
+        scanFingerprint: "fp",
+        kind: tags.includes("web") ? "web" : "infra",
+        derivedTags: tags,
+        userTags: [],
+        aliases: [],
+        logoRef: null,
+        userLogoRef: null,
+        status: "active",
+        lastSeenAt: FIXED_NOW.toISOString(),
+      });
+
+    makeProj("p_web_1", "site-one", ["web"]);
+    makeProj("p_infra_1", "k8s-core", ["infra"]);
+
+    const sched = store.schedules.createSchedule({
+      name: "Daily Web Health",
+      promptTemplate: "Check homepage and SSL",
+      cron: "0 9 * * *",
+      botId: bot.id,
+      projectScopeMode: "inherit_bot",
+      inheritBotMemory: true,
+      inheritBotSkills: true,
+      executorOverride: { roleHint: "readonly-diagnostics", permissionMode: "read_only" },
+      reportConversationId: conv.id,
+    });
+
+    // Add a second web project AFTER creating the schedule -> inherit_bot must automatically include it!
+    makeProj("p_web_2", "site-two", ["web"]);
+
+    const triggered = store.schedules.triggerSchedule(sched.id, {
+      scheduledAt: "2026-12-05T09:00:00.000Z",
+      now: FIXED_NOW,
+    });
+    expect(triggered.occurrence.resolvedProjectIds?.sort()).toEqual(["p_web_1", "p_web_2"]);
+    expect(triggered.childTasks).toHaveLength(2);
+    expect(triggered.occurrence.contextSummary).toContain("Memories: 1 bot");
+    expect(triggered.occurrence.contextSummary).toContain("SSL Audit");
+
+    const convMessages = store.inbox.listConversationMessages(conv.id, 20);
+    expect(convMessages.some((m) => m.content?.includes("Daily Web Health"))).toBe(true);
+
+    store.close();
+  });
+
+  it("encrypts Secret Vault at rest, enforces scope/approval on ephemeral resolve, redacts output, and exports/imports encrypted archives & .env", () => {
+    const dir = makeTempDir("botvis-vault-");
+    const layout = ensureExternalDataDirLayout(resolveExternalDataDir({ cliDataDir: dir }));
+    const store = new BotvisProjectionsStore({ dbPath: layout.stateDbPath, now: () => FIXED_NOW });
+    const vault = new SecretVaultService({
+      database: store.database,
+      vaultFilePath: layout.vaultFilePath,
+      now: () => FIXED_NOW,
+    });
+
+    const created = vault.createSecret({
+      key: "cloudflare/api-token",
+      label: "Cloudflare API Token",
+      value: "cf_live_super_secret_token_99887766",
+      kind: "api_key",
+      scope: "bot",
+      botId: "bot_ops",
+      allowedSkillIds: ["skill_dns"],
+      requireApproval: true,
+    });
+    expect(created.secretRef).toBe("secret://cloudflare/api-token");
+
+    // Plaintext must NEVER appear in the encrypted vault file or SQLite DB
+    const rawVaultText = NodeFS.readFileSync(layout.vaultFilePath, "utf8");
+    expect(rawVaultText).not.toContain("cf_live_super_secret_token_99887766");
+    if (NodePath.sep !== "\\") {
+      const mode = NodeFS.statSync(layout.vaultFilePath).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
+
+    // Wrong bot denied
+    expect(() =>
+      vault.resolveSecretForRuntime({
+        secretRef: created.secretRef,
+        botId: "bot_other",
+        skillId: "skill_dns",
+        approved: true,
+      }),
+    ).toThrow(SecretAccessDeniedError);
+
+    // Unapproved denied when requireApproval=true
+    expect(() =>
+      vault.resolveSecretForRuntime({
+        secretRef: created.secretRef,
+        botId: "bot_ops",
+        skillId: "skill_dns",
+        approved: false,
+      }),
+    ).toThrow(SecretAccessDeniedError);
+
+    // Authorized & approved ephemeral resolution + redactor
+    const resolved = vault.resolveSecretForRuntime({
+      secretRef: created.secretRef,
+      botId: "bot_ops",
+      skillId: "skill_dns",
+      approved: true,
+    });
+    expect(resolved.value).toBe("cf_live_super_secret_token_99887766");
+    expect(resolved.redact("Header: Bearer cf_live_super_secret_token_99887766 succeeded")).toBe(
+      "Header: Bearer [REDACTED:cloudflare/api-token] succeeded",
+    );
+
+    const logs = vault.listAccessLogs(created.id);
+    expect(logs.some((l) => l.action === "deny" && !l.allowed)).toBe(true);
+    expect(logs.some((l) => l.action === "resolve" && l.allowed)).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain("cf_live_super_secret_token_99887766");
+
+    // Passphrase-encrypted export (.botvis-vault.enc)
+    const envelope = vault.exportEncrypted("my-strong-migration-passphrase");
+    expect(envelope.format).toBe("botvis-vault-enc-v1");
+    expect(JSON.stringify(envelope)).not.toContain("cf_live_super_secret_token_99887766");
+
+    // Wrong passphrase rejected on preview
+    expect(() =>
+      vault.previewImport({
+        format: "botvis_vault",
+        payload: JSON.stringify(envelope),
+        passphrase: "wrong-passphrase",
+      }),
+    ).toThrow(/wrong passphrase/i);
+
+    // Import into a brand-new Vault on another machine (different master key!)
+    const dir2 = makeTempDir("botvis-vault-new-machine-");
+    const layout2 = ensureExternalDataDirLayout(resolveExternalDataDir({ cliDataDir: dir2 }));
+    const store2 = new BotvisProjectionsStore({
+      dbPath: layout2.stateDbPath,
+      now: () => FIXED_NOW,
+    });
+    const vault2 = new SecretVaultService({
+      database: store2.database,
+      vaultFilePath: layout2.vaultFilePath,
+      now: () => FIXED_NOW,
+    });
+
+    const preview = vault2.previewImport({
+      format: "botvis_vault",
+      payload: JSON.stringify(envelope),
+      passphrase: "my-strong-migration-passphrase",
+      strategy: "skip",
+    });
+    expect(preview.total).toBe(1);
+    expect(preview.conflictCount).toBe(0);
+
+    const applied = vault2.applyImport({
+      format: "botvis_vault",
+      payload: JSON.stringify(envelope),
+      passphrase: "my-strong-migration-passphrase",
+      strategy: "skip",
+    });
+    expect(applied.imported).toBe(1);
+    const resolvedOnMachine2 = vault2.resolveSecretForRuntime({
+      secretRef: "secret://cloudflare/api-token",
+      botId: "bot_ops",
+      skillId: "skill_dns",
+      approved: true,
+    });
+    expect(resolvedOnMachine2.value).toBe("cf_live_super_secret_token_99887766");
+
+    // Dotenv import with rename conflict strategy
+    const dotenvRes1 = vault2.applyImport({
+      format: "dotenv",
+      payload: "OPENAI_API_KEY=sk-test-value-one\nDB_PASSWORD=initial-pass",
+      strategy: "skip",
+    });
+    expect(dotenvRes1.imported).toBe(2);
+
+    const dotenvRes2 = vault2.applyImport({
+      format: "dotenv",
+      payload: "DB_PASSWORD=second-pass",
+      strategy: "rename",
+    });
+    expect(dotenvRes2.renamed).toBe(1);
+    expect(dotenvRes2.items[0]?.resolvedKey).toBe("db_password-imported-2");
+
+    store.close();
+    store2.close();
+  });
+});

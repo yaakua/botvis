@@ -1,0 +1,311 @@
+import type {
+  AgentAccountHealth,
+  ApprovalDecision,
+  BotvisBotRole,
+  ProjectHealthStatus,
+  ProjectStatus,
+  RiskLevel,
+  RunStatus,
+  ScheduleOccurrenceStatus,
+  TaskStatus,
+} from "@botvis/contracts";
+
+import { useBotvisLocale } from "../i18n.ts";
+
+type StatusTone = "signal" | "error" | "warning" | "active" | "success" | "neutral" | "role";
+
+const TONE_SURFACE: Readonly<Record<StatusTone, string>> = {
+  signal: "border-border bg-card text-foreground",
+  error: "border-destructive/30 bg-card text-destructive-foreground",
+  warning: "border-border bg-card text-warning-foreground",
+  active: "border-border bg-card text-foreground",
+  success: "border-border bg-card text-foreground",
+  neutral: "border-border bg-muted/60 text-muted-foreground",
+  role: "border-border/80 bg-muted/50 text-muted-foreground",
+};
+
+const TONE_DOT: Readonly<Record<Exclude<StatusTone, "role">, string>> = {
+  signal: "bg-[var(--botvis-signal,#e54826)]",
+  error: "bg-destructive",
+  warning: "bg-amber-500",
+  active: "bg-foreground",
+  success: "bg-emerald-600 dark:bg-emerald-500",
+  neutral: "bg-muted-foreground/55",
+};
+
+function TactileStatusBadge({
+  tone,
+  children,
+}: {
+  readonly tone: StatusTone;
+  readonly children: string;
+}) {
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium leading-4 ${TONE_SURFACE[tone]}`}
+    >
+      {tone !== "role" ? (
+        <span className={`size-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`} aria-hidden="true" />
+      ) : null}
+      <span>{children}</span>
+    </span>
+  );
+}
+
+const TASK_STATUS_LABEL: Readonly<Record<TaskStatus, readonly [string, string]>> = {
+  needs_user: ["Needs User", "待处理"],
+  approval: ["Approval", "待审批"],
+  blocked: ["Blocked", "已阻塞"],
+  failed: ["Failed", "失败"],
+  in_progress: ["In Progress", "进行中"],
+  to_verify: ["To Verify", "待验证"],
+  queued: ["Queued", "排队中"],
+  idea: ["Idea", "想法"],
+  done: ["Done", "已完成"],
+  cancelled: ["Cancelled", "已取消"],
+};
+
+const TASK_STATUS_TONE: Readonly<Record<TaskStatus, StatusTone>> = {
+  needs_user: "signal",
+  approval: "signal",
+  blocked: "error",
+  failed: "error",
+  in_progress: "active",
+  to_verify: "warning",
+  queued: "neutral",
+  idea: "neutral",
+  done: "success",
+  cancelled: "neutral",
+};
+
+export function TaskStatusBadge({ status }: { readonly status: TaskStatus }) {
+  const locale = useBotvisLocale();
+  const label = TASK_STATUS_LABEL[status];
+  return (
+    <TactileStatusBadge tone={TASK_STATUS_TONE[status] ?? "neutral"}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    </TactileStatusBadge>
+  );
+}
+
+const ROLE_LABELS: Readonly<Record<BotvisBotRole, readonly [string, string]>> = {
+  supervisor: ["Supervisor", "总控"],
+  domain: ["Domain Bot", "领域 Bot"],
+  worker: ["Worker", "执行器"],
+  reviewer: ["Reviewer", "审查器"],
+  observer: ["Observer", "观察器"],
+};
+
+export function BotRoleBadge({
+  role,
+  customLabel,
+}: {
+  readonly role?: BotvisBotRole | undefined;
+  readonly customLabel?: string | null | undefined;
+}) {
+  const locale = useBotvisLocale();
+  const trimmedCustom = customLabel?.trim();
+  if (trimmedCustom) {
+    return <TactileStatusBadge tone="role">{trimmedCustom}</TactileStatusBadge>;
+  }
+  if (!role) return null;
+  const label = ROLE_LABELS[role];
+  const text = label ? (locale === "zh" ? label[1] : label[0]) : role;
+  if (role === "supervisor") {
+    return (
+      <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[11px] font-medium leading-4 text-foreground">
+        {text}
+      </span>
+    );
+  }
+  return <TactileStatusBadge tone="role">{text}</TactileStatusBadge>;
+}
+
+const HEALTH_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  healthy: ["healthy", "健康"],
+  warning: ["warning", "警告"],
+  failing: ["failing", "异常"],
+  unknown: ["unknown", "未知"],
+};
+
+export function HealthStatusBadge({
+  status,
+}: {
+  readonly status: ProjectHealthStatus | undefined;
+}) {
+  const locale = useBotvisLocale();
+  const value = status ?? "unknown";
+  const tone: StatusTone =
+    value === "healthy"
+      ? "success"
+      : value === "warning"
+        ? "warning"
+        : value === "failing"
+          ? "error"
+          : "neutral";
+  const label = HEALTH_LABELS[value];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : value}
+    </TactileStatusBadge>
+  );
+}
+
+const PROJECT_STATUS_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  active: ["active", "活跃"],
+  missing: ["missing", "缺失"],
+  unavailable: ["unavailable", "不可用"],
+  archived: ["archived", "已归档"],
+};
+
+export function ProjectStatusBadge({ status }: { readonly status: ProjectStatus }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    status === "active"
+      ? "success"
+      : status === "missing"
+        ? "warning"
+        : status === "unavailable"
+          ? "error"
+          : "neutral";
+  const label = PROJECT_STATUS_LABELS[status];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    </TactileStatusBadge>
+  );
+}
+
+const RISK_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  critical: ["critical", "严重"],
+  high: ["high", "高风险"],
+  medium: ["medium", "中风险"],
+  low: ["low", "低风险"],
+};
+
+export function RiskLevelBadge({ level }: { readonly level: RiskLevel }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    level === "critical"
+      ? "error"
+      : level === "high"
+        ? "signal"
+        : level === "medium"
+          ? "warning"
+          : "neutral";
+  const label = RISK_LABELS[level];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : level}
+    </TactileStatusBadge>
+  );
+}
+
+const APPROVAL_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  approved: ["approved", "已批准"],
+  rejected: ["rejected", "已拒绝"],
+  pending: ["pending", "待审批"],
+  expired: ["expired", "已过期"],
+};
+
+export function ApprovalStatusBadge({ status }: { readonly status: ApprovalDecision }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    status === "approved"
+      ? "success"
+      : status === "rejected"
+        ? "error"
+        : status === "pending"
+          ? "signal"
+          : "neutral";
+  const label = APPROVAL_LABELS[status];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    </TactileStatusBadge>
+  );
+}
+
+const RUN_STATUS_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  running: ["running", "运行中"],
+  checkpointing: ["checkpointing", "保存检查点"],
+  handoff: ["handoff", "交接中"],
+  completed: ["completed", "已完成"],
+  failed: ["failed", "失败"],
+  paused: ["paused", "已暂停"],
+  queued: ["queued", "排队中"],
+  cancelled: ["cancelled", "已取消"],
+};
+
+export function RunStatusBadge({ status }: { readonly status: RunStatus }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    status === "running" || status === "checkpointing" || status === "handoff"
+      ? "active"
+      : status === "completed"
+        ? "success"
+        : status === "failed"
+          ? "error"
+          : status === "paused"
+            ? "warning"
+            : "neutral";
+  const label = RUN_STATUS_LABELS[status];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    </TactileStatusBadge>
+  );
+}
+
+const ACCOUNT_HEALTH_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  healthy: ["healthy", "健康"],
+  degraded: ["degraded", "降级"],
+  expired: ["expired", "已过期"],
+  unknown: ["unknown", "未知"],
+};
+
+export function AccountHealthBadge({ health }: { readonly health: AgentAccountHealth }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    health === "healthy"
+      ? "success"
+      : health === "degraded"
+        ? "warning"
+        : health === "expired"
+          ? "error"
+          : "neutral";
+  const label = ACCOUNT_HEALTH_LABELS[health];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : health}
+    </TactileStatusBadge>
+  );
+}
+
+const OCCURRENCE_LABELS: Readonly<Record<string, readonly [string, string]>> = {
+  completed: ["completed", "已完成"],
+  running: ["running", "运行中"],
+  failed: ["failed", "失败"],
+  pending: ["pending", "等待中"],
+  skipped: ["skipped", "已跳过"],
+};
+
+export function OccurrenceStatusBadge({ status }: { readonly status: ScheduleOccurrenceStatus }) {
+  const locale = useBotvisLocale();
+  const tone: StatusTone =
+    status === "completed"
+      ? "success"
+      : status === "running"
+        ? "active"
+        : status === "failed"
+          ? "error"
+          : status === "pending"
+            ? "warning"
+            : "neutral";
+  const label = OCCURRENCE_LABELS[status];
+  return (
+    <TactileStatusBadge tone={tone}>
+      {label ? (locale === "zh" ? label[1] : label[0]) : status}
+    </TactileStatusBadge>
+  );
+}

@@ -1,0 +1,59 @@
+{
+  "name": "@botvis/execution",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./types": {
+      "types": "./src/types.ts",
+      "import": "./src/types.ts"
+    },
+    "./keychain": {
+      "types": "./src/keychain.ts",
+      "import": "./src/keychain.ts"
+    },
+    "./providers/adapter": {
+      "types": "./src/providers/adapter.ts",
+      "import": "./src/providers/adapter.ts"
+    },
+    "./providers/local-cli-provider": {
+      "types": "./src/providers/local-cli-provider.ts",
+      "import": "./src/providers/local-cli-provider.ts"
+    },
+    "./account-broker": {
+      "types": "./src/account-broker.ts",
+      "import": "./src/account-broker.ts"
+    },
+    "./worktree-lease": {
+      "types": "./src/worktree-lease.ts",
+      "import": "./src/worktree-lease.ts"
+    },
+    "./handoff-service": {
+      "types": "./src/handoff-service.ts",
+      "import": "./src/handoff-service.ts"
+    },
+    "./orchestrator": {
+      "types": "./src/orchestrator.ts",
+      "import": "./src/orchestrator.ts"
+    },
+    "./projections": {
+      "types": "./src/projections.ts",
+      "import": "./src/projections.ts"
+    },
+    "./backup": {
+      "types": "./src/backup.ts",
+      "import": "./src/backup.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run --config ../../vite.config.ts --dir ."
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

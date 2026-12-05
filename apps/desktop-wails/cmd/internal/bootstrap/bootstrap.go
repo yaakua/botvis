@@ -1,0 +1,341 @@
+// Package bootstrap composes all Botvis Go control-plane packages into a runnable runtime
+// shared by cmd/botvis-desktop and cmd/botvis-server.
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/auth"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/discovery"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/execution"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/gateway"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/governance"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/inbox"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/relay"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/router"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/scheduler"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/upstream"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/vault"
+)
+
+const defaultShutdownTimeout = 5 * time.Second
+
+type controlPlane struct {
+	domain.DiscoveryService
+	domain.RouterService
+	domain.InboxService
+	domain.SchedulerService
+	domain.ExecutionService
+	domain.GovernanceService
+	domain.VaultService
+	store *store.Store
+}
+
+var _ domain.ControlPlane = (*controlPlane)(nil)
+
+func (c *controlPlane) Close() error {
+	if c.store == nil {
+		return nil
+	}
+	return c.store.Close()
+}
+
+// Options configures Botvis control-plane initialization.
+type Options struct {
+	Cfg              *config.Config
+	Logger           *slog.Logger
+	BootstrapSecret  string
+	HostID           string
+	ExternalUpstream string
+	BackendURL       string
+	DesktopVersion   string
+}
+
+// Runtime holds all initialized Botvis services and manages their lifecycle.
+type Runtime struct {
+	Cfg          config.Config
+	Store        *store.Store
+	Discovery    *discovery.Service
+	Router       *router.Service
+	Inbox        *inbox.Service
+	Scheduler    *scheduler.Service
+	Execution    *execution.Service
+	Governance   *governance.Service
+	Vault        *vault.Service
+	ControlPlane domain.ControlPlane
+	Auth         *auth.Service
+	Relay        *relay.Service
+	Upstream     *upstream.Supervisor
+	Gateway      *gateway.Server
+
+	logger   *slog.Logger
+	cancel   context.CancelFunc
+	stopOnce sync.Once
+}
+
+// Start initializes configuration, SQLite storage, all Botvis domain/auth/relay/upstream services,
+// and constructs the HTTP/SSE/WS gateway, then starts background loops (scheduler, relay, upstream).
+func Start(ctx context.Context, opts Options) (*Runtime, error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	var cfg config.Config
+	var err error
+	if opts.Cfg != nil {
+		cfg = *opts.Cfg
+	} else {
+		cfg, err = config.Load()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	cfg.FillDerivedPaths()
+	cfg.WebDistDir = ResolveWebDistDir(cfg.WebDistDir)
+	if err := cfg.EnsureDirs(); err != nil {
+		return nil, fmt.Errorf("ensure runtime directories: %w", err)
+	}
+
+	st, err := store.Open(ctx, store.Options{
+		DBPath:       cfg.DBPath,
+		DataDir:      cfg.DataDir,
+		AssetsDir:    cfg.AssetsDir,
+		BackupsDir:   cfg.BackupsDir,
+		ArtifactsDir: cfg.ArtifactsDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open control-plane store: %w", err)
+	}
+
+	cleanupOnError := func() {
+		_ = st.Close()
+	}
+
+	secret, err := resolveOrCreateBootstrapSecret(cfg.DesktopStateDir, opts.BootstrapSecret)
+	if err != nil {
+		cleanupOnError()
+		return nil, fmt.Errorf("resolve bootstrap secret: %w", err)
+	}
+
+	authSvc := auth.NewService(st, secret)
+	relaySvc := relay.NewService(st)
+
+	externalURL := strings.TrimSpace(opts.ExternalUpstream)
+	if externalURL == "" {
+		externalURL = strings.TrimSpace(os.Getenv("BOTVIS_UPSTREAM_URL"))
+	}
+
+	upstreamSup := upstream.NewSupervisor(upstream.Options{
+		Standalone:      cfg.Standalone,
+		ExternalURL:     externalURL,
+		EntryPath:       cfg.UpstreamEntry,
+		RepoRoot:        cfg.RepoRoot,
+		BaseDir:         cfg.BaseDir,
+		Host:            config.DefaultHost,
+		Port:            cfg.UpstreamPort,
+		BootstrapToken:  authSvc.CurrentBootstrapToken(),
+		BootstrapSecret: authSvc.BootstrapSecret(),
+		BackendURL:      opts.BackendURL,
+		DesktopVersion:  opts.DesktopVersion,
+	})
+
+	discSvc := discovery.NewService(st, opts.HostID)
+	routerSvc := router.NewService(st, discSvc)
+	execSvc := execution.NewService(st, execution.WithUpstreamProviders(upstreamSup.FetchProviders))
+	govSvc := governance.NewService(st, cfg)
+	vaultSvc := vault.NewService(st, vault.Options{
+		VaultPath:   cfg.VaultPath,
+		Keychain:    execSvc.Keychain(),
+		UseKeychain: strings.TrimSpace(os.Getenv("BOTVIS_VAULT_USE_KEYCHAIN")) == "1",
+	})
+	inboxSvc := inbox.NewService(
+		st,
+		inbox.WithRouter(routerSvc),
+		inbox.WithExecution(execSvc),
+		inbox.WithGovernance(govSvc),
+	)
+	schedSvc := scheduler.NewService(
+		st,
+		inboxSvc,
+		scheduler.WithRouter(routerSvc),
+		scheduler.WithGovernance(govSvc),
+	)
+
+	cp := &controlPlane{
+		DiscoveryService:  discSvc,
+		RouterService:     routerSvc,
+		InboxService:      inboxSvc,
+		SchedulerService:  schedSvc,
+		ExecutionService:  execSvc,
+		GovernanceService: govSvc,
+		VaultService:      vaultSvc,
+		store:             st,
+	}
+
+	gw := gateway.NewServer(gateway.Options{
+		ControlPlane: cp,
+		Store:        st,
+		Auth:         authSvc,
+		Relay:        relaySvc,
+		Upstream:     upstreamSup,
+		Cfg:          cfg,
+	})
+
+	runCtx, cancel := context.WithCancel(context.Background())
+
+	rt := &Runtime{
+		Cfg:          cfg,
+		Store:        st,
+		Discovery:    discSvc,
+		Router:       routerSvc,
+		Inbox:        inboxSvc,
+		Scheduler:    schedSvc,
+		Execution:    execSvc,
+		Governance:   govSvc,
+		Vault:        vaultSvc,
+		ControlPlane: cp,
+		Auth:         authSvc,
+		Relay:        relaySvc,
+		Upstream:     upstreamSup,
+		Gateway:      gw,
+		logger:       logger,
+		cancel:       cancel,
+	}
+
+	if err := upstreamSup.Start(ctx); err != nil {
+		if ctx.Err() != nil {
+			cancel()
+			_ = cp.Close()
+			return nil, err
+		}
+		logger.Warn("upstream startup failed; continuing in standalone/degraded mode", "error", err)
+	}
+
+	schedSvc.Start(runCtx)
+	if err := relaySvc.Start(runCtx); err != nil {
+		logger.Warn("relay startup failed; continuing without relay", "error", err)
+	}
+
+	return rt, nil
+}
+
+// Stop gracefully shuts down scheduler, upstream, relay, HTTP gateway, and SQLite store.
+// It is safe and idempotent to call multiple times.
+func (r *Runtime) Stop(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	var errs []error
+	r.stopOnce.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		stopCtx := ctx
+		var cancel context.CancelFunc
+		if stopCtx == nil {
+			stopCtx, cancel = context.WithTimeout(context.Background(), defaultShutdownTimeout)
+			defer cancel()
+		}
+
+		if r.Scheduler != nil {
+			r.Scheduler.Stop()
+		}
+		if r.Upstream != nil {
+			if err := r.Upstream.Stop(stopCtx); err != nil {
+				errs = append(errs, fmt.Errorf("stop upstream: %w", err))
+			}
+		}
+		if r.Relay != nil {
+			r.Relay.Stop()
+		}
+		if r.Gateway != nil {
+			if err := r.Gateway.Shutdown(stopCtx); err != nil {
+				errs = append(errs, fmt.Errorf("shutdown gateway: %w", err))
+			}
+		}
+		if r.ControlPlane != nil {
+			if err := r.ControlPlane.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close control plane: %w", err))
+			}
+		}
+	})
+	return errors.Join(errs...)
+}
+
+// ResolveWebDistDir returns configuredDir if it contains index.html, otherwise checks
+// packaged macOS Resources/web and sibling web directories beside the executable.
+func ResolveWebDistDir(configuredDir string) string {
+	candidates := []string{}
+	if trimmed := strings.TrimSpace(configuredDir); trimmed != "" {
+		candidates = append(candidates, trimmed)
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		execDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(execDir, "..", "Resources", "web"),
+			filepath.Join(execDir, "web"),
+		)
+	}
+	for _, candidate := range candidates {
+		if hasIndexHTML(candidate) {
+			return candidate
+		}
+	}
+	return strings.TrimSpace(configuredDir)
+}
+
+func hasIndexHTML(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !info.IsDir()
+}
+
+func resolveOrCreateBootstrapSecret(stateDir string, explicit string) (string, error) {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s, nil
+	}
+	for _, envKey := range []string{"BOTVIS_DESKTOP_SECRET", "BOTVIS_BOOTSTRAP_SECRET"} {
+		if s := strings.TrimSpace(os.Getenv(envKey)); s != "" {
+			return s, nil
+		}
+	}
+	if strings.TrimSpace(stateDir) == "" {
+		return auth.GenerateSecret(32)
+	}
+
+	secretPath := filepath.Join(stateDir, "bootstrap.secret")
+	if raw, err := os.ReadFile(secretPath); err == nil {
+		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
+			return trimmed, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	secret, err := auth.GenerateSecret(32)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(secretPath, []byte(secret+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return secret, nil
+}

@@ -1,0 +1,279 @@
+name: Release Botvis Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "nightly-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (SemVer, e.g. 0.2.0 or 0.2.0-nightly.20261205)"
+        required: true
+        type: string
+      channel:
+        description: "Release channel"
+        required: true
+        default: "latest"
+        type: choice
+        options:
+          - latest
+          - nightly
+      mandatory:
+        description: "Mark this release as mandatory"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-botvis-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      mandatory: ${{ steps.meta.outputs.mandatory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_PKG_VER="$(node -p "require('./apps/server/package.json').version")"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ inputs.channel }}"
+            RAW_VER="${{ inputs.version }}"
+            VERSION="${RAW_VER#v}"
+            if [ "$CHANNEL" = "nightly" ]; then
+              TAG="nightly-${VERSION}"
+              PRERELEASE="true"
+            else
+              TAG="v${VERSION}"
+              PRERELEASE="false"
+            fi
+            MANDATORY="${{ inputs.mandatory }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            MANDATORY="false"
+            if [[ "$TAG" == nightly-* ]]; then
+              CHANNEL="nightly"
+              PRERELEASE="true"
+              SUFFIX="${TAG#nightly-}"
+              if [[ "$SUFFIX" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+                VERSION="$SUFFIX"
+              else
+                VERSION="${BASE_PKG_VER}-nightly.${SUFFIX}"
+              fi
+            else
+              CHANNEL="latest"
+              PRERELEASE="false"
+              VERSION="${TAG#v}"
+            fi
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "mandatory=${MANDATORY}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: tag=${TAG} version=${VERSION} channel=${CHANNEL} prerelease=${PRERELEASE}"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: darwin-arm64
+            os: macos-15
+            platform: mac
+            arch: arm64
+            ext: zip
+          - id: darwin-x64
+            os: macos-15-intel
+            platform: mac
+            arch: amd64
+            ext: zip
+          - id: win32-x64
+            os: windows-latest
+            platform: win
+            arch: amd64
+            ext: zip
+          - id: linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: amd64
+            ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/desktop-wails/go.mod
+          cache-dependency-path: apps/desktop-wails/go.sum
+
+      - name: Install Linux Wails system dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web frontend
+        run: pnpm --filter @t3tools/web build
+
+      - name: Build Wails desktop bundle
+        run: |
+          node scripts/build-wails-desktop.mjs \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --backend-url "https://api.botvis.dev"
+
+      - name: Package macOS archive
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          ARCHIVE="Botvis-${{ needs.prepare.outputs.version }}-${{ matrix.id }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/wails/Botvis.app "release-out/${ARCHIVE}"
+          ls -lh "release-out/${ARCHIVE}"
+
+      - name: Package Windows archive
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          $archive = "release-out/Botvis-${{ needs.prepare.outputs.version }}-${{ matrix.id }}.zip"
+          Compress-Archive -Path "dist/wails/windows-${{ matrix.arch }}/*" -DestinationPath $archive -Force
+          Get-Item $archive
+
+      - name: Package Linux archive
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          ARCHIVE="Botvis-${{ needs.prepare.outputs.version }}-${{ matrix.id }}.tar.gz"
+          tar -czf "release-out/${ARCHIVE}" -C "dist/wails/linux-${{ matrix.arch }}" .
+          ls -lh "release-out/${ARCHIVE}"
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: botvis-${{ matrix.id }}
+          path: release-out/*
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: botvis-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-artifacts && sha256sum Botvis-* | sort -k2 > SHA256SUMS.txt)
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Generate release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          PREV_TAG="$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)"
+          {
+            echo "## Botvis ${{ needs.prepare.outputs.version }}"
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "Changes since \`${PREV_TAG}\`:"
+              echo ""
+              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges | head -n 40
+            else
+              git log -n 20 --pretty=format:"- %s" --no-merges
+            fi
+            echo ""
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Botvis ${{ needs.prepare.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-artifacts/*
+
+      - name: Publish release manifest to Botvis Update API
+        env:
+          BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
+          BOTVIS_RELEASE_API_TOKEN: ${{ secrets.BOTVIS_RELEASE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${BOTVIS_RELEASE_API_TOKEN:-}" ]; then
+            echo "::warning::BOTVIS_RELEASE_API_TOKEN secret is not configured; skipping release manifest publish."
+            exit 0
+          fi
+
+          API_URL="${BOTVIS_RELEASE_API_URL:-https://api.botvis.dev}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          BASE_DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          ARGS=(
+            --version "${{ needs.prepare.outputs.version }}"
+            --channel "${{ needs.prepare.outputs.channel }}"
+            --release-url "${RELEASE_URL}"
+            --notes-file "release-notes.md"
+            --artifacts-dir "release-artifacts"
+            --base-download-url "${BASE_DOWNLOAD_URL}"
+            --api-url "${API_URL}"
+          )
+          if [ "${{ needs.prepare.outputs.mandatory }}" = "true" ]; then
+            ARGS+=(--mandatory)
+          fi
+
+          node scripts/publish-release-manifest.mjs "${ARGS[@]}"

@@ -1,0 +1,53 @@
+{
+  "extends": "../../apps/web/tsconfig.json",
+  "compilerOptions": {
+    "composite": false,
+    "types": ["node"],
+    "paths": {
+      "~/*": ["../../apps/web/src/*"],
+      "@botvis/contracts": ["../botvis-contracts/src/index.ts"],
+      "@botvis/contracts/*": ["../botvis-contracts/src/*"],
+      "@botvis/web": ["./src/index.ts"],
+      "@botvis/web/feature": ["./src/feature.tsx"],
+      "@botvis/web/hub": ["./src/views/BotvisHubRoute.tsx"],
+      "@botvis/web/api": ["./src/api.ts"],
+      "react": ["../../apps/web/node_modules/@types/react/index.d.ts"],
+      "react/*": ["../../apps/web/node_modules/@types/react/*"],
+      "react-dom": ["../../apps/web/node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/*": ["../../apps/web/node_modules/@types/react-dom/*"],
+      "lucide-react": ["../../apps/web/node_modules/lucide-react"],
+      "gt-react": ["../../apps/web/node_modules/gt-react"],
+      "@tanstack/react-router": ["../../apps/web/node_modules/@tanstack/react-router"],
+      "@base-ui/react": ["../../apps/web/node_modules/@base-ui/react"],
+      "@base-ui/react/*": ["../../apps/web/node_modules/@base-ui/react/*"],
+      "@effect/atom-react": ["../../apps/web/node_modules/@effect/atom-react"],
+      "@t3tools/contracts": ["../../apps/web/node_modules/@t3tools/contracts/src/index.ts"],
+      "@t3tools/contracts/*": ["../../apps/web/node_modules/@t3tools/contracts/src/*"],
+      "@t3tools/shared": ["../../apps/web/node_modules/@t3tools/shared/src/index.ts"],
+      "@t3tools/shared/*": ["../../apps/web/node_modules/@t3tools/shared/src/*"],
+      "@t3tools/client-runtime/*": ["../../apps/web/node_modules/@t3tools/client-runtime/src/*"],
+      "effect": ["../../apps/web/node_modules/effect"],
+      "effect/*": ["../../apps/web/node_modules/effect/*"]
+    },
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "globalDate": "off",
+          "globalConsole": "off",
+          "globalRandom": "off",
+          "globalTimers": "off",
+          "globalFetch": "off",
+          "nodeBuiltinImport": "suggestion"
+        }
+      }
+    ]
+  },
+  "include": [
+    "src",
+    "vite.config.ts",
+    "../../apps/web/src/vite-env.d.ts",
+    "../../apps/web/src/router.ts",
+    "../../apps/web/node_modules/vite/client.d.ts"
+  ]
+}

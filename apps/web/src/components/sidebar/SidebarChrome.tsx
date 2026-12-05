@@ -1,0 +1,465 @@
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  NetworkIcon,
+  SettingsIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { T, useGT } from "gt-react";
+import { memo } from "react";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+
+import { useAtomValue } from "@effect/atom-react";
+import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { shortcutLabelForCommand } from "../../keybindings";
+import {
+  navigateHistory,
+  useCanNavigateHistory,
+  type HistoryDirection,
+} from "../../navigationHistory";
+import { primaryServerKeybindingsAtom } from "../../state/server";
+import { cn } from "../../lib/utils";
+import { productSurface } from "../../product/productFlags";
+import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { useIssuesShown } from "../../issuesSetting/issuesShown";
+import { T3Wordmark } from "../T3Wordmark";
+import {
+  resolveEnvironmentIdentificationPillLabel,
+  resolveSidebarStageBackdropVariant,
+  SidebarStageBackdrop,
+  useEnvironmentStageLabel,
+} from "../SidebarStageBackdrop";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  SidebarFooter,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarTrigger,
+  useSidebar,
+} from "../ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+import { useShownPathname } from "../../hooks/useShownPathname";
+import { readIssueListPreferences } from "../issue/issueListPreferences";
+import { IssueGlyph } from "../issue/issuePresentation";
+import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
+import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
+import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+import { APP_BASE_NAME } from "~/branding";
+import { observeResize } from "~/lib/observeResize";
+import { hasBotvisFeature, ProductSidebarFooterNavigation } from "~/product/ProductSlots";
+import { SidebarViewModeToggle } from "~/sidebarViewMode/SidebarViewModeToggle";
+import {
+  observeSidebarFooterHeight,
+  useSidebarFooterTooltipSide,
+} from "~/adaptiveSidebar/adaptiveSidebar";
+
+export const SidebarChromeHeader = memo(function SidebarChromeHeader({
+  isElectron,
+}: {
+  isElectron: boolean;
+}) {
+  const stageLabel = useEnvironmentStageLabel();
+  const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const gt = useGT();
+  const backdropVariant = resolveSidebarStageBackdropVariant(
+    stageLabel,
+    environmentIdentificationMode,
+  );
+  const showBrand = productSurface("sidebarHeader") === "upstream";
+  const pillLabel =
+    showBrand && environmentIdentificationMode === "pill"
+      ? resolveEnvironmentIdentificationPillLabel(stageLabel)
+      : null;
+  const isEmptyOnDesktop = !isElectron && !showBrand && !pillLabel && backdropVariant === null;
+
+  return (
+    <div
+      data-sidebar-chrome-header=""
+      data-sidebar-chrome-header-empty={isEmptyOnDesktop ? "" : undefined}
+      className={cn(
+        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+        isElectron && "drag-region",
+        isEmptyOnDesktop && "md:hidden",
+      )}
+    >
+      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
+      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+        <SidebarTrigger
+          variant={backdropVariant ? "media-navigation" : "ghost"}
+          className="relative top-auto translate-y-0"
+          aria-label={gt("Toggle main sidebar")}
+        />
+      </div>
+      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
+        {/* UpComputer: the sidebarHeader surface shows no brand; the history buttons sit with it. */}
+        {showBrand ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <SidebarBrand onBackdrop={backdropVariant !== null} />
+            {isElectron ? (
+              <div className="hidden items-center md:flex">
+                <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
+                <HistoryNavigationButton
+                  direction="forward"
+                  onBackdrop={backdropVariant !== null}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {pillLabel ? (
+          <div className="ml-1 flex h-7 items-center">
+            <Badge data-environment-identification="pill" size="sm" variant="secondary">
+              {pillLabel}
+            </Badge>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
+export function SidebarBrandWidthProbe({
+  isElectron,
+  onWidthChange,
+}: {
+  isElectron: boolean;
+  onWidthChange: (width: number) => void;
+}) {
+  const observeWidth = (probe: HTMLDivElement) => {
+    return observeResize(probe, ([entry]) => {
+      if (entry) onWidthChange(entry.borderBoxSize[0]?.inlineSize ?? probe.offsetWidth);
+    });
+  };
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-3"
+      ref={observeWidth}
+    >
+      <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
+        <SidebarBrandMark onBackdrop={false} />
+        {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+      </div>
+    </div>
+  );
+}
+
+function HistoryNavigationButton({
+  direction,
+  onBackdrop,
+}: {
+  direction: HistoryDirection;
+  onBackdrop: boolean;
+}) {
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const enabled = useCanNavigateHistory(direction);
+  const gt = useGT();
+  const label = direction === "back" ? gt("Go back") : gt("Go forward");
+  const shortcutLabel = shortcutLabelForCommand(
+    keybindings,
+    direction === "back" ? "navigation.back" : "navigation.forward",
+  );
+  const Icon = direction === "back" ? ArrowLeftIcon : ArrowRightIcon;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            aria-label={label}
+            className={cn(
+              "[-webkit-app-region:no-drag]",
+              onBackdrop && "relative top-auto translate-y-0",
+            )}
+            disabled={!enabled}
+            onClick={() => navigateHistory(direction)}
+            size="icon-sm"
+            variant={onBackdrop ? "media-navigation" : "ghost"}
+          />
+        }
+      >
+        <Icon className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipPopup side="bottom">
+        {label}
+        {shortcutLabel ? ` (${shortcutLabel})` : ""}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+  const gt = useGT();
+  return (
+    <Link
+      aria-label={gt("Botvis home")}
+      className={cn(
+        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        onBackdrop ? "text-white" : "text-foreground",
+      )}
+      to="/"
+    >
+      <SidebarBrandMark onBackdrop={onBackdrop} />
+    </Link>
+  );
+}
+
+function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+  return (
+    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+      <T3Wordmark aria-hidden className="h-[1cap] w-auto shrink-0" />
+      <span
+        className={cn(
+          "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+          onBackdrop ? "text-white/70" : "text-muted-foreground",
+        )}
+      >
+        {APP_BASE_NAME}
+      </span>
+    </span>
+  );
+}
+
+function SidebarUtilityItem({
+  icon,
+  label,
+  track,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  track: string;
+  onClick: () => void;
+}) {
+  const tooltipSide = useSidebarFooterTooltipSide();
+  return (
+    <SidebarMenuItem className="shrink-0">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <SidebarMenuButton aria-label={label} data-track={track} onClick={onClick} size="icon">
+              {icon}
+            </SidebarMenuButton>
+          }
+        />
+        <TooltipPopup side={tooltipSide}>{label}</TooltipPopup>
+      </Tooltip>
+    </SidebarMenuItem>
+  );
+}
+
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+  const navigate = useNavigate();
+  const navigateToMainApp = useNavigateToMainApp();
+  const gt = useGT();
+  const { isMobile, setOpenMobile } = useSidebar();
+  // UpComputer: follows the page on screen, like the settings nav that replaces
+  // this sidebar, rather than a path whose page is still loading.
+  const locationPathname = useLocation({ select: (location) => location.pathname });
+  const isOnUtilityPage = isSidebarUtilityPage(useShownPathname() ?? locationPathname);
+  const pullRequestsSupported = usePullRequestsSupported();
+  const issuesShown = useIssuesShown();
+  const issuesSupported = useIssuesSupported() && issuesShown;
+  const closeMobileSidebar = () => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
+  };
+  const handlePullRequestsClick = () => {
+    closeMobileSidebar();
+    void navigate({
+      to: "/pull-requests",
+      search: readPullRequestListPreferences(),
+    });
+  };
+  const handleIssuesClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/issues", search: readIssueListPreferences() });
+  };
+  const handleSettingsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings" });
+  };
+
+  const handleUsageClick = () => {
+    if (isMobile) {
+      setOpenMobile(false);
+    }
+    void navigate({ to: "/usage" });
+  };
+
+  const handleOntologyClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "ontology" } });
+  };
+
+  const handleBackClick = () => {
+    closeMobileSidebar();
+    void navigateToMainApp();
+  };
+
+  const renderBotvisMoreMenuHeader = (close: () => void) => (
+    <div className="mb-2 flex flex-col gap-0.5 border-b border-foreground/7 pb-2">
+      <button
+        type="button"
+        data-track="sidebar.more.ontology"
+        onClick={() => {
+          close();
+          handleOntologyClick();
+        }}
+        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <NetworkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">
+          <T>Ontology &amp; Memory</T>
+        </span>
+      </button>
+      <button
+        type="button"
+        data-track="sidebar.more.usage"
+        onClick={() => {
+          close();
+          handleUsageClick();
+        }}
+        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChartNoAxesColumnIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">
+          <T>Usage</T>
+        </span>
+      </button>
+      {pullRequestsSupported ? (
+        <button
+          type="button"
+          data-track="sidebar.more.pull_requests"
+          onClick={() => {
+            close();
+            handlePullRequestsClick();
+          }}
+          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <PullRequestGlyph.pullRequest className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate">
+            <T>Pull requests</T>
+          </span>
+        </button>
+      ) : null}
+      {issuesSupported ? (
+        <button
+          type="button"
+          data-track="sidebar.more.issues"
+          onClick={() => {
+            close();
+            handleIssuesClick();
+          }}
+          className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <IssueGlyph.issue className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate">
+            {gt("Issues", { $context: "sidebar link to the list of issues" })}
+          </span>
+        </button>
+      ) : null}
+    </div>
+  );
+
+  return (
+    <SidebarMenu className="flex-row items-center">
+      {isOnUtilityPage ? (
+        <SidebarMenuItem className="min-w-0 flex-1">
+          <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
+            <ArrowLeftIcon />
+            <span>
+              <T>Back</T>
+            </span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      ) : hasBotvisFeature ? (
+        <>
+          <SidebarViewModeToggle />
+          <SidebarUtilityItem
+            icon={<SettingsIcon />}
+            label={gt("Settings")}
+            track="sidebar.settings"
+            onClick={handleSettingsClick}
+          />
+          {productSurface("sidebarNotifications") === "upcomputer" ? (
+            <SidebarNotifications triggerKind="more" moreMenuHeader={renderBotvisMoreMenuHeader} />
+          ) : (
+            <SidebarUtilityItem
+              icon={<ChartNoAxesColumnIcon />}
+              label={gt("Usage")}
+              track="sidebar.usage"
+              onClick={handleUsageClick}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <SidebarUtilityItem
+            icon={<SettingsIcon />}
+            label={gt("Settings")}
+            track="sidebar.settings"
+            onClick={handleSettingsClick}
+          />
+          <ProductSidebarFooterNavigation />
+          {pullRequestsSupported ? (
+            <SidebarUtilityItem
+              icon={<PullRequestGlyph.pullRequest />}
+              label={gt("Pull requests")}
+              track="sidebar.pull_requests"
+              onClick={handlePullRequestsClick}
+            />
+          ) : null}
+          {issuesSupported ? (
+            <SidebarUtilityItem
+              icon={<IssueGlyph.issue />}
+              label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+              track="sidebar.issues"
+              onClick={handleIssuesClick}
+            />
+          ) : null}
+          <SidebarUtilityItem
+            icon={<ChartNoAxesColumnIcon />}
+            label={gt("Usage")}
+            track="sidebar.usage"
+            onClick={handleUsageClick}
+          />
+        </>
+      )}
+      {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
+      {!hasBotvisFeature || isOnUtilityPage ? (
+        productSurface("sidebarNotifications") === "upcomputer" ? (
+          <SidebarNotifications />
+        ) : (
+          <>
+            <SidebarThreadUndoNotice />
+            <SidebarUpdatePill />
+          </>
+        )
+      ) : null}
+    </SidebarMenu>
+  );
+});
+
+export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+  return (
+    <SidebarFooter ref={observeSidebarFooterHeight}>
+      <SidebarProviderUpdatePill />
+      {productSurface("sidebarNotifications") === "upcomputer" ? (
+        <SidebarFooterNotices />
+      ) : (
+        <SidebarUpdateArchitectureWarning />
+      )}
+      <SidebarUtilityMenu />
+    </SidebarFooter>
+  );
+});

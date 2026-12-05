@@ -1,0 +1,27 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "lib": ["ESNext", "esnext.disposable"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "suggestion",
+          "deterministicKeys": "suggestion",
+          "globalConsoleInEffect": "suggestion",
+          "globalDate": "suggestion",
+          "globalDateInEffect": "suggestion",
+          "globalErrorInEffectFailure": "suggestion",
+          "instanceOfSchema": "suggestion",
+          "missingReturnYieldStar": "suggestion",
+          "multipleEffectProvide": "suggestion",
+          "nodeBuiltinImport": "suggestion",
+          "globalJsonInEffect": "suggestion",
+          "unknownInEffectCatch": "suggestion"
+        }
+      }
+    ]
+  },
+  "include": ["src"]
+}

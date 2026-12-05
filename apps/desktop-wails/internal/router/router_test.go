@@ -1,0 +1,560 @@
+package router
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/discovery"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
+)
+
+type routerTestEnv struct {
+	st   *store.Store
+	disc *discovery.Service
+	svc  *Service
+	root string
+}
+
+func setupRouterTestEnv(t *testing.T) routerTestEnv {
+	t.Helper()
+	tmp := t.TempDir()
+	st, err := store.Open(context.Background(), store.Options{
+		DBPath:       filepath.Join(tmp, "botvis-control-plane.db"),
+		ArtifactsDir: filepath.Join(tmp, "artifacts"),
+	})
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = st.Close()
+	})
+
+	disc := discovery.NewService(st, "local-test")
+	svc := NewService(st, disc)
+	return routerTestEnv{
+		st:   st,
+		disc: disc,
+		svc:  svc,
+		root: filepath.Join(tmp, "workspace"),
+	}
+}
+
+func seedTestProject(t *testing.T, env routerTestEnv, p domain.ProjectInstance) domain.ProjectInstance {
+	t.Helper()
+	ctx := context.Background()
+	if err := os.MkdirAll(p.RealPath, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", p.RealPath, err)
+	}
+	// Ensure root group exists if needed.
+	groups, err := env.disc.ListRootGroups(ctx)
+	if err != nil {
+		t.Fatalf("ListRootGroups: %v", err)
+	}
+	if len(groups) == 0 {
+		if err := os.MkdirAll(env.root, 0o755); err != nil {
+			t.Fatalf("mkdir root: %v", err)
+		}
+		g, err := env.disc.CreateRootGroup(ctx, domain.CreateRootGroupInput{Name: "ws", Path: env.root})
+		if err != nil {
+			t.Fatalf("CreateRootGroup: %v", err)
+		}
+		groups = []domain.ProjectRootGroup{g}
+	}
+	if p.RootGroupID == "" {
+		p.RootGroupID = groups[0].ID
+	}
+	if p.HostID == "" {
+		p.HostID = "local-test"
+	}
+	if p.StableKey == "" {
+		p.StableKey = p.HostID + "::" + p.RealPath + "::"
+	}
+	if p.Status == "" {
+		p.Status = "active"
+	}
+	if p.HealthStatus == "" {
+		p.HealthStatus = "unknown"
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO projects (
+			id, root_group_id, host_id, stable_key, name, real_path, workspace_root,
+			remote_url, default_branch, scan_fingerprint, kind, derived_tags, user_tags,
+			aliases, status, health_status, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'fp', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.RootGroupID, p.HostID, p.StableKey, p.Name, p.RealPath, p.WorkspaceRoot,
+		p.RemoteURL, p.DefaultBranch, p.Kind,
+		mustMarshalStrings(p.DerivedTags), mustMarshalStrings(p.UserTags), mustMarshalStrings(p.Aliases),
+		p.Status, p.HealthStatus, now, now,
+	)
+	if err != nil {
+		t.Fatalf("insert test project %s: %v", p.ID, err)
+	}
+	return p
+}
+
+func TestBotsRosterAndActivity(t *testing.T) {
+	ctx := context.Background()
+	env := setupRouterTestEnv(t)
+
+	// Fresh state seeds 1 single editable/deletable personal Bot ("bot-default") instead of the old 7-bot hierarchy.
+	bots, err := env.svc.ListBots(ctx)
+	if err != nil || len(bots) != 1 || bots[0].ID != "bot-default" || bots[0].Name != "Botvis" {
+		t.Fatalf("expected 1 default personal bot (bot-default), got %+v err=%v", bots, err)
+	}
+	if len(env.svc.ListBotTemplates(ctx)) == 0 {
+		t.Fatalf("expected optional starter bot templates")
+	}
+	// Deleting bot-default and re-running SeedDefaults must not resurrect it.
+	if err := env.svc.DeleteBot(ctx, "bot-default"); err != nil {
+		t.Fatalf("DeleteBot(bot-default) failed: %v", err)
+	}
+	if err := env.st.SeedDefaults(ctx); err != nil {
+		t.Fatalf("SeedDefaults after delete failed: %v", err)
+	}
+	botsAfterDelete, err := env.svc.ListBots(ctx)
+	if err != nil || len(botsAfterDelete) != 0 {
+		t.Fatalf("expected 0 bots after deleting bot-default and re-seeding, got %d err=%v", len(botsAfterDelete), err)
+	}
+
+	// CreateBot + UpdateBot + DeleteBot + ResolveBotProjects CRUD
+	webBot, err := env.svc.CreateBot(ctx, domain.CreateBotInput{
+		ID:              "bot-web",
+		Name:            "WebBot",
+		Description:     "Manages web projects",
+		Instructions:    "Check web health and UI",
+		DefaultProvider: "claude",
+		DefaultModel:    "claude-sonnet-4-5",
+		PermissionMode:  "workspace_write",
+		ProjectScope:    &domain.BotProjectScope{Mode: "filter", Tags: []string{"web"}},
+	})
+	if err != nil || webBot.ID != "bot-web" {
+		t.Fatalf("CreateBot failed: %+v err=%v", webBot, err)
+	}
+
+	newDesc := "Updated web portfolio bot"
+	updatedWeb, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{Description: &newDesc})
+	if err != nil || updatedWeb.Description != newDesc {
+		t.Fatalf("UpdateBot failed: %+v err=%v", updatedWeb, err)
+	}
+
+	saved, err := env.svc.SaveBot(ctx, domain.BotProfile{
+		ID:           "bot-custom",
+		Name:         "CustomBot",
+		Role:         "worker",
+		Enabled:      true,
+		Tags:         []string{"go", "sql"},
+		Capabilities: []string{"read", "write"},
+	})
+	if err != nil || saved.ID != "bot-custom" {
+		t.Fatalf("SaveBot failed: %+v err=%v", saved, err)
+	}
+	if err := env.svc.DeleteBot(ctx, "bot-custom"); err != nil {
+		t.Fatalf("DeleteBot failed: %v", err)
+	}
+	if gone, err := env.svc.GetBot(ctx, "bot-custom"); err != nil || gone != nil {
+		t.Fatalf("expected bot-custom to be deleted, got %+v err=%v", gone, err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// Task 1: unread, needsAction, running run, pending approval
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO tasks (id, title, description, scope, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at) VALUES ('t1', 'Fix UI', '', 'global', 'bot-web', 'chat', 'needs_user', 1, 'normal', '{}', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	// Task 2: read, not needsAction, completed run
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO tasks (id, title, description, scope, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at) VALUES ('t2', 'Build CSS', '', 'global', 'bot-web', 'chat', 'done', 0, 'normal', '{}', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO read_receipts (task_id, user_id, read_at) VALUES ('t2', 'local-user', ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO approvals (id, task_id, bot_id, actor, action, risk_level, status, summary, request_payload, created_at, updated_at) VALUES ('apr1', 't1', 'bot-web', 'bot-web', 'deploy', 'high', 'pending', 'Deploy', '{}', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	earlier := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO runs (id, task_id, provider, account_id, model, status, created_at, updated_at) VALUES ('r-old', 't2', 'claude', 'acct-claude-primary', 'claude-sonnet-4-5', 'completed', ?, ?)`, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.st.DB().ExecContext(ctx, `INSERT INTO runs (id, task_id, provider, account_id, model, status, created_at, updated_at) VALUES ('r-live', 't1', 'claude', 'acct-claude-primary', 'claude-sonnet-4-5', 'running', ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	roster, err := env.svc.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster: %v", err)
+	}
+	var webRoster *domain.BotRosterItem
+	for i := range roster {
+		if roster[i].ID == "bot-web" {
+			webRoster = &roster[i]
+			break
+		}
+	}
+	if webRoster == nil {
+		t.Fatalf("bot-web not in roster")
+	}
+	if webRoster.Unread != 1 || webRoster.NeedsAction != 1 || webRoster.Approvals != 1 || webRoster.Running != 1 {
+		t.Fatalf("unexpected bot-web roster counts: %+v", webRoster)
+	}
+	if webRoster.LastRunStatus == nil || *webRoster.LastRunStatus != "running" {
+		t.Fatalf("expected lastRunStatus=running, got %v", webRoster.LastRunStatus)
+	}
+
+	act, err := env.svc.GetBotActivity(ctx, "bot-web")
+	if err != nil {
+		t.Fatalf("GetBotActivity: %v", err)
+	}
+	if len(act.Tasks) != 2 || len(act.Runs) != 2 || len(act.Approvals) != 1 {
+		t.Fatalf("unexpected GetBotActivity: %+v", act)
+	}
+
+	if _, err := env.svc.GetBotActivity(ctx, "missing-bot"); err == nil {
+		t.Fatalf("expected NotFoundError for missing bot")
+	} else {
+		var nf *domain.NotFoundError
+		if !errors.As(err, &nf) {
+			t.Fatalf("expected NotFoundError, got %T: %v", err, err)
+		}
+	}
+}
+
+func TestPlanRouteMentionsScoringAndHierarchy(t *testing.T) {
+	ctx := context.Background()
+	env := setupRouterTestEnv(t)
+
+	if _, err := env.svc.CreateBot(ctx, domain.CreateBotInput{
+		ID:              "bot-release",
+		Name:            "ReleaseBot",
+		Role:            "domain",
+		DefaultProvider: "codex",
+		DefaultModel:    "gpt-5.3-codex",
+		PermissionMode:  "approval_required",
+		ProjectScope:    &domain.BotProjectScope{Mode: "all"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteAPI := "https://github.com/botvis/youidian-api.git"
+	remoteWebA := "https://github.com/botvis/plotlyzer.git"
+	remoteWebB := "https://github.com/botvis/texelgrove.git"
+	remoteInfra := "git@github.com:botvis/k8s-fleet.git"
+
+	apiProj := seedTestProject(t, env, domain.ProjectInstance{
+		ID:            "youidian-api",
+		Name:          "youidian-api",
+		RealPath:      filepath.Join(env.root, "youidian-api"),
+		WorkspaceRoot: filepath.Join(env.root, "youidian-api"),
+		RemoteURL:     &remoteAPI,
+		Kind:          "backend",
+		DerivedTags:   []string{"web", "deployable"},
+		Aliases:       []string{"api"},
+	})
+	webA := seedTestProject(t, env, domain.ProjectInstance{
+		ID:            "plotlyzer",
+		Name:          "plotlyzer",
+		RealPath:      filepath.Join(env.root, "apps", "web-fe"),
+		WorkspaceRoot: filepath.Join(env.root, "apps", "web-fe"),
+		RemoteURL:     &remoteWebA,
+		Kind:          "web",
+		DerivedTags:   []string{"web", "nextjs"},
+		UserTags:      []string{"prod-site"},
+		Aliases:       []string{"chart-app", "plotlyzer.com"},
+	})
+	webB := seedTestProject(t, env, domain.ProjectInstance{
+		ID:            "texelgrove",
+		Name:          "texelgrove",
+		RealPath:      filepath.Join(env.root, "sites", "astro-portal"),
+		WorkspaceRoot: filepath.Join(env.root, "sites", "astro-portal"),
+		RemoteURL:     &remoteWebB,
+		Kind:          "web",
+		DerivedTags:   []string{"web", "astro"},
+		UserTags:      []string{"prod-site"},
+		Aliases:       []string{"materials"},
+	})
+	infraProj := seedTestProject(t, env, domain.ProjectInstance{
+		ID:            "k8s-fleet",
+		Name:          "k8s-fleet",
+		RealPath:      filepath.Join(env.root, "infra", "k8s-fleet"),
+		WorkspaceRoot: filepath.Join(env.root, "infra", "k8s-fleet"),
+		RemoteURL:     &remoteInfra,
+		Kind:          "infra",
+		DerivedTags:   []string{"infra", "kubernetes", "deployable"},
+		Aliases:       []string{"cluster"},
+	})
+
+	// 1. Explicit @Bot and @Project mention
+	planDirect, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "@ReleaseBot @youidian-api fix health check",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute direct: %v", err)
+	}
+	if planDirect.Status != "ready" || planDirect.Bot == nil || planDirect.Bot.ID != "bot-release" || planDirect.Project == nil || planDirect.Project.ID != apiProj.ID {
+		t.Fatalf("unexpected direct plan: %+v", planDirect)
+	}
+	if planDirect.ExplicitMentions == nil || planDirect.ExplicitMentions.Bot == nil || *planDirect.ExplicitMentions.Bot != "ReleaseBot" || planDirect.ExplicitMentions.Project == nil || *planDirect.ExplicitMentions.Project != "youidian-api" {
+		t.Fatalf("unexpected explicitMentions: %+v", planDirect.ExplicitMentions)
+	}
+
+	// 2. Explicit filesystem path and Git/domain URL override conversation scope
+	planPath, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text:              "inspect " + webA.RealPath + " build logs",
+		CurrentProjectID:  &apiProj.ID,
+		ConversationScope: "project",
+	})
+	if err != nil || planPath.Status != "ready" || planPath.Project == nil || planPath.Project.ID != webA.ID {
+		t.Fatalf("expected explicit path to win, got %+v err=%v", planPath, err)
+	}
+
+	planRemote, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "check deployment for https://github.com/botvis/k8s-fleet/issues/12",
+	})
+	if err != nil || planRemote.Status != "ready" || planRemote.Project == nil || planRemote.Project.ID != infraProj.ID {
+		t.Fatalf("expected remote URL match k8s-fleet, got %+v err=%v", planRemote, err)
+	}
+
+	planDomain, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "check SEO headers on https://plotlyzer.com/export",
+	})
+	if err != nil || planDomain.Status != "ready" || planDomain.Project == nil || planDomain.Project.ID != webA.ID {
+		t.Fatalf("expected domain URL match plotlyzer, got %+v err=%v", planDomain, err)
+	}
+
+	// 3. Exact alias > tag > relative path > keyword weighting check
+	planAlias, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "fix rendering in materials vs apps/web-fe",
+	})
+	if err != nil || planAlias.Status != "ready" || planAlias.Project == nil || planAlias.Project.ID != webB.ID {
+		t.Fatalf("expected exact alias 'materials' (62) to beat relative path 'apps/web-fe' (12), got %+v err=%v", planAlias, err)
+	}
+
+	planTagVsPath := BuildRoutePlan(
+		domain.RouteInput{Text: "update nextjs feature in org/client-b"},
+		[]domain.ProjectInstance{
+			{ID: "p-tag", Name: "svc-a", RealPath: "/tmp/org/svc-a", Status: "active", Kind: "web", DerivedTags: []string{"nextjs"}},
+			{ID: "p-path", Name: "svc-b", RealPath: "/tmp/org/client-b", Status: "active", Kind: "backend"},
+		},
+		nil,
+		PlanOptions{},
+	)
+	if len(planTagVsPath.Candidates) < 2 || planTagVsPath.Candidates[0].Project.ID != "p-tag" || planTagVsPath.Candidates[0].Score <= planTagVsPath.Candidates[1].Score {
+		t.Fatalf("expected tag 'nextjs' (+16) to beat relative path 'org/client-b' (+12), got %+v", planTagVsPath.Candidates)
+	}
+
+	planRelVsKw := BuildRoutePlan(
+		domain.RouteInput{Text: "check sites/astro-portal billing"},
+		[]domain.ProjectInstance{
+			{ID: "p-kw", Name: "billing-worker", RealPath: "/tmp/billing-worker", Status: "active", Kind: "backend"},
+			{ID: "p-path", Name: "alpha", RealPath: "/tmp/sites/astro-portal", Status: "active", Kind: "web"},
+		},
+		nil,
+		PlanOptions{},
+	)
+	if len(planRelVsKw.Candidates) < 2 || planRelVsKw.Candidates[0].Project.ID != "p-path" || planRelVsKw.Candidates[0].Score <= planRelVsKw.Candidates[1].Score {
+		t.Fatalf("expected relative path (+12) > keyword (+8), got %+v", planRelVsKw.Candidates)
+	}
+}
+
+func TestPlanRouteAmbiguityLowConfidenceAndPortfolio(t *testing.T) {
+	ctx := context.Background()
+	env := setupRouterTestEnv(t)
+
+	// Two projects sharing the same alias -> ambiguous -> needs_confirmation!
+	seedTestProject(t, env, domain.ProjectInstance{
+		ID:          "portal-v1",
+		Name:        "portal-v1",
+		RealPath:    filepath.Join(env.root, "portal-v1"),
+		Kind:        "web",
+		DerivedTags: []string{"web", "nextjs"},
+		Aliases:     []string{"portal"},
+	})
+	seedTestProject(t, env, domain.ProjectInstance{
+		ID:          "portal-v2",
+		Name:        "portal-v2",
+		RealPath:    filepath.Join(env.root, "portal-v2"),
+		Kind:        "web",
+		DerivedTags: []string{"web", "vite"},
+		Aliases:     []string{"portal"},
+	})
+	seedTestProject(t, env, domain.ProjectInstance{
+		ID:          "infra-core",
+		Name:        "infra-core",
+		RealPath:    filepath.Join(env.root, "infra-core"),
+		Kind:        "infra",
+		DerivedTags: []string{"infra", "terraform"},
+	})
+
+	ambig, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "fix login bug in portal",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute ambiguous: %v", err)
+	}
+	if ambig.Status != "needs_confirmation" || ambig.RequiresConfirmation == nil || !*ambig.RequiresConfirmation || ambig.Project != nil {
+		t.Fatalf("expected ambiguous match to require confirmation, got %+v", ambig)
+	}
+	if len(ambig.Candidates) < 2 {
+		t.Fatalf("expected candidate list on ambiguity, got %+v", ambig.Candidates)
+	}
+
+	// Low confidence generic prompt -> needs_confirmation
+	lowConf, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "please check the homepage layout",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute lowConf: %v", err)
+	}
+	if lowConf.Status != "needs_confirmation" || lowConf.RequiresConfirmation == nil || !*lowConf.RequiresConfirmation {
+		t.Fatalf("expected needs_confirmation on low-confidence request, got %+v", lowConf)
+	}
+
+	// Multi-project portfolio planning
+	portfolio, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "check all web projects for broken links",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute portfolio: %v", err)
+	}
+	if portfolio.Status != "ready" || portfolio.TaskScope != "portfolio" || portfolio.Project != nil || len(portfolio.TargetProjects) != 2 {
+		t.Fatalf("unexpected portfolio plan: %+v", portfolio)
+	}
+
+	// Chinese + English portfolio tags
+	zhPortfolio, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text: "检查所有网站的 Next.js 部署回归测试",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute zh portfolio: %v", err)
+	}
+	if zhPortfolio.TaskScope != "portfolio" || zhPortfolio.IntentKind != "portfolio_fanout" || len(zhPortfolio.InferredTags) < 4 {
+		t.Fatalf("expected inferredTags and portfolio scope, got %+v", zhPortfolio)
+	}
+
+	// Unbound Bot chat (no project binding forced) + BotProjectScope filtering
+	opsBot, err := env.svc.CreateBot(ctx, domain.CreateBotInput{
+		ID:              "bot-ops",
+		Name:            "OpsAgent",
+		Instructions:    "Manage web sites",
+		DefaultProvider: "claude",
+		DefaultModel:    "claude-sonnet-4-5",
+		ProjectScope:    &domain.BotProjectScope{Mode: "filter", Tags: []string{"web"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	managed, err := env.svc.ResolveBotProjects(ctx, opsBot.ID)
+	if err != nil || len(managed.Projects) != 2 {
+		t.Fatalf("expected OpsAgent to manage 2 web projects, got %+v err=%v", managed, err)
+	}
+
+	chatPlan, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text:              "你好，我们先聊聊统一编码规范，记住以后默认使用 pnpm",
+		CurrentBotID:      &opsBot.ID,
+		ConversationScope: "bot",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute unbound chat: %v", err)
+	}
+	if chatPlan.Status != "ready" || chatPlan.IntentKind != "bot_chat" || chatPlan.TaskScope != "bot" {
+		t.Fatalf("expected ready bot_chat plan without project picker, got %+v", chatPlan)
+	}
+	if chatPlan.RequiresConfirmation == nil || *chatPlan.RequiresConfirmation {
+		t.Fatalf("expected requiresConfirmation=false for unbound bot chat")
+	}
+
+	fanoutPlan, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text:         "检查我管辖的所有项目健康状态",
+		CurrentBotID: &opsBot.ID,
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute bot-scoped fanout: %v", err)
+	}
+	if fanoutPlan.Status != "ready" || fanoutPlan.IntentKind != "portfolio_fanout" || len(fanoutPlan.TargetProjects) != 2 {
+		t.Fatalf("expected bot-scoped fanout over 2 web projects (excluding infra-core), got %+v", fanoutPlan)
+	}
+	if fanoutPlan.ExecutorSpec == nil || fanoutPlan.ExecutorSpec.Provider != "claude" {
+		t.Fatalf("expected DynamicExecutorSpec derived from bot, got %+v", fanoutPlan.ExecutorSpec)
+	}
+}
+
+func TestRouteTaskUpdatesTaskLinksAndEmitsEvent(t *testing.T) {
+	ctx := context.Background()
+	env := setupRouterTestEnv(t)
+
+	proj := seedTestProject(t, env, domain.ProjectInstance{
+		ID:          "web-alpha",
+		Name:        "web-alpha",
+		RealPath:    filepath.Join(env.root, "web-alpha"),
+		Kind:        "web",
+		DerivedTags: []string{"web", "nextjs"},
+	})
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO tasks (id, title, description, scope, primary_project_id, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at)
+		 VALUES ('task-route-1', 'Confirm target project', 'check navbar', 'project', NULL, 'bot-supervisor', 'chat', 'needs_user', 1, 'normal', '{}', ?, ?)`,
+		now,
+		now,
+	)
+	if err != nil {
+		t.Fatalf("insert needs_user task: %v", err)
+	}
+
+	botWeb := "bot-web"
+	confirmed := true
+	res, err := env.svc.RouteTask(ctx, "task-route-1", domain.RouteTaskInput{
+		ProjectID: proj.ID,
+		BotID:     &botWeb,
+		Confirmed: &confirmed,
+	})
+	if err != nil {
+		t.Fatalf("RouteTask failed: %v", err)
+	}
+	if res.Task.PrimaryProjectID == nil || *res.Task.PrimaryProjectID != proj.ID {
+		t.Fatalf("expected primaryProjectId=%s, got %v", proj.ID, res.Task.PrimaryProjectID)
+	}
+	if res.Task.AssignedBotID == nil || *res.Task.AssignedBotID != botWeb {
+		t.Fatalf("expected assignedBotId=%s, got %v", botWeb, res.Task.AssignedBotID)
+	}
+	if res.Task.Status != "queued" || res.Task.NeedsAction {
+		t.Fatalf("expected status=queued and needsAction=false after confirm, got status=%q needsAction=%v", res.Task.Status, res.Task.NeedsAction)
+	}
+	if len(res.Task.LinkedProjectIds) != 1 || res.Task.LinkedProjectIds[0] != proj.ID {
+		t.Fatalf("expected task_project_links to contain %s, got %v", proj.ID, res.Task.LinkedProjectIds)
+	}
+	if res.RoutePlan.Status != "ready" || res.RoutePlan.Project == nil || res.RoutePlan.Project.ID != proj.ID {
+		t.Fatalf("unexpected RoutePlan in RouteTaskResult: %+v", res.RoutePlan)
+	}
+
+	// Verify DB task_project_links row.
+	var linkRelation string
+	if err := env.st.DB().QueryRowContext(
+		ctx,
+		`SELECT relation FROM task_project_links WHERE task_id = 'task-route-1' AND project_id = ?`,
+		proj.ID,
+	).Scan(&linkRelation); err != nil || linkRelation != "primary" {
+		t.Fatalf("expected primary task_project_links row, got %q err=%v", linkRelation, err)
+	}
+
+	// Verify task.routed domain event emitted.
+	events, err := env.st.Events().List(ctx, domain.EventFilter{AggregateID: "task-route-1"})
+	if err != nil || len(events) == 0 || events[0].Type != "task.routed" {
+		t.Fatalf("expected task.routed event, got %+v err=%v", events, err)
+	}
+
+	// Verify NotFoundError for missing task/project.
+	if _, err := env.svc.RouteTask(ctx, "no-such-task", domain.RouteTaskInput{ProjectID: proj.ID}); err == nil {
+		t.Fatalf("expected NotFoundError for missing task")
+	}
+	if _, err := env.svc.RouteTask(ctx, "task-route-1", domain.RouteTaskInput{ProjectID: "no-such-project"}); err == nil {
+		t.Fatalf("expected NotFoundError for missing project")
+	}
+}

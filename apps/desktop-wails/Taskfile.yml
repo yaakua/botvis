@@ -1,0 +1,57 @@
+version: '3'
+
+vars:
+  APP_NAME: Botvis
+  BIN_DIR: bin
+
+tasks:
+  test:
+    desc: Run all Go unit tests with race detector
+    cmds:
+      - go test -count=1 -race -v ./internal/... ./cmd/...
+
+  vet:
+    desc: Run go vet across all Go packages
+    cmds:
+      - go vet ./...
+
+  build:desktop:
+    desc: Build botvis-desktop Wails binary
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - go build -trimpath -o {{.BIN_DIR}}/botvis-desktop{{exeExt}} ./cmd/botvis-desktop
+
+  build:server:
+    desc: Build botvis-server pure-Go headless server binary
+    cmds:
+      - mkdir -p {{.BIN_DIR}}
+      - go build -trimpath -o {{.BIN_DIR}}/botvis-server{{exeExt}} ./cmd/botvis-server
+
+  build:
+    desc: Build both botvis-desktop and botvis-server
+    deps:
+      - build:desktop
+      - build:server
+
+  dev:
+    desc: Run botvis-desktop in standalone dev mode against Vite dev server
+    cmds:
+      - go run ./cmd/botvis-desktop --standalone --dev-url http://127.0.0.1:5733
+
+  package:mac:
+    desc: Build web dist, Go binaries, and signed macOS Botvis.app bundle
+    dir: ../..
+    cmds:
+      - node scripts/build-wails-desktop.mjs --platform mac
+
+  package:win:
+    desc: Build Windows desktop and server binaries
+    dir: ../..
+    cmds:
+      - node scripts/build-wails-desktop.mjs --platform win
+
+  package:linux:
+    desc: Build Linux desktop and server binaries
+    dir: ../..
+    cmds:
+      - node scripts/build-wails-desktop.mjs --platform linux
