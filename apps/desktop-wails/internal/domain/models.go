@@ -165,15 +165,23 @@ type DynamicExecutorSpec struct {
 	SkillIDs             []string `json:"skillIds,omitempty"`
 }
 
+// BotStarterPrompt defines a clickable starter prompt displayed in an empty Bot conversation.
+type BotStarterPrompt struct {
+	Label  string `json:"label"`
+	Prompt string `json:"prompt"`
+}
+
 // BotProfile configures an autonomous or interactive agent persona in Botvis.
 type BotProfile struct {
-	ID                  string           `json:"id"`
-	Name                string           `json:"name"`
-	Enabled             bool             `json:"enabled"`
-	Avatar              *string          `json:"avatar,omitempty"`
-	Description         string           `json:"description,omitempty"`
-	Instructions        string           `json:"instructions,omitempty"`
-	CustomRoleLabel     *string          `json:"customRoleLabel,omitempty"`
+	ID                  string             `json:"id"`
+	Name                string             `json:"name"`
+	Enabled             bool               `json:"enabled"`
+	Avatar              *string            `json:"avatar,omitempty"`
+	Description         string             `json:"description,omitempty"`
+	Instructions        string             `json:"instructions,omitempty"`
+	ChatIntro           *string            `json:"chatIntro,omitempty"`
+	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
+	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
 	Role                string           `json:"role,omitempty"`
 	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
 	SkillIDs            []string         `json:"skillIds,omitempty"`

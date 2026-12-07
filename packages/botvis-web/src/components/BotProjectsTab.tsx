@@ -12,6 +12,8 @@ import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 
 import type { BotRosterItem } from "../api.ts";
+import { BotvisProjectIcon } from "./BotvisProjectIdentity.tsx";
+import { selectCoreProjectTags } from "./projectIdentity.logic.ts";
 import { HealthStatusBadge, ProjectStatusBadge } from "./StatusBadges.tsx";
 import {
   setBotvisWorkspaceMode,
@@ -151,7 +153,7 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <BotvisProjectIcon project={project} className="size-4 shrink-0" />
                     <span className="truncate font-semibold text-foreground">{project.name}</span>
                   </div>
                   <div className="flex items-center gap-1">
@@ -163,10 +165,7 @@ export function BotProjectsTab({ bot, onEditScope, onChatAboutProject }: BotProj
                   {project.realPath}
                 </div>
                 <div className="flex flex-wrap gap-1 pt-0.5">
-                  <Badge size="sm" variant="outline">
-                    {project.kind}
-                  </Badge>
-                  {[...project.userTags, ...project.derivedTags].slice(0, 5).map((tag) => (
+                  {selectCoreProjectTags(project, 3).map((tag) => (
                     <Badge key={tag} size="sm" variant="secondary">
                       {tag}
                     </Badge>

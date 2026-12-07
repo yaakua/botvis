@@ -238,11 +238,7 @@ function ProcessActionGroupRow({
         onClick={() => setExpanded((prev) => !prev)}
         className="group flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] leading-snug transition-colors hover:bg-accent/50"
       >
-        <StepIcon
-          type={group.primaryType}
-          isRunning={isGroupRunning}
-          isFailed={group.isFailed}
-        />
+        <StepIcon type={group.primaryType} isRunning={isGroupRunning} isFailed={group.isFailed} />
         <span
           className={`min-w-0 truncate ${
             group.isFailed
@@ -273,12 +269,7 @@ function ProcessActionGroupRow({
       {expanded ? (
         <div className="mt-0.5 mb-1 ml-4 space-y-0.5 border-l border-border/60 pl-2">
           {group.steps.map((step) => (
-            <ProcessStepRow
-              key={step.id}
-              step={step}
-              turnLive={turnLive}
-              isChinese={isChinese}
-            />
+            <ProcessStepRow key={step.id} step={step} turnLive={turnLive} isChinese={isChinese} />
           ))}
         </div>
       ) : null}

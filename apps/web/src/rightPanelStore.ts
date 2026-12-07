@@ -18,7 +18,9 @@ import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import { isHostPath } from "@t3tools/shared/path";
 import { useClosedViewStore } from "./closedViewStore";
+import { fileBreadcrumbParent } from "./components/files/filePath";
 import { m } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
@@ -147,12 +149,20 @@ export interface ThreadPanelVisibility {
   popoverOpen: boolean;
 }
 
+export type RightPanelHistoryEntry =
+  | { kind: "launcher" }
+  | { kind: "surface"; surfaceId: string }
+  | { kind: "folder"; relativePath: string; folderTrail?: string };
+
+const MAX_RIGHT_PANEL_HISTORY = 50;
+
 interface RightPanelStoreState {
   byThreadKey: Record<string, ThreadRightPanelState>;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
   consumeMaximizeRequest: (ref: ScopedThreadRef) => boolean;
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
+  historyByThreadKey: Record<string, RightPanelHistoryEntry[]>;
   userActionRevisionByThreadKey: Record<string, number>;
   closeRevisionByThreadKey: Record<string, number>;
   getUserActionRevision: (ref: ScopedThreadRef) => number;
@@ -235,6 +245,7 @@ interface RightPanelStoreState {
   reconcileFileSurfaces: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
+  goBack: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
@@ -525,13 +536,161 @@ const userAction = (
   return userActionOnThread(state, threadKey, updater, closesView);
 };
 
+function historyEntriesEqual(
+  left: RightPanelHistoryEntry | undefined,
+  right: RightPanelHistoryEntry,
+): boolean {
+  if (!left || left.kind !== right.kind) return false;
+  if (left.kind === "launcher") return true;
+  if (left.kind === "surface" && right.kind === "surface") {
+    return left.surfaceId === right.surfaceId;
+  }
+  if (left.kind === "folder" && right.kind === "folder") {
+    return left.relativePath === right.relativePath;
+  }
+  return false;
+}
+
+function historyEntryForPrevious(
+  previous: ThreadRightPanelState,
+  next: ThreadRightPanelState,
+): RightPanelHistoryEntry | null {
+  if (previous.activeSurfaceId === next.activeSurfaceId) return null;
+  if (previous.activeSurfaceId === null) {
+    return { kind: "launcher" };
+  }
+  const previousSurface = previous.surfaces.find(
+    (surface) => surface.id === previous.activeSurfaceId,
+  );
+  if (!previousSurface) return null;
+  const stillOpen = next.surfaces.some((surface) => surface.id === previousSurface.id);
+  if (!stillOpen) {
+    if (previousSurface.kind === "files") {
+      return {
+        kind: "folder",
+        relativePath: "",
+        ...(previousSurface.folderTrail ? { folderTrail: previousSurface.folderTrail } : {}),
+      };
+    }
+    if (previousSurface.kind === "file" && previousSurface.attachment === undefined) {
+      return {
+        kind: "folder",
+        relativePath: previousSurface.relativePath,
+        ...(previousSurface.folderTrail ? { folderTrail: previousSurface.folderTrail } : {}),
+      };
+    }
+    return null;
+  }
+  return { kind: "surface", surfaceId: previousSurface.id };
+}
+
+function replaceOrUpsertFolder(
+  current: ThreadRightPanelState,
+  relativePath: string,
+  folderTrail: string | undefined,
+): ThreadRightPanelState {
+  const trail = folderTrail !== undefined && folderTrail !== relativePath ? { folderTrail } : {};
+  const target: RightPanelSurface =
+    relativePath === ""
+      ? { ...singletonSurface("files"), ...trail }
+      : { ...fileSurface(relativePath, null, 1), ...trail };
+  const existing = current.surfaces.find((surface) => surface.id === target.id);
+  if (existing) {
+    return { ...current, isOpen: true, activeSurfaceId: existing.id };
+  }
+  const activeIndex = current.surfaces.findIndex(
+    (surface) => surface.id === current.activeSurfaceId,
+  );
+  const activeSurface = activeIndex >= 0 ? current.surfaces[activeIndex] : undefined;
+  if (
+    activeSurface &&
+    (activeSurface.kind === "files" ||
+      (activeSurface.kind === "file" && activeSurface.attachment === undefined))
+  ) {
+    const surfaces = current.surfaces.flatMap((surface, index) => {
+      if (index === activeIndex) return [target];
+      return target.kind === "file" && surface.kind === "files" ? [] : [surface];
+    });
+    return { ...current, isOpen: true, activeSurfaceId: target.id, surfaces };
+  }
+  const surfaces =
+    target.kind === "file"
+      ? [...current.surfaces.filter((surface) => surface.kind !== "files"), target]
+      : [...current.surfaces, target];
+  return { ...current, isOpen: true, activeSurfaceId: target.id, surfaces };
+}
+
+function resolveBackStep(
+  current: ThreadRightPanelState,
+  history: readonly RightPanelHistoryEntry[],
+): { next: ThreadRightPanelState; nextHistory: RightPanelHistoryEntry[] } | null {
+  if (!current.isOpen) return null;
+  const remaining = [...history];
+  while (remaining.length > 0) {
+    const entry = remaining.pop()!;
+    if (entry.kind === "launcher") {
+      if (current.activeSurfaceId === null) continue;
+      return {
+        next: { ...current, isOpen: true, activeSurfaceId: null },
+        nextHistory: remaining,
+      };
+    }
+    if (entry.kind === "surface") {
+      if (
+        entry.surfaceId === current.activeSurfaceId ||
+        !current.surfaces.some((surface) => surface.id === entry.surfaceId)
+      ) {
+        continue;
+      }
+      return {
+        next: { ...current, isOpen: true, activeSurfaceId: entry.surfaceId },
+        nextHistory: remaining,
+      };
+    }
+    const targetId = entry.relativePath === "" ? "files" : `file:${entry.relativePath}`;
+    if (targetId === current.activeSurfaceId) continue;
+    return {
+      next: replaceOrUpsertFolder(current, entry.relativePath, entry.folderTrail),
+      nextHistory: remaining,
+    };
+  }
+
+  const activeSurface = current.surfaces.find((surface) => surface.id === current.activeSurfaceId);
+  if (
+    activeSurface?.kind === "file" &&
+    activeSurface.attachment === undefined &&
+    !isHostPath(activeSurface.relativePath)
+  ) {
+    const parentPath = fileBreadcrumbParent(activeSurface.relativePath);
+    if (parentPath !== null) {
+      return {
+        next: replaceOrUpsertFolder(
+          current,
+          parentPath,
+          activeSurface.folderTrail ?? activeSurface.relativePath,
+        ),
+        nextHistory: remaining,
+      };
+    }
+  }
+
+  if (current.activeSurfaceId !== null) {
+    return {
+      next: { ...current, isOpen: true, activeSurfaceId: null },
+      nextHistory: remaining,
+    };
+  }
+  return null;
+}
+
 const userActionOnThread = (
   state: RightPanelStoreState,
   threadKey: string,
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
   closesView: boolean,
-): Partial<RightPanelStoreState> => ({
-  ...updateThread(state, threadKey, (current) => {
+): Partial<RightPanelStoreState> => {
+  const previous = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+  const updated = updateThread(state, threadKey, (current) => {
     const next = updater(current);
     if (next === current) return current;
     const removedDevices = current.surfaces.filter(
@@ -548,20 +707,60 @@ const userActionOnThread = (
         ]),
       ],
     };
-  }),
-  userActionRevisionByThreadKey: {
-    ...state.userActionRevisionByThreadKey,
-    [threadKey]: (state.userActionRevisionByThreadKey[threadKey] ?? 0) + 1,
-  },
-  ...(closesView
-    ? {
-        closeRevisionByThreadKey: {
-          ...state.closeRevisionByThreadKey,
-          [threadKey]: (state.closeRevisionByThreadKey[threadKey] ?? 0) + 1,
-        },
+  });
+  const next = updated.byThreadKey?.[threadKey] ?? EMPTY_THREAD_STATE;
+  let historyByThreadKey = state.historyByThreadKey;
+  if (closesView) {
+    if (next.surfaces.length === 0) {
+      if (threadKey in historyByThreadKey) {
+        const { [threadKey]: _removed, ...rest } = historyByThreadKey;
+        historyByThreadKey = rest;
       }
-    : {}),
-});
+    } else if (threadKey in historyByThreadKey) {
+      const pruned = (historyByThreadKey[threadKey] ?? []).filter(
+        (entry) =>
+          entry.kind !== "surface" ||
+          next.surfaces.some((surface) => surface.id === entry.surfaceId),
+      );
+      if (pruned.length !== (historyByThreadKey[threadKey]?.length ?? 0)) {
+        historyByThreadKey =
+          pruned.length > 0
+            ? { ...historyByThreadKey, [threadKey]: pruned }
+            : (() => {
+                const { [threadKey]: _removed, ...rest } = historyByThreadKey;
+                return rest;
+              })();
+      }
+    }
+  } else if (next.isOpen && previous.activeSurfaceId !== next.activeSurfaceId) {
+    const entry = historyEntryForPrevious(previous, next);
+    if (entry) {
+      const existing = historyByThreadKey[threadKey] ?? [];
+      if (!historyEntriesEqual(existing.at(-1), entry)) {
+        historyByThreadKey = {
+          ...historyByThreadKey,
+          [threadKey]: [...existing.slice(-(MAX_RIGHT_PANEL_HISTORY - 1)), entry],
+        };
+      }
+    }
+  }
+  return {
+    ...updated,
+    ...(historyByThreadKey !== state.historyByThreadKey ? { historyByThreadKey } : {}),
+    userActionRevisionByThreadKey: {
+      ...state.userActionRevisionByThreadKey,
+      [threadKey]: (state.userActionRevisionByThreadKey[threadKey] ?? 0) + 1,
+    },
+    ...(closesView
+      ? {
+          closeRevisionByThreadKey: {
+            ...state.closeRevisionByThreadKey,
+            [threadKey]: (state.closeRevisionByThreadKey[threadKey] ?? 0) + 1,
+          },
+        }
+      : {}),
+  };
+};
 
 const activated = (current: ThreadRightPanelState, surfaceId: string): ThreadRightPanelState =>
   current.surfaces.some((surface) => surface.id === surfaceId)
@@ -767,6 +966,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         return true;
       },
       threadPanelVisibilityByThreadKey: {},
+      historyByThreadKey: {},
       userActionRevisionByThreadKey: {},
       closeRevisionByThreadKey: {},
       getUserActionRevision: (ref) =>
@@ -1257,6 +1457,30 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             current.isOpen ? { ...current, isOpen: false } : current,
           ),
         ),
+      goBack: (ref) =>
+        set((state) => {
+          const guestKey = scopedThreadKey(ref);
+          const host = panelHosts.get(guestKey);
+          const threadKey = host === undefined ? guestKey : scopedThreadKey(host);
+          const current = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+          const resolved = resolveBackStep(current, state.historyByThreadKey[threadKey] ?? []);
+          if (!resolved) return state;
+          const nextHistoryByThreadKey =
+            resolved.nextHistory.length > 0
+              ? { ...state.historyByThreadKey, [threadKey]: resolved.nextHistory }
+              : (() => {
+                  const { [threadKey]: _removed, ...rest } = state.historyByThreadKey;
+                  return rest;
+                })();
+          return {
+            byThreadKey: updateThreadStateMap(state.byThreadKey, threadKey, () => resolved.next),
+            historyByThreadKey: nextHistoryByThreadKey,
+            userActionRevisionByThreadKey: {
+              ...state.userActionRevisionByThreadKey,
+              [threadKey]: (state.userActionRevisionByThreadKey[threadKey] ?? 0) + 1,
+            },
+          };
+        }),
       setMaximized: (ref, maximized) =>
         set((state) =>
           automaticUpdate(state, scopedThreadKey(ref), (current) => {
@@ -1316,6 +1540,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           if (
             !(threadKey in state.byThreadKey) &&
             !(threadKey in state.threadPanelVisibilityByThreadKey) &&
+            !(threadKey in state.historyByThreadKey) &&
             !(threadKey in state.userActionRevisionByThreadKey) &&
             !(threadKey in state.closeRevisionByThreadKey)
           ) {
@@ -1324,6 +1549,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           const { [threadKey]: _removed, ...byThreadKey } = state.byThreadKey;
           const { [threadKey]: _visibility, ...threadPanelVisibilityByThreadKey } =
             state.threadPanelVisibilityByThreadKey;
+          const { [threadKey]: _history, ...historyByThreadKey } = state.historyByThreadKey;
           const { [threadKey]: _revision, ...userActionRevisionByThreadKey } =
             state.userActionRevisionByThreadKey;
           const { [threadKey]: _closeRevision, ...closeRevisionByThreadKey } =
@@ -1331,6 +1557,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           return {
             byThreadKey,
             threadPanelVisibilityByThreadKey,
+            historyByThreadKey,
             userActionRevisionByThreadKey,
             closeRevisionByThreadKey,
           };
@@ -1444,4 +1671,15 @@ export function selectSelectedRightPanelSurface(
 ): RightPanelSurface | null {
   const state = selectThreadRightPanelState(byThreadKey, ref);
   return state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
+}
+
+export function selectCanGoBackRightPanel(
+  byThreadKey: Record<string, ThreadRightPanelState>,
+  historyByThreadKey: Record<string, RightPanelHistoryEntry[]>,
+  ref: ScopedThreadRef | null | undefined,
+): boolean {
+  if (!ref) return false;
+  const threadKey = scopedThreadKey(ref);
+  const current = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+  return resolveBackStep(current, historyByThreadKey[threadKey] ?? []) !== null;
 }

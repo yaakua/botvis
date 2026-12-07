@@ -1,9 +1,11 @@
 import type { ComponentType, ReactNode } from "react";
 import type {
   EnvironmentId,
+  MessageId,
   OrchestrationV2NotificationSource,
   OrchestrationV2TurnItem,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -72,6 +74,28 @@ export interface ExperimentalWebChatEmptyStateProps extends ExperimentalWebThrea
   readonly onInsertPrompt?: (prompt: string) => void;
 }
 
+export interface ExperimentalWebChatComposerAccessoryProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId | null;
+  readonly workspaceRoot: string | null;
+  readonly isBotMode: boolean;
+  readonly botId?: string | null | undefined;
+  readonly conversationId?: string | null | undefined;
+  readonly onSendPrompt: (text: string) => void;
+  readonly onInsertPrompt: (text: string) => void;
+  readonly onOpenChangedFiles?: (() => void) | undefined;
+}
+
+export interface ExperimentalWebChatMessageFooterProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
+  readonly runId: RunId | null;
+  readonly isBotMode: boolean;
+  readonly onSendPrompt: (text: string) => void;
+}
+
 /** What a feature's thread action can do when chosen. */
 export interface ExperimentalWebThreadActionContext {
   readonly navigate: (options: NavigateOptions) => Promise<void>;
@@ -113,8 +137,17 @@ export interface ExperimentalWebComposerRecipient {
   readonly name: string;
   readonly description: string;
   readonly icon?: ComponentType<{ readonly className?: string }>;
+  /** Optional category key (e.g. "bot" | "project") for balanced per-group `@` menu quotas. */
+  readonly group?: string | undefined;
+  /** Additional search terms (e.g. ids, aliases, paths) matched by the `@` picker. */
+  readonly searchTerms?: ReadonlyArray<string> | undefined;
   /** The recipient's own chat, which `@` then offers only as the recipient, not as a thread. */
   readonly chatThreadId?: ThreadId;
+  /**
+   * How mentioning this recipient behaves on submit: `"reroute"` (default) intercepts and sends
+   * through `recipient.send`, whereas `"inline-mention"` inserts `@Name ` and submits normally.
+   */
+  readonly behavior?: "reroute" | "inline-mention" | undefined;
   /**
    * Sends the text as the person's own message; rejects with the reason it was not sent.
    * `repliesHere` says the answer comes back to the open chat.
@@ -183,8 +216,14 @@ export interface ExperimentalWebFeatureContribution {
   readonly threadRowAccessory?: ComponentType<ExperimentalWebThreadRowAccessoryProps>;
   /** Follows the open thread's title in the chat header. */
   readonly chatHeaderAccessory?: ComponentType<ExperimentalWebThreadAccessoryProps>;
+  /** Follows the workspace controls inside the thread details panel. */
+  readonly threadDetailsAccessory?: ComponentType<ExperimentalWebRightPanelSurfaceProps>;
   /** Replaces the generic empty-thread placeholder for threads this feature owns. */
   readonly chatEmptyState?: ComponentType<ExperimentalWebChatEmptyStateProps>;
+  /** Renders inside the composer stack above the shell across Project View and Bot View. */
+  readonly chatComposerAccessory?: ComponentType<ExperimentalWebChatComposerAccessoryProps>;
+  /** Renders below individual assistant messages in the timeline. */
+  readonly chatMessageFooter?: ComponentType<ExperimentalWebChatMessageFooterProps>;
   /** Synchronously checks whether `chatEmptyState` owns the given thread. */
   readonly matchesChatEmptyState?: (thread: ExperimentalWebThreadAccessoryProps) => boolean;
   /**

@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  ProjectId,
   RpcScopeAuthorization,
   ThreadId,
   WS_METHODS,
@@ -17,7 +18,11 @@ import * as RpcTest from "effect/rpc/RpcTest";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { describe, expect, it } from "vite-plus/test";
 
-import { chatHeaderAccessoryElements, threadRowAccessoryElement } from "./ProductSlots";
+import {
+  chatHeaderAccessoryElements,
+  threadDetailsAccessoryElements,
+  threadRowAccessoryElement,
+} from "./ProductSlots";
 import {
   UPCOMPUTER_PRODUCT_FLAGS,
   UPCOMPUTER_PRODUCT_SURFACES,
@@ -27,6 +32,7 @@ import {
 import {
   defineExperimentalWebFeature,
   WebFeatureInvariantError,
+  type ExperimentalWebRightPanelSurfaceProps,
   type ExperimentalWebThreadAccessoryProps,
   type ExperimentalWebThreadRowAccessoryProps,
 } from "./WebFeature";
@@ -49,6 +55,7 @@ const NotesBadge = () => "3";
 const NotesRowAccessory = (props: ExperimentalWebThreadRowAccessoryProps) =>
   props.threadId === "thread-with-notes" ? "2 notes" : props.fallback;
 const NotesHeaderAccessory = (_props: ExperimentalWebThreadAccessoryProps) => "notes";
+const NotesDetailsAccessory = (_props: ExperimentalWebRightPanelSurfaceProps) => "details-notes";
 const PinsRowAccessory = (props: ExperimentalWebThreadRowAccessoryProps) => props.fallback;
 
 /** One feature in every slot. */
@@ -67,6 +74,7 @@ const notesFeature = defineExperimentalWebFeature({
   ],
   threadRowAccessory: NotesRowAccessory,
   chatHeaderAccessory: NotesHeaderAccessory,
+  threadDetailsAccessory: NotesDetailsAccessory,
   rpcGroups: [NotesGroup],
 });
 
@@ -118,6 +126,13 @@ describe("web product composition", () => {
       threadId: ThreadId.make("thread-with-notes"),
     });
     expect(header.map(renderNode)).toEqual(["notes"]);
+
+    const details = threadDetailsAccessoryElements(product, {
+      environmentId,
+      threadId: ThreadId.make("thread-with-notes"),
+      projectId: ProjectId.make("project-1"),
+    });
+    expect(details.map(renderNode)).toEqual(["details-notes"]);
   });
 
   it("keeps core's behavior when no feature fills a slot", () => {

@@ -16,6 +16,8 @@ import { composeExperimentalWebFeatures } from "./WebProduct";
 const {
   sidebarSection: _tasksSidebarSection,
   navigation: _tasksNavigation,
+  composerRecipients: _tasksComposerRecipients,
+  subscribeComposerRecipients: _tasksSubscribeComposerRecipients,
   ...TASKS_WEB_FEATURE_FOR_BOTVIS
 } = TASKS_WEB_FEATURE;
 

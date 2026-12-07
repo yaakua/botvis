@@ -1,12 +1,15 @@
 import { useCallback, useMemo, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
+  ArrowLeftIcon,
   ArrowLeftRightIcon,
   CheckCheckIcon,
   ExternalLinkIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  Trash2Icon,
   XCircleIcon,
 } from "lucide-react";
 import type {
@@ -30,20 +33,23 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 
+import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { TaskStatusBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
+  consumeBotvisChatReturnTarget,
   openBotvisHandoffModal,
   openBotvisTaskDrawer,
+  setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisRefreshEffect,
+  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, INBOX_STATUS_ORDER, sortInboxTasks } from "../sorting.ts";
 
 const ALL_SENTINEL = "__all__";
-const GLOBAL_PROJECT_SENTINEL = "__global__";
 
 const STATUS_LABELS: Readonly<Record<TaskStatus, readonly [string, string]>> = {
   needs_user: ["Needs User", "待处理"],
@@ -67,13 +73,15 @@ const PRIORITY_LABELS: Readonly<Record<InboxTaskPriority, readonly [string, stri
 
 export function BotvisInboxContent({ embedded = true }: { readonly embedded?: boolean }) {
   const api = useBotvisApi();
+  const navigate = useNavigate();
+  const { chatReturnTarget } = useBotvisStore();
   const t = useBotvisText();
 
   const [tasks, setTasks] = useState<InboxTask[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [readFilter, setReadFilter] = useState<"all" | "unread" | "needs_action">("all");
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("");
-  const [projectFilter, setProjectFilter] = useState<string>("");
+  const [projectFilterIds, setProjectFilterIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchResult, setBatchResult] = useState<BatchTaskResult | null>(null);
@@ -96,7 +104,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         api.listInboxTasks({
           filter: "all",
           status: statusFilter,
-          projectId: projectFilter || undefined,
+          projectId: projectFilterIds.length === 1 ? projectFilterIds[0] : undefined,
           q: searchQuery.trim() || undefined,
         }),
         api.searchProjects().catch(() => [] as ProjectInstance[]),
@@ -110,7 +118,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     } finally {
       setLoading(false);
     }
-  }, [api, projectFilter, searchQuery, statusFilter, t]);
+  }, [api, projectFilterIds, searchQuery, statusFilter, t]);
 
   useBotvisRefreshEffect(loadInbox);
 
@@ -121,15 +129,16 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
 
   const visibleTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const projectFilterSet = new Set(projectFilterIds);
     return sortInboxTasks(
       tasks.filter((task) => {
         if (readFilter === "unread" && task.isRead) return false;
         if (readFilter === "needs_action" && !task.needsAction) return false;
         if (statusFilter && task.status !== statusFilter) return false;
         if (
-          projectFilter &&
-          task.primaryProjectId !== projectFilter &&
-          !task.linkedProjectIds.includes(projectFilter)
+          projectFilterSet.size > 0 &&
+          (!task.primaryProjectId || !projectFilterSet.has(task.primaryProjectId)) &&
+          !task.linkedProjectIds.some((id) => projectFilterSet.has(id))
         ) {
           return false;
         }
@@ -144,7 +153,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         return true;
       }),
     );
-  }, [projectFilter, readFilter, searchQuery, statusFilter, tasks]);
+  }, [projectFilterIds, readFilter, searchQuery, statusFilter, tasks]);
 
   const statusSelectItems = useMemo(
     () => [
@@ -155,22 +164,6 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
       })),
     ],
     [t],
-  );
-
-  const projectSelectItems = useMemo(
-    () => [
-      { value: ALL_SENTINEL, label: t("All projects", "全部项目") },
-      ...projects.map((project) => ({ value: project.id, label: project.name })),
-    ],
-    [projects, t],
-  );
-
-  const createProjectItems = useMemo(
-    () => [
-      { value: GLOBAL_PROJECT_SENTINEL, label: t("Global / Portfolio", "全局 / 项目组合") },
-      ...projects.map((project) => ({ value: project.id, label: project.name })),
-    ],
-    [projects, t],
   );
 
   const prioritySelectItems = useMemo(
@@ -207,6 +200,18 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const runBatchAction = async (action: BatchTaskAction) => {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
+    if (
+      action === "delete" &&
+      typeof window !== "undefined" &&
+      !window.confirm(
+        t(
+          `Permanently delete ${ids.length} selected task(s)? Tasks with active runs must be cancelled first.`,
+          `确定永久删除已选的 ${ids.length} 个任务吗？正在运行的任务需先取消。`,
+        ),
+      )
+    ) {
+      return;
+    }
     setBusyBatch(action);
     setError(null);
     setBatchResult(null);
@@ -336,24 +341,18 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             <span className="block font-medium text-foreground">
               {t("Primary Project", "主项目")}
             </span>
-            <Select
-              value={newProjectId || GLOBAL_PROJECT_SENTINEL}
-              onValueChange={(value) =>
-                setNewProjectId(!value || value === GLOBAL_PROJECT_SENTINEL ? "" : value)
-              }
-              items={createProjectItems}
-            >
-              <SelectTrigger size="sm" aria-label={t("Primary Project", "主项目")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup align="start" alignItemWithTrigger={false}>
-                {createProjectItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            <BotvisProjectPicker
+              projects={projects}
+              mode="single"
+              suggestionsPlacement="inline"
+              selectedIds={newProjectId ? [newProjectId] : []}
+              onChange={(ids) => setNewProjectId(ids[0] ?? "")}
+              ariaLabel={t("Primary Project", "主项目")}
+              placeholder={t(
+                "Global / Portfolio (type to search project...)",
+                "全局 / 项目组合（输入关键词搜索项目...）",
+              )}
+            />
           </div>
 
           <div className="space-y-1 text-xs">
@@ -466,28 +465,17 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             </SelectPopup>
           </Select>
 
-          <Select
-            value={projectFilter || ALL_SENTINEL}
-            onValueChange={(value) =>
-              setProjectFilter(!value || value === ALL_SENTINEL ? "" : value)
-            }
-            items={projectSelectItems}
-          >
-            <SelectTrigger
-              size="compact"
-              className="w-40"
-              aria-label={t("Filter by project", "按项目筛选")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {projectSelectItems.map((item) => (
-                <SelectItem key={item.value} value={item.value}>
-                  {item.label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+          <BotvisProjectPicker
+            projects={projects}
+            mode="multiple"
+            compact
+            suggestionsPlacement="popover"
+            selectedIds={projectFilterIds}
+            onChange={setProjectFilterIds}
+            ariaLabel={t("Filter by project", "按项目筛选")}
+            placeholder={t("Filter by project...", "输入关键词筛选项目...")}
+            className="min-w-48 max-w-80"
+          />
         </div>
       </div>
 
@@ -544,6 +532,15 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             >
               <XCircleIcon className="size-3.5" />
               {t("Cancel", "取消任务")}
+            </Button>
+            <Button
+              size="xs"
+              variant="destructive-outline"
+              disabled={busyBatch !== null}
+              onClick={() => void runBatchAction("delete")}
+            >
+              <Trash2Icon className="size-3.5" />
+              {t("Delete", "删除任务")}
             </Button>
           </div>
         </div>
@@ -754,7 +751,38 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   if (embedded) return body;
 
   return (
-    <BotvisShell section="inbox" title={t("All Tasks", "全部任务")} actions={headerActions}>
+    <BotvisShell
+      section="inbox"
+      title={t("All Tasks", "全部任务")}
+      leading={
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-botvis-back-to-chat=""
+            title={
+              chatReturnTarget
+                ? t(
+                    `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                    `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                  )
+                : t("Back to Chat", "返回对话")
+            }
+            onClick={() => {
+              consumeBotvisChatReturnTarget();
+              setBotvisWorkspaceMode("bot");
+              void navigate({ to: "/$", params: { _splat: "botvis" } });
+            }}
+          >
+            <ArrowLeftIcon className="size-3.5" />
+            <span>{t("Back to Chat", "返回对话")}</span>
+          </Button>
+          <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+        </div>
+      }
+      actions={headerActions}
+    >
       {body}
     </BotvisShell>
   );

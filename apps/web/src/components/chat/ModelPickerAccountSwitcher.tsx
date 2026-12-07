@@ -14,6 +14,7 @@ import { memo, useState } from "react";
 
 import {
   useEnvironmentAutoSwitchAccounts,
+  useEnvironmentProviderInstances,
   useUpdateEnvironmentSettings,
 } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
@@ -21,7 +22,10 @@ import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../..
 import { useEnvironmentScope } from "../../state/session";
 import { Badge } from "../ui/badge";
 import { Switch } from "../ui/switch";
-import { resolveProviderPlanBadge } from "../settings/providerAccounts.logic";
+import {
+  resolveProviderPlanBadge,
+  resolveProviderSubscriptionExpiry,
+} from "../settings/providerAccounts.logic";
 import {
   formatAccountSecondaryLabel,
   formatAccountShortLabel,
@@ -54,6 +58,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const isOpen = openGroupKey === props.group.key;
   const autoSwitchEnabled = useEnvironmentAutoSwitchAccounts(props.environmentId);
+  const providerInstances = useEnvironmentProviderInstances(props.environmentId);
   const updateSettings = useUpdateEnvironmentSettings(props.environmentId);
   const canWriteSettings = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const supportsAutoSwitch = isAutoSwitchableDriver(props.group.driverKind);
@@ -63,7 +68,10 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
     props.group.entries.find((entry) => entry.instanceId === props.selectedInstanceId) ??
     props.group.representative;
   const selectedLabel = formatAccountShortLabel(selectedEntry, props.group.label);
-  const selectedPlanBadge = resolveProviderPlanBadge(selectedEntry.snapshot);
+  const selectedPlanBadge = resolveProviderPlanBadge(
+    selectedEntry.snapshot,
+    providerInstances[selectedEntry.instanceId],
+  );
   const selectedQuota = summarizeProviderAccountQuota(selectedEntry.snapshot, now);
   const selectedReady = isProviderInstancePickerReady(selectedEntry);
 
@@ -190,7 +198,12 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                   props.selectableUnavailableInstanceIds,
                 );
                 const quota = summarizeProviderAccountQuota(entry.snapshot, now);
-                const planBadge = resolveProviderPlanBadge(entry.snapshot);
+                const instanceConfig = providerInstances[entry.instanceId];
+                const planBadge = resolveProviderPlanBadge(entry.snapshot, instanceConfig);
+                const subscriptionExpiry = resolveProviderSubscriptionExpiry(
+                  instanceConfig?.subscriptionExpiresAt,
+                  now,
+                );
                 const primaryLabel = formatAccountShortLabel(entry, props.group.label);
                 const secondaryLabel = formatAccountSecondaryLabel(entry, primaryLabel);
 
@@ -232,6 +245,22 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                         {planBadge ? (
                           <Badge variant="secondary" size="sm">
                             {planBadge}
+                          </Badge>
+                        ) : null}
+                        {subscriptionExpiry ? (
+                          <Badge
+                            variant={
+                              subscriptionExpiry.state === "expired"
+                                ? "error"
+                                : subscriptionExpiry.state === "expiringSoon"
+                                  ? "warning"
+                                  : "outline"
+                            }
+                            size="sm"
+                          >
+                            {subscriptionExpiry.state === "expired"
+                              ? gt("Expired {date}", { date: subscriptionExpiry.date })
+                              : gt("Expires {date}", { date: subscriptionExpiry.date })}
                           </Badge>
                         ) : null}
                         {entry.isDefault ? (

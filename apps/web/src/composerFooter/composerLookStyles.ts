@@ -46,6 +46,13 @@ export const COMPOSER_CONTROL_TEXT_TRIGGER_CLASS = `h-8 min-h-0 min-w-0 shrink-0
 /** V1's model picker trigger width. */
 export const COMPOSER_MODEL_PICKER_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-64 shrink sm:max-w-80`;
 
+/** V1's model picker trigger width when an account pill is also shown inside the trigger. */
+export const COMPOSER_MODEL_PICKER_WITH_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-80 shrink sm:max-w-104`;
+
+/** Compact muted pill for the active account inside the model picker trigger; shrinks and truncates before the model name or effort. */
+export const COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS =
+  "min-w-8 max-w-28 shrink-[8] truncate rounded bg-muted px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-36";
+
 /**
  * The footer's paperclip and send are concentric with the card's bottom
  * corners: 9px from its outer edge (at the default 16px interface size), the

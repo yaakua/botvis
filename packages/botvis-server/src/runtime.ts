@@ -25,9 +25,19 @@ import type {
   ProjectKind,
   ProjectRootGroup,
   ProjectStatus,
+  QuickCommand,
+  QuickCommandCategory,
+  QuickCommandProposal,
+  QuickCommandProposalItem,
+  QuickCommandProposalStatus,
+  QuickCommandRun,
+  QuickCommandScope,
+  QuickCommandSource,
   RestoreReport,
   Run,
   ScanCheckpoint,
+  SessionBackgroundRun,
+  SessionBackgroundTriggeredBy,
   Task,
 } from "@botvis/contracts";
 import {
@@ -42,29 +52,44 @@ import {
   AssetFileMirror,
   BotContextAssembler,
   BotvisProjectionsStore,
+  QuickCommandRunner,
   SecretVaultService,
   TaskOrchestrator,
   ensureExternalDataDirLayout,
   exportBackup,
   getExternalDataDirStatus,
   id,
+  isHighRiskCommand,
+  normalizeWorkspacePath,
   resolveExternalDataDir,
+  resolveSafeCommandCwd,
   restoreBackup,
   type BackupBundle as ExecutionBackupBundle,
   type ExternalDataDirLayout,
+  type QuickCommandLogsResult,
+  type QuickCommandTriggeredBy,
+  type ReadQuickCommandLogsOptions,
+  type UpdateQuickCommandPatch,
 } from "@botvis/execution";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
+import { registerExternalBotSyncListener } from "../../../apps/server/src/extensionApi.ts";
 import { buildBotOnboardingPrompt, resolveOnboardingLocale } from "./botOnboarding.ts";
-import { reconcileStaleBotvisChatMessages } from "./chatBridge.ts";
+import {
+  reconcileStaleBotvisChatMessages,
+  startBotvisScheduleRunner,
+  watchBotvisRestartContinuations,
+} from "./chatBridge.ts";
+import { syncExternalBotsToBotvis } from "./tasksBotSync.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
   confirmProjectCandidate,
   runIncrementalRootGroupScan,
   saveProjectFullRecord,
   syncWorkspaceProjectRecords,
+  syncWorkspaceProjectRecordsAsync,
   updateProjectRecord,
   type WorkspaceProjectSyncInput,
 } from "./runtime-discovery.ts";
@@ -75,6 +100,9 @@ import {
   buildUsageResponse,
   createSupervisorDataStoreAdapter,
   filterProjects,
+  isTimestampAfter,
+  seedBotReadWatermarkBaselineIfNeeded,
+  updateBotReadWatermark,
 } from "./runtime-helpers.ts";
 import {
   applyTaskRoute,
@@ -83,6 +111,26 @@ import {
   executeTaskHandoff,
 } from "./runtime-routing.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
+
+const VALID_QUICK_COMMAND_CATEGORIES = new Set<QuickCommandCategory>([
+  "dev",
+  "test",
+  "build",
+  "lint",
+  "deploy",
+  "ops",
+  "custom",
+]);
+
+function safeNormalizeWorkspacePath(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    return normalizeWorkspacePath(trimmed);
+  } catch {
+    return null;
+  }
+}
 
 export interface BotvisControlPlaneOptions {
   readonly dataDir?: string | undefined;
@@ -97,7 +145,9 @@ export interface BotvisControlPlaneOptions {
 export class BotvisControlPlane {
   readonly dataDirLayout: ExternalDataDirLayout;
   readonly dbPath: string;
+  readonly botWorkspaceFallbackDir: string;
   readonly store: BotvisProjectionsStore;
+  readonly quickCommandRunner: QuickCommandRunner;
   readonly assetMirror: AssetFileMirror;
   readonly vault: SecretVaultService;
   readonly contextAssembler: BotContextAssembler;
@@ -106,10 +156,14 @@ export class BotvisControlPlane {
   readonly orchestrator: TaskOrchestrator;
   readonly supervisor: SupervisorToolkit;
   readonly emitter = new NodeEvents.EventEmitter();
+  private readonly now: () => Date;
   private readonly activeScans = new Map<string, AbortController>();
   private readonly scanCheckpoints = new Map<string, ScanCheckpoint>();
+  private readonly publishedQuickCommandRunExits = new Set<string>();
+  private readonly publishedBackgroundRunExits = new Set<string>();
 
   constructor(options: BotvisControlPlaneOptions = {}) {
+    this.now = options.now ?? (() => new Date());
     const resolvedLayout = resolveExternalDataDir({
       cliDataDir:
         options.dataDir ??
@@ -119,6 +173,7 @@ export class BotvisControlPlane {
     });
     this.dataDirLayout = ensureExternalDataDirLayout(resolvedLayout);
     this.dbPath = options.dbPath ?? this.dataDirLayout.stateDbPath;
+    this.botWorkspaceFallbackDir = NodePath.join(this.dataDirLayout.dataDir, "bot-chat-workspace");
     const artifactsDir = options.artifactsDir ?? this.dataDirLayout.artifactsDir;
     const vaultFilePath = options.vaultFilePath ?? this.dataDirLayout.vaultFilePath;
 
@@ -127,6 +182,12 @@ export class BotvisControlPlane {
       backupsDir: this.dataDirLayout.backupsDir,
       now: options.now,
     });
+    this.quickCommandRunner = new QuickCommandRunner({
+      logsDir: NodePath.join(artifactsDir, "quick-command-runs"),
+      store: this.store.quickCommands,
+      now: options.now,
+    });
+    this.store.quickCommands.markStaleRunsStopped();
     this.assetMirror = new AssetFileMirror(this.dataDirLayout);
     this.vault = new SecretVaultService({
       database: this.store.database,
@@ -195,6 +256,7 @@ export class BotvisControlPlane {
         this.broadcastEvent(ev),
       ),
     );
+    seedBotReadWatermarkBaselineIfNeeded(this.store, this.now);
     if (!options.skipSeed) {
       seedControlPlaneDefaults(this.store, this.orchestrator.accountBroker, this.assetMirror);
     }
@@ -298,6 +360,10 @@ export class BotvisControlPlane {
 
   syncWorkspaceProjects(items: ReadonlyArray<WorkspaceProjectSyncInput>) {
     return syncWorkspaceProjectRecords(this.discoveryCtx(), items);
+  }
+
+  syncWorkspaceProjectsAsync(items: ReadonlyArray<WorkspaceProjectSyncInput>) {
+    return syncWorkspaceProjectRecordsAsync(this.discoveryCtx(), items);
   }
 
   getProjectDetail(projectId: string) {
@@ -452,6 +518,47 @@ export class BotvisControlPlane {
     return buildBotRoster(this.store, this.orchestrator);
   }
 
+  markBotRead(
+    botId: string,
+    options: { readonly readAt?: string | undefined; readonly unread?: boolean | undefined } = {},
+  ): {
+    readonly botId: string;
+    readonly lastReadAt: string | null;
+    readonly hasUnreadCompletion: boolean;
+  } {
+    const bot = this.store.getBot(botId);
+    if (!bot) {
+      throw new NotFoundError(`Bot "${botId}" not found`);
+    }
+    const rosterEntry = this.listBotRoster().find((item) => item.id === botId);
+    const lastCompletedAt = rosterEntry?.lastCompletedAt ?? null;
+    const updated = updateBotReadWatermark(
+      this.store,
+      botId,
+      {
+        ...options,
+        lastCompletedAt,
+      },
+      this.now,
+    );
+    const lastReadAt = updated.byBotId[botId] ?? updated.baselineAt ?? null;
+    const hasUnreadCompletion =
+      (rosterEntry?.running ?? 0) === 0 &&
+      lastCompletedAt !== null &&
+      isTimestampAfter(lastCompletedAt, lastReadAt);
+    this.publishDomainEvent("bot", botId, "bot.read_updated", {
+      botId,
+      lastReadAt,
+      unread: Boolean(options.unread),
+      hasUnreadCompletion,
+    });
+    return {
+      botId,
+      lastReadAt,
+      hasUnreadCompletion,
+    };
+  }
+
   listBotTemplates(): ReadonlyArray<BotTemplate> {
     return BOT_TEMPLATES;
   }
@@ -463,6 +570,8 @@ export class BotvisControlPlane {
     avatar?: string | null | undefined;
     description?: string | undefined;
     instructions?: string | undefined;
+    chatIntro?: string | null | undefined;
+    starterPrompts?: BotProfile["starterPrompts"] | undefined;
     customRoleLabel?: string | null | undefined;
     role?: BotProfile["role"] | undefined;
     projectScope?: BotProjectScope | undefined;
@@ -491,6 +600,8 @@ export class BotvisControlPlane {
       avatar: input.avatar ?? "bot",
       description: input.description?.trim() ?? "",
       instructions: input.instructions ?? "",
+      chatIntro: input.chatIntro?.trim() ? input.chatIntro.trim() : null,
+      starterPrompts: input.starterPrompts ?? [],
       customRoleLabel: input.customRoleLabel ?? null,
       role: input.role,
       projectScope: input.projectScope ?? { mode: "all" },
@@ -992,7 +1103,943 @@ export class BotvisControlPlane {
     return restoreBackup(this.store, bundle, options);
   }
 
+  private resolveQuickCommandProjectRef(
+    projectId?: string | null,
+    workspaceRoot?: string | null,
+  ): {
+    readonly project: ProjectInstance | null;
+    readonly projectId: string | null;
+    readonly workspaceRoot: string | null;
+  } {
+    const rawProjectId = projectId?.trim() || null;
+    const rawWorkspaceRoot = workspaceRoot?.trim() || null;
+    let normalizedRoot: string | null = null;
+    if (rawWorkspaceRoot) {
+      try {
+        normalizedRoot = normalizeWorkspacePath(rawWorkspaceRoot);
+      } catch (err) {
+        throw new ValidationError((err as Error).message);
+      }
+    }
+
+    const projects = this.store.listProjects();
+    let project: ProjectInstance | null = null;
+    if (rawProjectId) {
+      project = projects.find((p) => p.id === rawProjectId) ?? null;
+    }
+    if (!project && normalizedRoot) {
+      project =
+        projects.find(
+          (p) =>
+            safeNormalizeWorkspacePath(p.workspaceRoot) === normalizedRoot ||
+            safeNormalizeWorkspacePath(p.realPath) === normalizedRoot,
+        ) ?? null;
+    }
+
+    return {
+      project,
+      projectId: project?.id ?? rawProjectId,
+      workspaceRoot:
+        normalizedRoot ??
+        (project ? safeNormalizeWorkspacePath(project.workspaceRoot || project.realPath) : null),
+    };
+  }
+
+  private validateQuickCommandCategory(category?: string | null): QuickCommandCategory {
+    if (category === undefined || category === null || category === "") return "custom";
+    if (!VALID_QUICK_COMMAND_CATEGORIES.has(category as QuickCommandCategory)) {
+      throw new ValidationError(`Invalid quick command category "${category}"`);
+    }
+    return category as QuickCommandCategory;
+  }
+
+  private validateQuickCommandCwd(
+    scope: QuickCommandScope,
+    workspaceRoot: string | null,
+    cwd: string | null | undefined,
+  ): string | null {
+    const trimmedCwd = cwd?.trim() || null;
+    if (scope === "project") {
+      if (workspaceRoot) {
+        try {
+          resolveSafeCommandCwd({
+            scope: "project",
+            projectRoot: workspaceRoot,
+            requestedCwd: trimmedCwd,
+          });
+        } catch (err) {
+          throw new ValidationError((err as Error).message);
+        }
+      } else if (trimmedCwd) {
+        if (
+          NodePath.isAbsolute(trimmedCwd) ||
+          trimmedCwd.split(/[\\/]/).some((part) => part === "..")
+        ) {
+          throw new ValidationError(`Requested cwd "${trimmedCwd}" escapes project root`);
+        }
+      }
+      return trimmedCwd;
+    }
+
+    if (trimmedCwd) {
+      try {
+        resolveSafeCommandCwd({
+          scope: "bot",
+          requestedCwd: trimmedCwd,
+          fallbackBotCwd: this.botWorkspaceFallbackDir,
+        });
+      } catch (err) {
+        throw new ValidationError((err as Error).message);
+      }
+    }
+    return trimmedCwd;
+  }
+
+  private normalizeProposalItemInput(
+    item: QuickCommandProposalItem,
+    defaults: {
+      scope?: QuickCommandScope | undefined;
+      projectId?: string | null | undefined;
+      workspaceRoot?: string | null | undefined;
+      botId?: string | null | undefined;
+    },
+  ): QuickCommandProposalItem {
+    const name = item.name?.trim();
+    if (!name) throw new ValidationError("Quick command proposal item 'name' is required");
+    const command = item.command?.trim();
+    if (!command) throw new ValidationError("Quick command proposal item 'command' is required");
+
+    const scope: QuickCommandScope = item.scope ?? defaults.scope ?? "project";
+    if (scope !== "project" && scope !== "bot") {
+      throw new ValidationError(`Invalid quick command scope "${String(scope)}"`);
+    }
+    const category = this.validateQuickCommandCategory(item.category);
+    const action = item.action === "update" ? "update" : "create";
+    const description = item.description?.trim() || null;
+    const targetCommandId = item.targetCommandId?.trim() || null;
+
+    if (scope === "bot") {
+      const botId = item.botId?.trim() || defaults.botId?.trim() || null;
+      if (!botId) {
+        throw new ValidationError(`Bot quick command item "${name}" requires 'botId'`);
+      }
+      const cwd = this.validateQuickCommandCwd("bot", null, item.cwd);
+      return {
+        action,
+        ...(targetCommandId ? { targetCommandId } : {}),
+        scope: "bot",
+        projectId: null,
+        workspaceRoot: null,
+        botId,
+        name,
+        ...(description !== null ? { description } : {}),
+        command,
+        ...(cwd !== null ? { cwd } : {}),
+        category,
+        ...(item.longRunning !== undefined ? { longRunning: Boolean(item.longRunning) } : {}),
+        confirmBeforeRun: item.confirmBeforeRun ?? isHighRiskCommand(command),
+      };
+    }
+
+    const ref = this.resolveQuickCommandProjectRef(
+      item.projectId !== undefined ? item.projectId : defaults.projectId,
+      item.workspaceRoot !== undefined ? item.workspaceRoot : defaults.workspaceRoot,
+    );
+    if (!ref.projectId && !ref.workspaceRoot) {
+      throw new ValidationError(
+        `Project quick command item "${name}" requires 'projectId' or 'workspaceRoot'`,
+      );
+    }
+    const cwd = this.validateQuickCommandCwd("project", ref.workspaceRoot, item.cwd);
+    return {
+      action,
+      ...(targetCommandId ? { targetCommandId } : {}),
+      scope: "project",
+      projectId: ref.projectId,
+      workspaceRoot: ref.workspaceRoot,
+      botId: null,
+      name,
+      ...(description !== null ? { description } : {}),
+      command,
+      ...(cwd !== null ? { cwd } : {}),
+      category,
+      ...(item.longRunning !== undefined ? { longRunning: Boolean(item.longRunning) } : {}),
+      confirmBeforeRun: item.confirmBeforeRun ?? isHighRiskCommand(command),
+    };
+  }
+
+  private publishQuickCommandRunFinished(run: QuickCommandRun): void {
+    if (this.publishedQuickCommandRunExits.has(run.id)) return;
+    if (this.publishedQuickCommandRunExits.size >= 1000) {
+      const oldest = this.publishedQuickCommandRunExits.values().next().value;
+      if (oldest) this.publishedQuickCommandRunExits.delete(oldest);
+    }
+    this.publishedQuickCommandRunExits.add(run.id);
+    try {
+      this.publishDomainEvent("quick_command_run", run.id, "quick_command.run_finished", {
+        run,
+        commandId: run.commandId,
+      });
+    } catch {
+      // Ignore if control plane store has already closed during teardown.
+    }
+  }
+
+  private publishBackgroundRunExited(run: SessionBackgroundRun): void {
+    if (this.publishedBackgroundRunExits.has(run.id)) return;
+    if (this.publishedBackgroundRunExits.size >= 1000) {
+      const oldest = this.publishedBackgroundRunExits.values().next().value;
+      if (oldest) this.publishedBackgroundRunExits.delete(oldest);
+    }
+    this.publishedBackgroundRunExits.add(run.id);
+    try {
+      this.publishDomainEvent("background_run", run.id, "background_run.exited", {
+        run,
+      });
+    } catch {
+      // Ignore if control plane store has already closed during teardown.
+    }
+  }
+
+  private trackBackgroundRunLifecycle(run: SessionBackgroundRun): void {
+    this.publishDomainEvent("background_run", run.id, "background_run.started", {
+      run,
+    });
+    this.quickCommandRunner.subscribeBackgroundRun(run.id, (event) => {
+      if (event.type === "exit") {
+        this.publishBackgroundRunExited(event.run);
+      }
+    });
+  }
+
+  listQuickCommands(
+    filter: {
+      scope?: QuickCommandScope | undefined;
+      projectId?: string | null | undefined;
+      workspaceRoot?: string | null | undefined;
+      botId?: string | null | undefined;
+      query?: string | null | undefined;
+      category?: QuickCommandCategory | null | undefined;
+      runningOnly?: boolean | undefined;
+    } = {},
+  ): { commands: QuickCommand[]; activeRuns: QuickCommandRun[] } {
+    if (filter.scope && filter.scope !== "project" && filter.scope !== "bot") {
+      throw new ValidationError(`Invalid quick command scope "${String(filter.scope)}"`);
+    }
+    if (filter.category) {
+      this.validateQuickCommandCategory(filter.category);
+    }
+
+    const rawProjectId = filter.projectId?.trim() || null;
+    const rawWorkspaceRoot = filter.workspaceRoot?.trim() || null;
+    const rawBotId = filter.botId?.trim() || null;
+
+    let commands: QuickCommand[];
+    if (rawProjectId || rawWorkspaceRoot) {
+      const ref = this.resolveQuickCommandProjectRef(rawProjectId, rawWorkspaceRoot);
+      commands = this.store.quickCommands.listCommands({
+        projectId: ref.projectId,
+        workspaceRoot: ref.workspaceRoot,
+        scope: filter.scope,
+        query: filter.query,
+        category: filter.category,
+        runningOnly: filter.runningOnly,
+      });
+    } else if (rawBotId) {
+      const bot = this.store.getBot(rawBotId);
+      const managedProjects = bot
+        ? this.store.resolveBotManagedProjects(bot)
+        : this.store.listProjects().filter((p) => p.status === "active");
+      commands = this.store.quickCommands.listCommands({
+        botId: rawBotId,
+        managedProjectIds: managedProjects.map((p) => p.id),
+        scope: filter.scope,
+        query: filter.query,
+        category: filter.category,
+        runningOnly: filter.runningOnly,
+      });
+    } else {
+      commands = this.store.quickCommands.listCommands({
+        scope: filter.scope,
+        query: filter.query,
+        category: filter.category,
+        runningOnly: filter.runningOnly,
+      });
+    }
+
+    const commandIdSet = new Set(commands.map((c) => c.id));
+    const activeRuns = this.store.quickCommands
+      .listActiveRuns()
+      .filter((run) => commandIdSet.has(run.commandId))
+      .map((run) => this.quickCommandRunner.getActiveRun(run.id) ?? run);
+
+    return { commands, activeRuns };
+  }
+
+  createQuickCommand(input: {
+    scope: QuickCommandScope;
+    projectId?: string | null | undefined;
+    workspaceRoot?: string | null | undefined;
+    botId?: string | null | undefined;
+    name: string;
+    description?: string | null | undefined;
+    command: string;
+    cwd?: string | null | undefined;
+    category?: QuickCommandCategory | undefined;
+    longRunning?: boolean | undefined;
+    confirmBeforeRun?: boolean | undefined;
+    source?: QuickCommandSource | undefined;
+    sourceConversationId?: string | null | undefined;
+    sourceThreadId?: string | null | undefined;
+    pinned?: boolean | undefined;
+    sortOrder?: number | undefined;
+  }): QuickCommand {
+    if (input.scope !== "project" && input.scope !== "bot") {
+      throw new ValidationError("Field 'scope' must be 'project' or 'bot'");
+    }
+    const name = input.name?.trim();
+    if (!name) throw new ValidationError("Field 'name' is required");
+    const command = input.command?.trim();
+    if (!command) throw new ValidationError("Field 'command' is required");
+    const category = this.validateQuickCommandCategory(input.category);
+
+    let projectId: string | null = null;
+    let workspaceRoot: string | null = null;
+    let botId: string | null = null;
+    let cwd: string | null = null;
+
+    if (input.scope === "bot") {
+      botId = input.botId?.trim() || null;
+      if (!botId) throw new ValidationError("Bot quick command requires 'botId'");
+      cwd = this.validateQuickCommandCwd("bot", null, input.cwd);
+    } else {
+      const ref = this.resolveQuickCommandProjectRef(input.projectId, input.workspaceRoot);
+      if (!ref.projectId && !ref.workspaceRoot) {
+        throw new ValidationError("Project quick command requires 'projectId' or 'workspaceRoot'");
+      }
+      projectId = ref.projectId;
+      workspaceRoot = ref.workspaceRoot;
+      cwd = this.validateQuickCommandCwd("project", workspaceRoot, input.cwd);
+    }
+
+    let created: QuickCommand;
+    try {
+      created = this.store.quickCommands.createCommand({
+        scope: input.scope,
+        projectId,
+        workspaceRoot,
+        botId,
+        name,
+        description: input.description?.trim() || null,
+        command,
+        cwd,
+        category,
+        longRunning: Boolean(input.longRunning),
+        confirmBeforeRun: input.confirmBeforeRun ?? isHighRiskCommand(command),
+        source: input.source ?? "manual",
+        sourceConversationId: input.sourceConversationId ?? null,
+        sourceThreadId: input.sourceThreadId ?? null,
+        pinned: Boolean(input.pinned),
+        sortOrder: typeof input.sortOrder === "number" ? input.sortOrder : 0,
+      });
+    } catch (err) {
+      throw new ValidationError((err as Error).message);
+    }
+
+    this.publishDomainEvent("quick_command", created.id, "quick_command.created", {
+      command: created,
+    });
+    return created;
+  }
+
+  updateQuickCommand(commandId: string, patch: UpdateQuickCommandPatch): QuickCommand {
+    const existing = this.store.quickCommands.getCommand(commandId);
+    if (!existing) {
+      throw new NotFoundError(`Quick command "${commandId}" not found`);
+    }
+
+    if (patch.name !== undefined && !patch.name.trim()) {
+      throw new ValidationError("Field 'name' cannot be empty");
+    }
+    if (patch.command !== undefined && !patch.command.trim()) {
+      throw new ValidationError("Field 'command' cannot be empty");
+    }
+    if (patch.category !== undefined) {
+      this.validateQuickCommandCategory(patch.category);
+    }
+
+    let nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId;
+    let nextWorkspaceRoot =
+      patch.workspaceRoot !== undefined ? patch.workspaceRoot : existing.workspaceRoot;
+    if (
+      existing.scope === "project" &&
+      (patch.projectId !== undefined || patch.workspaceRoot !== undefined)
+    ) {
+      const ref = this.resolveQuickCommandProjectRef(nextProjectId, nextWorkspaceRoot);
+      if (!ref.projectId && !ref.workspaceRoot) {
+        throw new ValidationError("Project quick command requires 'projectId' or 'workspaceRoot'");
+      }
+      nextProjectId = ref.projectId;
+      nextWorkspaceRoot = ref.workspaceRoot;
+    }
+
+    const nextCwd = patch.cwd !== undefined ? patch.cwd : existing.cwd;
+    if (
+      patch.cwd !== undefined ||
+      patch.workspaceRoot !== undefined ||
+      patch.projectId !== undefined
+    ) {
+      this.validateQuickCommandCwd(existing.scope, nextWorkspaceRoot ?? null, nextCwd);
+    }
+
+    let updated: QuickCommand;
+    try {
+      updated = this.store.quickCommands.updateCommand(commandId, {
+        ...patch,
+        ...(existing.scope === "project" &&
+        (patch.projectId !== undefined || patch.workspaceRoot !== undefined)
+          ? { projectId: nextProjectId, workspaceRoot: nextWorkspaceRoot }
+          : {}),
+      });
+    } catch (err) {
+      throw new ValidationError((err as Error).message);
+    }
+
+    this.publishDomainEvent("quick_command", updated.id, "quick_command.updated", {
+      command: updated,
+    });
+    return updated;
+  }
+
+  deleteQuickCommand(commandId: string): { ok: true; id: string } {
+    const existing = this.store.quickCommands.getCommand(commandId);
+    if (!existing) {
+      throw new NotFoundError(`Quick command "${commandId}" not found`);
+    }
+    this.store.quickCommands.deleteCommand(commandId);
+    this.publishDomainEvent("quick_command", commandId, "quick_command.deleted", {
+      id: commandId,
+    });
+    return { ok: true, id: commandId };
+  }
+
+  listQuickCommandProposals(
+    filter: {
+      scope?: QuickCommandScope | undefined;
+      conversationId?: string | null | undefined;
+      threadId?: string | null | undefined;
+      botId?: string | null | undefined;
+      projectId?: string | null | undefined;
+      workspaceRoot?: string | null | undefined;
+      status?: QuickCommandProposalStatus | undefined;
+    } = {},
+  ): QuickCommandProposal[] {
+    const threadId = filter.threadId?.trim() || null;
+    const rawWorkspaceRoot = filter.workspaceRoot?.trim() || null;
+    const rawProjectId = filter.projectId?.trim() || null;
+    const ref =
+      rawProjectId || rawWorkspaceRoot
+        ? this.resolveQuickCommandProjectRef(rawProjectId, rawWorkspaceRoot)
+        : { project: null, projectId: null, workspaceRoot: null };
+
+    const base = {
+      scope: filter.scope,
+      conversationId: filter.conversationId,
+      botId: filter.botId,
+      status: filter.status,
+    };
+
+    const mergeUnique = (lists: ReadonlyArray<ReadonlyArray<QuickCommandProposal>>) => {
+      const deduped = new Map<string, QuickCommandProposal>();
+      for (const list of lists) {
+        for (const prop of list) {
+          if (!deduped.has(prop.id)) deduped.set(prop.id, prop);
+        }
+      }
+      return Array.from(deduped.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    };
+
+    if (threadId && ref.workspaceRoot) {
+      return mergeUnique([
+        this.store.quickCommands.listProposals({ ...base, threadId }),
+        this.store.quickCommands.listProposals({ ...base, workspaceRoot: ref.workspaceRoot }),
+        ...(ref.projectId
+          ? [this.store.quickCommands.listProposals({ ...base, projectId: ref.projectId })]
+          : []),
+      ]);
+    }
+
+    if (ref.projectId && ref.workspaceRoot) {
+      return mergeUnique([
+        this.store.quickCommands.listProposals({
+          ...base,
+          threadId,
+          projectId: ref.projectId,
+        }),
+        this.store.quickCommands.listProposals({
+          ...base,
+          threadId,
+          workspaceRoot: ref.workspaceRoot,
+        }),
+      ]);
+    }
+
+    return this.store.quickCommands.listProposals({
+      ...base,
+      threadId,
+      projectId: ref.projectId,
+      workspaceRoot: ref.workspaceRoot,
+    });
+  }
+
+  createQuickCommandProposal(input: {
+    scope: QuickCommandScope;
+    botId?: string | null | undefined;
+    conversationId?: string | null | undefined;
+    threadId?: string | null | undefined;
+    projectId?: string | null | undefined;
+    workspaceRoot?: string | null | undefined;
+    messageId?: string | null | undefined;
+    reason?: string | null | undefined;
+    items: readonly QuickCommandProposalItem[];
+  }): QuickCommandProposal {
+    if (input.scope !== "project" && input.scope !== "bot") {
+      throw new ValidationError("Field 'scope' must be 'project' or 'bot'");
+    }
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      throw new ValidationError("Quick command proposal requires at least one item");
+    }
+
+    const topRef = this.resolveQuickCommandProjectRef(input.projectId, input.workspaceRoot);
+    const botId = input.botId?.trim() || null;
+    const normalizedItems = input.items.map((item) =>
+      this.normalizeProposalItemInput(item, {
+        scope: input.scope,
+        projectId: topRef.projectId,
+        workspaceRoot: topRef.workspaceRoot,
+        botId,
+      }),
+    );
+
+    const proposal = this.store.quickCommands.createProposal({
+      scope: input.scope,
+      botId,
+      conversationId: input.conversationId ?? null,
+      threadId: input.threadId ?? null,
+      projectId: topRef.projectId,
+      workspaceRoot: topRef.workspaceRoot,
+      messageId: input.messageId ?? null,
+      reason: input.reason?.trim() || null,
+      items: normalizedItems,
+    });
+
+    this.publishDomainEvent(
+      "quick_command_proposal",
+      proposal.id,
+      "quick_command_proposal.created",
+      { proposal },
+    );
+    return proposal;
+  }
+
+  resolveQuickCommandProposal(
+    proposalId: string,
+    input: {
+      decision: "confirm" | "dismiss";
+      selectedIndexes?: readonly number[] | undefined;
+      items?: readonly QuickCommandProposalItem[] | undefined;
+    },
+  ): {
+    proposal: QuickCommandProposal;
+    commands: QuickCommand[];
+    message: ConversationMessage | null;
+  } {
+    const existing = this.store.quickCommands.getProposal(proposalId);
+    if (!existing) {
+      throw new NotFoundError(`Quick command proposal "${proposalId}" not found`);
+    }
+    if (input.decision !== "confirm" && input.decision !== "dismiss") {
+      throw new ValidationError("Field 'decision' must be 'confirm' or 'dismiss'");
+    }
+
+    let validatedItems: QuickCommandProposalItem[] | undefined;
+    if (input.decision === "confirm" && input.items !== undefined) {
+      if (!Array.isArray(input.items) || input.items.length === 0) {
+        throw new ValidationError(
+          "At least one item must be selected to confirm a quick command proposal",
+        );
+      }
+      validatedItems = input.items.map((item) =>
+        this.normalizeProposalItemInput(item, {
+          scope: existing.scope,
+          projectId: existing.projectId,
+          workspaceRoot: existing.workspaceRoot,
+          botId: existing.botId,
+        }),
+      );
+    }
+
+    const previewItems =
+      validatedItems ??
+      (input.selectedIndexes !== undefined
+        ? input.selectedIndexes
+            .map((idx) => existing.items[idx])
+            .filter((item): item is QuickCommandProposalItem => Boolean(item))
+        : existing.items);
+    const existingTargetCommandIds = new Set<string>();
+    if (input.decision === "confirm") {
+      for (const item of previewItems) {
+        if (item.action === "update" && item.targetCommandId) {
+          if (this.store.quickCommands.getCommand(item.targetCommandId)) {
+            existingTargetCommandIds.add(item.targetCommandId);
+          }
+        }
+      }
+    }
+
+    let resolved: { proposal: QuickCommandProposal; commands: QuickCommand[] };
+    try {
+      resolved = this.store.quickCommands.resolveProposal(
+        proposalId,
+        input.decision,
+        validatedItems ?? input.selectedIndexes,
+      );
+    } catch (err) {
+      const message = (err as Error).message;
+      if (/\bnot found\b/i.test(message)) {
+        throw new NotFoundError(message);
+      }
+      throw new ValidationError(message);
+    }
+
+    let updatedMessage: ConversationMessage | null = null;
+    if (resolved.proposal.conversationId && resolved.proposal.messageId) {
+      const existingMsg = this.store.inbox.getConversationMessage(resolved.proposal.messageId);
+      if (existingMsg && existingMsg.conversationId === resolved.proposal.conversationId) {
+        updatedMessage = this.store.inbox.updateConversationMessage(existingMsg.id, {
+          metadata: { quickCommandProposal: resolved.proposal },
+        });
+        this.publishDomainEvent(
+          "conversation",
+          resolved.proposal.conversationId,
+          "conversation.message_updated",
+          {
+            conversationId: resolved.proposal.conversationId,
+            messageId: existingMsg.id,
+            status: updatedMessage?.metadata?.status ?? existingMsg.metadata?.status ?? null,
+          },
+        );
+      }
+    }
+
+    for (const cmd of resolved.commands) {
+      const eventType = existingTargetCommandIds.has(cmd.id)
+        ? "quick_command.updated"
+        : "quick_command.created";
+      this.publishDomainEvent("quick_command", cmd.id, eventType, { command: cmd });
+    }
+    this.publishDomainEvent(
+      "quick_command_proposal",
+      resolved.proposal.id,
+      "quick_command_proposal.resolved",
+      {
+        proposal: resolved.proposal,
+        commandIds: resolved.commands.map((c) => c.id),
+      },
+    );
+
+    return {
+      proposal: resolved.proposal,
+      commands: resolved.commands,
+      message: updatedMessage,
+    };
+  }
+
+  runQuickCommand(
+    commandId: string,
+    triggeredBy: QuickCommandTriggeredBy = "user",
+  ): { run: QuickCommandRun; command: QuickCommand } {
+    const command = this.store.quickCommands.getCommand(commandId);
+    if (!command) {
+      throw new NotFoundError(`Quick command "${commandId}" not found`);
+    }
+
+    let cwd: string;
+    try {
+      if (command.scope === "project") {
+        const project = command.projectId ? this.store.getProject(command.projectId) : null;
+        const projectRoot =
+          command.workspaceRoot || project?.workspaceRoot || project?.realPath || null;
+        cwd = resolveSafeCommandCwd({
+          scope: "project",
+          projectRoot,
+          requestedCwd: command.cwd,
+        });
+      } else {
+        cwd = resolveSafeCommandCwd({
+          scope: "bot",
+          requestedCwd: command.cwd,
+          fallbackBotCwd: this.botWorkspaceFallbackDir,
+        });
+      }
+    } catch (err) {
+      throw new ValidationError((err as Error).message);
+    }
+
+    const run = this.quickCommandRunner.startRun({
+      command,
+      cwd,
+      triggeredBy,
+    });
+
+    this.publishDomainEvent("quick_command_run", run.id, "quick_command.run_started", {
+      run,
+      commandId: command.id,
+    });
+
+    this.quickCommandRunner.subscribeRun(run.id, (event) => {
+      if (event.type === "exit") {
+        this.publishQuickCommandRunFinished(event.run);
+      }
+    });
+
+    return {
+      run,
+      command: this.store.quickCommands.getCommand(commandId) ?? command,
+    };
+  }
+
+  async stopQuickCommandRun(runId: string): Promise<QuickCommandRun> {
+    const existing = this.store.quickCommands.getRun(runId);
+    if (!existing) {
+      throw new NotFoundError(`Quick command run "${runId}" not found`);
+    }
+    const run = await this.quickCommandRunner.stopRun(runId);
+    this.publishQuickCommandRunFinished(run);
+    return run;
+  }
+
+  getQuickCommandRun(runId: string): QuickCommandRun {
+    const run =
+      this.quickCommandRunner.getActiveRun(runId) ?? this.store.quickCommands.getRun(runId);
+    if (!run) {
+      throw new NotFoundError(`Quick command run "${runId}" not found`);
+    }
+    return run;
+  }
+
+  listQuickCommandRuns(commandId: string, limit = 20): QuickCommandRun[] {
+    if (!this.store.quickCommands.getCommand(commandId)) {
+      throw new NotFoundError(`Quick command "${commandId}" not found`);
+    }
+    return this.store.quickCommands.listRuns(commandId, limit);
+  }
+
+  readQuickCommandRunLogs(
+    runId: string,
+    opts?: ReadQuickCommandLogsOptions,
+  ): QuickCommandLogsResult {
+    const run = this.getQuickCommandRun(runId);
+    return this.quickCommandRunner.readLogs(run.id, opts);
+  }
+
+  listBackgroundRuns(
+    filter: {
+      scope?: QuickCommandScope | undefined;
+      projectId?: string | null | undefined;
+      workspaceRoot?: string | null | undefined;
+      botId?: string | null | undefined;
+      conversationId?: string | null | undefined;
+      threadId?: string | null | undefined;
+    } = {},
+  ): SessionBackgroundRun[] {
+    if (filter.scope && filter.scope !== "project" && filter.scope !== "bot") {
+      throw new ValidationError(`Invalid background run scope "${String(filter.scope)}"`);
+    }
+
+    const rawProjectId = filter.projectId?.trim() || null;
+    const rawWorkspaceRoot = filter.workspaceRoot?.trim() || null;
+    const rawBotId = filter.botId?.trim() || null;
+    const conversationId = filter.conversationId?.trim() || undefined;
+    const threadId = filter.threadId?.trim() || undefined;
+
+    if (rawProjectId || rawWorkspaceRoot) {
+      const ref = this.resolveQuickCommandProjectRef(rawProjectId, rawWorkspaceRoot);
+      const runs = this.quickCommandRunner.listActiveBackgroundRuns({
+        scope: filter.scope,
+        botId: rawBotId ?? undefined,
+        conversationId,
+        threadId,
+      });
+      const normalizedRoot = ref.workspaceRoot ? normalizeWorkspacePath(ref.workspaceRoot) : null;
+      return runs.filter((run) => {
+        if (ref.projectId && run.projectId === ref.projectId) return true;
+        if (normalizedRoot && run.projectId === null) {
+          const normalizedCwd = normalizeWorkspacePath(run.cwd);
+          return (
+            normalizedCwd === normalizedRoot ||
+            normalizedCwd.startsWith(`${normalizedRoot}${NodePath.sep}`)
+          );
+        }
+        return false;
+      });
+    }
+
+    if (rawBotId) {
+      const bot = this.store.getBot(rawBotId);
+      const managedProjects = bot
+        ? this.store.resolveBotManagedProjects(bot)
+        : this.store.listProjects().filter((p) => p.status === "active");
+      const managedProjectIds = new Set(managedProjects.map((p) => p.id));
+      return this.quickCommandRunner
+        .listActiveBackgroundRuns({
+          scope: filter.scope,
+          conversationId,
+          threadId,
+        })
+        .filter(
+          (run) =>
+            run.botId === rawBotId ||
+            (run.projectId !== null && managedProjectIds.has(run.projectId)),
+        );
+    }
+
+    return this.quickCommandRunner.listActiveBackgroundRuns({
+      scope: filter.scope,
+      conversationId,
+      threadId,
+    });
+  }
+
+  startBackgroundRun(input: {
+    label?: string | null | undefined;
+    scope: QuickCommandScope;
+    projectId?: string | null | undefined;
+    workspaceRoot?: string | null | undefined;
+    botId?: string | null | undefined;
+    conversationId?: string | null | undefined;
+    threadId?: string | null | undefined;
+    command: string;
+    cwd?: string | null | undefined;
+    triggeredBy?: SessionBackgroundTriggeredBy | undefined;
+  }): SessionBackgroundRun {
+    if (input.scope !== "project" && input.scope !== "bot") {
+      throw new ValidationError("Field 'scope' must be 'project' or 'bot'");
+    }
+    const command = input.command?.trim();
+    if (!command) {
+      throw new ValidationError("Field 'command' is required");
+    }
+    const triggeredBy = input.triggeredBy ?? "user";
+    if (
+      triggeredBy !== "user" &&
+      triggeredBy !== "bot_ui" &&
+      triggeredBy !== "project_ui" &&
+      triggeredBy !== "session_ai"
+    ) {
+      throw new ValidationError(`Invalid triggeredBy "${String(triggeredBy)}"`);
+    }
+
+    let projectId: string | null = null;
+    let botId: string | null = input.botId?.trim() || null;
+    let cwd: string;
+
+    if (input.scope === "bot") {
+      if (!botId) {
+        throw new ValidationError("Bot background run requires 'botId'");
+      }
+      try {
+        cwd = resolveSafeCommandCwd({
+          scope: "bot",
+          requestedCwd: input.cwd?.trim() || null,
+          fallbackBotCwd: this.botWorkspaceFallbackDir,
+        });
+      } catch (err) {
+        throw new ValidationError((err as Error).message);
+      }
+    } else {
+      const ref = this.resolveQuickCommandProjectRef(input.projectId, input.workspaceRoot);
+      if (!ref.projectId && !ref.workspaceRoot) {
+        throw new ValidationError("Project background run requires 'projectId' or 'workspaceRoot'");
+      }
+      projectId = ref.projectId;
+      try {
+        cwd = resolveSafeCommandCwd({
+          scope: "project",
+          projectRoot: ref.workspaceRoot ?? ref.project?.realPath ?? null,
+          requestedCwd: input.cwd?.trim() || null,
+        });
+      } catch (err) {
+        throw new ValidationError((err as Error).message);
+      }
+    }
+
+    const run = this.quickCommandRunner.startBackgroundRun({
+      label: input.label?.trim() || command,
+      scope: input.scope,
+      projectId,
+      botId,
+      conversationId: input.conversationId?.trim() || null,
+      threadId: input.threadId?.trim() || null,
+      command,
+      cwd,
+      triggeredBy,
+    });
+    this.trackBackgroundRunLifecycle(run);
+    return run;
+  }
+
+  async stopBackgroundRun(runId: string): Promise<SessionBackgroundRun> {
+    const existing = this.quickCommandRunner.getBackgroundRun(runId);
+    if (!existing) {
+      throw new NotFoundError(`Session background run "${runId}" not found`);
+    }
+    const run = await this.quickCommandRunner.stopBackgroundRun(runId);
+    this.publishBackgroundRunExited(run);
+    return run;
+  }
+
+  async restartBackgroundRun(
+    runId: string,
+    triggeredBy?: SessionBackgroundTriggeredBy,
+  ): Promise<SessionBackgroundRun> {
+    const existing = this.quickCommandRunner.getBackgroundRun(runId);
+    if (!existing) {
+      throw new NotFoundError(`Session background run "${runId}" not found`);
+    }
+    if (
+      triggeredBy !== undefined &&
+      triggeredBy !== "user" &&
+      triggeredBy !== "bot_ui" &&
+      triggeredBy !== "project_ui" &&
+      triggeredBy !== "session_ai"
+    ) {
+      throw new ValidationError(`Invalid triggeredBy "${String(triggeredBy)}"`);
+    }
+
+    const run = await this.quickCommandRunner.restartBackgroundRun(
+      runId,
+      triggeredBy !== undefined ? { triggeredBy } : undefined,
+    );
+    this.trackBackgroundRunLifecycle(run);
+    return run;
+  }
+
+  getBackgroundRun(runId: string): SessionBackgroundRun {
+    const run = this.quickCommandRunner.getBackgroundRun(runId);
+    if (!run) {
+      throw new NotFoundError(`Session background run "${runId}" not found`);
+    }
+    return run;
+  }
+
+  readBackgroundRunLogs(runId: string, opts?: ReadQuickCommandLogsOptions): QuickCommandLogsResult {
+    const run = this.getBackgroundRun(runId);
+    return this.quickCommandRunner.readBackgroundRunLogs(run.id, opts);
+  }
+
   close(): void {
+    this.quickCommandRunner.close();
     for (const controller of this.activeScans.values()) controller.abort();
     this.activeScans.clear();
     this.emitter.removeAllListeners();
@@ -1022,7 +2069,12 @@ export const BotvisControlPlaneLive = Layer.effect(
         : serverConfig._tag === "Some"
           ? new BotvisControlPlane({ dataDir: serverConfig.value.stateDir })
           : new BotvisControlPlane({});
+      yield* registerExternalBotSyncListener((externalBots) => {
+        syncExternalBotsToBotvis(cp, externalBots);
+      });
       yield* Effect.forkDetach(reconcileStaleBotvisChatMessages(cp).pipe(Effect.ignore));
+      yield* Effect.forkDetach(watchBotvisRestartContinuations(cp).pipe(Effect.ignore));
+      yield* Effect.forkScoped(startBotvisScheduleRunner(cp).pipe(Effect.ignore));
       return cp;
     }),
     (controlPlane) => Effect.sync(() => controlPlane.close()),

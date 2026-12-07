@@ -8,11 +8,17 @@ const PROVIDER_SLUG_MAX_CHARS = 64;
 const PROVIDER_SLUG_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const ENVIRONMENT_VARIABLE_NAME_MAX_CHARS = 128;
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const PROVIDER_SUBSCRIPTION_EXPIRES_AT_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 const slugSchema = TrimmedNonEmptyString.check(
   Schema.isMaxLength(PROVIDER_SLUG_MAX_CHARS),
   Schema.isPattern(PROVIDER_SLUG_PATTERN),
 );
+
+export const ProviderSubscriptionExpiresAt = TrimmedNonEmptyString.check(
+  Schema.isPattern(PROVIDER_SUBSCRIPTION_EXPIRES_AT_PATTERN),
+);
+export type ProviderSubscriptionExpiresAt = typeof ProviderSubscriptionExpiresAt.Type;
 
 export const ProviderDriverKind = slugSchema.pipe(Schema.brand("ProviderDriverKind"));
 export type ProviderDriverKind = typeof ProviderDriverKind.Type;
@@ -76,6 +82,8 @@ export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
+  subscriptionPlan: Schema.optional(TrimmedNonEmptyString),
+  subscriptionExpiresAt: Schema.optional(ProviderSubscriptionExpiresAt),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),

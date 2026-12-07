@@ -368,6 +368,101 @@ describe("ProjectDiscovery", () => {
     expect(bySuffix("mono-repo")?.kind).toBe("container");
     expect(bySuffix("mono-repo")?.derivedTags).toContain("monorepo");
     expect(bySuffix("pkg-a")?.projectKind).toBe("web");
+
+    // Additional common frameworks & multi-module framework aggregation
+    const fwRoot = await makeTempDir("botvis-more-frameworks-");
+
+    // Vue / Nuxt + NestJS + Angular + Spring Boot + FastAPI + Tauri + Laravel + Multi-module
+    await mkdir(join(fwRoot, "nuxt-site"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "nuxt-site", "package.json"),
+      JSON.stringify({ name: "nuxt-site", dependencies: { nuxt: "3.14.0", vue: "3.5.0" } }),
+    );
+    await writeFile(join(fwRoot, "nuxt-site", "nuxt.config.ts"), "export default {};");
+
+    await mkdir(join(fwRoot, "ng-admin"), { recursive: true });
+    await writeFile(join(fwRoot, "ng-admin", "angular.json"), "{}");
+    await writeFile(
+      join(fwRoot, "ng-admin", "package.json"),
+      JSON.stringify({ name: "ng-admin", dependencies: { "@angular/core": "19.0.0" } }),
+    );
+
+    await mkdir(join(fwRoot, "nest-api"), { recursive: true });
+    await writeFile(join(fwRoot, "nest-api", "nest-cli.json"), "{}");
+    await writeFile(
+      join(fwRoot, "nest-api", "package.json"),
+      JSON.stringify({ name: "nest-api", dependencies: { "@nestjs/core": "10.0.0" } }),
+    );
+
+    await mkdir(join(fwRoot, "spring-svc"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "spring-svc", "pom.xml"),
+      "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent></project>",
+    );
+
+    await mkdir(join(fwRoot, "fastapi-svc"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "fastapi-svc", "pyproject.toml"),
+      '[project]\nname="fastapi-svc"\ndependencies=["fastapi>=0.115"]\n',
+    );
+
+    await mkdir(join(fwRoot, "tauri-app", "src-tauri"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "tauri-app", "package.json"),
+      JSON.stringify({ name: "tauri-app", devDependencies: { "@tauri-apps/cli": "2.0.0" } }),
+    );
+    await writeFile(
+      join(fwRoot, "tauri-app", "src-tauri", "tauri.conf.json"),
+      JSON.stringify({ bundle: { icon: ["icons/icon.png"] } }),
+    );
+
+    await mkdir(join(fwRoot, "laravel-api"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "laravel-api", "composer.json"),
+      JSON.stringify({ require: { "laravel/framework": "^11.0" } }),
+    );
+
+    await mkdir(join(fwRoot, "multi-mod", "frontend"), { recursive: true });
+    await mkdir(join(fwRoot, "multi-mod", "backend"), { recursive: true });
+    await writeFile(
+      join(fwRoot, "multi-mod", "frontend", "package.json"),
+      JSON.stringify({ dependencies: { vue: "3.5.0" } }),
+    );
+    await writeFile(
+      join(fwRoot, "multi-mod", "backend", "pom.xml"),
+      "<project><artifactId>spring-boot-starter-web</artifactId></project>",
+    );
+    initGitRepo(join(fwRoot, "multi-mod"), "https://github.com/botvis/multi-mod.git");
+
+    const fwResult = await new ProjectDiscovery(createProjectRootGroup(fwRoot)).scan();
+    const fwBySuffix = (suffix: string) =>
+      fwResult.candidates.find((c) => c.realPath.endsWith(`/${suffix}`));
+
+    expect(fwBySuffix("nuxt-site")?.derivedTags).toEqual(
+      expect.arrayContaining(["web", "nuxt", "vue"]),
+    );
+    expect(fwBySuffix("ng-admin")?.derivedTags).toEqual(expect.arrayContaining(["web", "angular"]));
+    expect(fwBySuffix("nest-api")?.projectKind).toBe("backend");
+    expect(fwBySuffix("nest-api")?.derivedTags).toContain("nestjs");
+    expect(fwBySuffix("spring-svc")?.projectKind).toBe("backend");
+    expect(fwBySuffix("spring-svc")?.derivedTags).toEqual(
+      expect.arrayContaining(["java", "spring-boot"]),
+    );
+    expect(fwBySuffix("fastapi-svc")?.projectKind).toBe("backend");
+    expect(fwBySuffix("fastapi-svc")?.derivedTags).toEqual(
+      expect.arrayContaining(["python", "fastapi"]),
+    );
+    expect(fwBySuffix("tauri-app")?.projectKind).toBe("desktop");
+    expect(fwBySuffix("tauri-app")?.derivedTags).toEqual(
+      expect.arrayContaining(["tauri", "desktop", "rust"]),
+    );
+    expect(fwBySuffix("laravel-api")?.projectKind).toBe("backend");
+    expect(fwBySuffix("laravel-api")?.derivedTags).toEqual(
+      expect.arrayContaining(["php", "laravel"]),
+    );
+    expect(fwBySuffix("multi-mod")?.derivedTags).toEqual(
+      expect.arrayContaining(["vue", "java", "spring-boot"]),
+    );
   });
 
   it("ranks logo candidates 1-6, caches thumbnails, and never overwrites userLogoRef", async () => {
@@ -403,8 +498,130 @@ describe("ProjectDiscovery", () => {
       "![Logo](https://botvis.dev/logo.png)\n",
     );
 
+    // Project with nested src/app/favicon.ico (priority 4)
+    await mkdir(join(root, "nested-web", "src", "app"), { recursive: true });
+    await writeFile(join(root, "nested-web", "next.config.mjs"), "export default {};\n");
+    await writeFile(
+      join(root, "nested-web", "package.json"),
+      JSON.stringify({ dependencies: { next: "15.0.0" } }),
+    );
+    await writeFile(join(root, "nested-web", "src", "app", "favicon.ico"), "ico");
+
+    // Deep multi-module favicon (depth 5: modules/portal-web/src/main/resources/static/favicon.ico)
+    await mkdir(
+      join(root, "deep-portal", "modules", "portal-web", "src", "main", "resources", "static"),
+      {
+        recursive: true,
+      },
+    );
+    await writeFile(
+      join(root, "deep-portal", "pom.xml"),
+      "<project><artifactId>spring-boot-starter-web</artifactId></project>",
+    );
+    await writeFile(
+      join(
+        root,
+        "deep-portal",
+        "modules",
+        "portal-web",
+        "src",
+        "main",
+        "resources",
+        "static",
+        "favicon.ico",
+      ),
+      "ico",
+    );
+
+    // Native iOS project with Images.xcassets/AppIcon.appiconset preferring 1024px over 20x20
+    await mkdir(join(root, "ios-native", "ios", "MyApp", "Images.xcassets", "AppIcon.appiconset"), {
+      recursive: true,
+    });
+    await writeFile(join(root, "ios-native", "ios", "MyApp", "Podfile"), "platform :ios, '17.0'\n");
+    await writeFile(join(root, "ios-native", "Package.swift"), "// swift-tools-version: 6.0\n");
+    await writeFile(
+      join(
+        root,
+        "ios-native",
+        "ios",
+        "MyApp",
+        "Images.xcassets",
+        "AppIcon.appiconset",
+        "AppIcon-20x20.png",
+      ),
+      Buffer.from([1, 2]),
+    );
+    await writeFile(
+      join(
+        root,
+        "ios-native",
+        "ios",
+        "MyApp",
+        "Images.xcassets",
+        "AppIcon.appiconset",
+        "AppIcon-1024.png",
+      ),
+      Buffer.from([1, 2, 3, 4]),
+    );
+
+    // Modern Android project with mipmap-xxhdpi/ic_launcher.webp skipping ic_launcher_background.webp
+    await mkdir(join(root, "android-modern", "app", "src", "main", "res", "mipmap-xxhdpi"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(root, "android-modern", "settings.gradle.kts"),
+      'rootProject.name = "android-modern"',
+    );
+    await writeFile(
+      join(root, "android-modern", "app", "src", "main", "AndroidManifest.xml"),
+      "<manifest/>",
+    );
+    await writeFile(
+      join(
+        root,
+        "android-modern",
+        "app",
+        "src",
+        "main",
+        "res",
+        "mipmap-xxhdpi",
+        "ic_launcher_background.webp",
+      ),
+      Buffer.from([1, 1]),
+    );
+    await writeFile(
+      join(
+        root,
+        "android-modern",
+        "app",
+        "src",
+        "main",
+        "res",
+        "mipmap-xxhdpi",
+        "ic_launcher.webp",
+      ),
+      Buffer.from([2, 2]),
+    );
+
     const group = createProjectRootGroup(root);
     const firstScan = await new ProjectDiscovery(group).scan({ artifactStore: artifacts });
+
+    const nestedWeb = firstScan.candidates.find((c) => c.realPath.endsWith("/nested-web"));
+    expect(nestedWeb?.derivedTags).toEqual(expect.arrayContaining(["web", "nextjs"]));
+    expect(nestedWeb?.logoRef?.endsWith("/src/app/favicon.ico")).toBe(true);
+
+    const deepPortal = firstScan.candidates.find((c) => c.realPath.endsWith("/deep-portal"));
+    expect(
+      deepPortal?.logoRef?.endsWith("/modules/portal-web/src/main/resources/static/favicon.ico"),
+    ).toBe(true);
+
+    const iosNative = firstScan.candidates.find((c) => c.realPath.endsWith("/ios-native"));
+    expect(iosNative?.derivedTags).toEqual(expect.arrayContaining(["apple", "ios", "swift"]));
+    expect(iosNative?.logoRef?.endsWith("/AppIcon-1024.png")).toBe(true);
+
+    const androidModern = firstScan.candidates.find((c) => c.realPath.endsWith("/android-modern"));
+    expect(androidModern?.derivedTags).toContain("android");
+    expect(androidModern?.logoRef?.endsWith("/mipmap-xxhdpi/ic_launcher.webp")).toBe(true);
 
     const configCand = firstScan.candidates.find((c) => c.realPath.endsWith("/app-config"));
     expect(configCand).toBeDefined();

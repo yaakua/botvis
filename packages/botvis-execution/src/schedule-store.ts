@@ -397,7 +397,11 @@ export class ScheduleStore {
     const enabled = input.enabled ?? true;
     const inferredMode: ScheduleProjectScopeMode =
       input.projectScopeMode ??
-      (input.targetProjectIds && input.targetProjectIds.length > 0 ? "explicit" : "inherit_bot");
+      (input.targetProjectIds && input.targetProjectIds.length > 0
+        ? "explicit"
+        : input.filterTags && input.filterTags.length > 0
+          ? "filter"
+          : "none");
     const schedule: Schedule = {
       id: input.id ?? id("sched"),
       name: input.name.trim(),
@@ -407,9 +411,11 @@ export class ScheduleStore {
       enabled,
       targetScope:
         input.targetScope ??
-        (inferredMode === "explicit" && input.targetProjectIds?.length === 1
-          ? "project"
-          : "portfolio"),
+        (inferredMode === "none"
+          ? "bot"
+          : inferredMode === "explicit" && input.targetProjectIds?.length === 1
+            ? "project"
+            : "portfolio"),
       projectScopeMode: inferredMode,
       filterTags: [...(input.filterTags ?? [])],
       targetProjectIds: [...(input.targetProjectIds ?? [])],
@@ -485,7 +491,17 @@ export class ScheduleStore {
   }
 
   private resolveTargetProjectIds(schedule: Schedule): string[] {
-    const mode = schedule.projectScopeMode ?? "inherit_bot";
+    const mode = schedule.projectScopeMode ?? "none";
+    if (mode === "none") {
+      return [];
+    }
+    if (
+      (schedule.targetScope === "bot" || schedule.targetScope === "global") &&
+      mode !== "explicit" &&
+      mode !== "filter"
+    ) {
+      return [];
+    }
     if (mode === "explicit") {
       return [...schedule.targetProjectIds];
     }
@@ -512,6 +528,12 @@ export class ScheduleStore {
     const botScope: BotProjectScope = botRow?.project_scope_json
       ? parseJson<BotProjectScope>(botRow.project_scope_json, { mode: "all" })
       : { mode: "all" };
+
+    // Safety guard: an unrestricted Bot (mode === "all") must NOT fan out a single
+    // `inherit_bot` schedule into dozens of per-repo tasks across every discovered project.
+    if (mode === "inherit_bot" && botScope.mode === "all") {
+      return schedule.targetProjectIds.length > 0 ? [...schedule.targetProjectIds] : [];
+    }
 
     let managedIds = filterProjectsByBotScope(activeProjects, botScope);
 
@@ -596,12 +618,98 @@ export class ScheduleStore {
     };
   }
 
+  reconcileActiveOccurrences(
+    scheduleId?: string,
+    options: {
+      readonly isTaskActive?: ((taskId: string) => boolean) | undefined;
+      readonly clearInactive?: boolean | undefined;
+      readonly reason?: string | undefined;
+    } = {},
+  ): ScheduleOccurrence[] {
+    const rows = (
+      scheduleId
+        ? this.db
+            .prepare(
+              "SELECT * FROM schedule_occurrences WHERE schedule_id = ? AND status IN ('pending', 'running')",
+            )
+            .all(scheduleId)
+        : this.db
+            .prepare("SELECT * FROM schedule_occurrences WHERE status IN ('pending', 'running')")
+            .all()
+    ) as Array<Record<string, unknown>>;
+
+    const reconciled: ScheduleOccurrence[] = [];
+    for (const row of rows) {
+      const occ = rowToOccurrence(row);
+      const rootTask = occ.rootTaskId ? this.inbox.getTask(occ.rootTaskId) : null;
+
+      if (!rootTask) {
+        reconciled.push(
+          this.updateOccurrenceStatus(occ.id, "failed", "Root task no longer exists"),
+        );
+        continue;
+      }
+
+      if (rootTask.status === "done") {
+        reconciled.push(this.updateOccurrenceStatus(occ.id, "completed"));
+        continue;
+      }
+
+      if (rootTask.status === "failed" || rootTask.status === "cancelled") {
+        const metaError =
+          typeof rootTask.metadata?.error === "string" && rootTask.metadata.error.trim().length > 0
+            ? rootTask.metadata.error.trim()
+            : rootTask.status === "cancelled"
+              ? "Task cancelled"
+              : "Task failed";
+        reconciled.push(this.updateOccurrenceStatus(occ.id, "failed", metaError));
+        continue;
+      }
+
+      if (options.clearInactive || options.isTaskActive) {
+        const childTasks = this.inbox.listTasks({
+          parentTaskId: rootTask.id,
+          includeArchived: true,
+        });
+        const isLive =
+          !options.clearInactive &&
+          options.isTaskActive !== undefined &&
+          (options.isTaskActive(rootTask.id) ||
+            childTasks.some((child) => options.isTaskActive?.(child.id)));
+        if (!isLive) {
+          const reason = options.reason ?? "Previous run was inactive or interrupted";
+          const failTaskSafely = (task: Task) => {
+            if (task.status === "done" || task.status === "failed" || task.status === "cancelled") {
+              return;
+            }
+            try {
+              if (task.status === "queued") {
+                this.inbox.updateTaskStatus(task.id, "in_progress");
+              }
+              this.inbox.updateTaskStatus(task.id, "failed", { reason });
+            } catch {
+              // Ignore invalid transition edge cases.
+            }
+          };
+          for (const child of childTasks) {
+            failTaskSafely(child);
+          }
+          failTaskSafely(rootTask);
+          reconciled.push(this.updateOccurrenceStatus(occ.id, "failed", reason));
+        }
+      }
+    }
+
+    return reconciled;
+  }
+
   triggerSchedule(
     scheduleId: string,
     options: {
       scheduledAt?: string | undefined;
       now?: Date | undefined;
       dedupeKey?: string | undefined;
+      manual?: boolean | undefined;
     } = {},
   ): {
     occurrence: ScheduleOccurrence;
@@ -616,7 +724,14 @@ export class ScheduleStore {
       const nowDate = options.now ?? this.now();
       const nowIso = nowDate.toISOString();
       const scheduledAt = options.scheduledAt ?? nowIso;
-      const dedupeKey = options.dedupeKey ?? `${schedule.id}:${scheduledAt.slice(0, 16)}`;
+      const dedupeKey =
+        options.dedupeKey ??
+        (options.manual
+          ? `manual:${schedule.id}:${nowDate.getTime()}:${id("trig")}`
+          : `${schedule.id}:${scheduledAt.slice(0, 16)}`);
+
+      // Always reconcile active occurrences whose backing root task has already finished or been removed.
+      this.reconcileActiveOccurrences(scheduleId);
 
       const existingRow = this.db
         .prepare("SELECT * FROM schedule_occurrences WHERE dedupe_key = ?")
@@ -687,17 +802,17 @@ export class ScheduleStore {
       const occId = id("occ");
       const isQueued =
         activeCount >= schedule.maxActiveOccurrences && schedule.concurrencyPolicy === "queue";
-      const projectIds = this.resolveTargetProjectIds(schedule);
-      const inheritedContext = this.buildInheritedBotContextSummary(schedule, projectIds);
+      // Resolved projects are stored strictly as optional reference hints for the AI.
+      // The framework never auto-splits a schedule into per-project child tasks; AI decides
+      // on demand via MCP tools whether any project-scoped dispatch is actually needed.
+      const hintProjectIds = this.resolveTargetProjectIds(schedule);
+      const inheritedContext = this.buildInheritedBotContextSummary(schedule, hintProjectIds);
 
       const rootTask = this.inbox.createTask({
         title: `[Schedule] ${schedule.name}`,
         description: schedule.promptTemplate,
-        scope:
-          projectIds.length === 1 && schedule.targetScope === "project"
-            ? "project"
-            : schedule.targetScope,
-        primaryProjectId: projectIds.length === 1 ? (projectIds[0] ?? null) : null,
+        scope: "bot",
+        primaryProjectId: null,
         sourceConversationId: schedule.reportConversationId ?? null,
         scheduleId: schedule.id,
         occurrenceId: occId,
@@ -708,50 +823,34 @@ export class ScheduleStore {
           scheduledAt,
           dedupeKey,
           projectScopeMode: schedule.projectScopeMode ?? "inherit_bot",
-          resolvedProjectIds: projectIds,
+          resolvedProjectIds: hintProjectIds,
+          hintProjectIds,
           inheritedContext,
           ...(schedule.executorOverride ? { executorSpec: schedule.executorOverride } : {}),
         },
       });
 
       const childTasks: Task[] = [];
-      if (
-        projectIds.length > 1 ||
-        (projectIds.length === 1 && schedule.targetScope === "portfolio")
-      ) {
-        projectIds.forEach((projectId, index) => {
-          const projRow = this.db
-            .prepare("SELECT name FROM projects WHERE id = ?")
-            .get(projectId) as { name?: string } | undefined;
-          const projName = projRow?.name ?? projectId;
-          const child = this.inbox.createTask({
-            title: `${schedule.name} - ${projName}`,
-            description: schedule.promptTemplate,
-            scope: "project",
-            primaryProjectId: projectId,
-            parentTaskId: rootTask.id,
-            sourceConversationId: schedule.reportConversationId ?? null,
-            scheduleId: schedule.id,
-            occurrenceId: occId,
-            assignedBotId: schedule.botId,
-            source: "schedule",
-            status: "queued",
-            metadata: {
-              scheduledAt,
-              dedupeKey,
-              inheritedContext,
-              ...(schedule.executorOverride ? { executorSpec: schedule.executorOverride } : {}),
-            },
-          });
-          this.inbox.upsertTaskProjectLinkRow({
+      hintProjectIds.forEach((projectId, index) => {
+        this.inbox.upsertTaskProjectLinkRow({
+          taskId: rootTask.id,
+          projectId,
+          relation: "observed",
+          displayOrder: index,
+        });
+        this.events.append(
+          "task",
+          rootTask.id,
+          "task.project_linked",
+          {
             taskId: rootTask.id,
             projectId,
-            relation: "child",
+            relation: "observed",
             displayOrder: index,
-          });
-          childTasks.push(child);
-        });
-      }
+          },
+          nowIso,
+        );
+      });
 
       const occ: ScheduleOccurrence = {
         id: occId,
@@ -759,7 +858,7 @@ export class ScheduleStore {
         botId: schedule.botId,
         dedupeKey,
         rootTaskId: rootTask.id,
-        resolvedProjectIds: projectIds,
+        resolvedProjectIds: hintProjectIds,
         contextSummary: inheritedContext.summary || null,
         scheduledAt,
         startedAt: isQueued ? null : nowIso,
@@ -780,12 +879,14 @@ export class ScheduleStore {
             senderId: schedule.botId,
             taskId: rootTask.id,
             kind: "task_card",
-            content: `Schedule "${schedule.name}" triggered across ${projectIds.length} project(s). ${inheritedContext.summary}`,
+            content: inheritedContext.summary
+              ? `Schedule "${schedule.name}" triggered. ${inheritedContext.summary}`
+              : `Schedule "${schedule.name}" triggered.`,
             metadata: {
               scheduleId: schedule.id,
               occurrenceId: occ.id,
-              resolvedProjectIds: projectIds,
-              childTaskIds: childTasks.map((c) => c.id),
+              resolvedProjectIds: hintProjectIds,
+              childTaskIds: [],
             },
           });
         }
@@ -797,9 +898,9 @@ export class ScheduleStore {
         {
           occurrence: occ,
           rootTaskId: rootTask.id,
-          resolvedProjectIds: projectIds,
+          resolvedProjectIds: hintProjectIds,
           contextSummary: inheritedContext.summary,
-          childTaskIds: childTasks.map((c) => c.id),
+          childTaskIds: [],
         },
         nowIso,
       );

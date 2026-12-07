@@ -156,6 +156,16 @@ export function resolveProviderAccountDescriptor(input: {
   return null;
 }
 
+export const PROVIDER_SUBSCRIPTION_PLAN_OPTIONS = [
+  "Free",
+  "Pro",
+  "Ultra",
+  "Plus",
+  "Max",
+  "Team",
+  "Enterprise",
+] as const;
+
 const PLAN_TIER_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bultra\b/i, "Ultra"],
   [/\bpro\b/i, "Pro"],
@@ -166,7 +176,78 @@ const PLAN_TIER_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bfree\b/i, "Free"],
 ];
 
-export function resolveProviderPlanBadge(liveProvider: ServerProvider | undefined): string | null {
+const EXPIRES_AT_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const EXPIRING_SOON_DAYS = 7;
+const MS_PER_DAY = 86_400_000;
+
+export type ProviderSubscriptionExpiryState = "active" | "expiringSoon" | "expired";
+
+export interface ProviderSubscriptionExpiry {
+  readonly date: string;
+  readonly daysRemaining: number;
+  readonly state: ProviderSubscriptionExpiryState;
+}
+
+function parseCalendarDateParts(value: string | undefined): {
+  readonly date: string;
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+} | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const match = EXPIRES_AT_DATE_PATTERN.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { date: trimmed, year, month, day };
+}
+
+export function normalizeProviderSubscriptionExpiresAt(
+  value: string | undefined,
+): string | undefined {
+  return parseCalendarDateParts(value)?.date;
+}
+
+export function resolveProviderSubscriptionExpiry(
+  expiresAt: string | undefined,
+  nowMs: number = Date.now(),
+): ProviderSubscriptionExpiry | null {
+  const parsed = parseCalendarDateParts(expiresAt);
+  if (!parsed) return null;
+  const nowDate = new Date(nowMs);
+  const todayUtcMs = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const expiryUtcMs = Date.UTC(parsed.year, parsed.month - 1, parsed.day);
+  const daysRemaining = Math.round((expiryUtcMs - todayUtcMs) / MS_PER_DAY);
+  const state: ProviderSubscriptionExpiryState =
+    daysRemaining < 0 ? "expired" : daysRemaining <= EXPIRING_SOON_DAYS ? "expiringSoon" : "active";
+  return {
+    date: parsed.date,
+    daysRemaining,
+    state,
+  };
+}
+
+export function resolveProviderPlanBadge(
+  liveProvider: ServerProvider | undefined,
+  instance?: Pick<ProviderInstanceConfig, "subscriptionPlan"> | undefined,
+): string | null {
+  const manualPlan = instance?.subscriptionPlan?.trim();
+  if (manualPlan) {
+    for (const [pattern, badge] of PLAN_TIER_PATTERNS) {
+      if (pattern.test(manualPlan)) return badge;
+    }
+    return manualPlan;
+  }
   const label = liveProvider?.auth.label?.trim();
   if (!label) return null;
   for (const [pattern, badge] of PLAN_TIER_PATTERNS) {

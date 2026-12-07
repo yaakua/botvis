@@ -118,6 +118,16 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(batchCancel.items.find((i) => i.taskId === byStatus.get("queued"))?.status).toBe(
       "succeeded",
     );
+
+    const cancelledId = byStatus.get("queued")!;
+    const batchDelete = store.inbox.batchTaskAction({
+      action: "delete",
+      taskIds: [cancelledId, doneId, "missing_id"],
+    });
+    expect(batchDelete.succeeded).toBe(2);
+    expect(batchDelete.failed).toBe(1);
+    expect(store.inbox.getTask(cancelledId)).toBeNull();
+    expect(store.inbox.getTask(doneId)).toBeNull();
     store.close();
   });
 
@@ -144,7 +154,9 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(first.deduplicated).toBe(false);
     expect(first.skipped).toBe(false);
     expect(first.rootTask).not.toBeNull();
-    expect(first.childTasks).toHaveLength(2);
+    expect(first.rootTask?.scope).toBe("bot");
+    expect(first.rootTask?.primaryProjectId).toBeNull();
+    expect(first.childTasks).toHaveLength(0);
     expect(store.inbox.listTaskProjectLinks(first.rootTask!.id).map((l) => l.projectId)).toEqual([
       "proj_a",
       "proj_b",
@@ -176,6 +188,37 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(due).toHaveLength(1);
     expect(due[0]!.triggeredOccurrences).toHaveLength(1);
     expect(due[0]!.skippedMisfires).toBe(2);
+
+    // Reconcile terminal or inactive active occurrences so concurrencyPolicy=skip is never deadlocked
+    const dueOcc = due[0]!.triggeredOccurrences[0]!;
+    const reconciled = store.schedules.reconcileActiveOccurrences(sched.id, {
+      isTaskActive: () => false,
+      reason: "Stale occurrence cleared",
+    });
+    expect(reconciled).toHaveLength(1);
+    expect(reconciled[0]?.id).toBe(dueOcc.id);
+    expect(reconciled[0]?.status).toBe("failed");
+
+    // Manual trigger after reconciliation succeeds and uses unique dedupe keys within the same minute
+    const manual1 = store.schedules.triggerSchedule(sched.id, {
+      scheduledAt: "2026-05-01T15:05:10.000Z",
+      now: new Date("2026-05-01T15:05:10.000Z"),
+      manual: true,
+    });
+    expect(manual1.skipped).toBe(false);
+    expect(manual1.deduplicated).toBe(false);
+    // Completing the root task directly should auto-reconcile the occurrence on the next trigger
+    store.inbox.updateTaskStatus(manual1.rootTask!.id, "in_progress");
+    store.inbox.updateTaskStatus(manual1.rootTask!.id, "to_verify");
+    store.inbox.updateTaskStatus(manual1.rootTask!.id, "done");
+    const manual2 = store.schedules.triggerSchedule(sched.id, {
+      scheduledAt: "2026-05-01T15:05:20.000Z",
+      now: new Date("2026-05-01T15:05:20.000Z"),
+      manual: true,
+    });
+    expect(manual2.skipped).toBe(false);
+    expect(manual2.deduplicated).toBe(false);
+    expect(manual2.occurrence.id).not.toBe(manual1.occurrence.id);
     store.close();
   });
 
@@ -487,5 +530,130 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(legacyRes.replayed).toBe(false);
     expect(legacyStore.idempotency.get("legacy-key-1")?.statusCode).toBe(201);
     legacyStore.close();
+  });
+
+  it("upserts/merges botvis_thread_turn_context, migrates cleanly, and queries listTasksForThread", () => {
+    let clockMs = Date.parse("2026-05-01T10:00:00.000Z");
+    const tmpDir = makeTempDir("botvis-thread-turn-ctx-");
+    const dbPath = NodePath.join(tmpDir, "legacy-v1.db");
+
+    // Seed a legacy DB missing botvis_thread_turn_context to prove migration safety.
+    const raw = new NodeSqlite.DatabaseSync(dbPath);
+    raw.exec(`
+      CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-04-01T00:00:00.000Z');
+    `);
+    raw.close();
+
+    const store = new BotvisProjectionsStore({
+      dbPath,
+      now: () => new Date(clockMs),
+    });
+
+    const first = store.inbox.upsertThreadTurnContext({
+      threadId: "thread-1",
+      messageId: "msg-1",
+      botId: "bot-default",
+      patch: {
+        dispatchedTaskIds: ["task-1", "task-2"],
+        citations: [
+          {
+            id: "mem-1",
+            scope: "global",
+            summary: "Use TypeScript strict mode",
+            content: "Always keep strict mode on",
+          },
+        ],
+        projectHints: [{ id: "proj-a", name: "Alpha", workspaceRoot: "/repo/a" }],
+      },
+    });
+    expect(first.createdAt).toBe("2026-05-01T10:00:00.000Z");
+    expect(first.updatedAt).toBe("2026-05-01T10:00:00.000Z");
+    expect(first.dispatchedTaskIds).toEqual(["task-1", "task-2"]);
+
+    clockMs += 5_000;
+    const merged = store.inbox.upsertThreadTurnContext({
+      threadId: "thread-1",
+      messageId: "msg-1",
+      projectId: "proj-a",
+      patch: {
+        dispatchedTaskIds: ["task-2", "task-3"],
+        citations: [
+          {
+            id: "mem-1",
+            scope: "global",
+            summary: "Updated summary",
+            content: "Always keep strict mode on",
+          },
+          {
+            id: "mem-2",
+            scope: "project",
+            summary: "Test via vp",
+            content: "Use vp test run",
+            projectId: "proj-a",
+          },
+        ],
+        projectAction: {
+          title: "Run lint",
+          taskPrompt: "Run lint in Alpha",
+          selectionMode: "single",
+          suggestedProjectIds: ["proj-a"],
+          status: "pending",
+        },
+      },
+    });
+
+    expect(merged.createdAt).toBe("2026-05-01T10:00:00.000Z");
+    expect(merged.updatedAt).toBe("2026-05-01T10:00:05.000Z");
+    expect(merged.botId).toBe("bot-default");
+    expect(merged.projectId).toBe("proj-a");
+    expect(merged.dispatchedTaskIds).toEqual(["task-1", "task-2", "task-3"]);
+    expect(merged.citations).toHaveLength(2);
+    expect(merged.citations?.[0]?.summary).toBe("Updated summary");
+    expect(merged.projectHints).toEqual([
+      { id: "proj-a", name: "Alpha", workspaceRoot: "/repo/a" },
+    ]);
+    expect(merged.projectAction?.status).toBe("pending");
+
+    clockMs += 5_000;
+    store.inbox.upsertThreadTurnContext({
+      threadId: "thread-1",
+      messageId: "msg-2",
+      patch: {
+        memoryProposalIds: ["prop-1"],
+      },
+    });
+
+    const contexts = store.inbox.listThreadTurnContexts("thread-1");
+    expect(contexts.map((c) => c.messageId)).toEqual(["msg-1", "msg-2"]);
+    expect(store.inbox.listThreadTurnContexts("thread-1", 1)).toHaveLength(1);
+
+    // listTasksForThread should match metadata.sourceThreadId OR conversationId, newest first.
+    clockMs = Date.parse("2026-05-01T11:00:00.000Z");
+    const tOldThread = store.inbox.createTask({
+      title: "Older thread task",
+      metadata: { sourceThreadId: "thread-1" },
+    });
+    clockMs += 1_000;
+    store.inbox.createTask({
+      title: "Unrelated task",
+      primaryProjectId: "proj-a",
+      metadata: { sourceThreadId: "other-thread" },
+    });
+    clockMs += 1_000;
+    const tConv = store.inbox.createTask({
+      title: "Conversation task",
+      sourceConversationId: "conv-1",
+    });
+    clockMs += 1_000;
+    const tNewThread = store.inbox.createTask({
+      title: "Newer thread task",
+      metadata: { sourceThreadId: "thread-1" },
+    });
+
+    const listed = store.inbox.listTasksForThread("thread-1", "conv-1", "proj-a");
+    expect(listed.map((t) => t.id)).toEqual([tNewThread.id, tConv.id, tOldThread.id]);
+
+    store.close();
   });
 });

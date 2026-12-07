@@ -1,12 +1,24 @@
 import { useCallback, useMemo, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
+  ArrowLeftIcon,
+  BotIcon,
   CalendarClockIcon,
+  CheckIcon,
   ExternalLinkIcon,
+  PauseIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
+  Settings2Icon,
+  SparklesIcon,
+  Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import type {
+  Conversation,
   ConversationScope,
   ProjectInstance,
   Schedule,
@@ -17,7 +29,20 @@ import type {
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
 
+import type { ModelSelection } from "@t3tools/contracts";
+
+import { requestConfirmDialog } from "~/confirmDialog";
 import { Button } from "~/components/ui/button";
+import { Checkbox } from "~/components/ui/checkbox";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import {
   Select,
@@ -28,18 +53,75 @@ import {
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
+import { useProjects } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
 
-import type { BotRosterItem } from "../api.ts";
+import type { BotRosterItem, ScheduleAiRefinePatch } from "../api.ts";
+import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import { ScheduleAiRefinePanel } from "../components/ScheduleAiRefinePanel.tsx";
+import {
+  ScheduleExecutorBadge,
+  ScheduleExecutorPicker,
+  useScheduleExecutorContext,
+} from "../components/ScheduleExecutorControls.tsx";
+import {
+  executorSpecToSelection,
+  hostModelSelectionToSelection,
+  selectionToExecutorOverride,
+  selectionToHostModelSelection,
+  type ScheduleExecutorSelection,
+} from "../components/scheduleExecutor.logic.ts";
 import { OccurrenceStatusBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
+  consumeBotvisChatReturnTarget,
   openBotvisTaskDrawer,
+  setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisRefreshEffect,
+  useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
-import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  formatHostScheduleSummary,
+  resolveHostScheduledTaskAssociation,
+  sortHostScheduledTasks,
+  type HostScheduledTaskLike,
+  type HostScheduledTaskRunStatus,
+} from "../scheduledTasksAdapter.ts";
+import { formatRelativeTime, formatShortTimestamp, parseCsvTokens } from "../sorting.ts";
+import {
+  applyAiPatchToHostTaskDraft,
+  applyAiPatchToScheduleDraft,
+  createHostTaskEditDraft,
+  createScheduleEditDraft,
+  matchesScheduleFilter,
+  partitionBatchScheduleKeys,
+  toggleCheckAllVisibleKeys,
+  toggleCheckedKey,
+  type HostTaskEditDraft,
+  type ScheduleEditDraft,
+  type ScheduleStatusFilter,
+} from "./botvisSchedules.logic.ts";
+
+function hostRunStatusToOccurrenceStatus(
+  status: HostScheduledTaskRunStatus,
+): ScheduleOccurrenceStatus {
+  switch (status) {
+    case "running":
+      return "running";
+    case "succeeded":
+      return "completed";
+    case "failed":
+      return "failed";
+    default:
+      return "pending";
+  }
+}
 
 function occurrenceDotClass(status: ScheduleOccurrenceStatus): string {
   switch (status) {
@@ -59,17 +141,58 @@ function occurrenceDotClass(status: ScheduleOccurrenceStatus): string {
 export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?: boolean }) {
   const api = useBotvisApi();
   const t = useBotvisText();
+  const locale = useBotvisLocale();
+  const navigate = useNavigate();
+  const { chatReturnTarget } = useBotvisStore();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const hostProjects = useProjects();
+  const executorCtx = useScheduleExecutorContext();
+
+  const hostTasksQuery = useEnvironmentQuery(
+    primaryEnvironmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnvironmentId, input: {} })
+      : null,
+  );
+  const setHostTaskEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
+    label: "botvis schedules view toggle host task",
+  });
+  const runHostTaskNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
+    label: "botvis schedules view run host task",
+  });
+  const deleteHostTask = useAtomCommand(serverEnvironment.deleteScheduledTask, {
+    label: "botvis schedules view delete host task",
+  });
+  const upsertHostTask = useAtomCommand(serverEnvironment.upsertScheduledTask, {
+    label: "botvis schedules view upsert host task",
+  });
 
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [bots, setBots] = useState<BotRosterItem[]>([]);
-  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [selectedScheduleKey, setSelectedScheduleKey] = useState<string | null>(null);
   const [occurrences, setOccurrences] = useState<ScheduleOccurrence[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [checkedKeys, setCheckedKeys] = useState<Set<string>>(() => new Set());
+
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [botvisEditDraft, setBotvisEditDraft] = useState<ScheduleEditDraft | null>(null);
+  const [hostEditDraft, setHostEditDraft] = useState<HostTaskEditDraft | null>(null);
+  const [aiPanelKey, setAiPanelKey] = useState<string | null>(null);
+  const [batchModelDialogOpen, setBatchModelDialogOpen] = useState(false);
+  const [batchModelSelection, setBatchModelSelection] = useState<ScheduleExecutorSelection | null>(
+    null,
+  );
 
   const [showCreate, setShowCreate] = useState(false);
+  const [createExecutorSelection, setCreateExecutorSelection] =
+    useState<ScheduleExecutorSelection | null>(null);
   const [name, setName] = useState("");
   const [promptTemplate, setPromptTemplate] = useState(
     "Check repository git status, failing tests, and report summary.",
@@ -79,8 +202,8 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
     () => new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   );
   const [botId, setBotId] = useState("");
-  const [targetScope, setTargetScope] = useState<ConversationScope>("portfolio");
-  const [projectScopeMode, setProjectScopeMode] = useState<ScheduleProjectScopeMode>("inherit_bot");
+  const [targetScope, setTargetScope] = useState<ConversationScope>("bot");
+  const [projectScopeMode, setProjectScopeMode] = useState<ScheduleProjectScopeMode>("none");
   const [inheritBotMemory, setInheritBotMemory] = useState(true);
   const [inheritBotSkills, setInheritBotSkills] = useState(true);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
@@ -92,20 +215,27 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
     setLoading(true);
     setError(null);
     try {
-      const [scheduleList, projectList, botList] = await Promise.all([
+      const [scheduleList, projectList, botList, convList] = await Promise.all([
         api.listSchedules().catch(() => [] as Schedule[]),
         api.searchProjects().catch(() => [] as ProjectInstance[]),
         api.listBots().catch(() => [] as BotRosterItem[]),
+        api.listConversations().catch(() => [] as Conversation[]),
       ]);
       setSchedules(scheduleList);
       setProjects(projectList);
       setBots(botList);
+      setConversations(convList);
       setBotId((prev) =>
         prev && botList.some((b) => b.id === prev) ? prev : (botList[0]?.id ?? ""),
       );
-      setSelectedScheduleId((prev) =>
-        prev && scheduleList.some((s) => s.id === prev) ? prev : (scheduleList[0]?.id ?? null),
-      );
+      setSelectedScheduleKey((prev) => {
+        if (prev?.startsWith("host:")) return prev;
+        if (prev?.startsWith("botvis:")) {
+          const prevId = prev.slice("botvis:".length);
+          if (scheduleList.some((s) => s.id === prevId)) return prev;
+        }
+        return scheduleList[0] ? `botvis:${scheduleList[0].id}` : prev;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load schedules");
     } finally {
@@ -115,18 +245,46 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
 
   useBotvisRefreshEffect(loadSchedules);
 
+  const hostTasks = useMemo(
+    () => sortHostScheduledTasks(hostTasksQuery.data?.tasks ?? []),
+    [hostTasksQuery.data?.tasks],
+  );
+  const hostTimeZone = hostTasksQuery.data?.timeZone;
+
+  const effectiveSelectedKey = useMemo(() => {
+    if (selectedScheduleKey) {
+      if (selectedScheduleKey.startsWith("botvis:")) {
+        const id = selectedScheduleKey.slice("botvis:".length);
+        if (schedules.some((s) => s.id === id)) return selectedScheduleKey;
+      } else if (selectedScheduleKey.startsWith("host:")) {
+        const id = selectedScheduleKey.slice("host:".length);
+        if (hostTasks.some((task) => task.id === id)) return selectedScheduleKey;
+      }
+    }
+    if (schedules[0]) return `botvis:${schedules[0].id}`;
+    if (hostTasks[0]) return `host:${hostTasks[0].id}`;
+    return null;
+  }, [hostTasks, schedules, selectedScheduleKey]);
+
+  const selectedBotvisScheduleId = effectiveSelectedKey?.startsWith("botvis:")
+    ? effectiveSelectedKey.slice("botvis:".length)
+    : null;
+  const selectedHostTaskId = effectiveSelectedKey?.startsWith("host:")
+    ? effectiveSelectedKey.slice("host:".length)
+    : null;
+
   const loadOccurrences = useCallback(async () => {
-    if (!selectedScheduleId) {
+    if (!selectedBotvisScheduleId) {
       setOccurrences([]);
       return;
     }
     try {
-      const list = await api.listScheduleOccurrences(selectedScheduleId);
+      const list = await api.listScheduleOccurrences(selectedBotvisScheduleId);
       setOccurrences(list);
     } catch {
       setOccurrences([]);
     }
-  }, [api, selectedScheduleId]);
+  }, [api, selectedBotvisScheduleId]);
 
   useBotvisRefreshEffect(loadOccurrences);
 
@@ -155,14 +313,20 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
         targetProjectIds: projectScopeMode === "explicit" ? selectedProjectIds : [],
         inheritBotMemory,
         inheritBotSkills,
+        executorOverride: selectionToExecutorOverride(
+          createExecutorSelection,
+          executorCtx.entries,
+          null,
+        ),
         concurrencyPolicy,
         misfirePolicy,
         maxActiveOccurrences: Math.max(1, Math.trunc(maxActiveOccurrences)),
         enabled: true,
       });
       setName("");
+      setCreateExecutorSelection(null);
       setShowCreate(false);
-      setSelectedScheduleId(created.id);
+      setSelectedScheduleKey(`botvis:${created.id}`);
       bumpBotvisEventVersion();
       await loadSchedules();
     } catch (err) {
@@ -189,14 +353,26 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   const handleTriggerNow = async (scheduleId: string) => {
     setBusyKey(`trigger:${scheduleId}`);
     setError(null);
+    setNotice(null);
     try {
       const res = await api.triggerSchedule(scheduleId);
-      setSelectedScheduleId(scheduleId);
+      setSelectedScheduleKey(`botvis:${scheduleId}`);
       bumpBotvisEventVersion();
       await loadSchedules();
       await loadOccurrences();
-      if (res.occurrence?.rootTaskId) {
-        openBotvisTaskDrawer(res.occurrence.rootTaskId);
+      if (res.skipped) {
+        setError(
+          res.occurrence?.error ??
+            t(
+              "Schedule trigger was skipped due to concurrency policy.",
+              "本次触发因并发策略被跳过。",
+            ),
+        );
+      } else {
+        setNotice(t("Schedule triggered.", "已触发定时任务执行。"));
+        if (res.occurrence?.rootTaskId) {
+          openBotvisTaskDrawer(res.occurrence.rootTaskId);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to trigger schedule");
@@ -205,18 +381,562 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
     }
   };
 
-  const toggleProjectTarget = (projectId: string) => {
-    setSelectedProjectIds((prev) =>
-      prev.includes(projectId) ? prev.filter((id) => id !== projectId) : [...prev, projectId],
-    );
+  const handleToggleHostTask = async (task: HostScheduledTaskLike) => {
+    if (!primaryEnvironmentId) return;
+    setBusyKey(`host-toggle:${task.id}`);
+    setError(null);
+    try {
+      await setHostTaskEnabled({
+        environmentId: primaryEnvironmentId,
+        input: { id: task.id as never, enabled: !task.enabled },
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to toggle scheduled task");
+    } finally {
+      setBusyKey(null);
+    }
   };
 
-  const selectedSchedule = schedules.find((s) => s.id === selectedScheduleId) ?? null;
+  const handleRunHostTaskNow = async (taskId: string) => {
+    if (!primaryEnvironmentId) return;
+    setBusyKey(`host-trigger:${taskId}`);
+    setError(null);
+    try {
+      setSelectedScheduleKey(`host:${taskId}`);
+      await runHostTaskNow({
+        environmentId: primaryEnvironmentId,
+        input: { id: taskId as never },
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to run scheduled task");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const confirmAction = useCallback(async (message: string): Promise<boolean> => {
+    const dialog = requestConfirmDialog(message, { variant: "destructive" });
+    if (dialog) return dialog;
+    return typeof window !== "undefined" ? window.confirm(message) : true;
+  }, []);
+
+  const handleDeleteSchedule = async (schedule: Schedule) => {
+    const confirmed = await confirmAction(
+      t(
+        `Delete schedule "${schedule.name}"? This cannot be undone.`,
+        `确定要删除定时任务「${schedule.name}」吗？删除后无法恢复。`,
+      ),
+    );
+    if (!confirmed) return;
+    setBusyKey(`delete:${schedule.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.deleteSchedule(schedule.id);
+      setCheckedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(`botvis:${schedule.id}`);
+        return next;
+      });
+      if (editingKey === `botvis:${schedule.id}`) {
+        setEditingKey(null);
+        setBotvisEditDraft(null);
+      }
+      if (aiPanelKey === `botvis:${schedule.id}`) {
+        setAiPanelKey(null);
+      }
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete schedule");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteHostTask = async (taskId: string, taskTitle?: string) => {
+    if (!primaryEnvironmentId) return;
+    const confirmed = await confirmAction(
+      t(
+        `Delete scheduled task "${taskTitle ?? taskId}"? This cannot be undone.`,
+        `确定要删除定时任务「${taskTitle ?? taskId}」吗？删除后无法恢复。`,
+      ),
+    );
+    if (!confirmed) return;
+    setBusyKey(`host-delete:${taskId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await deleteHostTask({
+        environmentId: primaryEnvironmentId,
+        input: { id: taskId as never },
+      });
+      setCheckedKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(`host:${taskId}`);
+        return next;
+      });
+      if (editingKey === `host:${taskId}`) {
+        setEditingKey(null);
+        setHostEditDraft(null);
+      }
+      if (aiPanelKey === `host:${taskId}`) {
+        setAiPanelKey(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete scheduled task");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const startEditingBotvisSchedule = (schedule: Schedule, patch?: ScheduleAiRefinePatch) => {
+    const base = createScheduleEditDraft(schedule);
+    setBotvisEditDraft(patch ? applyAiPatchToScheduleDraft(base, patch) : base);
+    setHostEditDraft(null);
+    setEditingKey(`botvis:${schedule.id}`);
+  };
+
+  const startEditingHostTask = (task: HostScheduledTaskLike, patch?: ScheduleAiRefinePatch) => {
+    const base = createHostTaskEditDraft(task);
+    setHostEditDraft(patch ? applyAiPatchToHostTaskDraft(base, patch) : base);
+    setBotvisEditDraft(null);
+    setEditingKey(`host:${task.id}`);
+  };
+
+  const handleSaveBotvisEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!selectedSchedule || !botvisEditDraft) return;
+    if (
+      !botvisEditDraft.name.trim() ||
+      !botvisEditDraft.cron.trim() ||
+      !botvisEditDraft.promptTemplate.trim()
+    ) {
+      return;
+    }
+    setBusyKey(`save:${selectedSchedule.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.updateSchedule(selectedSchedule.id, {
+        name: botvisEditDraft.name.trim(),
+        botId: botvisEditDraft.botId || selectedSchedule.botId,
+        cron: botvisEditDraft.cron.trim(),
+        timezone: botvisEditDraft.timezone.trim() || "UTC",
+        promptTemplate: botvisEditDraft.promptTemplate.trim(),
+        projectScopeMode: botvisEditDraft.projectScopeMode,
+        filterTags:
+          botvisEditDraft.projectScopeMode === "filter"
+            ? parseCsvTokens(botvisEditDraft.filterTagsCsv)
+            : [],
+        targetProjectIds:
+          botvisEditDraft.projectScopeMode === "explicit"
+            ? [...botvisEditDraft.targetProjectIds]
+            : [],
+        inheritBotMemory: botvisEditDraft.inheritBotMemory,
+        inheritBotSkills: botvisEditDraft.inheritBotSkills,
+        executorOverride: botvisEditDraft.executorOverride,
+        concurrencyPolicy: botvisEditDraft.concurrencyPolicy,
+        misfirePolicy: botvisEditDraft.misfirePolicy,
+        maxActiveOccurrences: Math.max(1, Math.trunc(botvisEditDraft.maxActiveOccurrences)),
+        enabled: botvisEditDraft.enabled,
+      });
+      setEditingKey(null);
+      setBotvisEditDraft(null);
+      setNotice(t("Schedule saved.", "定时任务已保存。"));
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save schedule");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleApplyAiPatchToBotvis = async (schedule: Schedule, patch: ScheduleAiRefinePatch) => {
+    setBusyKey(`ai-save:${schedule.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await api.updateSchedule(schedule.id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.cron !== undefined ? { cron: patch.cron } : {}),
+        ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
+        ...(patch.promptTemplate !== undefined ? { promptTemplate: patch.promptTemplate } : {}),
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+      });
+      if (editingKey === `botvis:${schedule.id}`) {
+        setBotvisEditDraft(createScheduleEditDraft(updated));
+      }
+      setNotice(t("AI adjustments saved.", "AI 调整已保存。"));
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const saveHostTaskPatch = async (
+    task: (typeof hostTasks)[number],
+    next: {
+      readonly title: string;
+      readonly prompt: string;
+      readonly enabled: boolean;
+      readonly modelSelection?: ModelSelection | null | undefined;
+    },
+  ) => {
+    if (!primaryEnvironmentId) return;
+    const fallbackSystemModelSelection: ModelSelection | null =
+      executorCtx.systemDefaultSelection ??
+      (executorCtx.fallbackEntry && executorCtx.fallbackModel
+        ? {
+            instanceId: executorCtx.fallbackEntry.instanceId,
+            model: executorCtx.fallbackModel,
+          }
+        : null);
+    const resolvedModelSelection: ModelSelection =
+      next.modelSelection !== undefined
+        ? (next.modelSelection ?? fallbackSystemModelSelection ?? task.modelSelection)
+        : task.modelSelection;
+    await upsertHostTask({
+      environmentId: primaryEnvironmentId,
+      input: {
+        id: task.id,
+        requireExisting: true,
+        title: next.title.trim(),
+        prompt: next.prompt.trim(),
+        enabled: next.enabled,
+        schedule:
+          task.schedule.type === "webhook"
+            ? ({ type: "webhook" } as never)
+            : (task.schedule as never),
+        projectId: task.projectId,
+        threadId: task.threadId,
+        ...(task.threadMode !== undefined ? { threadMode: task.threadMode } : {}),
+        workspaceStrategy: task.workspaceStrategy,
+        modelSelection: resolvedModelSelection,
+        runtimeMode: task.runtimeMode,
+        interactionMode: task.interactionMode,
+      },
+    });
+  };
+
+  const handleSaveHostEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!selectedHostTask || !hostEditDraft) return;
+    if (!hostEditDraft.title.trim() || !hostEditDraft.prompt.trim()) return;
+    setBusyKey(`host-save:${selectedHostTask.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      await saveHostTaskPatch(selectedHostTask, hostEditDraft);
+      setEditingKey(null);
+      setHostEditDraft(null);
+      setNotice(t("Scheduled task saved.", "定时任务已保存。"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save scheduled task");
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleApplyAiPatchToHost = async (
+    task: (typeof hostTasks)[number],
+    patch: ScheduleAiRefinePatch,
+  ) => {
+    setBusyKey(`host-ai-save:${task.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = {
+        title: patch.name ?? task.title,
+        prompt: patch.promptTemplate ?? task.prompt,
+        enabled: patch.enabled ?? task.enabled,
+      };
+      await saveHostTaskPatch(task, next);
+      if (editingKey === `host:${task.id}`) {
+        setHostEditDraft((prev) => ({
+          ...next,
+          modelSelection: prev?.modelSelection ?? task.modelSelection ?? null,
+        }));
+      }
+      setNotice(t("AI adjustments saved.", "AI 调整已保存。"));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleBatchSetEnabled = async (enabled: boolean) => {
+    const validKeySet = new Set([
+      ...schedules.map((s) => `botvis:${s.id}`),
+      ...hostTasks.map((task) => `host:${task.id}`),
+    ]);
+    const activeKeys = [...checkedKeys].filter((k) => validKeySet.has(k));
+    if (activeKeys.length === 0) return;
+
+    const { botvisIds, hostIds } = partitionBatchScheduleKeys(activeKeys);
+    setBusyKey(enabled ? "batch-enable" : "batch-pause");
+    setError(null);
+    setNotice(null);
+
+    const results = await Promise.allSettled([
+      ...botvisIds.map((id) => api.updateSchedule(id, { enabled })),
+      ...(primaryEnvironmentId
+        ? hostIds.map((id) =>
+            setHostTaskEnabled({
+              environmentId: primaryEnvironmentId,
+              input: { id: id as never, enabled },
+            }),
+          )
+        : []),
+    ]);
+
+    const failed = results.filter((r) => r.status === "rejected").length;
+    const succeeded = results.length - failed;
+    if (botvisIds.length > 0) {
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    }
+    if (failed > 0) {
+      setError(
+        t(
+          `${succeeded} updated, ${failed} failed.`,
+          `批量操作完成：成功 ${succeeded} 项，失败 ${failed} 项。`,
+        ),
+      );
+    } else {
+      setNotice(
+        enabled
+          ? t(`Enabled ${succeeded} schedules.`, `已批量启用 ${succeeded} 个定时任务。`)
+          : t(`Paused ${succeeded} schedules.`, `已批量暂停 ${succeeded} 个定时任务。`),
+      );
+    }
+    setBusyKey(null);
+  };
+
+  const handleBatchUpdateModel = async () => {
+    const validKeySet = new Set([
+      ...schedules.map((s) => `botvis:${s.id}`),
+      ...hostTasks.map((task) => `host:${task.id}`),
+    ]);
+    const activeKeys = [...checkedKeys].filter((k) => validKeySet.has(k));
+    if (activeKeys.length === 0) return;
+
+    const { botvisIds, hostIds } = partitionBatchScheduleKeys(activeKeys);
+    const scheduleById = new Map(schedules.map((s) => [s.id, s]));
+    const hostTaskById = new Map(hostTasks.map((task) => [String(task.id), task]));
+    const nextHostModelSelection = selectionToHostModelSelection(batchModelSelection);
+
+    setBusyKey("batch-model");
+    setError(null);
+    setNotice(null);
+
+    const results = await Promise.allSettled([
+      ...botvisIds.map((id) => {
+        const existing = scheduleById.get(id);
+        return api.updateSchedule(id, {
+          executorOverride: selectionToExecutorOverride(
+            batchModelSelection,
+            executorCtx.entries,
+            existing?.executorOverride ?? null,
+          ),
+        });
+      }),
+      ...hostIds.flatMap((id) => {
+        const task = hostTaskById.get(id);
+        if (!task) return [];
+        return [
+          saveHostTaskPatch(task, {
+            title: task.title,
+            prompt: task.prompt,
+            enabled: task.enabled,
+            modelSelection: nextHostModelSelection,
+          }),
+        ];
+      }),
+    ]);
+
+    const failed = results.filter((r) => r.status === "rejected").length;
+    const succeeded = results.length - failed;
+    if (botvisIds.length > 0) {
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    }
+    setBatchModelDialogOpen(false);
+    if (failed > 0) {
+      setError(
+        t(
+          `${succeeded} updated, ${failed} failed.`,
+          `批量修改模型完成：成功 ${succeeded} 项，失败 ${failed} 项。`,
+        ),
+      );
+    } else {
+      setNotice(
+        batchModelSelection
+          ? t(
+              `Updated agent & model for ${succeeded} schedules.`,
+              `已批量更新 ${succeeded} 个定时任务的智能体与模型。`,
+            )
+          : t(
+              `Reset ${succeeded} schedules to follow system default model.`,
+              `已将 ${succeeded} 个定时任务恢复为跟随系统默认模型。`,
+            ),
+      );
+    }
+    setBusyKey(null);
+  };
+
+  const handleBatchDelete = async () => {
+    const validKeySet = new Set([
+      ...schedules.map((s) => `botvis:${s.id}`),
+      ...hostTasks.map((task) => `host:${task.id}`),
+    ]);
+    const activeKeys = [...checkedKeys].filter((k) => validKeySet.has(k));
+    if (activeKeys.length === 0) return;
+
+    const confirmed = await confirmAction(
+      t(
+        `Delete ${activeKeys.length} selected schedules? This cannot be undone.`,
+        `确定要删除已勾选的 ${activeKeys.length} 个定时任务吗？删除后无法恢复。`,
+      ),
+    );
+    if (!confirmed) return;
+
+    const { botvisIds, hostIds } = partitionBatchScheduleKeys(activeKeys);
+    setBusyKey("batch-delete");
+    setError(null);
+    setNotice(null);
+
+    const results = await Promise.allSettled([
+      ...botvisIds.map((id) => api.deleteSchedule(id)),
+      ...(primaryEnvironmentId
+        ? hostIds.map((id) =>
+            deleteHostTask({
+              environmentId: primaryEnvironmentId,
+              input: { id: id as never },
+            }),
+          )
+        : []),
+    ]);
+
+    const failed = results.filter((r) => r.status === "rejected").length;
+    const succeeded = results.length - failed;
+    setCheckedKeys(new Set());
+    if (editingKey && activeKeys.includes(editingKey)) {
+      setEditingKey(null);
+      setBotvisEditDraft(null);
+      setHostEditDraft(null);
+    }
+    if (aiPanelKey && activeKeys.includes(aiPanelKey)) {
+      setAiPanelKey(null);
+    }
+    if (botvisIds.length > 0) {
+      bumpBotvisEventVersion();
+      await loadSchedules();
+    }
+    if (failed > 0) {
+      setError(
+        t(
+          `Deleted ${succeeded} schedules, ${failed} failed.`,
+          `批量删除完成：成功 ${succeeded} 项，失败 ${failed} 项。`,
+        ),
+      );
+    } else {
+      setNotice(t(`Deleted ${succeeded} schedules.`, `已批量删除 ${succeeded} 个定时任务。`));
+    }
+    setBusyKey(null);
+  };
+
+  const selectedSchedule = selectedBotvisScheduleId
+    ? (schedules.find((s) => s.id === selectedBotvisScheduleId) ?? null)
+    : null;
+  const selectedHostTask = selectedHostTaskId
+    ? (hostTasks.find((task) => task.id === selectedHostTaskId) ?? null)
+    : null;
+  const totalScheduleCount = schedules.length + hostTasks.length;
+
+  const filteredBotvisSchedules = useMemo(
+    () =>
+      schedules.filter((schedule) =>
+        matchesScheduleFilter(
+          {
+            enabled: schedule.enabled,
+            name: schedule.name,
+            prompt: schedule.promptTemplate,
+            ownerLabel: botNameById.get(schedule.botId) ?? schedule.botId,
+            scheduleText: `${schedule.cron} ${schedule.timezone}`,
+          },
+          statusFilter,
+          searchQuery,
+        ),
+      ),
+    [botNameById, schedules, searchQuery, statusFilter],
+  );
+
+  const filteredHostTasks = useMemo(
+    () =>
+      hostTasks.filter((task) => {
+        const assoc = resolveHostScheduledTaskAssociation(task, {
+          bots,
+          conversations,
+          hostProjects,
+          botvisProjects: projects,
+        });
+        return matchesScheduleFilter(
+          {
+            enabled: task.enabled,
+            name: task.title,
+            prompt: task.prompt,
+            ownerLabel: assoc.botName ?? assoc.projectName ?? task.projectId,
+            scheduleText: formatHostScheduleSummary(task.schedule, locale),
+          },
+          statusFilter,
+          searchQuery,
+        );
+      }),
+    [bots, conversations, hostProjects, hostTasks, locale, projects, searchQuery, statusFilter],
+  );
+
+  const visibleKeys = useMemo(
+    () => [
+      ...filteredBotvisSchedules.map((s) => `botvis:${s.id}`),
+      ...filteredHostTasks.map((task) => `host:${task.id}`),
+    ],
+    [filteredBotvisSchedules, filteredHostTasks],
+  );
+
+  const validAllKeySet = useMemo(
+    () =>
+      new Set([
+        ...schedules.map((s) => `botvis:${s.id}`),
+        ...hostTasks.map((task) => `host:${task.id}`),
+      ]),
+    [hostTasks, schedules],
+  );
+
+  const activeCheckedCount = useMemo(
+    () => [...checkedKeys].filter((key) => validAllKeySet.has(key)).length,
+    [checkedKeys, validAllKeySet],
+  );
+  const visibleCheckedCount = useMemo(
+    () => visibleKeys.filter((key) => checkedKeys.has(key)).length,
+    [checkedKeys, visibleKeys],
+  );
+  const allVisibleChecked = visibleKeys.length > 0 && visibleCheckedCount === visibleKeys.length;
+  const someVisibleChecked = visibleCheckedCount > 0 && !allVisibleChecked;
+  const enabledCount = useMemo(
+    () =>
+      schedules.filter((s) => s.enabled).length + hostTasks.filter((task) => task.enabled).length,
+    [hostTasks, schedules],
+  );
+  const pausedCount = totalScheduleCount - enabledCount;
 
   const formatScopeMode = (mode: ScheduleProjectScopeMode): string => {
     switch (mode) {
+      case "none":
+        return t("Bot only (no project fan-out)", "仅 Bot 执行（不拆分项目）");
       case "inherit_bot":
-        return t("Inherit bot scope", "继承 Bot 范围");
+        return t("Inherit bot scope (all projects)", "继承 Bot 范围（按项目拆分）");
       case "filter":
         return t("Filter match", "条件筛选");
       case "explicit":
@@ -259,7 +979,15 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
         <PlusIcon className="size-3.5" />
         {t("New Schedule", "新建定时任务")}
       </Button>
-      <Button size="xs" variant="ghost" disabled={loading} onClick={() => void loadSchedules()}>
+      <Button
+        size="xs"
+        variant="ghost"
+        disabled={loading}
+        onClick={() => {
+          void loadSchedules();
+          hostTasksQuery.refresh();
+        }}
+      >
         <RefreshCwIcon className="size-3.5" />
         {t("Refresh", "刷新")}
       </Button>
@@ -287,6 +1015,19 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
       {error ? (
         <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
           {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-xs text-foreground">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={t("Dismiss notice", "关闭提示")}
+          >
+            <XIcon className="size-3.5" />
+          </button>
         </div>
       ) : null}
 
@@ -392,21 +1133,26 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                   if (!value) return;
                   const next = value as ScheduleProjectScopeMode;
                   setProjectScopeMode(next);
-                  setTargetScope(next === "explicit" ? "project" : "portfolio");
+                  setTargetScope(
+                    next === "none" ? "bot" : next === "explicit" ? "project" : "portfolio",
+                  );
                 }}
               >
                 <SelectTrigger size="compact" aria-label={t("Project Scope Mode", "项目范围策略")}>
                   <SelectValue>{formatScopeMode(projectScopeMode)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup align="start" alignItemWithTrigger={false}>
-                  <SelectItem hideIndicator value="inherit_bot">
-                    {formatScopeMode("inherit_bot")}
+                  <SelectItem hideIndicator value="none">
+                    {formatScopeMode("none")}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="explicit">
+                    {formatScopeMode("explicit")}
                   </SelectItem>
                   <SelectItem hideIndicator value="filter">
                     {formatScopeMode("filter")}
                   </SelectItem>
-                  <SelectItem hideIndicator value="explicit">
-                    {formatScopeMode("explicit")}
+                  <SelectItem hideIndicator value="inherit_bot">
+                    {formatScopeMode("inherit_bot")}
                   </SelectItem>
                 </SelectPopup>
               </Select>
@@ -433,6 +1179,17 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                   onCheckedChange={setInheritBotSkills}
                 />
               </div>
+            </div>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <span className="block text-[11px] font-medium text-foreground">
+                {t("Agent & Model", "智能体与模型")}
+              </span>
+              <ScheduleExecutorPicker
+                value={createExecutorSelection}
+                onChange={setCreateExecutorSelection}
+                disabled={busyKey !== null}
+              />
             </div>
 
             <div className="grid grid-cols-3 gap-2 sm:col-span-2">
@@ -531,22 +1288,19 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                     )}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {projects.map((project) => {
-                    const checked = selectedProjectIds.includes(project.id);
-                    return (
-                      <Button
-                        key={project.id}
-                        type="button"
-                        size="xs"
-                        variant={checked ? "default" : "outline"}
-                        onClick={() => toggleProjectTarget(project.id)}
-                      >
-                        {project.name}
-                      </Button>
-                    );
-                  })}
-                </div>
+                <BotvisProjectPicker
+                  projects={projects}
+                  mode="multiple"
+                  compact
+                  suggestionsPlacement="inline"
+                  selectedIds={selectedProjectIds}
+                  onChange={setSelectedProjectIds}
+                  ariaLabel={t("Target Projects", "目标项目")}
+                  placeholder={t(
+                    "Type keywords to pick target projects...",
+                    "输入关键词搜索并选择目标项目...",
+                  )}
+                />
               </div>
             ) : null}
 
@@ -565,41 +1319,189 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
       ) : null}
 
       {/* Split Layout: Schedule List + Occurrence History Table */}
-      <div className="grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+      <div className="grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]">
         {/* Left Pane: Hairline-Divided Schedule List */}
         <section
           aria-label={t("Schedule list", "定时任务列表")}
           className="border-b border-border lg:border-r lg:border-b-0"
         >
-          <div className="flex items-center justify-between border-b border-border bg-card px-3.5 py-2 text-xs">
-            <span className="font-medium text-foreground">
-              {t("Configured Schedules", "已配置任务")}
-            </span>
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              {totalScheduleCount > 0 ? (
+                <Checkbox
+                  aria-label={t("Select all visible schedules", "全选当前列表任务")}
+                  checked={allVisibleChecked}
+                  indeterminate={someVisibleChecked}
+                  disabled={busyKey !== null || visibleKeys.length === 0}
+                  onCheckedChange={() =>
+                    setCheckedKeys((prev) => toggleCheckAllVisibleKeys(prev, visibleKeys))
+                  }
+                />
+              ) : null}
+              <span className="font-medium text-foreground">
+                {t("Configured Schedules", "已配置任务")}
+              </span>
+            </div>
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {schedules.length}
+              {visibleKeys.length === totalScheduleCount
+                ? totalScheduleCount
+                : `${visibleKeys.length} / ${totalScheduleCount}`}
             </span>
           </div>
 
-          {schedules.length === 0 ? (
+          {totalScheduleCount > 0 ? (
+            <div className="space-y-2 border-b border-border bg-card/40 px-3 py-2 text-xs">
+              <div className="relative">
+                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  size="compact"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t("Search name, bot, or prompt...", "搜索任务名称、Bot 或指令...")}
+                  className="pl-8"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    {
+                      id: "all" as const,
+                      label: t(`All (${totalScheduleCount})`, `全部 (${totalScheduleCount})`),
+                    },
+                    {
+                      id: "enabled" as const,
+                      label: t(`Enabled (${enabledCount})`, `已启用 (${enabledCount})`),
+                    },
+                    {
+                      id: "paused" as const,
+                      label: t(`Paused (${pausedCount})`, `已暂停 (${pausedCount})`),
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStatusFilter(item.id)}
+                    className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                      statusFilter === item.id
+                        ? "bg-accent font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {activeCheckedCount > 0 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/8 px-3 py-2 text-xs"
+              data-botvis-schedules-batch-bar=""
+            >
+              <div className="flex items-center gap-1.5 font-medium text-foreground">
+                <span className="font-mono tabular-nums">
+                  {t(`${activeCheckedCount} selected`, `已选 ${activeCheckedCount} 项`)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCheckedKeys(new Set())}
+                  className="text-[11px] font-normal text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  {t("Clear", "取消")}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleBatchSetEnabled(true)}
+                >
+                  <CheckIcon className="size-3" />
+                  {busyKey === "batch-enable"
+                    ? t("Enabling...", "启用中...")
+                    : t("Enable", "批量启用")}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleBatchSetEnabled(false)}
+                >
+                  <PauseIcon className="size-3" />
+                  {busyKey === "batch-pause"
+                    ? t("Pausing...", "暂停中...")
+                    : t("Pause", "批量暂停")}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busyKey !== null}
+                  onClick={() => {
+                    setBatchModelSelection(null);
+                    setBatchModelDialogOpen(true);
+                  }}
+                >
+                  <BotIcon className="size-3" />
+                  {busyKey === "batch-model"
+                    ? t("Updating...", "修改中...")
+                    : t("Set Model", "批量改模型")}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="destructive-outline"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleBatchDelete()}
+                >
+                  <Trash2Icon className="size-3" />
+                  {busyKey === "batch-delete"
+                    ? t("Deleting...", "删除中...")
+                    : t("Delete", "批量删除")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {totalScheduleCount === 0 ? (
             <div className="px-4 py-14 text-center text-xs text-muted-foreground">
-              {loading
+              {loading || hostTasksQuery.isPending
                 ? t("Loading schedules...", "正在加载定时任务...")
                 : t(
                     "No schedules configured yet. Create one to run recurring workflows.",
                     "暂未配置定时任务。新建一个计划以自动执行例行工作流。",
                   )}
             </div>
+          ) : visibleKeys.length === 0 ? (
+            <div className="px-4 py-12 text-center text-xs text-muted-foreground">
+              {t("No schedules match your current filter.", "当前筛选条件下没有匹配的定时任务。")}
+            </div>
           ) : (
             <div className="divide-y divide-border">
-              {schedules.map((schedule) => {
-                const selected = schedule.id === selectedScheduleId;
+              {filteredBotvisSchedules.map((schedule) => {
+                const rowKey = `botvis:${schedule.id}`;
+                const selected = effectiveSelectedKey === rowKey;
+                const isChecked = checkedKeys.has(rowKey);
                 const resolvedBot = botNameById.get(schedule.botId) ?? schedule.botId;
                 return (
                   <div
-                    key={schedule.id}
-                    onClick={() => setSelectedScheduleId(schedule.id)}
+                    key={rowKey}
+                    onClick={() => {
+                      setSelectedScheduleKey(rowKey);
+                      if (editingKey && editingKey !== rowKey) {
+                        setEditingKey(null);
+                        setBotvisEditDraft(null);
+                        setHostEditDraft(null);
+                      }
+                    }}
                     className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
-                      selected ? "bg-muted/55" : "hover:bg-muted/30"
+                      selected ? "bg-muted/55" : isChecked ? "bg-primary/5" : "hover:bg-muted/30"
                     }`}
                   >
                     {selected ? (
@@ -607,24 +1509,36 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                     ) : null}
 
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`size-1.5 shrink-0 rounded-full ${
-                              schedule.enabled
-                                ? "bg-emerald-600 dark:bg-emerald-500"
-                                : "bg-muted-foreground/45"
-                            }`}
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
+                          <Checkbox
+                            aria-label={t(`Select ${schedule.name}`, `勾选 ${schedule.name}`)}
+                            checked={isChecked}
+                            disabled={busyKey !== null}
+                            onCheckedChange={() =>
+                              setCheckedKeys((prev) => toggleCheckedKey(prev, rowKey))
+                            }
                           />
-                          <span className="truncate text-[13px] font-medium text-foreground">
-                            {schedule.name}
-                          </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 pl-3.5 font-mono text-[11px] text-muted-foreground">
-                          <code className="rounded border border-border bg-card px-1.5 py-px text-foreground">
-                            {schedule.cron}
-                          </code>
-                          <span>{schedule.timezone}</span>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${
+                                schedule.enabled
+                                  ? "bg-emerald-600 dark:bg-emerald-500"
+                                  : "bg-muted-foreground/45"
+                              }`}
+                            />
+                            <span className="truncate text-[13px] font-medium text-foreground">
+                              {schedule.name}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 pl-3 font-mono text-[11px] text-muted-foreground">
+                            <code className="rounded border border-border bg-card px-1.5 py-px text-foreground">
+                              {schedule.cron}
+                            </code>
+                            <span>{schedule.timezone}</span>
+                          </div>
                         </div>
                       </div>
 
@@ -646,7 +1560,18 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pl-3.5 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                      <ScheduleExecutorBadge
+                        selection={executorSpecToSelection(schedule.executorOverride)}
+                        entries={executorCtx.entries}
+                        systemDefaultSelection={executorCtx.systemDefaultSelection}
+                        fallbackEntry={executorCtx.fallbackEntry}
+                        fallbackModel={executorCtx.fallbackModel}
+                        compact
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-[11px] text-muted-foreground">
                       <span className="truncate font-mono">
                         {resolvedBot} · {schedule.projectScopeMode ?? schedule.targetScope}
                       </span>
@@ -673,6 +1598,127 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                   </div>
                 );
               })}
+
+              {filteredHostTasks.map((task) => {
+                const rowKey = `host:${task.id}`;
+                const selected = effectiveSelectedKey === rowKey;
+                const isChecked = checkedKeys.has(rowKey);
+                const assoc = resolveHostScheduledTaskAssociation(task, {
+                  bots,
+                  conversations,
+                  hostProjects,
+                  botvisProjects: projects,
+                });
+                const ownerLabel = assoc.botName ?? assoc.projectName ?? task.projectId;
+                return (
+                  <div
+                    key={rowKey}
+                    onClick={() => {
+                      setSelectedScheduleKey(rowKey);
+                      if (editingKey && editingKey !== rowKey) {
+                        setEditingKey(null);
+                        setBotvisEditDraft(null);
+                        setHostEditDraft(null);
+                      }
+                    }}
+                    className={`relative cursor-pointer space-y-2 px-3.5 py-3 text-xs transition-colors ${
+                      selected ? "bg-muted/55" : isChecked ? "bg-primary/5" : "hover:bg-muted/30"
+                    }`}
+                  >
+                    {selected ? (
+                      <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-foreground" />
+                    ) : null}
+
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <div onClick={(e) => e.stopPropagation()} className="pt-0.5">
+                          <Checkbox
+                            aria-label={t(`Select ${task.title}`, `勾选 ${task.title}`)}
+                            checked={isChecked}
+                            disabled={busyKey !== null}
+                            onCheckedChange={() =>
+                              setCheckedKeys((prev) => toggleCheckedKey(prev, rowKey))
+                            }
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${
+                                task.enabled
+                                  ? "bg-emerald-600 dark:bg-emerald-500"
+                                  : "bg-muted-foreground/45"
+                              }`}
+                            />
+                            <span className="truncate text-[13px] font-medium text-foreground">
+                              {task.title}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 pl-3 font-mono text-[11px] text-muted-foreground">
+                            <code className="rounded border border-border bg-card px-1.5 py-px text-foreground">
+                              {formatHostScheduleSummary(task.schedule, locale)}
+                            </code>
+                            {hostTimeZone ? <span>{hostTimeZone}</span> : null}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex shrink-0 items-center gap-2 pt-0.5"
+                      >
+                        <Switch
+                          size="sm"
+                          aria-label={
+                            task.enabled
+                              ? t("Pause schedule", "暂停定时任务")
+                              : t("Enable schedule", "启用定时任务")
+                          }
+                          disabled={busyKey !== null}
+                          checked={task.enabled}
+                          onCheckedChange={() => void handleToggleHostTask(task)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                      <ScheduleExecutorBadge
+                        selection={hostModelSelectionToSelection(task.modelSelection)}
+                        entries={executorCtx.entries}
+                        systemDefaultSelection={executorCtx.systemDefaultSelection}
+                        fallbackEntry={executorCtx.fallbackEntry}
+                        fallbackModel={executorCtx.fallbackModel}
+                        compact
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pl-6 text-[11px] text-muted-foreground">
+                      <span className="truncate font-mono">{ownerLabel}</span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {task.nextRunAt ? (
+                          <span className="font-mono tabular-nums">
+                            {t("Next", "下次")} {formatRelativeTime(task.nextRunAt)}
+                          </span>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busyKey !== null}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRunHostTaskNow(task.id);
+                          }}
+                        >
+                          <PlayIcon className="size-3" />
+                          {busyKey === `host-trigger:${task.id}`
+                            ? t("Running...", "执行中...")
+                            : t("Run Now", "立即运行")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
@@ -682,14 +1728,356 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
           aria-label={t("Occurrence history", "执行记录")}
           className="min-w-0 bg-background text-xs"
         >
-          {!selectedSchedule ? (
+          {!selectedSchedule && !selectedHostTask ? (
             <div className="px-6 py-16 text-center text-muted-foreground">
               {t(
                 "Select a schedule to inspect its policy and occurrence history.",
                 "选择一个定时任务以查看策略详情与历史执行记录。",
               )}
             </div>
-          ) : (
+          ) : selectedHostTask ? (
+            <div className="flex flex-col">
+              <div className="space-y-2.5 border-b border-border p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`size-2 shrink-0 rounded-full ${
+                          selectedHostTask.enabled
+                            ? "bg-emerald-600 dark:bg-emerald-500"
+                            : "bg-muted-foreground/45"
+                        }`}
+                      />
+                      <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
+                        {selectedHostTask.title}
+                      </h3>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {selectedHostTask.enabled ? t("Enabled", "已启用") : t("Paused", "已暂停")}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                      <span className="text-foreground">
+                        {formatHostScheduleSummary(selectedHostTask.schedule, locale)}
+                      </span>
+                      {hostTimeZone ? <span>{hostTimeZone}</span> : null}
+                      {(() => {
+                        const assoc = resolveHostScheduledTaskAssociation(selectedHostTask, {
+                          bots,
+                          conversations,
+                          hostProjects,
+                          botvisProjects: projects,
+                        });
+                        return (
+                          <>
+                            {assoc.botName ? (
+                              <span>
+                                {t("Bot", "Bot")}: {assoc.botName}
+                              </span>
+                            ) : null}
+                            {assoc.projectName ? (
+                              <span>
+                                {t("Project", "项目")}: {assoc.projectName}
+                              </span>
+                            ) : null}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant={aiPanelKey === `host:${selectedHostTask.id}` ? "default" : "outline"}
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        setAiPanelKey((prev) =>
+                          prev === `host:${selectedHostTask.id}`
+                            ? null
+                            : `host:${selectedHostTask.id}`,
+                        )
+                      }
+                    >
+                      <SparklesIcon className="size-3" />
+                      {t("AI Adjust", "AI 调整")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={editingKey === `host:${selectedHostTask.id}` ? "default" : "outline"}
+                      disabled={busyKey !== null}
+                      onClick={() => {
+                        if (editingKey === `host:${selectedHostTask.id}`) {
+                          setEditingKey(null);
+                          setHostEditDraft(null);
+                        } else {
+                          startEditingHostTask(selectedHostTask);
+                        }
+                      }}
+                    >
+                      <PencilIcon className="size-3" />
+                      {t("Edit", "编辑")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleToggleHostTask(selectedHostTask)}
+                    >
+                      {selectedHostTask.enabled ? t("Pause", "暂停") : t("Enable", "启用")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleRunHostTaskNow(selectedHostTask.id)}
+                    >
+                      <PlayIcon className="size-3" />
+                      {busyKey === `host-trigger:${selectedHostTask.id}`
+                        ? t("Running...", "执行中...")
+                        : t("Run Now", "立即运行")}
+                    </Button>
+                    {primaryEnvironmentId ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          void navigate({
+                            to: "/settings/scheduled-tasks",
+                            search: {
+                              environmentId: primaryEnvironmentId,
+                              taskId: selectedHostTask.id as never,
+                            },
+                          });
+                        }}
+                      >
+                        <Settings2Icon className="size-3" />
+                        {t("Advanced", "高级")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      disabled={busyKey !== null}
+                      aria-label={t("Delete schedule", "删除定时任务")}
+                      onClick={() =>
+                        void handleDeleteHostTask(selectedHostTask.id, selectedHostTask.title)
+                      }
+                    >
+                      <Trash2Icon className="size-3" />
+                    </Button>
+                  </div>
+                </div>
+
+                {editingKey === `host:${selectedHostTask.id}` && hostEditDraft ? (
+                  <form
+                    onSubmit={(e) => void handleSaveHostEdit(e)}
+                    className="space-y-2.5 rounded-lg border border-border bg-card p-3"
+                  >
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Title", "任务名称")}
+                      </span>
+                      <Input
+                        size="compact"
+                        required
+                        value={hostEditDraft.title}
+                        onChange={(e) =>
+                          setHostEditDraft((prev) =>
+                            prev ? { ...prev, title: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Agent & Model", "智能体与模型")}
+                      </span>
+                      <ScheduleExecutorPicker
+                        value={hostModelSelectionToSelection(hostEditDraft.modelSelection)}
+                        onChange={(next) =>
+                          setHostEditDraft((prev) =>
+                            prev
+                              ? { ...prev, modelSelection: selectionToHostModelSelection(next) }
+                              : prev,
+                          )
+                        }
+                        disabled={busyKey === `host-save:${selectedHostTask.id}`}
+                      />
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Prompt", "执行指令内容")}
+                      </span>
+                      <Textarea
+                        size="sm"
+                        rows={5}
+                        required
+                        value={hostEditDraft.prompt}
+                        onChange={(e) =>
+                          setHostEditDraft((prev) =>
+                            prev ? { ...prev, prompt: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <label className="flex items-center gap-2 text-[11px] text-foreground">
+                        <Switch
+                          size="sm"
+                          checked={hostEditDraft.enabled}
+                          onCheckedChange={(checked) =>
+                            setHostEditDraft((prev) =>
+                              prev ? { ...prev, enabled: checked } : prev,
+                            )
+                          }
+                        />
+                        <span>
+                          {hostEditDraft.enabled ? t("Enabled", "已启用") : t("Paused", "已暂停")}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingKey(null);
+                            setHostEditDraft(null);
+                          }}
+                        >
+                          {t("Cancel", "取消")}
+                        </Button>
+                        <Button
+                          type="submit"
+                          size="xs"
+                          disabled={busyKey === `host-save:${selectedHostTask.id}`}
+                        >
+                          {busyKey === `host-save:${selectedHostTask.id}`
+                            ? t("Saving...", "保存中...")
+                            : t("Save Changes", "保存修改")}
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="whitespace-pre-wrap rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground/90">
+                    {selectedHostTask.prompt}
+                  </div>
+                )}
+
+                {aiPanelKey === `host:${selectedHostTask.id}` ? (
+                  <ScheduleAiRefinePanel
+                    key={`ai:host:${selectedHostTask.id}`}
+                    kind="host"
+                    scheduleId={selectedHostTask.id}
+                    botId={
+                      resolveHostScheduledTaskAssociation(selectedHostTask, {
+                        bots,
+                        conversations,
+                        hostProjects,
+                        botvisProjects: projects,
+                      }).botId ?? undefined
+                    }
+                    draft={{
+                      name: hostEditDraft?.title ?? selectedHostTask.title,
+                      promptTemplate: hostEditDraft?.prompt ?? selectedHostTask.prompt,
+                      enabled: hostEditDraft?.enabled ?? selectedHostTask.enabled,
+                    }}
+                    saving={busyKey === `host-ai-save:${selectedHostTask.id}`}
+                    onApplyAndSave={(patch) => handleApplyAiPatchToHost(selectedHostTask, patch)}
+                    onLoadIntoEditor={(patch) => startEditingHostTask(selectedHostTask, patch)}
+                    onClose={() => setAiPanelKey(null)}
+                  />
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[11px] text-muted-foreground">
+                  <ScheduleExecutorBadge
+                    selection={hostModelSelectionToSelection(selectedHostTask.modelSelection)}
+                    entries={executorCtx.entries}
+                    systemDefaultSelection={executorCtx.systemDefaultSelection}
+                    fallbackEntry={executorCtx.fallbackEntry}
+                    fallbackModel={executorCtx.fallbackModel}
+                    compact
+                  />
+                  <span className="tabular-nums">
+                    {t("next run", "下次触发")}:{" "}
+                    {selectedHostTask.nextRunAt
+                      ? formatRelativeTime(selectedHostTask.nextRunAt)
+                      : "-"}
+                  </span>
+                  <span className="tabular-nums">
+                    {t("last run", "上次执行")}:{" "}
+                    {selectedHostTask.lastRunAt
+                      ? formatShortTimestamp(selectedHostTask.lastRunAt)
+                      : t("Never", "尚未执行")}
+                  </span>
+                  <span className="tabular-nums">
+                    {t("runs", "累计执行")}: {selectedHostTask.runCount}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-b border-border bg-card px-4 py-2">
+                <span className="font-medium text-foreground">
+                  {t("Latest Execution", "最近执行记录")}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {selectedHostTask.runCount}
+                </span>
+              </div>
+
+              {selectedHostTask.lastRunStatus === "never" && !selectedHostTask.lastRunAt ? (
+                <div className="px-4 py-12 text-center text-muted-foreground">
+                  {t(
+                    "No execution recorded yet. Click Run Now to execute immediately.",
+                    "暂无执行记录。点击「立即运行」可手动触发一次执行。",
+                  )}
+                </div>
+              ) : (
+                <div className="p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`size-1.5 shrink-0 rounded-full ${occurrenceDotClass(hostRunStatusToOccurrenceStatus(selectedHostTask.lastRunStatus))}`}
+                        />
+                        <OccurrenceStatusBadge
+                          status={hostRunStatusToOccurrenceStatus(selectedHostTask.lastRunStatus)}
+                        />
+                        {selectedHostTask.lastRunAt ? (
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {formatShortTimestamp(selectedHostTask.lastRunAt)}
+                          </span>
+                        ) : null}
+                      </div>
+                      {selectedHostTask.lastRunError ? (
+                        <div className="text-[11px] text-destructive-foreground">
+                          {selectedHostTask.lastRunError}
+                        </div>
+                      ) : null}
+                    </div>
+                    {selectedHostTask.threadId && primaryEnvironmentId ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => {
+                          void navigate({
+                            to: "/$environmentId/$threadId",
+                            params: {
+                              environmentId: primaryEnvironmentId,
+                              threadId: selectedHostTask.threadId as never,
+                            },
+                          });
+                        }}
+                      >
+                        <ExternalLinkIcon className="size-3" />
+                        {t("Open Thread", "进入会话")}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : selectedSchedule ? (
             <div className="flex flex-col">
               <div className="space-y-2.5 border-b border-border p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -726,7 +2114,42 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant={
+                        aiPanelKey === `botvis:${selectedSchedule.id}` ? "default" : "outline"
+                      }
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        setAiPanelKey((prev) =>
+                          prev === `botvis:${selectedSchedule.id}`
+                            ? null
+                            : `botvis:${selectedSchedule.id}`,
+                        )
+                      }
+                    >
+                      <SparklesIcon className="size-3" />
+                      {t("AI Adjust", "AI 调整")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={
+                        editingKey === `botvis:${selectedSchedule.id}` ? "default" : "outline"
+                      }
+                      disabled={busyKey !== null}
+                      onClick={() => {
+                        if (editingKey === `botvis:${selectedSchedule.id}`) {
+                          setEditingKey(null);
+                          setBotvisEditDraft(null);
+                        } else {
+                          startEditingBotvisSchedule(selectedSchedule);
+                        }
+                      }}
+                    >
+                      <PencilIcon className="size-3" />
+                      {t("Edit", "编辑")}
+                    </Button>
                     <Button
                       size="xs"
                       variant="outline"
@@ -745,14 +2168,439 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                         ? t("Running...", "执行中...")
                         : t("Run Now", "立即运行")}
                     </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      disabled={busyKey !== null}
+                      aria-label={t("Delete schedule", "删除定时任务")}
+                      onClick={() => void handleDeleteSchedule(selectedSchedule)}
+                    >
+                      <Trash2Icon className="size-3" />
+                    </Button>
                   </div>
                 </div>
 
-                <div className="rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                  {selectedSchedule.promptTemplate}
-                </div>
+                {editingKey === `botvis:${selectedSchedule.id}` && botvisEditDraft ? (
+                  <form
+                    onSubmit={(e) => void handleSaveBotvisEdit(e)}
+                    className="grid gap-3 rounded-lg border border-border bg-card p-3.5 sm:grid-cols-2"
+                  >
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Schedule Name", "定时任务名称")}
+                      </span>
+                      <Input
+                        size="compact"
+                        required
+                        value={botvisEditDraft.name}
+                        onChange={(e) =>
+                          setBotvisEditDraft((prev) =>
+                            prev ? { ...prev, name: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Bot", "执行 Bot")}
+                      </span>
+                      <Select
+                        value={botvisEditDraft.botId}
+                        onValueChange={(value) => {
+                          if (value) {
+                            setBotvisEditDraft((prev) => (prev ? { ...prev, botId: value } : prev));
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue>
+                            {botNameById.get(botvisEditDraft.botId) ?? botvisEditDraft.botId}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {bots.map((b) => (
+                            <SelectItem key={b.id} hideIndicator value={b.id}>
+                              {b.name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Cron Expression", "Cron 表达式")}
+                      </span>
+                      <Input
+                        size="compact"
+                        font="mono"
+                        required
+                        value={botvisEditDraft.cron}
+                        onChange={(e) =>
+                          setBotvisEditDraft((prev) =>
+                            prev ? { ...prev, cron: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Timezone", "时区")}
+                      </span>
+                      <Input
+                        size="compact"
+                        font="mono"
+                        required
+                        value={botvisEditDraft.timezone}
+                        onChange={(e) =>
+                          setBotvisEditDraft((prev) =>
+                            prev ? { ...prev, timezone: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
+
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Agent & Model", "智能体与模型")}
+                      </span>
+                      <ScheduleExecutorPicker
+                        value={executorSpecToSelection(botvisEditDraft.executorOverride)}
+                        onChange={(next) =>
+                          setBotvisEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  executorOverride: selectionToExecutorOverride(
+                                    next,
+                                    executorCtx.entries,
+                                    prev.executorOverride,
+                                  ),
+                                }
+                              : prev,
+                          )
+                        }
+                        disabled={busyKey === `save:${selectedSchedule.id}`}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Project Scope Mode", "项目范围策略")}
+                      </span>
+                      <Select
+                        value={botvisEditDraft.projectScopeMode}
+                        onValueChange={(value) => {
+                          if (value) {
+                            setBotvisEditDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    projectScopeMode: value as ScheduleProjectScopeMode,
+                                  }
+                                : prev,
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue>
+                            {formatScopeMode(botvisEditDraft.projectScopeMode)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem hideIndicator value="none">
+                            {formatScopeMode("none")}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="inherit_bot">
+                            {formatScopeMode("inherit_bot")}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="filter">
+                            {formatScopeMode("filter")}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="explicit">
+                            {formatScopeMode("explicit")}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-foreground">
+                          {t("Concurrency", "并发")}
+                        </span>
+                        <Select
+                          value={botvisEditDraft.concurrencyPolicy}
+                          onValueChange={(value) => {
+                            if (value) {
+                              setBotvisEditDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      concurrencyPolicy: value as ScheduleConcurrencyPolicy,
+                                    }
+                                  : prev,
+                              );
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>
+                              {formatConcurrency(botvisEditDraft.concurrencyPolicy)}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem hideIndicator value="skip">
+                              {formatConcurrency("skip")}
+                            </SelectItem>
+                            <SelectItem hideIndicator value="queue">
+                              {formatConcurrency("queue")}
+                            </SelectItem>
+                            <SelectItem hideIndicator value="allow">
+                              {formatConcurrency("allow")}
+                            </SelectItem>
+                          </SelectPopup>
+                        </Select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-foreground">
+                          {t("Misfire", "错峰")}
+                        </span>
+                        <Select
+                          value={botvisEditDraft.misfirePolicy}
+                          onValueChange={(value) => {
+                            if (value) {
+                              setBotvisEditDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      misfirePolicy: value as ScheduleMisfirePolicy,
+                                    }
+                                  : prev,
+                              );
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>
+                              {formatMisfire(botvisEditDraft.misfirePolicy)}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem hideIndicator value="run_once">
+                              {formatMisfire("run_once")}
+                            </SelectItem>
+                            <SelectItem hideIndicator value="skip">
+                              {formatMisfire("skip")}
+                            </SelectItem>
+                            <SelectItem hideIndicator value="catch_up">
+                              {formatMisfire("catch_up")}
+                            </SelectItem>
+                          </SelectPopup>
+                        </Select>
+                      </div>
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] font-medium text-foreground">
+                          {t("Max", "最大并发")}
+                        </span>
+                        <Input
+                          size="compact"
+                          type="number"
+                          min={1}
+                          max={10}
+                          value={String(botvisEditDraft.maxActiveOccurrences)}
+                          onChange={(e) =>
+                            setBotvisEditDraft((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    maxActiveOccurrences: Math.max(1, Number(e.target.value) || 1),
+                                  }
+                                : prev,
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    {botvisEditDraft.projectScopeMode === "filter" ? (
+                      <label className="space-y-1 sm:col-span-2">
+                        <span className="text-[11px] font-medium text-foreground">
+                          {t("Filter Tags (CSV)", "过滤标签（逗号分隔）")}
+                        </span>
+                        <Input
+                          size="compact"
+                          value={botvisEditDraft.filterTagsCsv}
+                          onChange={(e) =>
+                            setBotvisEditDraft((prev) =>
+                              prev ? { ...prev, filterTagsCsv: e.target.value } : prev,
+                            )
+                          }
+                          placeholder="web, production"
+                        />
+                      </label>
+                    ) : null}
+
+                    {botvisEditDraft.projectScopeMode === "explicit" && projects.length > 0 ? (
+                      <div className="space-y-1.5 sm:col-span-2">
+                        <span className="text-[11px] font-medium text-foreground">
+                          {t(
+                            `Target Projects (${botvisEditDraft.targetProjectIds.length} selected)`,
+                            `目标项目（已选 ${botvisEditDraft.targetProjectIds.length} 项）`,
+                          )}
+                        </span>
+                        <BotvisProjectPicker
+                          projects={projects}
+                          mode="multiple"
+                          compact
+                          suggestionsPlacement="inline"
+                          selectedIds={botvisEditDraft.targetProjectIds}
+                          onChange={(nextIds) =>
+                            setBotvisEditDraft((prev) =>
+                              prev ? { ...prev, targetProjectIds: nextIds } : prev,
+                            )
+                          }
+                          ariaLabel={t("Target Projects", "目标项目")}
+                          placeholder={t(
+                            "Type keywords to pick target projects...",
+                            "输入关键词搜索并选择目标项目...",
+                          )}
+                        />
+                      </div>
+                    ) : null}
+
+                    <div className="grid gap-2 sm:col-span-2 sm:grid-cols-3">
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5">
+                        <span className="text-[11px] text-foreground">{t("Enabled", "启用")}</span>
+                        <Switch
+                          size="sm"
+                          checked={botvisEditDraft.enabled}
+                          onCheckedChange={(checked) =>
+                            setBotvisEditDraft((prev) =>
+                              prev ? { ...prev, enabled: checked } : prev,
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5">
+                        <span className="text-[11px] text-foreground">
+                          {t("Inherit Memory", "继承记忆")}
+                        </span>
+                        <Switch
+                          size="sm"
+                          checked={botvisEditDraft.inheritBotMemory}
+                          onCheckedChange={(checked) =>
+                            setBotvisEditDraft((prev) =>
+                              prev ? { ...prev, inheritBotMemory: checked } : prev,
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-1.5">
+                        <span className="text-[11px] text-foreground">
+                          {t("Inherit Skills", "继承技能")}
+                        </span>
+                        <Switch
+                          size="sm"
+                          checked={botvisEditDraft.inheritBotSkills}
+                          onCheckedChange={(checked) =>
+                            setBotvisEditDraft((prev) =>
+                              prev ? { ...prev, inheritBotSkills: checked } : prev,
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="text-[11px] font-medium text-foreground">
+                        {t("Prompt Template", "执行指令模板")}
+                      </span>
+                      <Textarea
+                        size="sm"
+                        rows={6}
+                        required
+                        value={botvisEditDraft.promptTemplate}
+                        onChange={(e) =>
+                          setBotvisEditDraft((prev) =>
+                            prev ? { ...prev, promptTemplate: e.target.value } : prev,
+                          )
+                        }
+                      />
+                    </label>
+
+                    <div className="flex items-center justify-end gap-1.5 border-t border-border pt-2.5 sm:col-span-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setEditingKey(null);
+                          setBotvisEditDraft(null);
+                        }}
+                      >
+                        {t("Cancel", "取消")}
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="xs"
+                        disabled={busyKey === `save:${selectedSchedule.id}`}
+                      >
+                        {busyKey === `save:${selectedSchedule.id}`
+                          ? t("Saving...", "保存中...")
+                          : t("Save Changes", "保存修改")}
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="whitespace-pre-wrap rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-foreground/90">
+                    {selectedSchedule.promptTemplate}
+                  </div>
+                )}
+
+                {aiPanelKey === `botvis:${selectedSchedule.id}` ? (
+                  <ScheduleAiRefinePanel
+                    key={`ai:botvis:${selectedSchedule.id}`}
+                    kind="botvis"
+                    scheduleId={selectedSchedule.id}
+                    botId={botvisEditDraft?.botId ?? selectedSchedule.botId}
+                    draft={{
+                      name: botvisEditDraft?.name ?? selectedSchedule.name,
+                      cron: botvisEditDraft?.cron ?? selectedSchedule.cron,
+                      timezone: botvisEditDraft?.timezone ?? selectedSchedule.timezone,
+                      promptTemplate:
+                        botvisEditDraft?.promptTemplate ?? selectedSchedule.promptTemplate,
+                      enabled: botvisEditDraft?.enabled ?? selectedSchedule.enabled,
+                      projectScopeMode:
+                        botvisEditDraft?.projectScopeMode ?? selectedSchedule.projectScopeMode,
+                      concurrencyPolicy:
+                        botvisEditDraft?.concurrencyPolicy ?? selectedSchedule.concurrencyPolicy,
+                      misfirePolicy:
+                        botvisEditDraft?.misfirePolicy ?? selectedSchedule.misfirePolicy,
+                    }}
+                    saving={busyKey === `ai-save:${selectedSchedule.id}`}
+                    onApplyAndSave={(patch) => handleApplyAiPatchToBotvis(selectedSchedule, patch)}
+                    onLoadIntoEditor={(patch) =>
+                      startEditingBotvisSchedule(selectedSchedule, patch)
+                    }
+                    onClose={() => setAiPanelKey(null)}
+                  />
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-[11px] text-muted-foreground">
+                  <ScheduleExecutorBadge
+                    selection={executorSpecToSelection(selectedSchedule.executorOverride)}
+                    entries={executorCtx.entries}
+                    systemDefaultSelection={executorCtx.systemDefaultSelection}
+                    fallbackEntry={executorCtx.fallbackEntry}
+                    fallbackModel={executorCtx.fallbackModel}
+                    compact
+                  />
                   <span>
                     {t("concurrency", "并发")}: {selectedSchedule.concurrencyPolicy}
                   </span>
@@ -844,16 +2692,104 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                 </div>
               )}
             </div>
-          )}
+          ) : null}
         </section>
       </div>
+
+      <Dialog
+        open={batchModelDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && busyKey !== "batch-model") {
+            setBatchModelDialogOpen(false);
+          }
+        }}
+      >
+        <DialogPopup className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {t(
+                `Update Agent & Model (${activeCheckedCount} selected)`,
+                `批量修改智能体与模型（已选 ${activeCheckedCount} 项）`,
+              )}
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                "Choose a specific agent, model, and effort level, or reset all selected schedules to follow the system default automatically.",
+                "为已选定时任务统一指定智能体、模型和智能程度，或恢复为跟随系统默认配置自动选择。",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          <DialogPanel>
+            <ScheduleExecutorPicker
+              value={batchModelSelection}
+              onChange={setBatchModelSelection}
+              disabled={busyKey === "batch-model"}
+            />
+          </DialogPanel>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busyKey === "batch-model"}
+              onClick={() => setBatchModelDialogOpen(false)}
+            >
+              {t("Cancel", "取消")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={busyKey === "batch-model" || activeCheckedCount === 0}
+              onClick={() => void handleBatchUpdateModel()}
+            >
+              {busyKey === "batch-model"
+                ? t("Updating...", "正在应用...")
+                : t(`Apply to ${activeCheckedCount}`, `应用到已选 ${activeCheckedCount} 项`)}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
     </div>
   );
 
   if (embedded) return body;
 
   return (
-    <BotvisShell section="schedules" title={t("Schedules", "定时任务")} actions={headerActions}>
+    <BotvisShell
+      section="schedules"
+      title={t("Schedules", "定时任务")}
+      leading={
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            data-botvis-back-to-chat=""
+            title={
+              chatReturnTarget
+                ? t(
+                    `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                    `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                  )
+                : t("Back to Chat", "返回对话")
+            }
+            onClick={() => {
+              consumeBotvisChatReturnTarget();
+              setBotvisWorkspaceMode("bot");
+              void navigate({ to: "/$", params: { _splat: "botvis" } });
+            }}
+          >
+            <ArrowLeftIcon className="size-3.5" />
+            <span>{t("Back to Chat", "返回对话")}</span>
+          </Button>
+          <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+        </div>
+      }
+      actions={headerActions}
+    >
       {body}
     </BotvisShell>
   );

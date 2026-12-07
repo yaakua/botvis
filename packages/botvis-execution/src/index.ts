@@ -12,4 +12,5 @@ export * from "./worktree-lease.ts";
 export * from "./handoff-service.ts";
 export * from "./orchestrator.ts";
 export * from "./projections.ts";
+export * from "./quick-command-runner.ts";
 export * from "./backup.ts";

@@ -92,7 +92,7 @@ export const BotvisRpcGroup = RpcGroup.make(
   }),
   Rpc.make(M.tasksBatch, {
     payload: Schema.Struct({
-      action: Schema.Literals(["mark_read", "archive", "cancel", "retry"]),
+      action: Schema.Literals(["mark_read", "archive", "cancel", "retry", "delete"]),
       taskIds: Schema.Array(Schema.String),
       userId: Schema.optional(Schema.String),
       idempotencyKey: Schema.optional(Schema.String),

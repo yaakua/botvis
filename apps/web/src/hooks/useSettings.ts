@@ -555,6 +555,15 @@ export function useEnvironmentAutoSwitchAccounts(environmentId: EnvironmentId | 
   return (settings ?? DEFAULT_SERVER_SETTINGS).autoSwitchProviderAccounts;
 }
 
+export function useEnvironmentProviderInstances(
+  environmentId: EnvironmentId | null,
+): UnifiedSettings["providerInstances"] {
+  const settings = useAtomValue(
+    environmentId ? serverEnvironment.settingsValueAtom(environmentId) : noEnvironmentSettingsAtom,
+  );
+  return (settings ?? DEFAULT_SERVER_SETTINGS).providerInstances;
+}
+
 export function useEnvironmentSettings<T = UnifiedSettings>(
   environmentId: EnvironmentId,
   selector?: (settings: UnifiedSettings) => T,

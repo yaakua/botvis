@@ -91,7 +91,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       backupsDir: layout.backupsDir,
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(3);
+    expect(store.database.getSchemaVersion()).toBe(4);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
     expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
     expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
@@ -403,12 +403,55 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       now: FIXED_NOW,
     });
     expect(triggered.occurrence.resolvedProjectIds?.sort()).toEqual(["p_web_1", "p_web_2"]);
-    expect(triggered.childTasks).toHaveLength(2);
+    // Framework never auto-splits schedules into per-project child tasks; AI decides on demand.
+    expect(triggered.childTasks).toHaveLength(0);
+    expect(triggered.rootTask?.scope).toBe("bot");
+    expect(triggered.rootTask?.primaryProjectId).toBeNull();
     expect(triggered.occurrence.contextSummary).toContain("Memories: 1 bot");
     expect(triggered.occurrence.contextSummary).toContain("SSL Audit");
 
     const convMessages = store.inbox.listConversationMessages(conv.id, 20);
     expect(convMessages.some((m) => m.content?.includes("Daily Web Health"))).toBe(true);
+
+    // Default schedule without explicit projectScopeMode runs as a Bot-only task (no project fan-out).
+    const botOnlySched = store.schedules.createSchedule({
+      name: "Daily Account Warmup",
+      promptTemplate: "Run daily social engagement check",
+      cron: "0 16 * * *",
+      botId: bot.id,
+      reportConversationId: conv.id,
+    });
+    expect(botOnlySched.projectScopeMode).toBe("none");
+    expect(botOnlySched.targetScope).toBe("bot");
+    const botOnlyTriggered = store.schedules.triggerSchedule(botOnlySched.id, {
+      scheduledAt: "2026-12-05T16:00:00.000Z",
+      now: FIXED_NOW,
+    });
+    expect(botOnlyTriggered.occurrence.resolvedProjectIds).toEqual([]);
+    expect(botOnlyTriggered.childTasks).toHaveLength(0);
+    expect(botOnlyTriggered.rootTask).not.toBeNull();
+
+    // inherit_bot on an unrestricted Bot (projectScope.mode === "all") must NOT fan out across all repos.
+    const allScopeBot = store.saveBot({
+      id: "bot_unrestricted",
+      name: "Unrestricted Bot",
+      enabled: true,
+      projectScope: { mode: "all" },
+    });
+    const allScopeSched = store.schedules.createSchedule({
+      name: "Social Warmup",
+      promptTemplate: "Run daily social check",
+      cron: "23 16 * * *",
+      botId: allScopeBot.id,
+      projectScopeMode: "inherit_bot",
+    });
+    const allScopeTriggered = store.schedules.triggerSchedule(allScopeSched.id, {
+      scheduledAt: "2026-12-05T16:23:00.000Z",
+      now: FIXED_NOW,
+    });
+    expect(allScopeTriggered.occurrence.resolvedProjectIds).toEqual([]);
+    expect(allScopeTriggered.childTasks).toHaveLength(0);
+    expect(allScopeTriggered.rootTask).not.toBeNull();
 
     store.close();
   });

@@ -288,3 +288,45 @@ describe("device tab rename", () => {
     expect(onRenameDevice).toHaveBeenCalledExactlyOnceWith(DEVICE_SURFACE.id, "日本語");
   });
 });
+
+describe("top-left back button", () => {
+  it("renders before the tab strip, disables when unavailable, and triggers onBack when clicked", async () => {
+    const onBack = vi.fn();
+    const props = panel(DEVICE_SURFACE).props as RightPanelTabsProps;
+    await using screen = await render(
+      <RightPanelTabs
+        {...props}
+        surfaces={[DEVICE_SURFACE]}
+        canGoBack={false}
+        onBack={onBack}
+        backShortcutLabel="⌘⌥["
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    const tabbar = document.querySelector("[data-right-panel-tabbar]")!;
+    const backButton = screen.getByRole("button", { name: "Back to previous panel view" });
+    const tabList = tabbar.querySelector("[data-right-panel-tab-list]")!;
+    expect(
+      backButton.element().compareDocumentPosition(tabList) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await expect.element(backButton).toBeDisabled();
+
+    await screen.rerender(
+      <RightPanelTabs
+        {...props}
+        surfaces={[DEVICE_SURFACE]}
+        canGoBack
+        onBack={onBack}
+        backShortcutLabel="⌘⌥["
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    await expect.element(backButton).toBeEnabled();
+    await userEvent.click(backButton);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+});

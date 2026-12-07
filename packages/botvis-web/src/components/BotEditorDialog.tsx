@@ -11,7 +11,6 @@ import type {
 } from "@botvis/contracts";
 
 import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
-import { Badge } from "~/components/ui/badge";
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
 import { Button } from "~/components/ui/button";
@@ -54,6 +53,7 @@ import {
 import { DEFAULT_BOT_ID } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { parseCsvTokens } from "../sorting.ts";
+import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 
 export const FALLBACK_PROVIDERS: ReadonlyArray<BotvisProviderInfo> = [
   {
@@ -575,55 +575,44 @@ export function BotEditorForm({
                 )}
               </p>
             ) : (
-              <div className="grid max-h-36 gap-1.5 overflow-y-auto sm:grid-cols-2">
-                {projects.map((project) => {
-                  const checked = scopeProjectIds.includes(project.id);
-                  return (
-                    <label
-                      key={project.id}
-                      className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleId(scopeProjectIds, project.id, setScopeProjectIds)}
-                      />
-                      <span className="truncate font-medium text-foreground">{project.name}</span>
-                      <Badge size="sm" variant="outline">
-                        {project.kind}
-                      </Badge>
-                    </label>
-                  );
-                })}
-              </div>
+              <BotvisProjectPicker
+                projects={projects}
+                mode="multiple"
+                compact
+                suggestionsPlacement="inline"
+                selectedIds={scopeProjectIds}
+                onChange={setScopeProjectIds}
+                ariaLabel={t("Select managed projects", "选择管辖项目")}
+                placeholder={t(
+                  "Type keywords to add managed projects...",
+                  "输入关键词搜索并添加管辖项目...",
+                )}
+              />
             )}
           </div>
         ) : null}
 
         {scopeMode !== "explicit" && projects.length > 0 ? (
-          <div className="space-y-1 border-t border-border pt-2">
+          <div className="space-y-1.5 border-t border-border pt-2">
             <span className="text-[11px] text-muted-foreground">
               {t(
                 `Exclude specific projects (${excludeProjectIds.length} excluded)`,
                 `排除指定项目（已排除 ${excludeProjectIds.length} 个）`,
               )}
             </span>
-            <div className="flex flex-wrap gap-1.5">
-              {projects.map((project) => {
-                const excluded = excludeProjectIds.includes(project.id);
-                return (
-                  <Button
-                    key={project.id}
-                    type="button"
-                    size="xs"
-                    variant={excluded ? "destructive-outline" : "ghost"}
-                    onClick={() => toggleId(excludeProjectIds, project.id, setExcludeProjectIds)}
-                  >
-                    {excluded ? `- ${project.name}` : project.name}
-                  </Button>
-                );
-              })}
-            </div>
+            <BotvisProjectPicker
+              projects={projects}
+              mode="multiple"
+              compact
+              suggestionsPlacement="inline"
+              selectedIds={excludeProjectIds}
+              onChange={setExcludeProjectIds}
+              ariaLabel={t("Exclude specific projects", "排除指定项目")}
+              placeholder={t(
+                "Type keywords to exclude projects...",
+                "输入关键词搜索要排除的项目...",
+              )}
+            />
           </div>
         ) : null}
       </div>

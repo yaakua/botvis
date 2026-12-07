@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BotIcon,
   BrainIcon,
   CalendarClockIcon,
+  FileDiffIcon,
   FolderGit2Icon,
   ListTodoIcon,
   MessageSquareIcon,
@@ -14,9 +15,9 @@ import {
   Settings2Icon,
   SlidersHorizontalIcon,
   WrenchIcon,
+  XIcon,
 } from "lucide-react";
 import type {
-  ApprovalRequest,
   BotTemplate,
   BotvisBotRole,
   Conversation,
@@ -26,9 +27,11 @@ import type {
 } from "@botvis/contracts";
 
 import { Button } from "~/components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useProjects } from "~/state/entities";
 
 import type { BotRosterItem } from "../api.ts";
-import { BotChatTab } from "../components/BotChatTab.tsx";
+import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
 import { BotEditorDialog, BotEditorForm } from "../components/BotEditorDialog.tsx";
 import { BotMemoriesTab } from "../components/BotMemoriesTab.tsx";
 import { BotProjectsTab } from "../components/BotProjectsTab.tsx";
@@ -39,21 +42,63 @@ import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
+  normalizeProjectRootPath,
+  selectWorkspaceProjectsNeedingSync,
+} from "../components/projectIdentity.logic.ts";
+import {
+  isBotCompletionUnread,
+  resolveMarkReadTimestamp,
+} from "../components/BotvisSidebarSection.logic.ts";
+import {
   closeBotvisCreateDialog,
+  consumeBotvisChatReturnTarget,
+  markBotvisBotReadOptimistic,
   openBotvisCreateDialog,
   selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisChatReturnTarget,
   setBotvisWorkspaceMode,
   syncBotvisBots,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { pickConversationForBot, resolveHubSelection } from "../hubSelection.ts";
+import {
+  getVisibleBotConversations,
+  isScheduleChildConversationId,
+  pickConversationForBot,
+  resolveHubSelection,
+  sortBotConversations,
+} from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotvisInboxContent } from "./BotvisInboxView.tsx";
 import { BotvisPortfolioContent } from "./BotvisPortfolioView.tsx";
 
 type BotSettingsSection = "tasks" | "projects" | "memories" | "skills" | "schedules" | "defaults";
+
+const CLOSED_TABS_STORAGE_KEY = "botvis.closedConversationTabs.v1";
+
+function loadClosedConversationIds(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(CLOSED_TABS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveClosedConversationIds(ids: ReadonlySet<string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CLOSED_TABS_STORAGE_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 function sortBots(list: ReadonlyArray<BotRosterItem>): BotRosterItem[] {
   return [...list].sort((a, b) => a.name.localeCompare(b.name));
@@ -97,7 +142,31 @@ export function BotvisHubView() {
   const navigate = useNavigate();
   const locale = useBotvisLocale();
   const t = useBotvisText();
-  const { bots: storeBots, selectedBotId, workspaceMode, createBotDialogOpen } = useBotvisStore();
+  const {
+    bots: storeBots,
+    localBotReadState,
+    selectedBotId,
+    selectedConversationByBot,
+    chatReturnTarget,
+    workspaceMode,
+    createBotDialogOpen,
+  } = useBotvisStore();
+  const workspaceProjects = useProjects();
+
+  const workspaceSyncCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ readonly name: string; readonly path: string }> = [];
+    for (const project of workspaceProjects) {
+      if (project.isScratch) continue;
+      const trimmedPath = project.workspaceRoot.trim();
+      if (!trimmedPath || seen.has(trimmedPath)) continue;
+      seen.add(trimmedPath);
+      list.push({ name: project.title, path: trimmedPath });
+    }
+    return list;
+  }, [workspaceProjects]);
+
+  const attemptedWorkspaceSyncRef = useRef<Set<string>>(new Set());
 
   const [bots, setBots] = useState<BotRosterItem[]>(() => [...storeBots]);
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
@@ -105,15 +174,18 @@ export function BotvisHubView() {
   const [rootGroups, setRootGroups] = useState<ProjectRootGroup[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [tasks, setTasks] = useState<InboxTask[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
 
-  const [selectedConversationByBot, setSelectedConversationByBot] = useState<
-    Record<string, string | null>
-  >({});
   const [draftConversationByBot, setDraftConversationByBot] = useState<Record<string, boolean>>({});
+  const [closedConversationIds, setClosedConversationIds] = useState<Set<string>>(() =>
+    loadClosedConversationIds(),
+  );
+  const [openedChildConversationIds, setOpenedChildConversationIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<BotSettingsSection>("tasks");
   const [composerText, setComposerText] = useState("");
+  const [changedFilesOpen, setChangedFilesOpen] = useState(false);
 
   const [editingBot, setEditingBot] = useState<BotRosterItem | null>(null);
   const [starterTemplate, setStarterTemplate] = useState<BotTemplate | null>(null);
@@ -126,7 +198,7 @@ export function BotvisHubView() {
     setLoading(true);
     setError(null);
     try {
-      const [botList, templateList, projectList, rootGroupList, convList, inboxList, approvalList] =
+      const [botList, templateList, projectList, rootGroupList, convList, inboxList] =
         await Promise.all([
           api.listBots().catch(() => null),
           api.listBotTemplates().catch(() => null),
@@ -134,7 +206,6 @@ export function BotvisHubView() {
           api.listRootGroups().catch(() => null),
           api.listConversations().catch(() => null),
           api.listInboxTasks().catch(() => null),
-          api.listApprovals("pending").catch(() => null),
         ]);
 
       if (botList !== null) {
@@ -144,11 +215,28 @@ export function BotvisHubView() {
         setBotsLoaded(true);
       }
       if (templateList !== null) setTemplates(templateList);
-      if (projectList !== null) setProjects(projectList);
+      if (projectList !== null) {
+        let nextProjects = projectList;
+        const needingSync = selectWorkspaceProjectsNeedingSync(
+          projectList,
+          workspaceSyncCandidates,
+        ).filter(
+          (item) => !attemptedWorkspaceSyncRef.current.has(normalizeProjectRootPath(item.path)),
+        );
+        if (needingSync.length > 0) {
+          for (const item of needingSync) {
+            attemptedWorkspaceSyncRef.current.add(normalizeProjectRootPath(item.path));
+          }
+          const synced = await api.syncWorkspaceProjects(needingSync).catch(() => null);
+          if (synced && synced.projects.length > 0) {
+            nextProjects = synced.projects;
+          }
+        }
+        setProjects(nextProjects);
+      }
       if (rootGroupList !== null) setRootGroups(rootGroupList);
       if (convList !== null) setConversations(convList);
       if (inboxList !== null) setTasks(inboxList);
-      if (approvalList !== null) setApprovals(approvalList);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load Bot workspace", "加载工作台失败"),
@@ -156,7 +244,7 @@ export function BotvisHubView() {
     } finally {
       setLoading(false);
     }
-  }, [api, t]);
+  }, [api, t, workspaceSyncCandidates]);
 
   useBotvisRefreshEffect(loadHub);
 
@@ -172,16 +260,132 @@ export function BotvisHubView() {
     return resolved.botId ? (bots.find((bot) => bot.id === resolved.botId) ?? null) : null;
   }, [bots, conversations, selectedBotId]);
 
-  const activeBotConversations = useMemo(
-    () => (activeBot ? conversations.filter((conv) => conv.botId === activeBot.id) : []),
+  const activeBotForReadCheck = useMemo(() => {
+    if (!activeBot) return null;
+    return storeBots.find((candidate) => candidate.id === activeBot.id) ?? activeBot;
+  }, [activeBot, storeBots]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when browser tab becomes visible
+  useEffect(() => {
+    if (workspaceMode !== "bot" || settingsOpen || !activeBotForReadCheck) return;
+    const activeBotId = activeBotForReadCheck.id;
+    const override = localBotReadState[activeBotId];
+    if (override?.mode === "unread") return;
+
+    const markVisibleBotRead = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      if (!isBotCompletionUnread(activeBotForReadCheck, override)) {
+        return;
+      }
+      const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
+      markBotvisBotReadOptimistic(activeBotId, readAt);
+      void api.markBotRead(activeBotId, { readAt }).catch(() => {});
+    };
+
+    markVisibleBotRead();
+    if (typeof document === "undefined") return;
+    document.addEventListener("visibilitychange", markVisibleBotRead);
+    return () => {
+      document.removeEventListener("visibilitychange", markVisibleBotRead);
+    };
+  }, [activeBotForReadCheck, api, localBotReadState, settingsOpen, workspaceMode]);
+
+  const sortedActiveBotConversations = useMemo(
+    () => (activeBot ? sortBotConversations(conversations, activeBot.id, activeBot.name) : []),
     [activeBot, conversations],
+  );
+
+  const effectiveOpenedChildIds = useMemo(() => {
+    const preferred = activeBot ? (selectedConversationByBot[activeBot.id] ?? null) : null;
+    if (preferred && isScheduleChildConversationId(preferred)) {
+      if (openedChildConversationIds.has(preferred)) return openedChildConversationIds;
+      const next = new Set(openedChildConversationIds);
+      next.add(preferred);
+      return next;
+    }
+    return openedChildConversationIds;
+  }, [activeBot, openedChildConversationIds, selectedConversationByBot]);
+
+  const activeBotConversations = useMemo(
+    () =>
+      getVisibleBotConversations(
+        sortedActiveBotConversations,
+        closedConversationIds,
+        effectiveOpenedChildIds,
+      ),
+    [sortedActiveBotConversations, closedConversationIds, effectiveOpenedChildIds],
   );
 
   const selectedConversationId = useMemo(() => {
     if (!activeBot) return null;
     const preferred = selectedConversationByBot[activeBot.id] ?? null;
-    return pickConversationForBot(conversations, activeBot.id, preferred);
-  }, [activeBot, conversations, selectedConversationByBot]);
+    return pickConversationForBot(conversations, activeBot.id, preferred, {
+      botName: activeBot.name,
+      closedConversationIds,
+      openedChildConversationIds: effectiveOpenedChildIds,
+    });
+  }, [
+    activeBot,
+    conversations,
+    selectedConversationByBot,
+    closedConversationIds,
+    effectiveOpenedChildIds,
+  ]);
+
+  const reopenConversationTab = useCallback((convId: string) => {
+    if (isScheduleChildConversationId(convId)) {
+      setOpenedChildConversationIds((prev) => {
+        if (prev.has(convId)) return prev;
+        const next = new Set(prev);
+        next.add(convId);
+        return next;
+      });
+      return;
+    }
+    setClosedConversationIds((prev) => {
+      if (!prev.has(convId)) return prev;
+      const next = new Set(prev);
+      next.delete(convId);
+      saveClosedConversationIds(next);
+      return next;
+    });
+  }, []);
+
+  const closeConversationTab = useCallback(
+    (botId: string, convId: string) => {
+      const isChildConv = isScheduleChildConversationId(convId);
+      const currentIndex = activeBotConversations.findIndex((c) => c.id === convId);
+      // Never close the pinned main conversation tab (index 0) unless it is a child tab.
+      if (!isChildConv && currentIndex <= 0) return;
+
+      if (isChildConv) {
+        setOpenedChildConversationIds((prev) => {
+          if (!prev.has(convId)) return prev;
+          const next = new Set(prev);
+          next.delete(convId);
+          return next;
+        });
+      } else {
+        setClosedConversationIds((prev) => {
+          const next = new Set(prev);
+          next.add(convId);
+          saveClosedConversationIds(next);
+          return next;
+        });
+      }
+
+      if (selectedConversationId === convId) {
+        const fallback =
+          activeBotConversations[currentIndex - 1]?.id ??
+          activeBotConversations.find((c) => c.id !== convId)?.id ??
+          null;
+        selectBotvisConversation(botId, fallback);
+      }
+    },
+    [activeBotConversations, selectedConversationId],
+  );
 
   const isDraftConversation = Boolean(
     activeBot && (draftConversationByBot[activeBot.id] || activeBotConversations.length === 0),
@@ -334,46 +538,87 @@ export function BotvisHubView() {
             aria-label={t("Bot conversations", "Bot 会话标签页")}
             className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]"
           >
-            {activeBotConversations.map((conv) => {
+            {activeBotConversations.map((conv, index) => {
               const isActive = !isDraftConversation && conv.id === selectedConversationId;
+              const isChildConv = isScheduleChildConversationId(conv.id);
+              const isClosable = index > 0 || isChildConv;
               return (
-                <button
+                <div
                   key={conv.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => {
-                    setDraftConversationByBot((prev) => ({
-                      ...prev,
-                      [activeBot.id]: false,
-                    }));
-                    setSelectedConversationByBot((prev) => ({
-                      ...prev,
-                      [activeBot.id]: conv.id,
-                    }));
-                  }}
-                  className={`inline-flex max-w-[12rem] shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${
+                  className={`group inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors ${
                     isActive
                       ? "bg-accent font-medium text-foreground"
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
-                  <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
-                  <span className="truncate">{conv.title}</span>
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setDraftConversationByBot((prev) => ({
+                        ...prev,
+                        [activeBot.id]: false,
+                      }));
+                      selectBotvisConversation(activeBot.id, conv.id);
+                    }}
+                    className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
+                      isClosable ? "pr-1" : "pr-2.5"
+                    }`}
+                  >
+                    {isChildConv ? (
+                      <CalendarClockIcon className="size-3 shrink-0 opacity-70" />
+                    ) : (
+                      <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
+                    )}
+                    <span className="truncate">{conv.title}</span>
+                  </button>
+                  {isClosable ? (
+                    <button
+                      type="button"
+                      aria-label={t(`Close tab ${conv.title}`, `关闭标签页 ${conv.title}`)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        closeConversationTab(activeBot.id, conv.id);
+                      }}
+                      className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
+                    >
+                      <XIcon className="size-2.5" />
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
 
             {isDraftConversation ? (
-              <button
-                type="button"
-                role="tab"
-                aria-selected
-                className="inline-flex max-w-[12rem] shrink-0 items-center gap-1.5 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-foreground"
-              >
-                <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
-                <span className="truncate">{t("New Chat", "新对话")}</span>
-              </button>
+              <div className="inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected
+                  className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
+                    activeBotConversations.length > 0 ? "pr-1" : "pr-2.5"
+                  }`}
+                >
+                  <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
+                  <span className="truncate">{t("New Chat", "新对话")}</span>
+                </button>
+                {activeBotConversations.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-label={t("Close new chat tab", "关闭新对话标签页")}
+                    onClick={() =>
+                      setDraftConversationByBot((prev) => ({
+                        ...prev,
+                        [activeBot.id]: false,
+                      }))
+                    }
+                    className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
+                  >
+                    <XIcon className="size-2.5" />
+                  </button>
+                ) : null}
+              </div>
             ) : null}
 
             <Button
@@ -409,6 +654,24 @@ export function BotvisHubView() {
                 {t(BOTVIS_V02_LABELS.ontology.navLabel[0], BOTVIS_V02_LABELS.ontology.navLabel[1])}
               </span>
             </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-label={t("Changed files", "改动文件")}
+                    onClick={() => setChangedFilesOpen(true)}
+                  >
+                    <FileDiffIcon className="size-3.5" />
+                    <span className="hidden sm:inline">{t("Files", "改动文件")}</span>
+                  </Button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {t("Inspect changed files in this conversation", "查看当前对话改动文件")}
+              </TooltipPopup>
+            </Tooltip>
             <Button
               size="xs"
               variant="ghost"
@@ -428,11 +691,67 @@ export function BotvisHubView() {
       )
     ) : undefined;
 
+  const rememberCurrentBotChat = () => {
+    if (!activeBot || workspaceMode !== "bot") return;
+    const targetConvId = isDraftConversation ? null : selectedConversationId;
+    const convTitle = targetConvId
+      ? activeBotConversations.find((conv) => conv.id === targetConvId)?.title
+      : undefined;
+    setBotvisChatReturnTarget({
+      kind: "bot",
+      botId: activeBot.id,
+      conversationId: targetConvId,
+      botName: activeBot.name,
+      ...(convTitle ? { conversationTitle: convTitle } : {}),
+    });
+  };
+
+  const tasksLeading =
+    workspaceMode === "tasks" ? (
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          data-botvis-back-to-chat=""
+          title={
+            chatReturnTarget
+              ? t(
+                  `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                  `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                )
+              : t("Back to Chat", "返回对话")
+          }
+          onClick={() => {
+            const target = consumeBotvisChatReturnTarget();
+            const targetBotId = target?.botId ?? activeBot?.id ?? null;
+            const targetConvId = target ? target.conversationId : selectedConversationId;
+            if (targetBotId) {
+              if (targetConvId) {
+                reopenConversationTab(targetConvId);
+              }
+              setDraftConversationByBot((prev) => ({
+                ...prev,
+                [targetBotId]: false,
+              }));
+              selectBotvisConversation(targetBotId, targetConvId);
+            }
+            setBotvisWorkspaceMode("bot");
+          }}
+        >
+          <ArrowLeftIcon className="size-3.5" />
+          <span>{t("Back to Chat", "返回对话")}</span>
+        </Button>
+        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+      </div>
+    ) : undefined;
+
   return (
     <BotvisShell
       section="hub"
       title={shellTitle}
       running={bots.some((bot) => bot.running > 0) || undefined}
+      leading={tasksLeading}
       customHeader={botWorkspaceHeader}
       flush={isFlushBotWorkspace}
       center={
@@ -461,7 +780,10 @@ export function BotvisHubView() {
             type="button"
             role="tab"
             aria-selected={workspaceMode === "tasks"}
-            onClick={() => setBotvisWorkspaceMode("tasks")}
+            onClick={() => {
+              rememberCurrentBotChat();
+              setBotvisWorkspaceMode("tasks");
+            }}
             className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "tasks"
                 ? "bg-background font-medium text-foreground shadow-xs"
@@ -678,14 +1000,12 @@ export function BotvisHubView() {
                   conversations={conversations}
                   projects={projects}
                   onOpenConversation={(convId) => {
+                    reopenConversationTab(convId);
                     setDraftConversationByBot((prev) => ({
                       ...prev,
                       [activeBot.id]: false,
                     }));
-                    setSelectedConversationByBot((prev) => ({
-                      ...prev,
-                      [activeBot.id]: convId,
-                    }));
+                    selectBotvisConversation(activeBot.id, convId);
                     setSettingsOpen(false);
                   }}
                 />
@@ -732,7 +1052,7 @@ export function BotvisHubView() {
           </div>
         </div>
       ) : (
-        <BotChatTab
+        <BotvisBotChatView
           key={activeBot.id}
           activeBot={activeBot}
           bots={bots}
@@ -741,21 +1061,30 @@ export function BotvisHubView() {
           selectedConversationId={selectedConversationId}
           isDraftConversation={isDraftConversation}
           onSelectConversation={(convId) => {
+            if (convId) {
+              reopenConversationTab(convId);
+              if (!conversations.some((existing) => existing.id === convId)) {
+                void loadHub();
+              }
+            }
             setDraftConversationByBot((prev) => ({
               ...prev,
               [activeBot.id]: convId === null,
             }));
-            setSelectedConversationByBot((prev) => ({
-              ...prev,
-              [activeBot.id]: convId,
-            }));
+            selectBotvisConversation(activeBot.id, convId);
           }}
-          onConversationCreated={(conv) => setConversations((prev) => [conv, ...prev])}
-          tasks={tasks}
-          approvals={approvals}
+          onConversationCreated={(conv) => {
+            reopenConversationTab(conv.id);
+            selectBotvisConversation(activeBot.id, conv.id);
+            setConversations((prev) =>
+              prev.some((existing) => existing.id === conv.id) ? prev : [...prev, conv],
+            );
+          }}
           composerText={composerText}
           onComposerTextChange={setComposerText}
           onRefreshHub={loadHub}
+          changedFilesOpen={changedFilesOpen}
+          onChangedFilesOpenChange={setChangedFilesOpen}
         />
       )}
 

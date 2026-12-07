@@ -1,17 +1,24 @@
 # Botvis
 
-Botvis (`botvis.dev`) is a local-first, Bot-first multi-agent project control plane and native Go + Wails v3 desktop workspace built on top of upstream T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`, git remote `upstream`). A Node Effect WebSocket server and an embedded pure-Go control plane wrap provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Pi, Antigravity, Kiro, Muse Code, fx, ACP) and serve the web and desktop clients. On top of upstream it adds Bot-first orchestration, 5-layer memory, knowledge ontology, encrypted secret vault, multi-project discovery, tasks and task agents, bots, the planner, computer use, Botvis Connect, and its own onboarding, look and telemetry.
+Botvis (`botvis.dev`) is a local-first, Bot-first multi-agent project control plane and native Go + Wails v3 desktop workspace. Originally forked from T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`), Botvis is now a standalone product fork that will no longer sync with upstream. A Node Effect WebSocket server and an embedded pure-Go control plane wrap provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Pi, Antigravity, Kiro, Muse Code, fx, ACP) and serve the web and desktop clients, combining core runtime orchestration with Bot-first orchestration, 5-layer memory, knowledge ontology, encrypted secret vault, multi-project discovery, tasks and task agents, bots, the planner, computer use, Botvis Connect, and its own onboarding, look and telemetry.
 
-## Living on upstream
+## Standalone Architecture (No Upstream Sync)
 
-Most of the core runtime comes from upstream, and we keep merges clean:
+Botvis originated from upstream T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`), and is now a standalone product fork that will no longer sync with upstream:
 
-- Put Botvis features in `packages/botvis-*` and `apps/desktop-wails` (plus `packages/tasks-*`, `packages/computer-use-*`, and product surface folders in `apps/web/src`), and our tests in `*.upcomputer.test.ts` or package tests.
-- Hide upstream features instead of deleting them, and replace upstream UI through a product surface: [product flags](docs/internals/product-flags.md). A hook inside an upstream file stays a line or two.
-- Internal names stay upstream's: the `@t3tools/*` package scope, `T3CODE_*` variables, the `t3` MCP server and protocol names. Only what users see says Botvis: [branding](docs/branding.md).
-- Syncing: [upstream sync](docs/operations/upstream-sync.md).
+- **Direct core edits:** Authorize and prefer direct, first-class edits in `apps/web/src/*`, `apps/server/src/*`, `packages/contracts/*`, and `packages/client-runtime/*` whenever a capability belongs in core. Never build parallel wrappers, awkward workarounds, or duplicate UIs just to avoid editing core files.
+- **Modular domain packages:** Keep Botvis-specific domain logic in `packages/botvis-*`, `packages/tasks-*`, `packages/computer-use-*`, and `apps/desktop-wails` (using `ProductSlots` in `apps/web/src/product/` and [product flags](docs/internals/product-flags.md) for clean package boundaries and feature toggles, not upstream-merge isolation).
+- **Stable internal identifiers:** Keep internal package and environment identifiers (`@t3tools/*` package scope, `T3CODE_*` variables, `t3` MCP server and protocol names) stable to avoid churn unless an intentional migration is requested. User-facing branding stays Botvis: [branding](docs/branding.md).
+- **Quality and platform parity:** Retain performance without compromise (no needless WebSocket payloads, GPU-spiking animations, or slow lists), remote readiness (local network, Tailscale, Botvis Connect, Relay & Mobile Protocol v1), and feature parity across web and native Go + Wails desktop (`apps/desktop-wails`). The mobile app (`apps/mobile`) is outside our workspace.
 
-What upstream cares about, we keep: performance without compromise (no needless websocket payloads, GPU-spiking animations or slow lists), remote readiness (local network, Tailscale, Botvis Connect, Relay & Mobile Protocol v1), and features that work on web and desktop. The mobile app is outside our workspace.
+### Single Chat Engine
+
+Every conversation UI in Botvis (Project View threads, Bot View conversations, Side Chat, Task discussions) MUST share the single unified `ChatView` engine (`apps/web/src/components/ChatView.tsx` + `apps/web/src/components/chat/*`). Never introduce or maintain a second parallel chat shell.
+
+The two primary modes share this engine:
+
+- **Project View**: retains single-repo coding capabilities (single-repo editing, Git worktree, terminal drawer, single-repo diff, `@file`, multi-model fanout) while also surfacing Botvis capabilities (task cards, 5-layer memory & ontology, and cross-project / Bot task dispatch).
+- **Bot View**: runs on the same `ChatView` engine with `botMode` (hiding single-repo worktree/terminal controls while enabling multi-project Bot orchestration, onboarding/choice cards, cross-project changed files, and Bot conversation tabs).
 
 ## Principles
 
@@ -51,7 +58,7 @@ We need to be on the same page with terminology. When communicating, use this la
 The most common defect in this repo is a change that works on the path you tested and is missing everywhere else. Before calling frontend work done, walk this list and say which entries applied:
 
 - **Entry points.** A behavior reachable from the chat view is usually also reachable from Settings, the command palette, and a keybinding. Fixing one is not fixing the feature.
-- **Clients.** Web and desktop (`apps/desktop-wails` wraps web in a native Wails v3 shell with OS WebView + Go control plane). Mobile is upstream's and outside our workspace. Shared logic lives in `packages/client-runtime`.
+- **Clients.** Web and desktop (`apps/desktop-wails` wraps web in a native Wails v3 shell with OS WebView + Go control plane). Mobile is outside our workspace. Shared logic lives in `packages/client-runtime`.
 - **Providers.** Codex, Claude, Cursor, Grok, OpenCode, Antigravity, and Kiro each have an adapter. Provider-shaped features need a decision per adapter, even if the decision is "not supported here".
 - **Agents.** A capability a user can trigger is usually one an agent should reach through MCP tools, and scheduled tasks run the same paths. That only works when it is a service method, not handler code.
 - **Contracts.** Anything crossing the wire is typed in `packages/contracts`. Change the schema and the server, web, mobile, and desktop all follow.
@@ -74,7 +81,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 ## Test data
 
-The dev runner seeds a worktree's empty database from upstream's `~/.t3/userdata`, which a Botvis machine does not have, so dev starts empty; pass `--no-seed` (or `T3CODE_DEV_SEED=0`) to say so. For realistic data, build it in your own home with `--home-dir`, or ask the developer for a copy. Never point a dev server at `~/.botvis` or `~/.upcomputer`.
+The dev runner seeds a worktree's empty database from T3 Code's `~/.t3/userdata`, which a Botvis machine does not have, so dev starts empty; pass `--no-seed` (or `T3CODE_DEV_SEED=0`) to say so. For realistic data, build it in your own home with `--home-dir`, or ask the developer for a copy. Never point a dev server at `~/.botvis` or `~/.upcomputer`.
 
 ## Verifying
 
@@ -160,7 +167,7 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 
 - `apps/desktop-wails` - Native Go + Wails v3 desktop app (`dev.botvis.desktop`), embedded pure-Go control plane, headless `botvis-server`, SQLite WAL store, and Relay & Mobile Protocol v1. See [Wails Desktop Architecture](docs/WAILS_DESKTOP_ARCHITECTURE.md).
 - `apps/server` - WebSocket, orchestration, providers, checkpointing. Effect-heavy: read [Effect services](docs/internals/effect-services.md) before adding server code, and `.repos/effect/LLMS.md` for the Effect library itself.
-- `apps/web` - React/Vite UI. `apps/desktop-wails` wraps it natively, `apps/marketing` is the site. `apps/mobile` is upstream's React Native app, outside our workspace.
+- `apps/web` - React/Vite UI. `apps/desktop-wails` wraps it natively, `apps/marketing` is the site. `apps/mobile` is the inherited React Native app, outside our workspace.
 - `packages/botvis-*` - Botvis domain contracts (`botvis-contracts`), 3-level discovery & ontology (`botvis-discovery`), orchestration/handoff/vault/account broker (`botvis-execution`), server feature (`botvis-server`), and web UI (`botvis-web`).
 - `packages/tasks-*` - tasks, task agents, bots and the planner. `packages/computer-use-*` - computer use. `infra/relay` - Botvis Connect / Relay.
 - `packages/contracts` - Effect/Schema contracts plus small derived helpers. No heavy runtime logic.

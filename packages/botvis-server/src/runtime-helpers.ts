@@ -25,6 +25,114 @@ export interface BotRosterItem extends BotProfile {
   readonly lastRunStatus: string | null;
   readonly lastMessagePreview?: string | null;
   readonly lastMessageAt?: string | null;
+  readonly lastCompletedAt?: string | null;
+  readonly lastReadAt?: string | null;
+  readonly hasUnreadCompletion?: boolean;
+}
+
+export const BOT_READ_WATERMARKS_META_KEY = "botvis:bot-read-watermarks:v1";
+
+export interface BotReadWatermarks {
+  readonly baselineAt: string | null;
+  readonly byBotId: Readonly<Record<string, string>>;
+}
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !Number.isNaN(Date.parse(value));
+}
+
+function pickLaterTimestamp(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isNaN(aMs)) return b;
+  if (Number.isNaN(bMs)) return a;
+  return bMs > aMs ? b : a;
+}
+
+export function isTimestampAfter(candidate: string | null, baseline: string | null): boolean {
+  if (!isValidIsoTimestamp(candidate)) return false;
+  if (!isValidIsoTimestamp(baseline)) return true;
+  return Date.parse(candidate) > Date.parse(baseline);
+}
+
+export function readBotReadWatermarks(store: BotvisProjectionsStore): BotReadWatermarks {
+  const raw =
+    typeof store.getMeta === "function" ? store.getMeta(BOT_READ_WATERMARKS_META_KEY) : null;
+  if (!raw) {
+    return { baselineAt: null, byBotId: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw) as {
+      baselineAt?: unknown;
+      byBotId?: unknown;
+    };
+    const baselineAt = isValidIsoTimestamp(parsed?.baselineAt) ? parsed.baselineAt : null;
+    const byBotId: Record<string, string> = {};
+    if (parsed?.byBotId && typeof parsed.byBotId === "object" && !Array.isArray(parsed.byBotId)) {
+      for (const [botId, ts] of Object.entries(parsed.byBotId)) {
+        if (botId.length > 0 && isValidIsoTimestamp(ts)) {
+          byBotId[botId] = ts;
+        }
+      }
+    }
+    return { baselineAt, byBotId };
+  } catch {
+    return { baselineAt: null, byBotId: {} };
+  }
+}
+
+export function seedBotReadWatermarkBaselineIfNeeded(
+  store: BotvisProjectionsStore,
+  now: () => Date = () => new Date(),
+): BotReadWatermarks {
+  if (typeof store.getMeta !== "function" || typeof store.setMeta !== "function") {
+    return { baselineAt: null, byBotId: {} };
+  }
+  if (store.getMeta(BOT_READ_WATERMARKS_META_KEY) !== null) {
+    return readBotReadWatermarks(store);
+  }
+  const hasExistingConversations = store.inbox.listConversations().length > 0;
+  const initial: BotReadWatermarks = {
+    baselineAt: hasExistingConversations ? now().toISOString() : null,
+    byBotId: {},
+  };
+  store.setMeta(BOT_READ_WATERMARKS_META_KEY, JSON.stringify(initial));
+  return initial;
+}
+
+export function updateBotReadWatermark(
+  store: BotvisProjectionsStore,
+  botId: string,
+  options: {
+    readonly readAt?: string | undefined;
+    readonly unread?: boolean | undefined;
+    readonly lastCompletedAt?: string | null | undefined;
+  } = {},
+  now: () => Date = () => new Date(),
+): BotReadWatermarks {
+  const current = readBotReadWatermarks(store);
+  const nextByBotId: Record<string, string> = { ...current.byBotId };
+  if (options.unread === true) {
+    nextByBotId[botId] = isValidIsoTimestamp(options.lastCompletedAt)
+      ? new Date(Date.parse(options.lastCompletedAt) - 1000).toISOString()
+      : new Date(0).toISOString();
+  } else {
+    const requestedReadAt = isValidIsoTimestamp(options.readAt)
+      ? options.readAt
+      : now().toISOString();
+    const completed = isValidIsoTimestamp(options.lastCompletedAt) ? options.lastCompletedAt : null;
+    nextByBotId[botId] = pickLaterTimestamp(requestedReadAt, completed) ?? now().toISOString();
+  }
+  const next: BotReadWatermarks = {
+    baselineAt: current.baselineAt,
+    byBotId: nextByBotId,
+  };
+  if (typeof store.setMeta === "function") {
+    store.setMeta(BOT_READ_WATERMARKS_META_KEY, JSON.stringify(next));
+  }
+  return next;
 }
 
 export interface ProjectSessionRecord {
@@ -98,8 +206,11 @@ export function formatBotMessagePreview(
 ): string | null {
   if (!raw) return null;
   const cleaned = raw
-    // Strip structured choice / project-action fenced blocks before flattening.
-    .replace(/```(?:botvis-choice|botvis-project-action)[\s\S]*?(?:```|$)/gi, " ")
+    // Strip structured choice / project-action / quick-command fenced blocks before flattening.
+    .replace(
+      /```(?:botvis-choice|botvis-project-action|botvis-quick-command)[\s\S]*?(?:```|$)/gi,
+      " ",
+    )
     // Remove code fence markers while preserving readable code text.
     .replace(/```[A-Za-z0-9_-]*/g, " ")
     // Replace markdown images and links with their visible labels.
@@ -131,6 +242,13 @@ function hasPendingProjectAction(metadata: Record<string, unknown> | undefined):
   return (action as { status?: unknown }).status === "pending";
 }
 
+function hasPendingQuickCommandProposal(metadata: Record<string, unknown> | undefined): boolean {
+  if (!metadata) return false;
+  const proposal = metadata.quickCommandProposal;
+  if (!proposal || typeof proposal !== "object" || Array.isArray(proposal)) return false;
+  return (proposal as { status?: unknown }).status === "pending";
+}
+
 function isSuitablePreviewMessage(msg: {
   readonly senderType: string;
   readonly kind?: string | undefined;
@@ -139,8 +257,64 @@ function isSuitablePreviewMessage(msg: {
   if (msg.senderType === "system") return false;
   if (msg.kind === "status" || msg.kind === "event") return false;
   const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
-  if (status === "cancelled") return false;
+  if (status === "cancelled" || status === "steered" || status === "queued") return false;
   return true;
+}
+
+export function extractProcessStepPreview(
+  metadata: Record<string, unknown> | undefined,
+  maxLength = 96,
+): string | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const rawProcess = metadata.process;
+  if (!rawProcess || typeof rawProcess !== "object" || Array.isArray(rawProcess)) return null;
+  const rawSteps = (rawProcess as { steps?: unknown }).steps;
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
+
+  const formatStep = (step: unknown): string | null => {
+    if (!step || typeof step !== "object" || Array.isArray(step)) return null;
+    const rec = step as { title?: unknown; detail?: unknown };
+    if (typeof rec.title === "string") {
+      const formatted = formatBotMessagePreview(rec.title, maxLength);
+      if (formatted) return formatted;
+    }
+    if (typeof rec.detail === "string") {
+      const formatted = formatBotMessagePreview(rec.detail, maxLength);
+      if (formatted) return formatted;
+    }
+    return null;
+  };
+
+  for (let i = rawSteps.length - 1; i >= 0; i -= 1) {
+    const step = rawSteps[i];
+    if (!step || typeof step !== "object" || Array.isArray(step)) continue;
+    const status = (step as { status?: unknown }).status;
+    if (status !== "running" && status !== "pending") continue;
+    const preview = formatStep(step);
+    if (preview) return preview;
+  }
+
+  for (let i = rawSteps.length - 1; i >= 0; i -= 1) {
+    const preview = formatStep(rawSteps[i]);
+    if (preview) return preview;
+  }
+
+  return null;
+}
+
+function resolveMessagePreview(candidate: {
+  readonly senderType: string;
+  readonly kind?: string | undefined;
+  readonly content?: string | undefined;
+  readonly metadata?: Record<string, unknown> | undefined;
+}): string | null {
+  if (!isSuitablePreviewMessage(candidate)) return null;
+  const formatted = formatBotMessagePreview(candidate.content);
+  if (formatted) return formatted;
+  if (candidate.senderType !== "user") {
+    return extractProcessStepPreview(candidate.metadata);
+  }
+  return null;
 }
 
 export function buildBotRoster(
@@ -152,6 +326,7 @@ export function buildBotRoster(
   const pendingApprovals = store.governance.listApprovals({ status: "pending" });
   const runs = orchestrator.listRuns();
   const conversations = store.inbox.listConversations();
+  const watermarks = readBotReadWatermarks(store);
   const inFlightMessages =
     typeof store.inbox.listInFlightConversationMessages === "function"
       ? store.inbox.listInFlightConversationMessages(500)
@@ -160,7 +335,7 @@ export function buildBotRoster(
   const inFlightByConv = new Map<string, Set<string>>();
   for (const msg of inFlightMessages) {
     const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
-    if (status !== "streaming" && status !== "pending") continue;
+    if (status !== "streaming" && status !== "pending" && status !== "queued") continue;
     let statuses = inFlightByConv.get(msg.conversationId);
     if (!statuses) {
       statuses = new Set();
@@ -189,16 +364,25 @@ export function buildBotRoster(
       const statuses = inFlightByConv.get(conv.id);
       if (statuses?.has("streaming")) {
         streamingConvIds.add(conv.id);
-      } else if (statuses?.has("pending")) {
+      } else if (statuses?.has("pending") || statuses?.has("queued")) {
         pendingConvIds.add(conv.id);
       }
     }
 
     let lastMessagePreview: string | null = null;
     let lastMessageAt: string | null = null;
+    let lastCompletedAt: string | null = null;
 
     const recentConvs = botConvs.slice(0, 20);
-    for (const conv of recentConvs) {
+    const orderedRecentConvs =
+      streamingConvIds.size > 0
+        ? [
+            ...recentConvs.filter((conv) => streamingConvIds.has(conv.id)),
+            ...recentConvs.filter((conv) => !streamingConvIds.has(conv.id)),
+          ]
+        : recentConvs;
+
+    for (const conv of orderedRecentConvs) {
       const msgs =
         typeof store.inbox.listRecentConversationMessages === "function"
           ? store.inbox.listRecentConversationMessages(conv.id, 20)
@@ -214,10 +398,13 @@ export function buildBotRoster(
           latestMsg !== undefined &&
           latestMsg.senderType !== "user" &&
           latestStatus !== "pending" &&
+          latestStatus !== "queued" &&
           latestStatus !== "streaming" &&
           hasPendingChoiceCard(latestMsg.metadata);
         const hasProjectAction = msgs.some(
-          (msg) => msg.senderType !== "user" && hasPendingProjectAction(msg.metadata),
+          (msg) =>
+            msg.senderType !== "user" &&
+            (hasPendingProjectAction(msg.metadata) || hasPendingQuickCommandProposal(msg.metadata)),
         );
         if (hasChoice || hasProjectAction) {
           awaitingInputConvIds.add(conv.id);
@@ -227,8 +414,8 @@ export function buildBotRoster(
       if (lastMessagePreview === null) {
         for (let i = msgs.length - 1; i >= 0; i -= 1) {
           const candidate = msgs[i];
-          if (!candidate || !isSuitablePreviewMessage(candidate)) continue;
-          const formatted = formatBotMessagePreview(candidate.content);
+          if (!candidate) continue;
+          const formatted = resolveMessagePreview(candidate);
           if (formatted) {
             lastMessagePreview = formatted;
             lastMessageAt = candidate.createdAt;
@@ -236,21 +423,57 @@ export function buildBotRoster(
           }
         }
       }
+
+      for (const msg of msgs) {
+        if (msg.senderType === "user" || msg.senderType === "system") continue;
+        if (msg.kind === "status") continue;
+        const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
+        if (
+          status === "pending" ||
+          status === "queued" ||
+          status === "streaming" ||
+          status === "cancelled" ||
+          status === "steered"
+        ) {
+          continue;
+        }
+        const qualifies =
+          formatBotMessagePreview(msg.content) !== null ||
+          status === "failed" ||
+          hasPendingChoiceCard(msg.metadata) ||
+          hasPendingProjectAction(msg.metadata) ||
+          hasPendingQuickCommandProposal(msg.metadata);
+        if (!qualifies) continue;
+
+        const rawProcess = msg.metadata?.process;
+        const procCompletedAt =
+          rawProcess && typeof rawProcess === "object" && !Array.isArray(rawProcess)
+            ? (rawProcess as { completedAt?: unknown }).completedAt
+            : undefined;
+        const completedTs = isValidIsoTimestamp(procCompletedAt)
+          ? procCompletedAt
+          : isValidIsoTimestamp(msg.createdAt)
+            ? msg.createdAt
+            : null;
+        lastCompletedAt = pickLaterTimestamp(lastCompletedAt, completedTs);
+      }
     }
 
-    const activeRuns = botRuns.filter(
-      (r) => r.status === "running" || r.status === "checkpointing" || r.status === "handoff",
-    );
-    const activeRunTaskIds = new Set(activeRuns.map((r) => r.taskId));
-    const inProgressTasksWithoutRun = botTasks.filter(
-      (t) => t.status === "in_progress" && !activeRunTaskIds.has(t.id),
-    );
+    for (const run of botRuns) {
+      if (run.status !== "completed" && run.status !== "failed") continue;
+      const runCompletedTs = isValidIsoTimestamp(run.completedAt)
+        ? run.completedAt
+        : isValidIsoTimestamp(run.updatedAt)
+          ? run.updatedAt
+          : null;
+      lastCompletedAt = pickLaterTimestamp(lastCompletedAt, runCompletedTs);
+    }
 
-    const queuedRuns = botRuns.filter((r) => r.status === "queued");
-    const queuedRunTaskIds = new Set(queuedRuns.map((r) => r.taskId));
-    const queuedTasksWithoutRun = botTasks.filter(
-      (t) => t.status === "queued" && !queuedRunTaskIds.has(t.id),
-    );
+    const effectiveReadAt = watermarks.byBotId[bot.id] ?? watermarks.baselineAt ?? null;
+    const hasUnreadCompletion =
+      streamingConvIds.size === 0 &&
+      lastCompletedAt !== null &&
+      isTimestampAfter(lastCompletedAt, effectiveReadAt);
 
     return {
       ...bot,
@@ -258,15 +481,15 @@ export function buildBotRoster(
       needsAction: botTasks.filter((t) => t.needsAction).length,
       approvals: pendingApprovals.filter((a) => a.botId === bot.id || botTaskIds.has(a.taskId))
         .length,
-      running: streamingConvIds.size + activeRuns.length + inProgressTasksWithoutRun.length,
-      waiting:
-        pendingConvIds.size +
-        awaitingInputConvIds.size +
-        queuedRuns.length +
-        queuedTasksWithoutRun.length,
+      // Sidebar status reflects active replying/waiting conversations rather than stacking task/run counts on top.
+      running: streamingConvIds.size,
+      waiting: pendingConvIds.size + awaitingInputConvIds.size,
       lastRunStatus: botRuns[0]?.status ?? null,
       lastMessagePreview,
       lastMessageAt,
+      lastCompletedAt,
+      lastReadAt: effectiveReadAt,
+      hasUnreadCompletion,
     };
   });
 }

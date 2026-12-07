@@ -3,7 +3,7 @@ import { gtFallback } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ProviderInstanceEntry } from "../providerInstances";
-import { composerModelPickerLabel } from "./composerFooterSurface";
+import { composerModelPickerLabel, composerModelPickerParts } from "./composerFooterSurface";
 
 const instanceId = ProviderInstanceId.make("opencode");
 const glm = "opencode/glm-5.3-flash-free";
@@ -66,5 +66,99 @@ describe("composerModelPickerLabel", () => {
     expect(label({ options: [{ slug: glm, name: glm, isUnavailable: true }] })).toBe(
       `OpenCode · ${glm} (Unavailable)`,
     );
+  });
+});
+
+describe("composerModelPickerParts", () => {
+  it("splits provider account suffixes while preserving plain providers", () => {
+    const agId = ProviderInstanceId.make("antigravity_work");
+    const agSnapshot: ServerProvider = {
+      instanceId: agId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - dichtlulla@gmail.com",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "dichtlulla@gmail.com" },
+      checkedAt: "2026-10-22T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const agEntry: ProviderInstanceEntry = {
+      instanceId: agId,
+      driverKind: agSnapshot.driver,
+      displayName: "Antigravity - dichtlulla@gmail.com",
+      enabled: true,
+      installed: true,
+      status: agSnapshot.status,
+      isDefault: false,
+      isAvailable: true,
+      snapshot: agSnapshot,
+      models: [],
+    };
+    expect(
+      composerModelPickerParts(
+        {
+          activeInstanceId: agId,
+          model: "gemini-4-neon",
+          instanceEntries: [agEntry],
+          modelOptionsByInstance: new Map([
+            [agId, [{ slug: "gemini-4-neon", name: "4 Neon", isCustom: false }]],
+          ]),
+        },
+        gtFallback,
+      ),
+    ).toEqual({
+      providerLabel: "Antigravity",
+      accountLabel: "dichtlulla@gmail.com",
+      modelLabel: "4 Neon",
+      fullText: "Antigravity - dichtlulla@gmail.com · 4 Neon",
+    });
+
+    const ocSnapshot: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("opencode"),
+      enabled: true,
+      installed: true,
+      version: "1.19.3",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-10-22T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const ocEntry: ProviderInstanceEntry = {
+      instanceId,
+      driverKind: ocSnapshot.driver,
+      displayName: "OpenCode",
+      enabled: true,
+      installed: true,
+      status: ocSnapshot.status,
+      isDefault: true,
+      isAvailable: true,
+      snapshot: ocSnapshot,
+      models: [],
+    };
+    expect(
+      composerModelPickerParts(
+        {
+          activeInstanceId: instanceId,
+          model: glm,
+          instanceEntries: [ocEntry],
+          modelOptionsByInstance: new Map([
+            [instanceId, [{ slug: glm, name: "GLM-5.3-Flash Free", isCustom: false }]],
+          ]),
+        },
+        gtFallback,
+      ),
+    ).toEqual({
+      providerLabel: "OpenCode",
+      accountLabel: null,
+      modelLabel: "GLM-5.3-Flash Free",
+      fullText: "OpenCode · GLM-5.3-Flash Free",
+    });
   });
 });

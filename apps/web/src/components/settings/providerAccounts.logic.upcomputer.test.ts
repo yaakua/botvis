@@ -4,12 +4,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   groupProviderAccountEntries,
   isProviderInstanceDeletable,
+  normalizeProviderSubscriptionExpiresAt,
   orderProviderUsageWindows,
   parseProviderSettingsViewSearch,
   parseUsageWindowDisplay,
   resolveProviderAccountDescriptor,
   resolveProviderPlanBadge,
   resolveProviderSettingsView,
+  resolveProviderSubscriptionExpiry,
   splitProviderCategoryRows,
   summarizeProviderAccounts,
 } from "./providerAccounts.logic";
@@ -213,6 +215,54 @@ describe("resolveProviderPlanBadge", () => {
         }),
       ),
     ).toBeNull();
+    expect(
+      resolveProviderPlanBadge(
+        makeProvider({
+          driver: antigravity,
+          auth: { status: "authenticated", label: "Google account" },
+        }),
+        { subscriptionPlan: "Ultra" },
+      ),
+    ).toBe("Ultra");
+    expect(
+      resolveProviderPlanBadge(
+        makeProvider({
+          driver: antigravity,
+          auth: { status: "authenticated", label: "Google AI Pro" },
+        }),
+        { subscriptionPlan: "Ultra" },
+      ),
+    ).toBe("Ultra");
+  });
+});
+
+describe("resolveProviderSubscriptionExpiry", () => {
+  it("classifies active, expiring soon, expired, and invalid dates", () => {
+    const nowMs = new Date(2026, 11, 7, 12, 0, 0).getTime(); // 2026-12-07 local
+    expect(resolveProviderSubscriptionExpiry("2026-12-31", nowMs)).toEqual({
+      date: "2026-12-31",
+      daysRemaining: 24,
+      state: "active",
+    });
+    expect(resolveProviderSubscriptionExpiry("2026-12-10", nowMs)).toEqual({
+      date: "2026-12-10",
+      daysRemaining: 3,
+      state: "expiringSoon",
+    });
+    expect(resolveProviderSubscriptionExpiry("2026-12-07", nowMs)).toEqual({
+      date: "2026-12-07",
+      daysRemaining: 0,
+      state: "expiringSoon",
+    });
+    expect(resolveProviderSubscriptionExpiry("2026-12-06", nowMs)).toEqual({
+      date: "2026-12-06",
+      daysRemaining: -1,
+      state: "expired",
+    });
+    expect(resolveProviderSubscriptionExpiry("2026-02-30", nowMs)).toBeNull();
+    expect(resolveProviderSubscriptionExpiry("not-a-date", nowMs)).toBeNull();
+    expect(normalizeProviderSubscriptionExpiresAt(" 2026-12-15 ")).toBe("2026-12-15");
+    expect(normalizeProviderSubscriptionExpiresAt("2026-02-30")).toBeUndefined();
   });
 });
 

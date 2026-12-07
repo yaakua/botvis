@@ -19,6 +19,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { reportProjectFailure } from "./useProjectGroupUpdate";
 import { useNewThreadHandler } from "./useHandleNewThread";
+import { hasBotvisFeature } from "../product/ProductSlots";
 import { selectAddedProjectInSidebar } from "../sidebarProjects/sidebarProjectScope";
 
 /**
@@ -95,7 +96,9 @@ export function useOpenLocalWorkspace() {
             input: { projectId: projectRef.projectId, archived: false },
           }).then((result) => reportProjectFailure(m(msg("Failed to unarchive project")), result));
         }
-        selectAddedProjectInSidebar(projectRef);
+        if (!hasBotvisFeature) {
+          selectAddedProjectInSidebar(projectRef);
+        }
         return openThread(projectRef);
       },
     });

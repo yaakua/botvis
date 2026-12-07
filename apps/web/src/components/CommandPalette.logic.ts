@@ -963,3 +963,49 @@ export function newThreadNoProjectIndex(
   const pinnedCount = projects.filter((entry) => entry.pinned).length;
   return Math.min(pinnedCount + 1, projects.length);
 }
+
+export type NativeProjectFolderPickerMode = "desktop" | "server" | null;
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized.endsWith(".localhost")
+  );
+}
+
+export function resolveNativeProjectFolderPickerMode(input: {
+  readonly environmentId: EnvironmentId | null;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly isDesktopLocal: boolean;
+  readonly desktopInstanceId: string | null;
+  readonly hasDesktopBridge: boolean;
+  readonly canPickServerDirectory: boolean;
+  readonly isLoopbackOrigin: boolean;
+}): NativeProjectFolderPickerMode {
+  if (input.environmentId === null) {
+    return null;
+  }
+  if (input.hasDesktopBridge) {
+    if (
+      input.environmentId === input.primaryEnvironmentId ||
+      (input.isDesktopLocal && input.desktopInstanceId !== null)
+    ) {
+      return "desktop";
+    }
+    return null;
+  }
+  if (
+    input.canPickServerDirectory &&
+    input.isLoopbackOrigin &&
+    (input.environmentId === input.primaryEnvironmentId || input.isDesktopLocal)
+  ) {
+    return "server";
+  }
+  return null;
+}

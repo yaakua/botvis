@@ -53,9 +53,7 @@ describe("BotvisBrandCharacter", () => {
   });
 
   it("frames the body tightly at compact sizes", () => {
-    const html = renderToStaticMarkup(
-      <BotvisBrandCharacter state="idle" size={24} decorative />,
-    );
+    const html = renderToStaticMarkup(<BotvisBrandCharacter state="idle" size={24} decorative />);
     expect(html).toContain('data-detail="compact"');
     expect(html).toContain('viewBox="0 10 128 128"');
   });

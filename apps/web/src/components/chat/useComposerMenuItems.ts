@@ -84,6 +84,7 @@ export function useComposerMenuItems({
   workspaceSkillsScanning,
   questionAttachmentTarget,
   modelMentions,
+  disableWorkspacePathSearch = false,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
   readonly environmentId: EnvironmentId;
@@ -107,6 +108,7 @@ export function useComposerMenuItems({
     readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
     readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   };
+  readonly disableWorkspacePathSearch?: boolean | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -146,8 +148,8 @@ export function useComposerMenuItems({
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
-      cwd: isPathTrigger ? gitCwd : null,
-      query: isPathTrigger ? pathTriggerQuery : null,
+      cwd: isPathTrigger && !disableWorkspacePathSearch ? gitCwd : null,
+      query: isPathTrigger && !disableWorkspacePathSearch ? pathTriggerQuery : null,
     },
     messages,
   );
@@ -213,6 +215,9 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      if (disableWorkspacePathSearch) {
+        return recipientMenu.items(composerTrigger.query, questionAttachmentTarget === null);
+      }
       return [
         ...recipientMenu.items(composerTrigger.query, questionAttachmentTarget === null),
         ...matchComposerThreadItems(
@@ -416,7 +421,7 @@ export function useComposerMenuItems({
     return [];
   })();
   const isLoading =
-    (composerTriggerKind === "path" && workspaceEntries.isPending) ||
+    (composerTriggerKind === "path" && !disableWorkspacePathSearch && workspaceEntries.isPending) ||
     ((composerTriggerKind === "skill" || composerTriggerKind === "slash-command") &&
       workspaceSkillsScanning) ||
     (composerTriggerKind === "pull-request" &&

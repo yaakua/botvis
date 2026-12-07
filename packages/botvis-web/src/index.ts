@@ -10,3 +10,43 @@ export {
 export { BotvisHubView } from "./views/BotvisHubView.tsx";
 export { default as BotvisHubRoute } from "./views/BotvisHubRoute.tsx";
 export { BotvisOntologyView } from "./views/BotvisOntologyView.tsx";
+export {
+  QuickCommandProposalCard,
+  type QuickCommandProposalCardProps,
+} from "./components/QuickCommandProposalCard.tsx";
+export {
+  QuickCommandEditorDialog,
+  type QuickCommandEditorDialogProps,
+  type QuickCommandEditorDraft,
+} from "./components/QuickCommandEditorDialog.tsx";
+export {
+  BotvisProjectPicker,
+  type BotvisProjectPickerProps,
+} from "./components/BotvisProjectPicker.tsx";
+export { type BotvisProjectPickerExtraOption } from "./components/botvisProjectPicker.logic.ts";
+export {
+  QuickCommandLogViewer,
+  type QuickCommandLogViewerProps,
+} from "./components/QuickCommandLogViewer.tsx";
+export {
+  SessionBackgroundLogViewer,
+  type SessionBackgroundLogViewerProps,
+} from "./components/SessionBackgroundLogViewer.tsx";
+export {
+  SessionBackgroundTasksSection,
+  type SessionBackgroundTasksSectionProps,
+} from "./components/SessionBackgroundTasksSection.tsx";
+export { QuickCommandLogDrawer } from "./components/QuickCommandLogDrawer.tsx";
+export * from "./components/quickCommands.logic.ts";
+export * from "./components/sessionBackgroundTasks.logic.ts";
+export {
+  bumpBotvisEventVersion,
+  closeBotvisQuickCommandLogDrawer,
+  openBotvisQuickCommandLogDrawer,
+  openBotvisSessionBackgroundLogDrawer,
+  useBotvisApi,
+  useBotvisRefreshEffect,
+  useBotvisStore,
+  type BotvisQuickCommandLogTarget,
+} from "./context/BotvisContext.tsx";
+export { useBotvisLocale, useBotvisText } from "./i18n.ts";

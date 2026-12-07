@@ -1,8 +1,9 @@
 import type { BotCharacterState } from "~/components/bot-character-configurable/catalog";
 
 import type { BotRosterItem } from "../api.ts";
+import type { BotLocalReadOverride } from "../context/BotvisContext.tsx";
 
-export type BotSidebarStatusKind = "running" | "waiting" | "attention" | "idle";
+export type BotSidebarStatusKind = "running" | "waiting" | "attention" | "unread" | "idle";
 
 export interface BotSidebarStatusSummary {
   readonly kind: BotSidebarStatusKind;
@@ -12,6 +13,54 @@ export interface BotSidebarStatusSummary {
 }
 
 export type BotvisTextTranslator = (en: string, zh: string) => string;
+
+export function resolveMarkReadTimestamp(lastCompletedAt?: string | null): string {
+  const nowIso = new Date().toISOString();
+  if (!lastCompletedAt) return nowIso;
+  const completedMs = Date.parse(lastCompletedAt);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isNaN(completedMs) && completedMs > nowMs) {
+    return lastCompletedAt;
+  }
+  return nowIso;
+}
+
+export function isBotCompletionUnread(
+  bot: Pick<
+    BotRosterItem,
+    "running" | "waiting" | "lastCompletedAt" | "lastReadAt" | "hasUnreadCompletion"
+  >,
+  localOverride?: BotLocalReadOverride | null,
+): boolean {
+  if (bot.running > 0 || bot.waiting > 0 || !bot.lastCompletedAt) {
+    return false;
+  }
+  const completedMs = Date.parse(bot.lastCompletedAt);
+  if (Number.isNaN(completedMs)) {
+    return false;
+  }
+  if (localOverride) {
+    if (localOverride.mode === "unread") {
+      return localOverride.targetCompletedAt === bot.lastCompletedAt;
+    }
+    const overrideMs = Date.parse(localOverride.readAt);
+    const serverReadMs = bot.lastReadAt ? Date.parse(bot.lastReadAt) : Number.NaN;
+    const effectiveMs = Math.max(
+      Number.isNaN(overrideMs) ? -Infinity : overrideMs,
+      Number.isNaN(serverReadMs) ? -Infinity : serverReadMs,
+    );
+    if (effectiveMs === -Infinity) return true;
+    return completedMs > effectiveMs;
+  }
+  if (typeof bot.hasUnreadCompletion === "boolean") {
+    return bot.hasUnreadCompletion;
+  }
+  if (!bot.lastReadAt) {
+    return true;
+  }
+  const readMs = Date.parse(bot.lastReadAt);
+  return Number.isNaN(readMs) ? true : completedMs > readMs;
+}
 
 export function resolveBotCharacterState(
   bot: Pick<BotRosterItem, "running" | "waiting" | "approvals" | "needsAction">,
@@ -23,8 +72,12 @@ export function resolveBotCharacterState(
 }
 
 export function resolveBotSidebarStatus(
-  bot: Pick<BotRosterItem, "running" | "waiting" | "approvals" | "needsAction">,
+  bot: Pick<
+    BotRosterItem,
+    "running" | "waiting" | "approvals" | "needsAction" | "hasUnreadCompletion"
+  >,
   t: BotvisTextTranslator,
+  options?: { readonly isUnread?: boolean },
 ): BotSidebarStatusSummary {
   if (bot.running > 0) {
     const compactLabel =
@@ -75,6 +128,16 @@ export function resolveBotSidebarStatus(
     };
   }
 
+  const isUnread = options?.isUnread ?? bot.hasUnreadCompletion === true;
+  if (isUnread) {
+    return {
+      kind: "unread",
+      count: 1,
+      compactLabel: t("Unread", "未读"),
+      fullLabel: t("New completed reply", "有新的已完成结果"),
+    };
+  }
+
   return {
     kind: "idle",
     count: 0,
@@ -105,10 +168,19 @@ export function resolveBotSidebarPreview(
   );
 }
 
-export function sortBotsByRecentActivity(bots: ReadonlyArray<BotRosterItem>): BotRosterItem[] {
+export function sortBotsByRecentActivity(
+  bots: ReadonlyArray<BotRosterItem>,
+  isUnreadFn?: (bot: BotRosterItem) => boolean,
+): BotRosterItem[] {
+  const rankOf = (bot: BotRosterItem) => {
+    if (bot.running > 0) return 3;
+    if (bot.waiting > 0) return 2;
+    const unread = isUnreadFn ? isUnreadFn(bot) : isBotCompletionUnread(bot);
+    return unread ? 1 : 0;
+  };
   return [...bots].sort((a, b) => {
-    const aActiveRank = a.running > 0 ? 2 : a.waiting > 0 ? 1 : 0;
-    const bActiveRank = b.running > 0 ? 2 : b.waiting > 0 ? 1 : 0;
+    const aActiveRank = rankOf(a);
+    const bActiveRank = rankOf(b);
     if (aActiveRank !== bActiveRank) return bActiveRank - aActiveRank;
     const aTime = a.lastMessageAt ?? a.updatedAt ?? a.createdAt ?? "";
     const bTime = b.lastMessageAt ?? b.updatedAt ?? b.createdAt ?? "";

@@ -54,8 +54,10 @@ import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
+import { Input } from "../ui/input";
 import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { ManagedControl, ManagedNotice } from "../ManagedPolicy";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
@@ -100,9 +102,12 @@ import {
 } from "./providerStatus";
 import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
 import {
+  PROVIDER_SUBSCRIPTION_PLAN_OPTIONS,
   type ProviderDetailSection,
+  normalizeProviderSubscriptionExpiresAt,
   resolveProviderAccountDescriptor,
   resolveProviderPlanBadge,
+  resolveProviderSubscriptionExpiry,
 } from "./providerAccounts.logic";
 
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -852,9 +857,29 @@ export function ProviderInstanceCard({
     : { headline: gt("Disabled", { $context: "provider status" }), detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const accountDescriptor = resolveProviderAccountDescriptor({ instance, liveProvider });
-  const planBadge = resolveProviderPlanBadge(liveProvider);
+  const planBadge = resolveProviderPlanBadge(liveProvider, instance);
   const checkedAtMs = liveProvider ? Date.parse(liveProvider.checkedAt) : Number.NaN;
   const effectiveQuotaNow = quotaNow ?? (Number.isFinite(checkedAtMs) ? checkedAtMs : 0);
+  const subscriptionExpiry = resolveProviderSubscriptionExpiry(
+    instance.subscriptionExpiresAt,
+    effectiveQuotaNow > 0 ? effectiveQuotaNow : undefined,
+  );
+  const subscriptionExpiryBadge = subscriptionExpiry ? (
+    <Badge
+      variant={
+        subscriptionExpiry.state === "expired"
+          ? "error"
+          : subscriptionExpiry.state === "expiringSoon"
+            ? "warning"
+            : "outline"
+      }
+      size="sm"
+    >
+      {subscriptionExpiry.state === "expired"
+        ? gt("Expired {date}", { date: subscriptionExpiry.date })
+        : gt("Expires {date}", { date: subscriptionExpiry.date })}
+    </Badge>
+  ) : null;
   const quotaSummary = liveProvider
     ? summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow)
     : null;
@@ -982,6 +1007,26 @@ export function ProviderInstanceCard({
     );
   };
 
+  const updateSubscriptionPlan = (value: string) => {
+    const trimmed = value.trim();
+    const { subscriptionPlan: _omit, ...rest } = instance;
+    onUpdate(
+      trimmed.length > 0 && trimmed !== "__auto__"
+        ? ({ ...rest, subscriptionPlan: trimmed } as ProviderInstanceConfig)
+        : (rest as ProviderInstanceConfig),
+    );
+  };
+
+  const updateSubscriptionExpiresAt = (value: string) => {
+    const normalized = normalizeProviderSubscriptionExpiresAt(value);
+    const { subscriptionExpiresAt: _omit, ...rest } = instance;
+    onUpdate(
+      normalized
+        ? ({ ...rest, subscriptionExpiresAt: normalized } as ProviderInstanceConfig)
+        : (rest as ProviderInstanceConfig),
+    );
+  };
+
   const updateConfig = (nextConfig: Record<string, unknown> | undefined) => {
     const { config: _omit, ...rest } = instance;
     onUpdate(
@@ -1093,6 +1138,7 @@ export function ProviderInstanceCard({
             {planBadge}
           </Badge>
         ) : null}
+        {subscriptionExpiryBadge}
         {authLabel && authLabel !== planBadge ? <span>· {authLabel}</span> : null}
         {inlineStatusDetail ? (
           <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
@@ -1262,6 +1308,7 @@ export function ProviderInstanceCard({
                     {planBadge}
                   </Badge>
                 ) : null}
+                {subscriptionExpiryBadge}
                 {versionLabel ? (
                   <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
                     {versionLabel}
@@ -1568,6 +1615,84 @@ export function ProviderInstanceCard({
       : `${quotaSummary.windowKind === "weekly" ? "7d" : "5h"} ${quotaSummary.usedPercent}%`
     : null;
 
+  const selectedSubscriptionPlan = instance.subscriptionPlan?.trim() || "__auto__";
+  const subscriptionPlanOptions =
+    selectedSubscriptionPlan !== "__auto__" &&
+    !(PROVIDER_SUBSCRIPTION_PLAN_OPTIONS as ReadonlyArray<string>).includes(
+      selectedSubscriptionPlan,
+    )
+      ? [selectedSubscriptionPlan, ...PROVIDER_SUBSCRIPTION_PLAN_OPTIONS]
+      : PROVIDER_SUBSCRIPTION_PLAN_OPTIONS;
+  const membershipRow = (
+    <SettingsRow
+      title={gt("Membership")}
+      description={gt("Optional plan tier and expiration date shown on account cards.")}
+      control={
+        <div
+          inert={readOnly}
+          aria-disabled={readOnly || undefined}
+          className={cn(
+            "flex w-full min-w-0 flex-wrap items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto",
+            readOnly && "opacity-50 select-none",
+          )}
+        >
+          <div className="w-32 shrink-0">
+            <Select
+              value={selectedSubscriptionPlan}
+              onValueChange={(next) => {
+                if (typeof next !== "string") return;
+                updateSubscriptionPlan(next);
+              }}
+            >
+              <SelectTrigger
+                id={`provider-instance-${instanceId}-subscription-plan`}
+                size="sm"
+                aria-label={gt("Membership plan")}
+              >
+                <SelectValue>
+                  {selectedSubscriptionPlan === "__auto__"
+                    ? gt("Automatic")
+                    : selectedSubscriptionPlan}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="start" alignItemWithTrigger={false}>
+                <SelectItem value="__auto__">{gt("Automatic")}</SelectItem>
+                {subscriptionPlanOptions.map((plan) => (
+                  <SelectItem key={plan} value={plan}>
+                    {plan}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <div className="flex items-center gap-1">
+            <div className="w-36 shrink-0">
+              <Input
+                id={`provider-instance-${instanceId}-subscription-expires-at`}
+                type="date"
+                size="sm"
+                aria-label={gt("Expiration date")}
+                value={instance.subscriptionExpiresAt ?? ""}
+                onChange={(event) => updateSubscriptionExpiresAt(event.currentTarget.value)}
+              />
+            </div>
+            {instance.subscriptionExpiresAt ? (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt("Clear expiration date")}
+                onClick={() => updateSubscriptionExpiresAt("")}
+              >
+                <XIcon />
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      }
+    />
+  );
+
   const overviewStatusContent = (
     <>
       <ProviderStatusDiagnostic detail={statusDiagnostic}>
@@ -1582,6 +1707,7 @@ export function ProviderInstanceCard({
               {planBadge}
             </Badge>
           ) : null}
+          {subscriptionExpiryBadge}
           {authLabel && authLabel !== planBadge ? <span>· {authLabel}</span> : null}
           {quotaText ? <span>· {quotaText}</span> : null}
           {inlineStatusDetail ? (
@@ -1918,6 +2044,7 @@ export function ProviderInstanceCard({
               </div>
             }
           />
+          {membershipRow}
         </SettingsSection>
 
         {hasDetailedQuota ? (
@@ -2033,6 +2160,7 @@ export function ProviderInstanceCard({
             </div>
           }
         />
+        {membershipRow}
       </SettingsSection>
       {setup || environmentFields.length > 0 ? renderAccountSubpage(false) : null}
       {hasRuntimeSection ? renderRuntimeSubpage() : null}

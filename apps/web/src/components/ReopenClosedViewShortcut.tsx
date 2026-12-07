@@ -54,6 +54,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "workspace.focusPrevious",
   "sidebar.toggle",
   "rightPanel.toggle",
+  "rightPanel.back",
   "rightPanel.toggleMaximized",
   "rightPanel.close",
   "preview.focusUrl",

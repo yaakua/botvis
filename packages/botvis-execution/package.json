@@ -43,6 +43,14 @@
       "types": "./src/projections.ts",
       "import": "./src/projections.ts"
     },
+    "./quick-command-store": {
+      "types": "./src/quick-command-store.ts",
+      "import": "./src/quick-command-store.ts"
+    },
+    "./quick-command-runner": {
+      "types": "./src/quick-command-runner.ts",
+      "import": "./src/quick-command-runner.ts"
+    },
     "./backup": {
       "types": "./src/backup.ts",
       "import": "./src/backup.ts"

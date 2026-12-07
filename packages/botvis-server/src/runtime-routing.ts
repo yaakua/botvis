@@ -1,4 +1,5 @@
 // @effect-diagnostics globalDate:off
+import type { ChatAttachment } from "@t3tools/contracts";
 import type {
   ApprovalRequest,
   AssembledBotContext,
@@ -108,6 +109,7 @@ export function dispatchConversationMessage(
     forceFanout?: boolean | undefined;
     executorSpec?: DynamicExecutorSpec | null | undefined;
     deferBotChatReply?: boolean | undefined;
+    attachments?: ReadonlyArray<ChatAttachment> | undefined;
   },
 ): {
   message: ConversationMessage;
@@ -124,7 +126,8 @@ export function dispatchConversationMessage(
 } {
   const conv = store.inbox.listConversations().find((c) => c.id === conversationId);
   if (!conv) throw new NotFoundError(`Conversation "${conversationId}" not found`);
-  if (!input.content || !input.content.trim()) {
+  const hasAttachments = Boolean(input.attachments && input.attachments.length > 0);
+  if ((!input.content || !input.content.trim()) && !hasAttachments) {
     throw new ValidationError("Message content is required");
   }
 
@@ -201,13 +204,18 @@ export function dispatchConversationMessage(
     targetBotId: resolvedBot?.id ?? input.targetBotId ?? conv.botId,
     kind: "text",
     content: input.content.trim(),
+    ...(hasAttachments ? { metadata: { attachments: input.attachments } } : {}),
   });
 
   const assembler = new BotContextAssembler(store.governance, store.ontology);
   const autoRecordedMemories: BotMemoryEntry[] = [];
   const memoryProposals: MemoryProposal[] = [];
   const replies: ConversationMessage[] = [];
-  const activeProjectId = routePlan.project?.id ?? conv.projectId ?? null;
+  const referencedProjects = routePlan.project
+    ? [routePlan.project]
+    : (routePlan.targetProjects ?? []);
+  const activeProjectId =
+    routePlan.project?.id ?? referencedProjects[0]?.id ?? conv.projectId ?? null;
 
   // 1. Explicit global memory proposal gate (never auto-save to global without user confirmation)
   const globalMemoryIntent = resolvedBot ? extractGlobalMemoryIntent(input.content) : null;
@@ -253,7 +261,13 @@ export function dispatchConversationMessage(
 
   // 3. Session & project ontology hooks (non-blocking)
   try {
-    if (activeProjectId) {
+    const ontologyProjectIds = Array.from(
+      new Set([
+        ...referencedProjects.map((p) => p.id),
+        ...(activeProjectId ? [activeProjectId] : []),
+      ]),
+    );
+    if (ontologyProjectIds.length > 0) {
       const convEntity = store.ontology.upsertEntity({
         kind: "conversation",
         refType: "conversation",
@@ -263,34 +277,37 @@ export function dispatchConversationMessage(
         metadata: {
           botId: resolvedBot?.id ?? conv.botId,
           projectId: activeProjectId,
+          referencedProjectIds: ontologyProjectIds,
           scope: conv.scope,
         },
         origin: "discovered",
       });
-      const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
-      const projEntity =
-        store.ontology.getEntityByRef("project", activeProjectId) ??
-        (activeProject
-          ? store.ontology.upsertEntity({
-              kind: "project",
-              refType: "project",
-              refId: activeProject.id,
-              name: activeProject.name,
-              summary: `${activeProject.kind} project`,
-              tags: [...activeProject.userTags, ...activeProject.derivedTags],
-              metadata: { realPath: activeProject.realPath, kind: activeProject.kind },
-              origin: "discovered",
-            })
-          : null);
-      if (projEntity) {
-        store.ontology.upsertRelation({
-          sourceEntityId: convEntity.id,
-          targetEntityId: projEntity.id,
-          relationType: "discusses",
-          label: "discusses",
-          origin: "discovered",
-          sourceRef: `conversation:${conversationId}`,
-        });
+      for (const projId of ontologyProjectIds) {
+        const linkedProject = projects.find((p) => p.id === projId) ?? null;
+        const projEntity =
+          store.ontology.getEntityByRef("project", projId) ??
+          (linkedProject
+            ? store.ontology.upsertEntity({
+                kind: "project",
+                refType: "project",
+                refId: linkedProject.id,
+                name: linkedProject.name,
+                summary: `${linkedProject.kind} project`,
+                tags: [...linkedProject.userTags, ...linkedProject.derivedTags],
+                metadata: { realPath: linkedProject.realPath, kind: linkedProject.kind },
+                origin: "discovered",
+              })
+            : null);
+        if (projEntity) {
+          store.ontology.upsertRelation({
+            sourceEntityId: convEntity.id,
+            targetEntityId: projEntity.id,
+            relationType: "discusses",
+            label: "discusses",
+            origin: "discovered",
+            sourceRef: `conversation:${conversationId}`,
+          });
+        }
       }
     }
 
@@ -401,6 +418,9 @@ export function dispatchConversationMessage(
         executorSpec,
         autoRecordedMemoryIds: autoRecordedMemories.map((m) => m.id),
         autoOverrideNotes: assembledContext?.autoOverrideNotes ?? [],
+        ...(referencedProjects.length > 0
+          ? { referencedProjectIds: referencedProjects.map((p) => p.id) }
+          : {}),
         ...(assembledContextSummary ? { assembledContext: assembledContextSummary } : {}),
       },
     });

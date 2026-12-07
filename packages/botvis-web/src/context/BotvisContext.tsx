@@ -9,8 +9,89 @@ import {
   type BotvisApiClient,
   type BotvisSseStatus,
 } from "../api.ts";
+import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundTasks.logic.ts";
 
 export type BotvisWorkspaceMode = "bot" | "tasks" | "projects";
+
+export type BotLocalReadOverride =
+  | { readonly mode: "read"; readonly readAt: string }
+  | { readonly mode: "unread"; readonly targetCompletedAt: string };
+
+export interface BotvisChatReturnTarget {
+  readonly kind: "bot";
+  readonly botId: string;
+  readonly conversationId: string | null;
+  readonly botName?: string | undefined;
+  readonly conversationTitle?: string | undefined;
+}
+
+const SELECTED_CONVERSATIONS_STORAGE_KEY = "botvis.selectedConversationByBot.v1";
+const CHAT_RETURN_TARGET_STORAGE_KEY = "botvis.chatReturnTarget.v1";
+
+function loadSelectedConversationsFromSession(): Record<string, string | null> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(SELECTED_CONVERSATIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string | null> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string" || value === null) {
+        out[key] = value;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveSelectedConversationsToSession(map: Readonly<Record<string, string | null>>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(SELECTED_CONVERSATIONS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function loadChatReturnTargetFromSession(): BotvisChatReturnTarget | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(CHAT_RETURN_TARGET_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (rec.kind !== "bot" || typeof rec.botId !== "string" || !rec.botId.trim()) return null;
+    const conversationId = typeof rec.conversationId === "string" ? rec.conversationId : null;
+    return {
+      kind: "bot",
+      botId: rec.botId,
+      conversationId,
+      ...(typeof rec.botName === "string" ? { botName: rec.botName } : {}),
+      ...(typeof rec.conversationTitle === "string"
+        ? { conversationTitle: rec.conversationTitle }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveChatReturnTargetToSession(target: BotvisChatReturnTarget | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (target === null) {
+      window.sessionStorage.removeItem(CHAT_RETURN_TARGET_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(CHAT_RETURN_TARGET_STORAGE_KEY, JSON.stringify(target));
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 export interface BotvisHandoffModalTarget {
   readonly taskId: string;
@@ -18,6 +99,33 @@ export interface BotvisHandoffModalTarget {
   readonly conversationId?: string | null | undefined;
   readonly defaultGoal?: string | undefined;
 }
+
+export type BotvisScheduleDrawerTarget =
+  | {
+      readonly kind: "botvis";
+      readonly scheduleId: string;
+      readonly initialMode?: "view" | "edit" | undefined;
+    }
+  | { readonly kind: "host"; readonly taskId: string; readonly environmentId: string };
+
+export type BotvisQuickCommandLogTarget =
+  | {
+      readonly kind?: "saved" | undefined;
+      readonly commandId: string;
+      readonly runId?: string | null | undefined;
+      readonly onSendToAi?: ((prompt: string) => void) | undefined;
+    }
+  | {
+      readonly kind: "session_background";
+      readonly task: SessionBackgroundTaskItem;
+      readonly onStop?: ((task: SessionBackgroundTaskItem) => Promise<void>) | undefined;
+      readonly onRestart?:
+        | ((task: SessionBackgroundTaskItem) => Promise<SessionBackgroundTaskItem | null>)
+        | undefined;
+      readonly onSendToAi?: ((prompt: string) => void) | undefined;
+      readonly onSaveAsQuickCommand?: ((task: SessionBackgroundTaskItem) => void) | undefined;
+      readonly onBackgroundChanged?: (() => void | Promise<void>) | undefined;
+    };
 
 export interface BotvisBadgeCounts {
   readonly unreadTasks: number;
@@ -33,13 +141,18 @@ interface BotvisUiStoreState {
   readonly lastEvent: DomainEvent | null;
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly botsLoaded: boolean;
+  readonly localBotReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly selectedBotId: string | null;
+  readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
+  readonly chatReturnTarget: BotvisChatReturnTarget | null;
   readonly workspaceMode: BotvisWorkspaceMode;
   readonly attentionDrawerOpen: boolean;
   readonly createBotDialogOpen: boolean;
   readonly badges: BotvisBadgeCounts;
   readonly activeTaskId: string | null;
+  readonly activeScheduleTarget: BotvisScheduleDrawerTarget | null;
   readonly handoffTarget: BotvisHandoffModalTarget | null;
+  readonly activeQuickCommandLogTarget: BotvisQuickCommandLogTarget | null;
 }
 
 const listeners = new Set<() => void>();
@@ -51,7 +164,10 @@ let storeState: BotvisUiStoreState = {
   lastEvent: null,
   bots: [],
   botsLoaded: false,
+  localBotReadState: {},
   selectedBotId: null,
+  selectedConversationByBot: loadSelectedConversationsFromSession(),
+  chatReturnTarget: loadChatReturnTargetFromSession(),
   workspaceMode: "bot",
   attentionDrawerOpen: false,
   createBotDialogOpen: false,
@@ -63,7 +179,9 @@ let storeState: BotvisUiStoreState = {
     runningTasks: 0,
   },
   activeTaskId: null,
+  activeScheduleTarget: null,
   handoffTarget: null,
+  activeQuickCommandLogTarget: null,
 };
 
 function emitChange() {
@@ -146,6 +264,31 @@ export function closeBotvisTaskDrawer() {
   setStoreState((prev) => ({ ...prev, activeTaskId: null }));
 }
 
+export function openBotvisScheduleDrawer(
+  scheduleId: string,
+  options?: { readonly mode?: "view" | "edit" | undefined },
+) {
+  setStoreState((prev) => ({
+    ...prev,
+    activeScheduleTarget: {
+      kind: "botvis",
+      scheduleId,
+      ...(options?.mode ? { initialMode: options.mode } : {}),
+    },
+  }));
+}
+
+export function openBotvisHostScheduleDrawer(taskId: string, environmentId: string) {
+  setStoreState((prev) => ({
+    ...prev,
+    activeScheduleTarget: { kind: "host", taskId, environmentId },
+  }));
+}
+
+export function closeBotvisScheduleDrawer() {
+  setStoreState((prev) => ({ ...prev, activeScheduleTarget: null }));
+}
+
 export function openBotvisHandoffModal(target: BotvisHandoffModalTarget) {
   setStoreState((prev) => ({ ...prev, handoffTarget: target }));
 }
@@ -154,11 +297,135 @@ export function closeBotvisHandoffModal() {
   setStoreState((prev) => ({ ...prev, handoffTarget: null }));
 }
 
-export function selectBotvisBot(botId: string | null) {
+export function openBotvisQuickCommandLogDrawer(target: BotvisQuickCommandLogTarget) {
+  setStoreState((prev) => ({ ...prev, activeQuickCommandLogTarget: target }));
+}
+
+export function openBotvisSessionBackgroundLogDrawer(
+  target: Omit<
+    Extract<BotvisQuickCommandLogTarget, { readonly kind: "session_background" }>,
+    "kind"
+  >,
+) {
   setStoreState((prev) => ({
     ...prev,
-    selectedBotId: botId,
+    activeQuickCommandLogTarget: { kind: "session_background", ...target },
+  }));
+}
+
+export function closeBotvisQuickCommandLogDrawer() {
+  setStoreState((prev) =>
+    prev.activeQuickCommandLogTarget === null
+      ? prev
+      : { ...prev, activeQuickCommandLogTarget: null },
+  );
+}
+
+export function selectBotvisBot(botId: string | null) {
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => {
+    let nextLocalReadState = prev.localBotReadState;
+    if (botId && prev.localBotReadState[botId]?.mode === "unread") {
+      const { [botId]: _omitted, ...rest } = prev.localBotReadState;
+      nextLocalReadState = rest;
+    }
+    return {
+      ...prev,
+      selectedBotId: botId,
+      localBotReadState: nextLocalReadState,
+      chatReturnTarget: null,
+      workspaceMode: "bot",
+    };
+  });
+}
+
+export function selectBotvisConversation(botId: string, conversationId: string | null) {
+  setStoreState((prev) => {
+    if (prev.selectedConversationByBot[botId] === conversationId) {
+      return prev;
+    }
+    const nextMap = {
+      ...prev.selectedConversationByBot,
+      [botId]: conversationId,
+    };
+    saveSelectedConversationsToSession(nextMap);
+    return {
+      ...prev,
+      selectedConversationByBot: nextMap,
+    };
+  });
+}
+
+export function setBotvisChatReturnTarget(target: BotvisChatReturnTarget | null) {
+  saveChatReturnTargetToSession(target);
+  setStoreState((prev) => ({
+    ...prev,
+    chatReturnTarget: target,
+  }));
+}
+
+export function clearBotvisChatReturnTarget() {
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) =>
+    prev.chatReturnTarget === null ? prev : { ...prev, chatReturnTarget: null },
+  );
+}
+
+export function consumeBotvisChatReturnTarget(): BotvisChatReturnTarget | null {
+  const target = storeState.chatReturnTarget;
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => {
+    if (!target) {
+      return prev.workspaceMode === "bot" && prev.chatReturnTarget === null
+        ? prev
+        : { ...prev, workspaceMode: "bot", chatReturnTarget: null };
+    }
+    const nextMap = {
+      ...prev.selectedConversationByBot,
+      [target.botId]: target.conversationId,
+    };
+    saveSelectedConversationsToSession(nextMap);
+    return {
+      ...prev,
+      selectedBotId: target.botId,
+      selectedConversationByBot: nextMap,
+      workspaceMode: "bot",
+      chatReturnTarget: null,
+    };
+  });
+  return target;
+}
+
+export function resetBotvisNavigationStateForTest() {
+  saveSelectedConversationsToSession({});
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => ({
+    ...prev,
+    selectedBotId: null,
+    selectedConversationByBot: {},
+    localBotReadState: {},
+    chatReturnTarget: null,
     workspaceMode: "bot",
+  }));
+}
+
+export function markBotvisBotReadOptimistic(botId: string, readAt: string) {
+  setStoreState((prev) => ({
+    ...prev,
+    localBotReadState: {
+      ...prev.localBotReadState,
+      [botId]: { mode: "read", readAt },
+    },
+  }));
+}
+
+export function markBotvisBotUnreadOptimistic(botId: string, targetCompletedAt: string) {
+  setStoreState((prev) => ({
+    ...prev,
+    localBotReadState: {
+      ...prev.localBotReadState,
+      [botId]: { mode: "unread", targetCompletedAt },
+    },
   }));
 }
 
@@ -202,11 +469,41 @@ export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {
     const nextSelected = keepCurrent
       ? prev.selectedBotId
       : (sorted.find((bot) => bot.id === "bot-default")?.id ?? sorted[0]?.id ?? null);
+    const botsById = new Map(sorted.map((bot) => [bot.id, bot] as const));
+    let nextLocalReadState: Record<string, BotLocalReadOverride> | null = null;
+    for (const [botId, override] of Object.entries(prev.localBotReadState)) {
+      const serverBot = botsById.get(botId);
+      if (!serverBot) {
+        nextLocalReadState ??= { ...prev.localBotReadState };
+        delete nextLocalReadState[botId];
+        continue;
+      }
+      if (override.mode === "read") {
+        const serverReadMs = serverBot.lastReadAt ? Date.parse(serverBot.lastReadAt) : Number.NaN;
+        const overrideMs = Date.parse(override.readAt);
+        if (
+          !Number.isNaN(serverReadMs) &&
+          !Number.isNaN(overrideMs) &&
+          serverReadMs >= overrideMs
+        ) {
+          nextLocalReadState ??= { ...prev.localBotReadState };
+          delete nextLocalReadState[botId];
+        }
+      } else if (
+        serverBot.lastCompletedAt &&
+        serverBot.lastCompletedAt !== override.targetCompletedAt &&
+        serverBot.hasUnreadCompletion === true
+      ) {
+        nextLocalReadState ??= { ...prev.localBotReadState };
+        delete nextLocalReadState[botId];
+      }
+    }
     return {
       ...prev,
       bots: sorted,
       botsLoaded: true,
       selectedBotId: nextSelected,
+      ...(nextLocalReadState ? { localBotReadState: nextLocalReadState } : {}),
     };
   });
 }

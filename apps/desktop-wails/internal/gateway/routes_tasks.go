@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ var validBatchTaskActions = map[string]bool{
 	"archive":   true,
 	"cancel":    true,
 	"retry":     true,
+	"delete":    true,
 }
 
 func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
@@ -24,6 +26,7 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+botvisBasePath+"/bots/{botId}", s.handleDeleteBot)
 	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/activity", s.handleGetBotActivity)
 	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/projects", s.handleGetBotProjects)
+	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/chat-profile", s.handleEnsureBotChatProfile)
 	mux.HandleFunc("POST "+botvisBasePath+"/route", s.handlePlanRoute)
 
 	mux.HandleFunc("GET "+botvisBasePath+"/conversations", s.handleListConversations)
@@ -156,6 +159,98 @@ func (s *Server) handleGetBotProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	res.Projects = nonNilSlice(res.Projects)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("botId"))
+	if botID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':botId'"))
+		return
+	}
+	var body struct {
+		Locale string `json:"locale"`
+		Force  bool   `json:"force"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+
+	bot, err := s.cp.GetBot(r.Context(), botID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	if bot == nil {
+		writeDomainError(w, domain.NewNotFoundError("bot %q not found", botID))
+		return
+	}
+	if !body.Force && bot.ChatIntro != nil && strings.TrimSpace(*bot.ChatIntro) != "" && len(bot.StarterPrompts) >= 2 {
+		writeJSON(w, http.StatusOK, map[string]any{"bot": bot, "generated": false})
+		return
+	}
+
+	isZh := body.Locale == "zh" || (body.Locale != "en" && containsCJK(bot.Name+bot.Description+bot.Instructions))
+	name := strings.TrimSpace(bot.Name)
+	if name == "" {
+		name = "Bot"
+	}
+	var intro string
+	var prompts []domain.BotStarterPrompt
+	if isZh {
+		if strings.TrimSpace(bot.Description) != "" {
+			intro = strings.TrimSpace(bot.Description)
+		} else {
+			intro = "我是「" + name + "」，可以围绕你的目标提供分析建议、方案整理与具体任务执行。"
+		}
+		prompts = []domain.BotStarterPrompt{
+			{
+				Label:  "梳理「" + name + "」当前重点事项",
+				Prompt: "请围绕「" + name + "」的职责，帮我梳理当前最值得优先推进的事项并给出行动计划。",
+			},
+			{
+				Label:  "排查「" + name + "」潜在问题与优化项",
+				Prompt: "请结合「" + name + "」相关上下文，帮我检查当前存在的风险、阻塞项或可优化点，并提出具体建议。",
+			},
+		}
+	} else {
+		if strings.TrimSpace(bot.Description) != "" {
+			intro = strings.TrimSpace(bot.Description)
+		} else {
+			intro = "I am " + name + ", ready to help you plan, investigate, and execute tasks tailored to your goals."
+		}
+		prompts = []domain.BotStarterPrompt{
+			{
+				Label:  "Outline priorities for " + name,
+				Prompt: "Based on " + name + "'s responsibilities, outline the highest-priority next steps and propose an action plan.",
+			},
+			{
+				Label:  "Review risks & quick wins for " + name,
+				Prompt: "Review the current state for " + name + ", highlight key risks or blockers, and suggest concrete improvements.",
+			},
+		}
+	}
+
+	updated, err := s.cp.UpdateBot(r.Context(), botID, domain.UpdateBotInput{
+		ChatIntro:      &intro,
+		StarterPrompts: prompts,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bot": updated, "generated": true})
+}
+
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if r >= 0x3400 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleGetBotActivity(w http.ResponseWriter, r *http.Request) {

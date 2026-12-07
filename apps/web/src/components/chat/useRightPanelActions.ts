@@ -18,6 +18,7 @@ import {
 import { useDiffPanelStore } from "../../diffPanelStore";
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
+  selectCanGoBackRightPanel,
   selectThreadPanelOpen,
   type RightPanelSurface,
   useRightPanelStore,
@@ -256,6 +257,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().setMaximized(activeThreadRef, !rightPanelMaximized);
   };
   const toggleRightPanelMaximizedStable = useStableCallback(toggleRightPanelMaximized);
+  const goBackRightPanel = () => {
+    if (!activeThreadRef) return;
+    const store = useRightPanelStore.getState();
+    if (!selectCanGoBackRightPanel(store.byThreadKey, store.historyByThreadKey, activeThreadRef)) {
+      return;
+    }
+    store.goBack(activeThreadRef);
+    focusActivePanelTerminal(activeThreadRef);
+  };
+  const goBackRightPanelStable = useStableCallback(goBackRightPanel);
   const moveRightPanelSurface = (surfaceId: string, toIndex: number) => {
     if (activeThreadRef)
       useRightPanelStore.getState().moveSurface(activeThreadRef, surfaceId, toIndex);
@@ -320,6 +331,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   const shortcuts = {
     "rightPanel.toggle": () => toggleRightPanel(),
+    "rightPanel.back": ({ event }) => {
+      if (!activeThreadRef) return false;
+      const store = useRightPanelStore.getState();
+      if (
+        !selectCanGoBackRightPanel(store.byThreadKey, store.historyByThreadKey, activeThreadRef)
+      ) {
+        return false;
+      }
+      if (!event.repeat) goBackRightPanel();
+    },
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },
@@ -344,6 +365,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     copyRightPanelFilePathStable,
     createBrowserSurface,
     createBrowserSurfaceStable,
+    goBackRightPanelStable,
     moveRightPanelSurfaceStable,
     onOpenToolDiffStable,
     onOpenTurnDiffStable,

@@ -11,8 +11,6 @@ import { openBotvisAttentionDrawer, useBotvisLiveSync } from "../context/BotvisC
 import { useBotvisText } from "../i18n.ts";
 import { BotvisAttentionDrawer } from "./BotvisAttentionDrawer.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
-import { HandoffModal } from "./HandoffModal.tsx";
-import { TaskDetailDrawer } from "./TaskDetailDrawer.tsx";
 
 export type BotvisSectionId =
   | "hub"
@@ -27,6 +25,7 @@ export function BotvisShell({
   section,
   title,
   running,
+  leading,
   center,
   actions,
   customHeader,
@@ -36,6 +35,7 @@ export function BotvisShell({
   readonly section: BotvisSectionId;
   readonly title: string;
   readonly running?: boolean | undefined;
+  readonly leading?: ReactNode;
   readonly center?: ReactNode;
   readonly actions?: ReactNode;
   readonly customHeader?: ReactNode;
@@ -64,6 +64,7 @@ export function BotvisShell({
             className="not-wco:[--workspace-topbar-height:48px] justify-between gap-3 border-b border-border bg-background"
           >
             <div className="flex min-w-0 items-center gap-2.5 [-webkit-app-region:no-drag]">
+              {leading}
               <BotvisBrandMark running={isRunning} size="sm" />
               <h1 className="truncate text-[13px] font-semibold tracking-tight text-foreground">
                 {title}
@@ -169,8 +170,6 @@ export function BotvisShell({
       </div>
 
       <BotvisAttentionDrawer />
-      <TaskDetailDrawer />
-      <HandoffModal />
     </SidebarInset>
   );
 }

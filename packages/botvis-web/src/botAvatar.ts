@@ -16,10 +16,7 @@ const DEFAULT_COLOR: BotColor = "red";
 
 export const BOTVIS_BRAND_AVATAR = "brand:botvis" as const;
 
-export function isBotvisBrandAvatar(
-  avatar: string | null | undefined,
-  seed: string,
-): boolean {
+export function isBotvisBrandAvatar(avatar: string | null | undefined, seed: string): boolean {
   if (avatar === BOTVIS_BRAND_AVATAR) return true;
   if (avatar && avatar.includes(":")) return false;
   return seed === "bot-default";

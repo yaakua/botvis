@@ -11,7 +11,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 3;
+export const PROJECTION_SCHEMA_VERSION = 4;
 
 const PROJECTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -471,6 +471,96 @@ CREATE TABLE IF NOT EXISTS events (
   UNIQUE(aggregate_id, sequence)
 );
 CREATE INDEX IF NOT EXISTS idx_events_aggregate ON events(aggregate_type, aggregate_id, sequence);
+
+CREATE TABLE IF NOT EXISTS quick_commands (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL CHECK (scope IN ('project', 'bot')),
+  project_id TEXT,
+  workspace_root TEXT,
+  bot_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  command TEXT NOT NULL,
+  cwd TEXT,
+  category TEXT NOT NULL DEFAULT 'custom',
+  long_running INTEGER NOT NULL DEFAULT 0,
+  confirm_before_run INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  source_conversation_id TEXT,
+  source_thread_id TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  last_run_id TEXT,
+  last_run_status TEXT,
+  last_run_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quick_commands_project ON quick_commands(project_id);
+CREATE INDEX IF NOT EXISTS idx_quick_commands_workspace ON quick_commands(workspace_root);
+CREATE INDEX IF NOT EXISTS idx_quick_commands_bot_scope ON quick_commands(bot_id, scope);
+
+CREATE TABLE IF NOT EXISTS quick_command_proposals (
+  id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL CHECK (scope IN ('project', 'bot')),
+  bot_id TEXT,
+  conversation_id TEXT,
+  thread_id TEXT,
+  project_id TEXT,
+  workspace_root TEXT,
+  message_id TEXT,
+  reason TEXT,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_command_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quick_command_proposals_conversation_status
+  ON quick_command_proposals(conversation_id, status);
+CREATE INDEX IF NOT EXISTS idx_quick_command_proposals_thread_status
+  ON quick_command_proposals(thread_id, status);
+CREATE INDEX IF NOT EXISTS idx_quick_command_proposals_bot_status
+  ON quick_command_proposals(bot_id, status);
+CREATE INDEX IF NOT EXISTS idx_quick_command_proposals_project_status
+  ON quick_command_proposals(project_id, status);
+
+CREATE TABLE IF NOT EXISTS quick_command_runs (
+  id TEXT PRIMARY KEY,
+  command_id TEXT NOT NULL,
+  command_name TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('project', 'bot')),
+  project_id TEXT,
+  bot_id TEXT,
+  command_snapshot TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  status TEXT NOT NULL,
+  pid INTEGER,
+  exit_code INTEGER,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  duration_ms INTEGER,
+  log_path TEXT NOT NULL,
+  summary_tail TEXT,
+  triggered_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quick_command_runs_command_started
+  ON quick_command_runs(command_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quick_command_runs_status
+  ON quick_command_runs(status);
+
+CREATE TABLE IF NOT EXISTS botvis_thread_turn_context (
+  thread_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  bot_id TEXT,
+  project_id TEXT,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (thread_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_botvis_thread_turn_context_thread_created
+  ON botvis_thread_turn_context(thread_id, created_at);
 `;
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
@@ -573,6 +663,8 @@ export class BotvisDatabase {
 
     // Forward-only v2 column additions for existing v1 databases
     this.ensureColumn("bots", "instructions", "TEXT");
+    this.ensureColumn("bots", "chat_intro", "TEXT");
+    this.ensureColumn("bots", "starter_prompts", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("bots", "custom_role_label", "TEXT");
     this.ensureColumn("bots", "project_scope_json", `TEXT NOT NULL DEFAULT '{"mode":"all"}'`);
     this.ensureColumn("bots", "skill_ids", "TEXT NOT NULL DEFAULT '[]'");

@@ -80,15 +80,21 @@ describe("BotChatProcessPanel logic", () => {
     const nowMs = Date.parse("2026-12-05T08:00:09.000Z");
 
     expect(deriveElapsedMs({ startedAt: startIso, live: true }, nowMs)).toBe(9000);
-    expect(
-      deriveElapsedMs({ startedAt: startIso, completedAt: endIso, live: false }, nowMs),
-    ).toBe(15000);
+    expect(deriveElapsedMs({ startedAt: startIso, completedAt: endIso, live: false }, nowMs)).toBe(
+      15000,
+    );
     expect(deriveElapsedMs({ durationMs: 4200, live: false }, nowMs)).toBe(4200);
   });
 
   it("summarizes steps and diff stats in Mira style and groups consecutive actions", () => {
     const steps = [
-      { id: "1", type: "reasoning" as const, status: "completed" as const, title: "Plan", ordinal: 1 },
+      {
+        id: "1",
+        type: "reasoning" as const,
+        status: "completed" as const,
+        title: "Plan",
+        ordinal: 1,
+      },
       {
         id: "2",
         type: "file_change" as const,
@@ -107,7 +113,13 @@ describe("BotChatProcessPanel logic", () => {
         deletions: 53,
         ordinal: 3,
       },
-      { id: "4", type: "reasoning" as const, status: "completed" as const, title: "Check", ordinal: 4 },
+      {
+        id: "4",
+        type: "reasoning" as const,
+        status: "completed" as const,
+        title: "Check",
+        ordinal: 4,
+      },
       {
         id: "5",
         type: "file_change" as const,
@@ -117,7 +129,13 @@ describe("BotChatProcessPanel logic", () => {
         deletions: 0,
         ordinal: 5,
       },
-      { id: "6", type: "command" as const, status: "completed" as const, title: "vp test", ordinal: 6 },
+      {
+        id: "6",
+        type: "command" as const,
+        status: "completed" as const,
+        title: "vp test",
+        ordinal: 6,
+      },
     ];
 
     const stats = computeProcessStats(steps);

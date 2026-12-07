@@ -1128,3 +1128,10 @@ it.each(["other field", "document body"])(
     );
   },
 );
+
+it("unmounts cleanly when the Tiptap editor is already destroyed", async () => {
+  await using screen = await render(<Composer value="Draft" richTextEnabled skills={[]} />);
+  const editor = editorIn(screen.container);
+  editor.destroy();
+  await expect(screen.unmount()).resolves.toBeUndefined();
+});

@@ -15,6 +15,7 @@ import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
+import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import { OccurrenceStatusBadge } from "./StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
@@ -57,7 +58,7 @@ export function BotSchedulesTab({
   const [timezone, setTimezone] = useState(
     () => new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   );
-  const [projectScopeMode, setProjectScopeMode] = useState<ScheduleProjectScopeMode>("inherit_bot");
+  const [projectScopeMode, setProjectScopeMode] = useState<ScheduleProjectScopeMode>("none");
   const [filterTagsCsv, setFilterTagsCsv] = useState("");
   const [targetProjectIds, setTargetProjectIds] = useState<string[]>([]);
   const [inheritBotMemory, setInheritBotMemory] = useState(true);
@@ -112,9 +113,11 @@ export function BotSchedulesTab({
         cron: cron.trim(),
         timezone: timezone.trim() || "UTC",
         targetScope:
-          projectScopeMode === "explicit" && targetProjectIds.length === 1
-            ? "project"
-            : "portfolio",
+          projectScopeMode === "none"
+            ? "bot"
+            : projectScopeMode === "explicit" && targetProjectIds.length === 1
+              ? "project"
+              : "portfolio",
         projectScopeMode,
         filterTags: projectScopeMode === "filter" ? parseCsvTokens(filterTagsCsv) : undefined,
         targetProjectIds: projectScopeMode === "explicit" ? targetProjectIds : [],
@@ -194,12 +197,6 @@ export function BotSchedulesTab({
     }
   };
 
-  const toggleProject = (projectId: string) => {
-    setTargetProjectIds((prev) =>
-      prev.includes(projectId) ? prev.filter((id) => id !== projectId) : [...prev, projectId],
-    );
-  };
-
   return (
     <div className="space-y-4 p-4 text-xs">
       {error ? (
@@ -248,14 +245,20 @@ export function BotSchedulesTab({
               value={projectScopeMode}
               onChange={(e) => setProjectScopeMode(e.target.value as ScheduleProjectScopeMode)}
             >
-              <option value="inherit_bot">
-                {t("inherit_bot (Dynamic Bot Scope)", "inherit_bot（动态继承 Bot 管辖范围）")}
+              <option value="none">
+                {t("none (Bot only, no project fan-out)", "none（仅 Bot 执行，不拆分项目子任务）")}
+              </option>
+              <option value="explicit">
+                {t("explicit (Selected Projects)", "explicit（指定项目列表）")}
               </option>
               <option value="filter">
                 {t("filter (Narrow by Tags)", "filter（在管辖范围内按标签细化）")}
               </option>
-              <option value="explicit">
-                {t("explicit (Selected Projects)", "explicit（指定项目列表）")}
+              <option value="inherit_bot">
+                {t(
+                  "inherit_bot (Fan-out to All Managed Projects)",
+                  "inherit_bot（按 Bot 管辖全部项目拆分）",
+                )}
               </option>
             </select>
           </label>
@@ -308,19 +311,19 @@ export function BotSchedulesTab({
                   `指定目标项目（已选 ${targetProjectIds.length} 个）`,
                 )}
               </span>
-              <div className="flex flex-wrap gap-1.5">
-                {projects.map((project) => (
-                  <Button
-                    key={project.id}
-                    type="button"
-                    size="xs"
-                    variant={targetProjectIds.includes(project.id) ? "default" : "outline"}
-                    onClick={() => toggleProject(project.id)}
-                  >
-                    {project.name}
-                  </Button>
-                ))}
-              </div>
+              <BotvisProjectPicker
+                projects={projects}
+                mode="multiple"
+                compact
+                suggestionsPlacement="inline"
+                selectedIds={targetProjectIds}
+                onChange={setTargetProjectIds}
+                ariaLabel={t("Explicit Target Projects", "指定目标项目")}
+                placeholder={t(
+                  "Type keywords to pick target projects...",
+                  "输入关键词搜索并选择目标项目...",
+                )}
+              />
             </div>
           ) : null}
 

@@ -1,0 +1,110 @@
+import type { ContextMenuSource } from "@t3tools/contracts";
+import { PinIcon, PinOffIcon, SquarePenIcon } from "lucide-react";
+import { T, useGT, Var } from "gt-react";
+import { memo } from "react";
+
+import { cn } from "~/lib/utils";
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { SIDEBAR_LIST_ROW_SPACING } from "../../sidebarMetrics/sidebarMetrics";
+import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import {
+  SIDEBAR_LIST_ROW,
+  SIDEBAR_LIST_ROW_ACTIVE,
+  SIDEBAR_LIST_ROW_REST,
+} from "../../sidebarThreadRow/sidebarListRow";
+import { ProjectFavicon } from "../ProjectFavicon";
+import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(props: {
+  readonly project: SidebarProjectSnapshot;
+  readonly highlighted?: boolean;
+  readonly canUnpin?: boolean;
+  readonly onSelect: (project: SidebarProjectSnapshot) => void;
+  readonly onNewThread: (project: SidebarProjectSnapshot) => void;
+  readonly onUnpin: (project: SidebarProjectSnapshot) => void;
+  readonly onContextMenu: (
+    project: SidebarProjectSnapshot,
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => void;
+}) {
+  const gt = useGT();
+  const { project } = props;
+  return (
+    <li
+      data-testid="sidebar-pinned-project"
+      className={cn("group/pinned-project relative list-none", SIDEBAR_LIST_ROW_SPACING)}
+    >
+      <button
+        type="button"
+        onClick={() => props.onSelect(project)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          props.onContextMenu(
+            project,
+            { x: event.clientX, y: event.clientY },
+            contextMenuSourceOf(event),
+          );
+        }}
+        className={cn(
+          SIDEBAR_LIST_ROW,
+          props.highlighted ? SIDEBAR_LIST_ROW_ACTIVE : SIDEBAR_LIST_ROW_REST,
+        )}
+      >
+        <ProjectFavicon project={project} className="size-(--sidebar-icon-size) shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground">
+          {project.displayName}
+        </span>
+        <PinIcon
+          aria-hidden
+          className="size-3 shrink-0 text-sidebar-muted-foreground/60 transition-opacity group-hover/pinned-project:opacity-0 group-focus-within/pinned-project:opacity-0 pointer-coarse:opacity-0"
+        />
+      </button>
+      <span className="absolute inset-y-0 right-1.5 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/pinned-project:opacity-100 pointer-coarse:opacity-100">
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={gt("New thread in {project}", { project: project.displayName })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onNewThread(project);
+                }}
+              />
+            }
+          >
+            <SquarePenIcon aria-hidden />
+          </TooltipTrigger>
+          <TooltipPopup>
+            <T>
+              New thread in <Var>{project.displayName}</Var>
+            </T>
+          </TooltipPopup>
+        </Tooltip>
+        {props.canUnpin ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={gt("Unpin project")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onUnpin(project);
+                  }}
+                />
+              }
+            >
+              <PinOffIcon aria-hidden />
+            </TooltipTrigger>
+            <TooltipPopup>{gt("Unpin project")}</TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </span>
+    </li>
+  );
+});

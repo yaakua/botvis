@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS bots (
   avatar TEXT,
   description TEXT,
   instructions TEXT,
+  chat_intro TEXT,
+  starter_prompts TEXT NOT NULL DEFAULT '[]',
   custom_role_label TEXT,
   project_scope_json TEXT NOT NULL DEFAULT '{"mode":"all"}',
   skill_ids TEXT NOT NULL DEFAULT '[]',
@@ -900,6 +902,8 @@ func migrateV1ToV2(ctx context.Context, db *sql.DB) error {
 		ddl   string
 	}{
 		{"bots", "instructions", "ALTER TABLE bots ADD COLUMN instructions TEXT"},
+		{"bots", "chat_intro", "ALTER TABLE bots ADD COLUMN chat_intro TEXT"},
+		{"bots", "starter_prompts", `ALTER TABLE bots ADD COLUMN starter_prompts TEXT NOT NULL DEFAULT '[]'`},
 		{"bots", "custom_role_label", "ALTER TABLE bots ADD COLUMN custom_role_label TEXT"},
 		{"bots", "project_scope_json", `ALTER TABLE bots ADD COLUMN project_scope_json TEXT NOT NULL DEFAULT '{"mode":"all"}'`},
 		{"bots", "skill_ids", `ALTER TABLE bots ADD COLUMN skill_ids TEXT NOT NULL DEFAULT '[]'`},

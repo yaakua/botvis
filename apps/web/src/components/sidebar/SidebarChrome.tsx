@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  CalendarClockIcon,
   ChartNoAxesColumnIcon,
   NetworkIcon,
   SettingsIcon,
@@ -301,6 +302,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/$", params: { _splat: "ontology" } });
   };
 
+  const handleSchedulesClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/$", params: { _splat: "schedules" } });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -320,6 +326,20 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         <NetworkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate">
           <T>Ontology &amp; Memory</T>
+        </span>
+      </button>
+      <button
+        type="button"
+        data-track="sidebar.more.schedules"
+        onClick={() => {
+          close();
+          handleSchedulesClick();
+        }}
+        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <CalendarClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">
+          <T>Scheduled tasks</T>
         </span>
       </button>
       <button

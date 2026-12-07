@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "@t3tools/contracts";
 import type {
   AccountLease,
   AgentAccount,
@@ -7,14 +8,17 @@ import type {
   BackupBundle,
   BatchTaskAction,
   BatchTaskResult,
+  BotChoiceSelectionMode,
   BotMemoryCategory,
   BotMemoryEntry,
   BotMemoryPolicy,
   BotMemoryScope,
   BotMemoryStatus,
   BotProfile,
+  BotProjectExecutionMode,
   BotProjectScope,
   BotSkill,
+  BotStarterPrompt,
   BotTemplate,
   ConflictResolutionChoice,
   ContextConflict,
@@ -50,6 +54,14 @@ import type {
   ProjectKind,
   ProjectRootGroup,
   ProjectStatus,
+  QuickCommand,
+  QuickCommandCategory,
+  QuickCommandProposal,
+  QuickCommandProposalItem,
+  QuickCommandProposalStatus,
+  QuickCommandRun,
+  QuickCommandScope,
+  QuickCommandSource,
   QuotaSnapshot,
   RestoreReport,
   RoutePlan,
@@ -64,9 +76,13 @@ import type {
   SecretKind,
   SecretMetadata,
   SecretScope,
+  SessionBackgroundRun,
+  SessionBackgroundTriggeredBy,
   Task,
   TaskProjectLink,
   TaskStatus,
+  ThreadBotvisContextResponse,
+  ThreadTurnEnrichment,
   TimelineEntry,
   VaultExportEnvelope,
   VaultImportFormat,
@@ -103,6 +119,9 @@ export interface BotRosterItem extends BotProfile {
   readonly lastRunStatus: string | null;
   readonly lastMessagePreview?: string | null | undefined;
   readonly lastMessageAt?: string | null | undefined;
+  readonly lastCompletedAt?: string | null | undefined;
+  readonly lastReadAt?: string | null | undefined;
+  readonly hasUnreadCompletion?: boolean | undefined;
 }
 
 export interface BotActivityResponse {
@@ -128,6 +147,8 @@ export interface BotUpsertInput {
   readonly name: string;
   readonly description?: string | undefined;
   readonly instructions?: string | undefined;
+  readonly chatIntro?: string | null | undefined;
+  readonly starterPrompts?: BotStarterPrompt[] | undefined;
   readonly customRoleLabel?: string | null | undefined;
   readonly avatar?: string | null | undefined;
   readonly enabled?: boolean | undefined;
@@ -210,6 +231,21 @@ export interface ScheduleTriggerResponse {
   readonly contextSummary?: string | null | undefined;
   readonly deduplicated?: boolean | undefined;
   readonly skipped?: boolean | undefined;
+}
+
+export interface ScheduleAiRefinePatch {
+  readonly name?: string | undefined;
+  readonly cron?: string | undefined;
+  readonly timezone?: string | undefined;
+  readonly promptTemplate?: string | undefined;
+  readonly enabled?: boolean | undefined;
+}
+
+export interface ScheduleAiRefineResponse {
+  readonly reply: string;
+  readonly summary: string | null;
+  readonly patch: ScheduleAiRefinePatch;
+  readonly modelLabel?: string | null | undefined;
 }
 
 export interface VaultExportResponse {
@@ -310,6 +346,252 @@ export interface BotvisNotificationItem {
   readonly approvalId?: string | null;
   readonly createdAt: string;
   readonly read?: boolean;
+}
+
+export interface ListQuickCommandsFilter {
+  readonly scope?: QuickCommandScope | undefined;
+  readonly projectId?: string | undefined;
+  readonly workspaceRoot?: string | undefined;
+  readonly botId?: string | undefined;
+  readonly query?: string | undefined;
+  readonly category?: QuickCommandCategory | undefined;
+  readonly runningOnly?: boolean | undefined;
+}
+
+export interface ListQuickCommandsResponse {
+  readonly commands: QuickCommand[];
+  readonly activeRuns: QuickCommandRun[];
+}
+
+export interface CreateQuickCommandInput {
+  readonly scope: QuickCommandScope;
+  readonly projectId?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly botId?: string | null | undefined;
+  readonly name: string;
+  readonly description?: string | null | undefined;
+  readonly command: string;
+  readonly cwd?: string | null | undefined;
+  readonly category?: QuickCommandCategory | undefined;
+  readonly longRunning?: boolean | undefined;
+  readonly confirmBeforeRun?: boolean | undefined;
+  readonly source?: QuickCommandSource | undefined;
+  readonly sourceConversationId?: string | null | undefined;
+  readonly sourceThreadId?: string | null | undefined;
+  readonly pinned?: boolean | undefined;
+  readonly sortOrder?: number | undefined;
+}
+
+export interface UpdateQuickCommandInput {
+  readonly projectId?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly botId?: string | null | undefined;
+  readonly name?: string | undefined;
+  readonly description?: string | null | undefined;
+  readonly command?: string | undefined;
+  readonly cwd?: string | null | undefined;
+  readonly category?: QuickCommandCategory | undefined;
+  readonly longRunning?: boolean | undefined;
+  readonly confirmBeforeRun?: boolean | undefined;
+  readonly pinned?: boolean | undefined;
+  readonly sortOrder?: number | undefined;
+}
+
+export interface RunQuickCommandResponse {
+  readonly run: QuickCommandRun;
+  readonly command: QuickCommand;
+}
+
+export interface QuickCommandRunLogsResponse {
+  readonly run: QuickCommandRun;
+  readonly runId: string;
+  readonly content: string;
+  readonly offset: number;
+  readonly nextOffset: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+  readonly hasMore: boolean;
+}
+
+export interface ListQuickCommandProposalsFilter {
+  readonly scope?: QuickCommandScope | undefined;
+  readonly botId?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly workspaceRoot?: string | undefined;
+  readonly status?: QuickCommandProposalStatus | undefined;
+}
+
+export interface ResolveQuickCommandProposalInput {
+  readonly decision: "confirm" | "dismiss";
+  readonly selectedIndexes?: ReadonlyArray<number> | undefined;
+  readonly items?: ReadonlyArray<QuickCommandProposalItem> | undefined;
+}
+
+export interface ResolveQuickCommandProposalResponse {
+  readonly proposal: QuickCommandProposal;
+  readonly commands: QuickCommand[];
+  readonly message?: ConversationMessage | null | undefined;
+}
+
+export interface QuickCommandStreamSnapshotEvent {
+  readonly type: "snapshot";
+  readonly run: QuickCommandRun;
+  readonly content: string;
+  readonly offset: number;
+  readonly nextOffset: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface QuickCommandStreamChunkEvent {
+  readonly type: "chunk";
+  readonly seq?: number | undefined;
+  readonly text: string;
+  readonly offset: number;
+}
+
+export interface QuickCommandStreamExitEvent {
+  readonly type: "exit";
+  readonly run: QuickCommandRun;
+}
+
+export interface StreamQuickCommandRunLogsHandlers {
+  readonly onSnapshot?: ((event: QuickCommandStreamSnapshotEvent) => void) | undefined;
+  readonly onChunk?: ((event: QuickCommandStreamChunkEvent) => void) | undefined;
+  readonly onExit?: ((event: QuickCommandStreamExitEvent) => void) | undefined;
+  readonly onError?: ((error: BotvisApiError) => void) | undefined;
+}
+
+export interface EnsureConversationThreadResponse {
+  readonly conversationId: string;
+  readonly projectId: string;
+  readonly threadId: string;
+  readonly created: boolean;
+}
+
+export interface DispatchThreadMentionInput {
+  readonly targetType?: "bot" | "project" | undefined;
+  readonly botId?: string | undefined;
+  readonly projectId?: string | undefined;
+  readonly projectIds?: ReadonlyArray<string> | undefined;
+  readonly title?: string | undefined;
+  readonly prompt: string;
+  readonly executionMode?: BotProjectExecutionMode | undefined;
+  readonly requireConfirmation?: boolean | undefined;
+  readonly conversationId?: string | undefined;
+}
+
+export interface DispatchThreadMentionBotResponse {
+  readonly kind: "bot";
+  readonly ok: true;
+  readonly taskId: string;
+  readonly botId: string;
+  readonly botName: string;
+  readonly conversationId: string;
+  readonly threadId: string;
+  readonly projectIds: string[];
+  readonly launched: boolean;
+}
+
+export interface DispatchThreadMentionProjectConfirmationResponse {
+  readonly kind: "project";
+  readonly ok: true;
+  readonly awaitingConfirmation: true;
+  readonly conversationId: string | null;
+  readonly threadId?: string | undefined;
+  readonly messageId: string;
+  readonly executionMode: BotProjectExecutionMode;
+  readonly selectionMode: BotChoiceSelectionMode;
+  readonly projects: Array<{ readonly id: string; readonly name: string }>;
+  readonly note: string;
+}
+
+export interface DispatchThreadMentionProjectLaunchedResponse {
+  readonly kind: "project";
+  readonly ok: true;
+  readonly awaitingConfirmation: false;
+  readonly taskId: string;
+  readonly childTaskIds: string[];
+  readonly executionMode: BotProjectExecutionMode;
+  readonly projects: Array<{ readonly id: string; readonly name: string }>;
+  readonly launchedCount: number;
+}
+
+export type DispatchThreadMentionResponse =
+  | DispatchThreadMentionBotResponse
+  | DispatchThreadMentionProjectConfirmationResponse
+  | DispatchThreadMentionProjectLaunchedResponse;
+
+export interface ResolveThreadProjectActionInput {
+  readonly messageId: string;
+  readonly decision: "confirm" | "cancel";
+  readonly projectIds?: ReadonlyArray<string> | undefined;
+  readonly executionMode?: BotProjectExecutionMode | undefined;
+}
+
+export interface ResolveThreadProjectActionResponse {
+  readonly message?: ConversationMessage | undefined;
+  readonly enrichment: ThreadTurnEnrichment;
+  readonly task: Task | null;
+  readonly childTasks: Task[];
+  readonly targetConversation: Conversation | null;
+}
+
+export interface ListBackgroundRunsFilter {
+  readonly scope?: QuickCommandScope | undefined;
+  readonly projectId?: string | undefined;
+  readonly workspaceRoot?: string | undefined;
+  readonly botId?: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly threadId?: string | undefined;
+}
+
+export interface StartBackgroundRunInput {
+  readonly label?: string | null | undefined;
+  readonly scope: QuickCommandScope;
+  readonly projectId?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly botId?: string | null | undefined;
+  readonly conversationId?: string | null | undefined;
+  readonly threadId?: string | null | undefined;
+  readonly command: string;
+  readonly cwd?: string | null | undefined;
+  readonly triggeredBy?: SessionBackgroundTriggeredBy | undefined;
+}
+
+export interface BackgroundRunLogsResponse {
+  readonly run: SessionBackgroundRun;
+  readonly runId: string;
+  readonly content: string;
+  readonly offset: number;
+  readonly nextOffset: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+  readonly hasMore: boolean;
+}
+
+export interface BackgroundRunStreamSnapshotEvent {
+  readonly type: "snapshot";
+  readonly run: SessionBackgroundRun;
+  readonly content: string;
+  readonly offset: number;
+  readonly nextOffset: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+}
+
+export interface BackgroundRunStreamExitEvent {
+  readonly type: "exit";
+  readonly run: SessionBackgroundRun;
+}
+
+export interface StreamBackgroundRunLogsHandlers {
+  readonly onSnapshot?: ((event: BackgroundRunStreamSnapshotEvent) => void) | undefined;
+  readonly onChunk?: ((event: QuickCommandStreamChunkEvent) => void) | undefined;
+  readonly onExit?: ((event: BackgroundRunStreamExitEvent) => void) | undefined;
+  readonly onError?: ((error: BotvisApiError) => void) | undefined;
 }
 
 export interface BotvisApiClientOptions {
@@ -422,6 +704,21 @@ function normalizeMemoryPolicy(raw: unknown): BotMemoryPolicy {
   return { ...DEFAULT_MEMORY_POLICY };
 }
 
+function normalizeBotStarterPrompts(raw: unknown): BotStarterPrompt[] {
+  if (!Array.isArray(raw)) return [];
+  const prompts: BotStarterPrompt[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const label = typeof rec.label === "string" ? rec.label.trim() : "";
+    const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+    if (!label || !prompt) continue;
+    prompts.push({ label, prompt });
+    if (prompts.length >= 4) break;
+  }
+  return prompts;
+}
+
 function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRosterItem {
   const roleCandidate = typeof raw.role === "string" ? raw.role : undefined;
   const role: BotProfile["role"] =
@@ -454,6 +751,9 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     avatar: typeof raw.avatar === "string" ? raw.avatar : null,
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    chatIntro:
+      typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
+    starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
     customRoleLabel: typeof raw.customRoleLabel === "string" ? raw.customRoleLabel : null,
     projectScope: normalizeProjectScope(raw.projectScope),
     skillIds: Array.isArray(raw.skillIds) ? raw.skillIds.map(String) : [],
@@ -479,6 +779,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     lastRunStatus: typeof raw.lastRunStatus === "string" ? raw.lastRunStatus : null,
     lastMessagePreview: typeof raw.lastMessagePreview === "string" ? raw.lastMessagePreview : null,
     lastMessageAt: typeof raw.lastMessageAt === "string" ? raw.lastMessageAt : null,
+    lastCompletedAt: typeof raw.lastCompletedAt === "string" ? raw.lastCompletedAt : null,
+    lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : null,
+    hasUnreadCompletion:
+      typeof raw.hasUnreadCompletion === "boolean" ? raw.hasUnreadCompletion : false,
   };
 }
 
@@ -600,6 +904,150 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     const text = await response.text();
     if (!text) return undefined as T;
     return JSON.parse(text) as T;
+  }
+
+  function streamRunLogsByUrl<TRun>(
+    routePath: string,
+    handlers: {
+      readonly onSnapshot?:
+        | ((event: {
+            readonly type: "snapshot";
+            readonly run: TRun;
+            readonly content: string;
+            readonly offset: number;
+            readonly nextOffset: number;
+            readonly totalBytes: number;
+            readonly truncated: boolean;
+          }) => void)
+        | undefined;
+      readonly onChunk?: ((event: QuickCommandStreamChunkEvent) => void) | undefined;
+      readonly onExit?:
+        | ((event: { readonly type: "exit"; readonly run: TRun }) => void)
+        | undefined;
+      readonly onError?: ((error: BotvisApiError) => void) | undefined;
+    },
+    fallbackErrorMessage: string,
+  ): BotvisSseSubscription {
+    const controller = new AbortController();
+    let closed = false;
+    const url = `${baseUrl}${routePath}`;
+    const headers: Record<string, string> = {
+      Accept: "text/event-stream",
+      ...(options.headers ? options.headers() : {}),
+    };
+
+    const dispatchFrame = (frame: string) => {
+      if (!frame.trim() || closed) return;
+      const dataLines: string[] = [];
+      for (const rawLine of frame.split(/\r?\n/)) {
+        if (rawLine.startsWith(":")) continue;
+        if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).replace(/^ /, ""));
+        }
+      }
+      if (dataLines.length === 0) return;
+      const payload = dataLines.join("\n").trim();
+      if (!payload || payload === "[DONE]") return;
+      try {
+        const parsed = JSON.parse(payload) as
+          | {
+              readonly type: "snapshot";
+              readonly run: TRun;
+              readonly content: string;
+              readonly offset: number;
+              readonly nextOffset: number;
+              readonly totalBytes: number;
+              readonly truncated: boolean;
+            }
+          | QuickCommandStreamChunkEvent
+          | { readonly type: "exit"; readonly run: TRun };
+        if (parsed.type === "snapshot") {
+          handlers.onSnapshot?.(parsed);
+        } else if (parsed.type === "chunk") {
+          handlers.onChunk?.(parsed);
+        } else if (parsed.type === "exit") {
+          handlers.onExit?.(parsed);
+        }
+      } catch {
+        // Ignore malformed / heartbeat frames.
+      }
+    };
+
+    const runStream = async () => {
+      try {
+        const response = await fetchImpl(url, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+        if (closed) return;
+        if (!response.ok) {
+          let detail = `Botvis API ${response.status}`;
+          try {
+            const payload = (await response.json()) as { error?: string; message?: string };
+            if (typeof payload.error === "string" && payload.error.trim()) detail = payload.error;
+            else if (typeof payload.message === "string" && payload.message.trim()) {
+              detail = payload.message;
+            }
+          } catch {
+            // Keep HTTP status detail.
+          }
+          handlers.onError?.(createApiError(detail, response.status, false));
+          return;
+        }
+
+        if (!response.body) {
+          const fullText = await response.text();
+          for (const frame of fullText.split(/\r?\n\r?\n/)) {
+            if (closed) return;
+            dispatchFrame(frame);
+          }
+          return;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          if (closed) break;
+          const { value, done } = await reader.read();
+          if (done || closed) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            if (closed) break;
+            dispatchFrame(frame);
+          }
+        }
+        buffer += decoder.decode();
+        if (!closed && buffer.trim()) {
+          for (const frame of buffer.split(/\r?\n\r?\n/)) {
+            if (closed) break;
+            dispatchFrame(frame);
+          }
+        }
+      } catch (err) {
+        if (closed || controller.signal.aborted) return;
+        if (err instanceof Error && err.name === "AbortError") return;
+        handlers.onError?.(
+          createApiError(
+            err instanceof Error ? err.message : fallbackErrorMessage,
+            undefined,
+            true,
+          ),
+        );
+      }
+    };
+
+    void runStream();
+
+    return {
+      close: () => {
+        closed = true;
+        controller.abort();
+      },
+    };
   }
 
   return {
@@ -851,6 +1299,47 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         projectScope: normalizeProjectScope(raw.projectScope),
         projects: unwrapArray<ProjectInstance>(raw.projects ?? [], "projects"),
       };
+    },
+
+    async ensureBotChatProfile(
+      botId: string,
+      options?: { readonly locale?: "zh" | "en" | undefined; readonly force?: boolean | undefined },
+    ): Promise<{ readonly bot: BotRosterItem; readonly generated: boolean }> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botChatProfile, { botId }),
+        {
+          method: "POST",
+          body: {
+            ...(options?.locale ? { locale: options.locale } : {}),
+            ...(options?.force ? { force: true } : {}),
+          },
+        },
+      );
+      return {
+        bot: normalizeBotRosterItem((raw.bot ?? raw) as Record<string, unknown>),
+        generated: Boolean(raw.generated),
+      };
+    },
+
+    async markBotRead(
+      botId: string,
+      input?: { readonly readAt?: string | undefined; readonly unread?: boolean | undefined },
+    ): Promise<{
+      readonly botId: string;
+      readonly lastReadAt: string | null;
+      readonly hasUnreadCompletion: boolean;
+    }> {
+      return request<{
+        readonly botId: string;
+        readonly lastReadAt: string | null;
+        readonly hasUnreadCompletion: boolean;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.botRead, { botId }), {
+        method: "POST",
+        body: {
+          ...(input?.readAt ? { readAt: input.readAt } : {}),
+          ...(input?.unread ? { unread: true } : {}),
+        },
+      });
     },
 
     async getBotActivity(botId: string): Promise<BotActivityResponse> {
@@ -1178,6 +1667,10 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly projectId?: string | null;
         readonly forceFanout?: boolean;
         readonly executorSpec?: DynamicExecutorSpec | null;
+        readonly attachments?: ReadonlyArray<ChatAttachment>;
+        readonly dispatchMode?: "auto" | "steer" | "queue" | "restart";
+        readonly freshContext?: boolean;
+        readonly interactionMode?: "default" | "plan";
       },
       idempotencyKey?: string,
     ): Promise<ConversationMessageResult> {
@@ -1265,6 +1758,85 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.conversationTimeline, { conversationId }),
       );
       return unwrapArray<ConversationMessage>(raw, "timeline", "messages");
+    },
+
+    async ensureConversationThread(
+      conversationId: string,
+    ): Promise<EnsureConversationThreadResponse> {
+      const raw = await request<{
+        projectId: string;
+        threadId: string;
+        created: boolean;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.conversationEnsureThread, { conversationId }), {
+        method: "POST",
+        body: {},
+      });
+      return {
+        conversationId,
+        projectId: raw.projectId,
+        threadId: raw.threadId,
+        created: Boolean(raw.created),
+      };
+    },
+
+    async getThreadContext(
+      threadId: string,
+      projectId?: string | null,
+    ): Promise<ThreadBotvisContextResponse> {
+      const basePath = fillRoute(BOTVIS_HTTP_ROUTES.threadContext, { threadId });
+      const trimmedProjectId = projectId?.trim();
+      const query = trimmedProjectId ? `?projectId=${encodeURIComponent(trimmedProjectId)}` : "";
+      return request<ThreadBotvisContextResponse>(`${basePath}${query}`);
+    },
+
+    async dispatchThreadMention(
+      threadId: string,
+      input: DispatchThreadMentionInput,
+    ): Promise<DispatchThreadMentionResponse> {
+      return request<DispatchThreadMentionResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.threadDispatchMention, { threadId }),
+        {
+          method: "POST",
+          body: {
+            ...(input.targetType !== undefined ? { targetType: input.targetType } : {}),
+            ...(input.botId !== undefined ? { botId: input.botId } : {}),
+            ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+            ...(input.projectIds !== undefined ? { projectIds: input.projectIds } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            prompt: input.prompt,
+            ...(input.executionMode !== undefined ? { executionMode: input.executionMode } : {}),
+            ...(input.requireConfirmation !== undefined
+              ? { requireConfirmation: input.requireConfirmation }
+              : {}),
+            ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+          },
+        },
+      );
+    },
+
+    async resolveThreadProjectAction(
+      threadId: string,
+      input: ResolveThreadProjectActionInput,
+    ): Promise<ResolveThreadProjectActionResponse> {
+      const raw = await request<ResolveThreadProjectActionResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.threadProjectAction, { threadId }),
+        {
+          method: "POST",
+          body: {
+            messageId: input.messageId,
+            decision: input.decision,
+            ...(input.projectIds !== undefined ? { projectIds: input.projectIds } : {}),
+            ...(input.executionMode !== undefined ? { executionMode: input.executionMode } : {}),
+          },
+        },
+      );
+      return {
+        ...(raw.message ? { message: raw.message } : {}),
+        enrichment: raw.enrichment,
+        task: raw.task ?? null,
+        childTasks: Array.isArray(raw.childTasks) ? raw.childTasks : [],
+        targetConversation: raw.targetConversation ?? null,
+      };
     },
 
     async listInboxTasks(filter?: {
@@ -1510,10 +2082,12 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           body: {
             ...input,
             botId,
-            projectScopeMode: input.projectScopeMode ?? "inherit_bot",
+            projectScopeMode: input.projectScopeMode ?? "none",
             inheritBotMemory: input.inheritBotMemory ?? true,
             inheritBotSkills: input.inheritBotSkills ?? true,
-            targetScope: input.targetScope ?? "portfolio",
+            targetScope:
+              input.targetScope ??
+              ((input.projectScopeMode ?? "none") === "none" ? "bot" : "portfolio"),
             targetProjectIds: input.targetProjectIds ?? [],
             concurrencyPolicy: input.concurrencyPolicy ?? "skip",
             misfirePolicy: input.misfirePolicy ?? "run_once",
@@ -1551,7 +2125,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         method: "POST",
         body: {
           ...input,
-          projectScopeMode: input.projectScopeMode ?? "inherit_bot",
+          projectScopeMode: input.projectScopeMode ?? "none",
           inheritBotMemory: input.inheritBotMemory ?? true,
           inheritBotSkills: input.inheritBotSkills ?? true,
         },
@@ -1566,6 +2140,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         Pick<
           Schedule,
           | "name"
+          | "botId"
           | "promptTemplate"
           | "cron"
           | "timezone"
@@ -1628,6 +2203,33 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrences, { scheduleId }),
       );
       return unwrapArray<ScheduleOccurrence>(raw, "occurrences");
+    },
+
+    async refineScheduleWithAi(input: {
+      readonly kind: "botvis" | "host";
+      readonly scheduleId?: string | undefined;
+      readonly botId?: string | undefined;
+      readonly instruction: string;
+      readonly draft: {
+        readonly name?: string | undefined;
+        readonly cron?: string | undefined;
+        readonly timezone?: string | undefined;
+        readonly promptTemplate?: string | undefined;
+        readonly enabled?: boolean | undefined;
+        readonly projectScopeMode?: string | undefined;
+        readonly concurrencyPolicy?: string | undefined;
+        readonly misfirePolicy?: string | undefined;
+      };
+      readonly history?: ReadonlyArray<{
+        readonly role: "user" | "assistant";
+        readonly content: string;
+      }>;
+      readonly locale?: "zh" | "en" | undefined;
+    }): Promise<ScheduleAiRefineResponse> {
+      return request<ScheduleAiRefineResponse>(BOTVIS_HTTP_ROUTES.scheduleAiRefine, {
+        method: "POST",
+        body: input,
+      });
     },
 
     async listProviders(): Promise<BotvisProviderInfo[]> {
@@ -2338,6 +2940,220 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
       return (raw.report ?? raw) as MigrationImportReport;
+    },
+
+    async listQuickCommands(filter?: ListQuickCommandsFilter): Promise<ListQuickCommandsResponse> {
+      const qs = toQueryString(filter ? { ...filter } : undefined);
+      const raw = await request<Record<string, unknown>>(
+        `${BOTVIS_HTTP_ROUTES.quickCommands}${qs}`,
+      );
+      return {
+        commands: unwrapArray<QuickCommand>(raw.commands ?? raw, "commands"),
+        activeRuns: unwrapArray<QuickCommandRun>(raw.activeRuns ?? [], "activeRuns"),
+      };
+    },
+
+    async createQuickCommand(
+      input: CreateQuickCommandInput,
+      idempotencyKey?: string,
+    ): Promise<QuickCommand> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.quickCommands, {
+        method: "POST",
+        body: input,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      return (raw.command ?? raw) as QuickCommand;
+    },
+
+    async updateQuickCommand(
+      commandId: string,
+      patch: UpdateQuickCommandInput,
+      idempotencyKey?: string,
+    ): Promise<QuickCommand> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandById, { commandId }),
+        {
+          method: "PATCH",
+          body: patch,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+      return (raw.command ?? raw) as QuickCommand;
+    },
+
+    async deleteQuickCommand(
+      commandId: string,
+      idempotencyKey?: string,
+    ): Promise<{ ok: boolean; id: string }> {
+      return request<{ ok: boolean; id: string }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandById, { commandId }),
+        {
+          method: "DELETE",
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+    },
+
+    async runQuickCommand(
+      commandId: string,
+      input?: { readonly triggeredBy?: "user" | "bot_ui" | "project_ui" | undefined },
+      idempotencyKey?: string,
+    ): Promise<RunQuickCommandResponse> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRun, { commandId }),
+        {
+          method: "POST",
+          body: input ?? {},
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+      return {
+        run: raw.run as QuickCommandRun,
+        command: raw.command as QuickCommand,
+      };
+    },
+
+    async stopQuickCommandRun(runId: string, idempotencyKey?: string): Promise<QuickCommandRun> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRunStop, { runId }),
+        {
+          method: "POST",
+          body: {},
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+      return (raw.run ?? raw) as QuickCommandRun;
+    },
+
+    async listQuickCommandRuns(commandId: string, limit?: number): Promise<QuickCommandRun[]> {
+      const qs = toQueryString({ limit });
+      const raw = await request<unknown>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRuns, { commandId })}${qs}`,
+      );
+      return unwrapArray<QuickCommandRun>(raw, "runs");
+    },
+
+    async getQuickCommandRun(runId: string): Promise<QuickCommandRun> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRunById, { runId }),
+      );
+      return (raw.run ?? raw) as QuickCommandRun;
+    },
+
+    async getQuickCommandRunLogs(
+      runId: string,
+      params?: { readonly offset?: number | undefined; readonly limit?: number | undefined },
+    ): Promise<QuickCommandRunLogsResponse> {
+      const qs = toQueryString(params);
+      return request<QuickCommandRunLogsResponse>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRunLogs, { runId })}${qs}`,
+      );
+    },
+
+    async listQuickCommandProposals(
+      filter?: ListQuickCommandProposalsFilter,
+    ): Promise<QuickCommandProposal[]> {
+      const qs = toQueryString(filter ? { ...filter } : undefined);
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.quickCommandProposals}${qs}`);
+      return unwrapArray<QuickCommandProposal>(raw, "proposals");
+    },
+
+    async resolveQuickCommandProposal(
+      proposalId: string,
+      input: ResolveQuickCommandProposalInput,
+      idempotencyKey?: string,
+    ): Promise<ResolveQuickCommandProposalResponse> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandProposalResolve, { proposalId }),
+        {
+          method: "POST",
+          body: input,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+      return {
+        proposal: raw.proposal as QuickCommandProposal,
+        commands: unwrapArray<QuickCommand>(raw.commands ?? [], "commands"),
+        message: (raw.message as ConversationMessage | null | undefined) ?? null,
+      };
+    },
+
+    streamQuickCommandRunLogs(
+      runId: string,
+      handlers: StreamQuickCommandRunLogsHandlers,
+    ): BotvisSseSubscription {
+      return streamRunLogsByUrl<QuickCommandRun>(
+        fillRoute(BOTVIS_HTTP_ROUTES.quickCommandRunStream, { runId }),
+        handlers,
+        "Failed to stream quick command logs",
+      );
+    },
+
+    async listBackgroundRuns(filter?: ListBackgroundRunsFilter): Promise<SessionBackgroundRun[]> {
+      const qs = toQueryString(filter ? { ...filter } : undefined);
+      const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.backgroundRuns}${qs}`);
+      return unwrapArray<SessionBackgroundRun>(raw, "runs");
+    },
+
+    async startBackgroundRun(input: StartBackgroundRunInput): Promise<SessionBackgroundRun> {
+      const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.backgroundRuns, {
+        method: "POST",
+        body: input,
+      });
+      return (raw.run ?? raw) as SessionBackgroundRun;
+    },
+
+    async getBackgroundRun(runId: string): Promise<SessionBackgroundRun> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.backgroundRunById, { runId }),
+      );
+      return (raw.run ?? raw) as SessionBackgroundRun;
+    },
+
+    async stopBackgroundRun(runId: string): Promise<SessionBackgroundRun> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.backgroundRunStop, { runId }),
+        {
+          method: "POST",
+          body: {},
+        },
+      );
+      return (raw.run ?? raw) as SessionBackgroundRun;
+    },
+
+    async restartBackgroundRun(
+      runId: string,
+      triggeredBy?: SessionBackgroundTriggeredBy,
+    ): Promise<SessionBackgroundRun> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.backgroundRunRestart, { runId }),
+        {
+          method: "POST",
+          body: triggeredBy ? { triggeredBy } : {},
+        },
+      );
+      return (raw.run ?? raw) as SessionBackgroundRun;
+    },
+
+    async getBackgroundRunLogs(
+      runId: string,
+      opts?: { readonly offset?: number; readonly limit?: number },
+    ): Promise<BackgroundRunLogsResponse> {
+      const qs = toQueryString(opts ? { ...opts } : undefined);
+      return request<BackgroundRunLogsResponse>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.backgroundRunLogs, { runId })}${qs}`,
+      );
+    },
+
+    subscribeBackgroundRunStream(
+      runId: string,
+      handlers: StreamBackgroundRunLogsHandlers,
+    ): BotvisSseSubscription {
+      return streamRunLogsByUrl<SessionBackgroundRun>(
+        fillRoute(BOTVIS_HTTP_ROUTES.backgroundRunStream, { runId }),
+        handlers,
+        "Failed to stream session background logs",
+      );
     },
 
     subscribeEvents(handlers: {

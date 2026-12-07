@@ -1,4 +1,5 @@
 import {
+  BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_BASE_PATH,
   BOTVIS_HTTP_ROUTES,
   type ConversationScope,
@@ -7,15 +8,30 @@ import {
   type ScheduleMisfirePolicy,
   type ScheduleProjectScopeMode,
 } from "@botvis/contracts";
-import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
-import { NotFoundError, ValidationError } from "./errors.ts";
+import * as Effect from "effect/Effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  defineHttpRouteContribution,
+  type HttpRouteContribution,
+} from "../../../apps/server/src/extensionApi.ts";
+import {
+  launchBotvisScheduleOccurrence,
+  reconcileScheduleOccurrencesForHost,
+  refineScheduleWithAi,
+  stopAllActiveBotvisScheduleRuns,
+} from "./chatBridge.ts";
+import { mapErrorToHttp, NotFoundError, ValidationError } from "./errors.ts";
 import {
   defineBotvisRoute,
+  getHeader,
   jsonResponse,
+  parseJsonString,
   requireParam,
   runWithIdempotency,
 } from "./httpHelpers.ts";
 import { normalizeProviderId } from "./routes-accounts.ts";
+import { BotvisControlPlaneService } from "./runtime.ts";
+import type { ScheduleAiRefineDraft, ScheduleAiRefineTurn } from "./scheduleAiRefine.ts";
 
 export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute(
@@ -294,42 +310,133 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
     });
   }),
 
-  defineBotvisRoute(
-    "schedules.trigger",
-    "POST",
-    BOTVIS_HTTP_ROUTES.scheduleTrigger,
-    async (ctx) => {
-      const scheduleId = requireParam(ctx.params, "scheduleId");
-      const body = ctx.readBody<{ scheduledAt?: string; dedupeKey?: string }>();
-      return runWithIdempotency(ctx, "schedule.trigger", async () => {
-        const result = ctx.cp.store.schedules.triggerSchedule(scheduleId, {
-          scheduledAt: typeof body.scheduledAt === "string" ? body.scheduledAt : undefined,
-          dedupeKey: typeof body.dedupeKey === "string" ? body.dedupeKey : undefined,
-        });
-        ctx.cp.publishDomainEvent("schedule", scheduleId, "schedule.triggered", {
-          occurrenceId: result.occurrence.id,
-          rootTaskId: result.rootTask?.id ?? null,
-          resolvedProjectIds: result.occurrence.resolvedProjectIds ?? [],
-          childCount: result.childTasks.length,
-        });
-        return {
-          body: {
+  defineHttpRouteContribution({
+    id: "schedules.trigger",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.scheduleTrigger,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const idempotencyKey = getHeader(request, "x-idempotency-key");
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const scheduleId = requireParam(params, "scheduleId");
+        const schedule = cp.store.schedules.getSchedule(scheduleId);
+        if (!schedule) {
+          return yield* Effect.fail(new NotFoundError(`Schedule "${scheduleId}" not found`));
+        }
+        const body = rawBody.trim()
+          ? parseJsonString<{ scheduledAt?: string; dedupeKey?: string }>(rawBody)
+          : {};
+
+        // Clear any stale/orphaned active occurrences that no longer have a live execution.
+        yield* reconcileScheduleOccurrencesForHost(cp, scheduleId).pipe(Effect.ignore);
+
+        const execTrigger = () =>
+          cp.store.schedules.triggerSchedule(scheduleId, {
+            scheduledAt: typeof body.scheduledAt === "string" ? body.scheduledAt : undefined,
+            dedupeKey: typeof body.dedupeKey === "string" ? body.dedupeKey : undefined,
+            manual: true,
+          });
+
+        const scopedIdempotencyKey = idempotencyKey
+          ? `POST:${BOTVIS_HTTP_ROUTES.scheduleTrigger}:${scheduleId}:${idempotencyKey}`
+          : null;
+
+        let freshResult: ReturnType<typeof execTrigger> | null = null;
+        const idempotent = yield* Effect.promise(() =>
+          cp.store.idempotency.withIdempotency<Record<string, unknown>>(
+            scopedIdempotencyKey,
+            "schedule.trigger",
+            async () => {
+              const r = execTrigger();
+              freshResult = r;
+              return {
+                response: {
+                  occurrence: r.occurrence,
+                  task: r.rootTask,
+                  rootTask: r.rootTask,
+                  childTasks: r.childTasks,
+                  resolvedProjectIds: r.occurrence.resolvedProjectIds ?? [],
+                  contextSummary: r.occurrence.contextSummary ?? null,
+                  deduplicated: r.deduplicated,
+                  skipped: r.skipped,
+                },
+                statusCode: 200,
+                resourceType: "schedule_occurrence",
+                resourceId: r.occurrence.id,
+              };
+            },
+          ),
+        );
+
+        if (idempotent.replayed || !freshResult) {
+          return jsonResponse(
+            idempotent.response,
+            idempotent.statusCode,
+            idempotent.replayed ? { "x-idempotent-replayed": "true" } : {},
+          );
+        }
+
+        const result: ReturnType<typeof execTrigger> = freshResult;
+        let launched = false;
+        if (!result.skipped && !result.deduplicated && result.rootTask) {
+          launched = yield* launchBotvisScheduleOccurrence({
+            cp,
+            schedule,
             occurrence: result.occurrence,
-            task: result.rootTask,
             rootTask: result.rootTask,
             childTasks: result.childTasks,
-            resolvedProjectIds: result.occurrence.resolvedProjectIds ?? [],
-            contextSummary: result.occurrence.contextSummary ?? null,
+          }).pipe(Effect.orElseSucceed(() => false));
+        }
+
+        const latestRootTask = result.rootTask
+          ? (cp.store.inbox.getTask(result.rootTask.id) ?? result.rootTask)
+          : null;
+        const latestOccurrence =
+          cp.store.schedules
+            .listScheduleOccurrences(scheduleId, 20)
+            .find((occ) => occ.id === result.occurrence.id) ?? result.occurrence;
+
+        cp.publishDomainEvent("schedule", scheduleId, "schedule.triggered", {
+          occurrenceId: latestOccurrence.id,
+          rootTaskId: latestRootTask?.id ?? null,
+          resolvedProjectIds: latestOccurrence.resolvedProjectIds ?? [],
+          childCount: result.childTasks.length,
+          launched,
+        });
+
+        return jsonResponse(
+          {
+            occurrence: latestOccurrence,
+            task: latestRootTask,
+            rootTask: latestRootTask,
+            childTasks: result.childTasks,
+            resolvedProjectIds: latestOccurrence.resolvedProjectIds ?? [],
+            contextSummary: latestOccurrence.contextSummary ?? null,
             deduplicated: result.deduplicated,
             skipped: result.skipped,
+            launched,
           },
-          status: 200,
-          resourceType: "schedule_occurrence",
-          resourceId: result.occurrence.id,
-        };
-      });
-    },
-  ),
+          200,
+        );
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
 
   defineBotvisRoute(
     "schedules.occurrences",
@@ -340,9 +447,113 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
       if (!cp.store.schedules.getSchedule(scheduleId)) {
         throw new NotFoundError(`Schedule "${scheduleId}" not found`);
       }
+      cp.store.schedules.reconcileActiveOccurrences(scheduleId);
       return jsonResponse({
         occurrences: cp.store.schedules.listScheduleOccurrences(scheduleId, 200),
       });
     },
   ),
+
+  defineHttpRouteContribution({
+    id: "schedules.ai-refine",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.scheduleAiRefine,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestId = getHeader(request, "x-request-id");
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const body = rawBody.trim()
+          ? parseJsonString<{
+              kind?: "botvis" | "host";
+              scheduleId?: string;
+              botId?: string;
+              instruction?: string;
+              draft?: ScheduleAiRefineDraft;
+              history?: ScheduleAiRefineTurn[];
+              locale?: "zh" | "en";
+            }>(rawBody)
+          : {};
+        const instruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+        if (!instruction) {
+          return yield* Effect.fail(new ValidationError("Field 'instruction' is required"));
+        }
+        const kind = body.kind === "host" ? "host" : "botvis";
+        const history = Array.isArray(body.history)
+          ? body.history.filter(
+              (item): item is ScheduleAiRefineTurn =>
+                Boolean(item) &&
+                (item.role === "user" || item.role === "assistant") &&
+                typeof item.content === "string" &&
+                item.content.trim().length > 0,
+            )
+          : undefined;
+        const result = yield* refineScheduleWithAi({
+          cp,
+          kind,
+          scheduleId: typeof body.scheduleId === "string" ? body.scheduleId : undefined,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          draft: body.draft && typeof body.draft === "object" ? body.draft : {},
+          instruction,
+          history,
+          locale: body.locale === "en" ? "en" : body.locale === "zh" ? "zh" : undefined,
+        });
+        return jsonResponse(result, 200);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
+
+  defineHttpRouteContribution({
+    id: "schedules.stop-active",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.schedulesStopActive,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const requestId = getHeader(request, "x-request-id");
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const body = rawBody.trim()
+          ? yield* Effect.try({
+              try: () =>
+                parseJsonString<{ titleContains?: string; archiveThreads?: boolean }>(rawBody),
+              catch: (err) => new ValidationError(err instanceof Error ? err.message : String(err)),
+            })
+          : {};
+        const result = yield* stopAllActiveBotvisScheduleRuns(cp, {
+          titleContains:
+            typeof body.titleContains === "string" && body.titleContains.trim().length > 0
+              ? body.titleContains.trim()
+              : undefined,
+          archiveThreads: body.archiveThreads === true,
+        });
+        return jsonResponse({ ok: true, ...result }, 200);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
 ];

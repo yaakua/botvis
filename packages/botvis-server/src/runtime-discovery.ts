@@ -280,3 +280,88 @@ export function syncWorkspaceProjectRecords(
   }
   return { syncedCount, projects: ctx.store.listProjects() };
 }
+
+export async function syncWorkspaceProjectRecordsAsync(
+  ctx: Pick<DiscoveryScanContext, "store" | "artifacts" | "saveProjectFull" | "publishDomainEvent">,
+  items: ReadonlyArray<WorkspaceProjectSyncInput>,
+): Promise<{ syncedCount: number; projects: ProjectInstance[] }> {
+  const initial = syncWorkspaceProjectRecords(ctx, items);
+  const targetPaths = new Set(
+    items
+      .map((item) => item.path.trim())
+      .filter(Boolean)
+      .map((p) => NodePath.resolve(p)),
+  );
+  let enrichedCount = 0;
+
+  for (const project of initial.projects) {
+    const normalizedPath = NodePath.resolve(project.realPath);
+    if (!targetPaths.has(normalizedPath)) continue;
+    const needsEnrichment =
+      project.scanFingerprint.startsWith("workspace:") ||
+      project.kind === "unknown" ||
+      (project.logoRef !== null &&
+        !project.logoArtifactId &&
+        !project.logoRef.startsWith("http")) ||
+      (project.derivedTags.length <= 1 && project.derivedTags.every((t) => t === "workspace"));
+    if (!needsEnrichment) continue;
+
+    try {
+      const inspected = await ProjectDiscovery.inspectDirectory(normalizedPath);
+      const nextTags =
+        inspected.derivedTags.length > 0
+          ? [
+              ...new Set([
+                ...inspected.derivedTags,
+                ...project.derivedTags.filter((t) => t !== "workspace"),
+              ]),
+            ]
+          : project.derivedTags;
+      const nextKind = project.kind === "unknown" ? inspected.kind : project.kind;
+      const nextLogoRef = project.logoRef ?? inspected.logoRef;
+      let nextLogoArtifactId = project.logoArtifactId ?? null;
+      if (
+        nextLogoRef &&
+        !nextLogoRef.startsWith("http") &&
+        (!nextLogoArtifactId || nextLogoRef !== project.logoRef)
+      ) {
+        const cached = await ctx.artifacts.cacheLogoThumbnail(nextLogoRef, project.id);
+        if (cached) nextLogoArtifactId = cached.id;
+      }
+      const nextFingerprint =
+        project.scanFingerprint.startsWith("workspace:") && inspected.fingerprint
+          ? inspected.fingerprint
+          : project.scanFingerprint;
+
+      const changed =
+        nextKind !== project.kind ||
+        nextLogoRef !== project.logoRef ||
+        nextLogoArtifactId !== (project.logoArtifactId ?? null) ||
+        nextFingerprint !== project.scanFingerprint ||
+        nextTags.length !== project.derivedTags.length ||
+        nextTags.some((tag, idx) => tag !== project.derivedTags[idx]);
+      if (!changed) continue;
+
+      ctx.saveProjectFull({
+        ...project,
+        kind: nextKind,
+        derivedTags: nextTags,
+        logoRef: nextLogoRef,
+        logoArtifactId: nextLogoArtifactId,
+        gitCommonDir: project.gitCommonDir ?? inspected.gitCommonDir,
+        remoteUrl: project.remoteUrl ?? inspected.remoteUrl,
+        defaultBranch: project.defaultBranch ?? inspected.defaultBranch,
+        scanFingerprint: nextFingerprint,
+        updatedAt: new Date().toISOString(),
+      });
+      enrichedCount += 1;
+    } catch {
+      // Directory may be temporarily unavailable; keep existing record.
+    }
+  }
+
+  if (enrichedCount > 0) {
+    ctx.publishDomainEvent("project", "workspace", "projects.enriched", { enrichedCount });
+  }
+  return { syncedCount: initial.syncedCount, projects: ctx.store.listProjects() };
+}

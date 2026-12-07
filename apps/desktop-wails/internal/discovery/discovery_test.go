@@ -432,6 +432,86 @@ func TestMultiFrameworkGitWorktreeLogosAndMonorepo(t *testing.T) {
 	}
 }
 
+func TestDeepMultiModuleFaviconMobileIconsAndExpandedFrameworks(t *testing.T) {
+	ctx := context.Background()
+	_, svc := openDiscoveryTestStore(t)
+
+	root := t.TempDir()
+
+	// 1. Deep multi-module favicon (depth 6 under project root) + Spring Boot
+	portalDir := filepath.Join(root, "deep-portal")
+	mustWriteFile(t, filepath.Join(portalDir, "pom.xml"), []byte("<project><artifactId>spring-boot-starter-web</artifactId></project>"))
+	mustWriteFile(t, filepath.Join(portalDir, "modules", "portal-web", "src", "main", "resources", "static", "favicon.ico"), []byte("ico"))
+
+	// 2. Native iOS Images.xcassets/AppIcon.appiconset preferring 1024px over 20x20
+	iosDir := filepath.Join(root, "ios-native")
+	mustWriteFile(t, filepath.Join(iosDir, "Package.swift"), []byte("// swift-tools-version: 6.0\n"))
+	mustWriteFile(t, filepath.Join(iosDir, "ios", "MyApp", "Podfile"), []byte("platform :ios, '17.0'\n"))
+	mustWriteFile(t, filepath.Join(iosDir, "ios", "MyApp", "Images.xcassets", "AppIcon.appiconset", "AppIcon-20x20.png"), []byte{1, 2})
+	mustWriteFile(t, filepath.Join(iosDir, "ios", "MyApp", "Images.xcassets", "AppIcon.appiconset", "AppIcon-1024.png"), []byte{1, 2, 3, 4})
+
+	// 3. Modern Android mipmap-xxhdpi/ic_launcher.webp skipping ic_launcher_background.webp
+	androidDir := filepath.Join(root, "android-modern")
+	mustWriteFile(t, filepath.Join(androidDir, "settings.gradle.kts"), []byte(`rootProject.name = "android-modern"`))
+	mustWriteFile(t, filepath.Join(androidDir, "app", "src", "main", "AndroidManifest.xml"), []byte("<manifest/>"))
+	mustWriteFile(t, filepath.Join(androidDir, "app", "src", "main", "res", "mipmap-xxhdpi", "ic_launcher_background.webp"), []byte{1, 1})
+	mustWriteFile(t, filepath.Join(androidDir, "app", "src", "main", "res", "mipmap-xxhdpi", "ic_launcher.webp"), []byte{2, 2})
+
+	// 4. Vue + FastAPI frameworks
+	vueDir := filepath.Join(root, "vue-app")
+	mustWriteFile(t, filepath.Join(vueDir, "package.json"), []byte(`{"name":"vue-app","dependencies":{"vue":"3.5.0"}}`))
+	fastapiDir := filepath.Join(root, "fastapi-svc")
+	mustWriteFile(t, filepath.Join(fastapiDir, "pyproject.toml"), []byte("[project]\nname=\"fastapi-svc\"\ndependencies=[\"fastapi>=0.115\"]\n"))
+
+	group, err := svc.CreateRootGroup(ctx, domain.CreateRootGroupInput{Name: "DeepAndMobile", Path: root})
+	if err != nil {
+		t.Fatalf("CreateRootGroup: %v", err)
+	}
+	res, err := svc.ScanRootGroup(ctx, group.ID)
+	if err != nil {
+		t.Fatalf("ScanRootGroup: %v", err)
+	}
+
+	byName := map[string]domain.ProjectCandidate{}
+	for _, c := range res.Candidates {
+		byName[filepath.Base(c.RealPath)] = c
+	}
+
+	portalCand := byName["deep-portal"]
+	if !contains(portalCand.DerivedTags, "spring-boot") || !contains(portalCand.DerivedTags, "java") {
+		t.Fatalf("expected spring-boot & java tags, got %v", portalCand.DerivedTags)
+	}
+	if portalCand.LogoRef == nil || !strings.HasSuffix(*portalCand.LogoRef, filepath.Join("modules", "portal-web", "src", "main", "resources", "static", "favicon.ico")) {
+		t.Fatalf("expected deep multi-module favicon.ico, got %v", portalCand.LogoRef)
+	}
+
+	iosCand := byName["ios-native"]
+	if !contains(iosCand.DerivedTags, "ios") || !contains(iosCand.DerivedTags, "swift") {
+		t.Fatalf("expected ios & swift tags, got %v", iosCand.DerivedTags)
+	}
+	if iosCand.LogoRef == nil || !strings.HasSuffix(*iosCand.LogoRef, "AppIcon-1024.png") {
+		t.Fatalf("expected AppIcon-1024.png, got %v", iosCand.LogoRef)
+	}
+
+	androidCand := byName["android-modern"]
+	if !contains(androidCand.DerivedTags, "android") {
+		t.Fatalf("expected android tag, got %v", androidCand.DerivedTags)
+	}
+	if androidCand.LogoRef == nil || !strings.HasSuffix(*androidCand.LogoRef, filepath.Join("mipmap-xxhdpi", "ic_launcher.webp")) {
+		t.Fatalf("expected mipmap-xxhdpi/ic_launcher.webp, got %v", androidCand.LogoRef)
+	}
+
+	vueCand := byName["vue-app"]
+	if !contains(vueCand.DerivedTags, "vue") || !contains(vueCand.DerivedTags, "web") {
+		t.Fatalf("expected vue & web tags, got %v", vueCand.DerivedTags)
+	}
+
+	fastCand := byName["fastapi-svc"]
+	if fastCand.ProjectKind != "backend" || !contains(fastCand.DerivedTags, "fastapi") || !contains(fastCand.DerivedTags, "python") {
+		t.Fatalf("expected fastapi & python backend tags, got kind=%s tags=%v", fastCand.ProjectKind, fastCand.DerivedTags)
+	}
+}
+
 func TestConfirmIgnorePreserveOverridesAndMissingRecovery(t *testing.T) {
 	ctx := context.Background()
 	st, svc := openDiscoveryTestStore(t)

@@ -5,8 +5,11 @@ import type { BotRosterItem } from "./api.ts";
 import {
   DEFAULT_BOT_ID,
   DEFAULT_CONVERSATION_ID,
+  getVisibleBotConversations,
+  isScheduleChildConversationId,
   pickConversationForBot,
   resolveHubSelection,
+  sortBotConversations,
 } from "./hubSelection.ts";
 
 function makeBot(id: string, name: string): BotRosterItem {
@@ -23,15 +26,21 @@ function makeBot(id: string, name: string): BotRosterItem {
   };
 }
 
-function makeConv(id: string, botId: string | null, title = id): Conversation {
+function makeConv(
+  id: string,
+  botId: string | null,
+  title = id,
+  createdAt = "2026-12-04T00:00:00Z",
+  updatedAt = createdAt,
+): Conversation {
   return {
     id,
     botId,
     title,
     scope: "bot",
     projectId: null,
-    createdAt: "2026-12-04T00:00:00Z",
-    updatedAt: "2026-12-04T00:00:00Z",
+    createdAt,
+    updatedAt,
   };
 }
 
@@ -96,5 +105,85 @@ describe("resolveHubSelection", () => {
       botId: null,
       conversationId: null,
     });
+  });
+
+  it("places spawned newer conversations after the main conversation and allows closing secondary tabs only", () => {
+    // Backend returns conversations ordered by updatedAt DESC (spawned task session first).
+    const convs = [
+      makeConv("conv-task-2", "bot-ops", "Task 2", "2026-12-05T17:00:00Z", "2026-12-05T17:30:00Z"),
+      makeConv("conv-task-1", "bot-ops", "Task 1", "2026-12-05T16:53:00Z", "2026-12-05T17:10:00Z"),
+      makeConv(
+        "conv-main",
+        "bot-ops",
+        "网站统一运维",
+        "2026-12-04T10:00:00Z",
+        "2026-12-05T16:52:00Z",
+      ),
+    ];
+
+    const sorted = sortBotConversations(convs, "bot-ops", "网站统一运维");
+    expect(sorted.map((c) => c.id)).toEqual(["conv-main", "conv-task-1", "conv-task-2"]);
+
+    // Main tab (index 0) cannot be hidden even if present in closedIds; secondary tabs can.
+    const closed = new Set(["conv-main", "conv-task-1"]);
+    const visible = getVisibleBotConversations(sorted, closed);
+    expect(visible.map((c) => c.id)).toEqual(["conv-main", "conv-task-2"]);
+
+    // Default selection picks main conversation even when spawned conversation was updated more recently.
+    expect(pickConversationForBot(convs, "bot-ops", null, { botName: "网站统一运维" })).toBe(
+      "conv-main",
+    );
+    // If preferred tab was closed, falls back to main conversation.
+    expect(
+      pickConversationForBot(convs, "bot-ops", "conv-task-1", {
+        botName: "网站统一运维",
+        closedConversationIds: closed,
+      }),
+    ).toBe("conv-main");
+  });
+
+  it("hides schedule child conversations by default and opens them only when requested", () => {
+    const convs = [
+      // Even if a schedule child conversation has an earlier createdAt, main chat stays pinned first.
+      makeConv(
+        "conv_sched_task-1",
+        "bot-ops",
+        "Reddit 晚间轮 · 12-07 22:23",
+        "2026-12-03T10:00:00Z",
+        "2026-12-07T22:25:00Z",
+      ),
+      makeConv(
+        "conv-main",
+        "bot-ops",
+        "reddit养号",
+        "2026-12-04T10:00:00Z",
+        "2026-12-07T08:00:00Z",
+      ),
+    ];
+
+    expect(isScheduleChildConversationId("conv_sched_task-1")).toBe(true);
+    expect(isScheduleChildConversationId("conv-main")).toBe(false);
+
+    const sorted = sortBotConversations(convs, "bot-ops", "reddit养号");
+    expect(sorted.map((c) => c.id)).toEqual(["conv-main", "conv_sched_task-1"]);
+
+    // Hidden from top tab bar by default.
+    expect(getVisibleBotConversations(sorted, new Set()).map((c) => c.id)).toEqual(["conv-main"]);
+    expect(
+      pickConversationForBot(convs, "bot-ops", "conv_sched_task-1", { botName: "reddit养号" }),
+    ).toBe("conv-main");
+
+    // Visible and selectable once opened by clicking "Open Session".
+    const opened = new Set(["conv_sched_task-1"]);
+    expect(getVisibleBotConversations(sorted, new Set(), opened).map((c) => c.id)).toEqual([
+      "conv-main",
+      "conv_sched_task-1",
+    ]);
+    expect(
+      pickConversationForBot(convs, "bot-ops", "conv_sched_task-1", {
+        botName: "reddit养号",
+        openedChildConversationIds: opened,
+      }),
+    ).toBe("conv_sched_task-1");
   });
 });

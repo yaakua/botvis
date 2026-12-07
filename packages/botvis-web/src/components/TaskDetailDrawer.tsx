@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import {
   ArrowLeftRightIcon,
   CheckCheckIcon,
+  ExternalLinkIcon,
   FolderGit2Icon,
   GitBranchIcon,
   PauseIcon,
@@ -29,6 +30,9 @@ import {
   closeBotvisTaskDrawer,
   openBotvisHandoffModal,
   openBotvisTaskDrawer,
+  selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
@@ -36,6 +40,7 @@ import {
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
 import { abandonTask, canAbandonTask } from "../taskActions.ts";
+import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
 import {
   ApprovalStatusBadge,
   RiskLevelBadge,
@@ -142,6 +147,19 @@ export function TaskDetailDrawer() {
   const inspectedHandoff: HandoffRecord | null =
     detail?.handoffs.find((h) => h.id === selectedHandoffId) ?? detail?.handoffs[0] ?? null;
 
+  const taskSessionTarget = detail ? extractTaskSessionTarget(detail.task) : null;
+
+  const handleOpenTaskSession = () => {
+    if (!detail || !taskSessionTarget || taskSessionTarget.kind !== "conversation") return;
+    const targetBotId = detail.task.assignedBotId ?? null;
+    if (targetBotId) {
+      selectBotvisBot(targetBotId);
+      selectBotvisConversation(targetBotId, taskSessionTarget.conversationId);
+      setBotvisWorkspaceMode("bot");
+      closeBotvisTaskDrawer();
+    }
+  };
+
   return (
     <Sheet
       open={activeTaskId !== null}
@@ -195,6 +213,12 @@ export function TaskDetailDrawer() {
 
           {detail ? (
             <div className="flex flex-wrap items-center gap-2 pt-2">
+              {taskSessionTarget?.kind === "conversation" && detail.task.assignedBotId ? (
+                <Button size="xs" variant="default" onClick={handleOpenTaskSession}>
+                  <ExternalLinkIcon className="size-3.5" />
+                  {t("Open Session", "进入会话")}
+                </Button>
+              ) : null}
               {!detail.task.isRead ? (
                 <Button
                   size="xs"

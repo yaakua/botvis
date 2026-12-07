@@ -390,9 +390,62 @@ func BuildRoutePlan(
 	relPaths := extractRelPathTokens(normalizedText)
 	textKeywords := extractMeaningfulKeywords(normalizedText)
 
+	// Bot-scoped conversations (not bound to a specific project) stay in bot_chat even when
+	// the user mentions @project, a path, or a URL. Mentioned projects are attached as
+	// TargetProjects context so the active Bot can judge whether to answer/execute directly
+	// or dispatch a project task.
+	currentProjectEmpty := input.CurrentProjectID == nil || *input.CurrentProjectID == ""
+	if input.ConversationScope == "bot" && currentProjectEmpty {
+		bot := selectBot(input, bots, mentions, nil, requestedTags)
+		referencedProjects := make([]domain.ProjectInstance, 0, len(mentions.ProjectTokens)+1)
+		seenRef := make(map[string]struct{})
+		for _, tok := range mentions.ProjectTokens {
+			for i := range projects {
+				if projectMatchesToken(projects[i], tok) {
+					if _, dup := seenRef[projects[i].ID]; !dup {
+						seenRef[projects[i].ID] = struct{}{}
+						referencedProjects = append(referencedProjects, projects[i])
+					}
+					break
+				}
+			}
+		}
+		if explicitProject != nil {
+			if _, dup := seenRef[explicitProject.ID]; !dup {
+				seenRef[explicitProject.ID] = struct{}{}
+				referencedProjects = append(referencedProjects, *explicitProject)
+			}
+		}
+		var primaryHint *domain.ProjectInstance
+		if len(referencedProjects) > 0 {
+			primaryHint = &referencedProjects[0]
+		}
+		reasons := []string{"unbound bot conversation (no project binding required)"}
+		if len(referencedProjects) > 0 {
+			reasons = []string{"bot conversation with referenced project context (bot decides whether to dispatch)"}
+		}
+		reqConfirm := false
+		return domain.RoutePlan{
+			Status:               "ready",
+			IntentKind:           "bot_chat",
+			Bot:                  bot,
+			WorkerBot:            nil,
+			Project:              nil,
+			TargetProjects:       referencedProjects,
+			ExecutorSpec:         DeriveDynamicExecutorSpec(bot, input.Text, primaryHint),
+			Candidates:           []domain.RouteCandidate{},
+			TaskScope:            "bot",
+			WorkerRole:           "worker",
+			Reasons:              reasons,
+			ExplicitMentions:     &mentions,
+			InferredTags:         requestedTags,
+			InferredCapabilities: requestedCaps,
+			RequiresConfirmation: &reqConfirm,
+		}
+	}
+
 	// Pure unbound Bot chat detection: no explicit project/path/URL, no bound project scope,
 	// no portfolio fan-out, and either pure chat hint or no project-execution verb & no alias match.
-	currentProjectEmpty := input.CurrentProjectID == nil || *input.CurrentProjectID == ""
 	isPortfolioText := portfolioRe.MatchString(input.Text)
 	if explicitProject == nil && mentions.Path == nil && mentions.URL == nil && currentProjectEmpty && !isPortfolioText {
 		hasAliasHit := false

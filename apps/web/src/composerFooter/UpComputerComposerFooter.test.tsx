@@ -286,6 +286,52 @@ describe("UpComputerComposerFooter", () => {
     ).toBe("Opus 5.5");
   });
 
+  it("renders a compact gray account pill that truncates independently of model and effort", async () => {
+    const agId = ProviderInstanceId.make("antigravity_dichtlulla");
+    const agProvider: ServerProvider = {
+      instanceId: agId,
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity - dichtlulla@gmail.com",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "dichtlulla@gmail.com" },
+      checkedAt: "2026-10-06T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const agEntry = deriveProviderInstanceEntries([agProvider])[0]!;
+
+    await render(
+      footerProps({
+        modelPicker: (
+          <ComposerFooterModelPicker
+            environmentId={null}
+            activeInstanceId={agId}
+            model="gemini-4-neon"
+            lockedProvider={null}
+            instanceEntries={[agEntry]}
+            modelOptionsByInstance={new Map([[agId, [{ slug: "gemini-4-neon", name: "4 Neon" }]]])}
+            triggerSuffix={<span data-testid="effort-suffix">High</span>}
+            onInstanceModelChange={spies.onModelChange}
+          />
+        ),
+      }),
+    );
+
+    const badge = container.querySelector<HTMLElement>('[data-composer-account-badge="true"]');
+    expect(badge?.textContent).toBe("dichtlulla@gmail.com");
+    expect(badge?.className).toContain("bg-muted");
+    expect(badge?.className).toContain("text-xs");
+    expect(badge?.className).toContain("truncate");
+    const label = container.querySelector('[data-chat-provider-model-picker-label="true"]');
+    expect(label?.textContent).toContain("Antigravity");
+    expect(label?.textContent).toContain("· 4 Neon");
+    expect(container.querySelector('[data-testid="effort-suffix"]')?.textContent).toBe("High");
+  });
+
   it("shows access as its text label, with upstream's access menu", async () => {
     await render(footerProps());
     const access = container.querySelector<HTMLElement>("[data-composer-footer-access]")!;

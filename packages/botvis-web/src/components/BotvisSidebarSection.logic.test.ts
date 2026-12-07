@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BotRosterItem } from "../api.ts";
 import {
+  isBotCompletionUnread,
   resolveBotCharacterState,
   resolveBotSidebarPreview,
   resolveBotSidebarStatus,
@@ -81,12 +82,79 @@ describe("BotvisSidebarSection.logic", () => {
     ).toBe("日常巡检与状态监控：定时巡检站点可用性");
   });
 
-  it("prioritizes running and waiting bots ahead of idle bots by recent activity", () => {
+  it("prioritizes running, waiting, and unread bots ahead of idle bots by recent activity", () => {
     const sorted = sortBotsByRecentActivity([
       makeBot({ id: "idle-new", name: "Idle", lastMessageAt: "2026-12-05T10:00:00Z" }),
+      makeBot({
+        id: "unread-old",
+        name: "Unread",
+        lastMessageAt: "2026-12-05T08:30:00Z",
+        lastCompletedAt: "2026-12-05T08:30:00Z",
+        hasUnreadCompletion: true,
+      }),
       makeBot({ id: "wait-old", name: "Wait", waiting: 1, lastMessageAt: "2026-12-05T08:00:00Z" }),
       makeBot({ id: "run-old", name: "Run", running: 1, lastMessageAt: "2026-12-05T07:00:00Z" }),
     ]);
-    expect(sorted.map((b) => b.id)).toEqual(["run-old", "wait-old", "idle-new"]);
+    expect(sorted.map((b) => b.id)).toEqual(["run-old", "wait-old", "unread-old", "idle-new"]);
+  });
+
+  it("evaluates isBotCompletionUnread and unread sidebar status respecting optimistic overrides", () => {
+    const baseBot = makeBot({
+      id: "bot-unread",
+      name: "Unread Bot",
+      lastCompletedAt: "2026-12-07T08:00:00.000Z",
+      lastReadAt: null,
+      hasUnreadCompletion: true,
+    });
+
+    expect(isBotCompletionUnread(baseBot)).toBe(true);
+    expect(
+      isBotCompletionUnread(baseBot, {
+        mode: "read",
+        readAt: "2026-12-07T08:05:00.000Z",
+      }),
+    ).toBe(false);
+
+    // Newer completion after local optimistic read becomes unread again.
+    expect(
+      isBotCompletionUnread(
+        {
+          ...baseBot,
+          lastCompletedAt: "2026-12-07T08:10:00.000Z",
+        },
+        {
+          mode: "read",
+          readAt: "2026-12-07T08:05:00.000Z",
+        },
+      ),
+    ).toBe(true);
+
+    // Optimistic mark-unread shows unread when server has not caught up yet.
+    expect(
+      isBotCompletionUnread(
+        {
+          ...baseBot,
+          lastReadAt: "2026-12-07T08:01:00.000Z",
+          hasUnreadCompletion: false,
+        },
+        {
+          mode: "unread",
+          targetCompletedAt: "2026-12-07T08:00:00.000Z",
+        },
+      ),
+    ).toBe(true);
+
+    // Running or waiting bots do not downgrade into unread status.
+    expect(isBotCompletionUnread({ ...baseBot, running: 1 })).toBe(false);
+
+    const unreadSummary = resolveBotSidebarStatus(baseBot, zh, { isUnread: true });
+    expect(unreadSummary.kind).toBe("unread");
+    expect(unreadSummary.compactLabel).toBe("未读");
+    expect(unreadSummary.fullLabel).toBe("有新的已完成结果");
+
+    const attentionOverUnread = resolveBotSidebarStatus({ ...baseBot, approvals: 1 }, zh, {
+      isUnread: true,
+    });
+    expect(attentionOverUnread.kind).toBe("attention");
   });
 });

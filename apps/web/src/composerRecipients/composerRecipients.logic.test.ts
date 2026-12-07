@@ -6,6 +6,7 @@ import {
   findComposerRecipientChip,
   matchComposerRecipients,
   parseComposerRecipientMessage,
+  rerouteComposerRecipients,
   withoutComposerRecipientChats,
 } from "./composerRecipients.logic";
 
@@ -36,6 +37,28 @@ describe("matchComposerRecipients", () => {
 
   it("offers nobody the query does not name", () => {
     expect(matchComposerRecipients([release, inbox], "zzz")).toEqual([]);
+  });
+
+  it("balances quotas per group, deduplicates by id, and matches searchTerms (aliases/ids)", () => {
+    const bots = Array.from({ length: 8 }, (_, index) => ({
+      id: `bot-${index}`,
+      name: `Bot ${index}`,
+      group: "bot",
+      searchTerms: [`bot-id-${index}`],
+    }));
+    const projects = Array.from({ length: 8 }, (_, index) => ({
+      id: `proj-${index}`,
+      name: `Project ${index}`,
+      group: "project",
+      searchTerms: [`alias-${index}`],
+    }));
+    const bare = matchComposerRecipients([...bots, bots[0]!, ...projects], "");
+    expect(bare.filter((r) => r.group === "bot")).toHaveLength(6);
+    expect(bare.filter((r) => r.group === "project")).toHaveLength(6);
+    expect(new Set(bare.map((r) => r.id)).size).toBe(12);
+
+    const byAlias = matchComposerRecipients([...bots, ...projects], "alias-7");
+    expect(byAlias).toEqual([projects[7]]);
   });
 });
 
@@ -197,15 +220,45 @@ describe("parseComposerRecipientMessage", () => {
 });
 
 describe("withoutComposerRecipientChats", () => {
-  it("leaves out a recipient's own chat on the composer's computer only", () => {
+  it("leaves out a recipient's own chat and Botvis internal botvis:* threads on the composer's computer", () => {
     const botChat = { environmentId: "here", id: "bot-chat:nova" };
+    const botvisConv = { environmentId: "here", id: "botvis:conv:conv-1" };
     const chat = { environmentId: "here", id: "thread-1" };
     const elsewhere = { environmentId: "linked", id: "bot-chat:nova" };
     expect(
-      withoutComposerRecipientChats([botChat, chat, elsewhere], "here", [
+      withoutComposerRecipientChats([botChat, botvisConv, chat, elsewhere], "here", [
         { chatThreadId: "bot-chat:nova" },
         {},
       ]),
     ).toEqual([chat, elsewhere]);
+  });
+});
+
+describe("rerouteComposerRecipients", () => {
+  it("keeps default and explicit reroute recipients and excludes inline-mention recipients", () => {
+    type TestRecipient = {
+      readonly id: string;
+      readonly name: string;
+      readonly behavior?: "reroute" | "inline-mention";
+    };
+    const defaultBot: TestRecipient = { id: "bot:default", name: "Default" };
+    const rerouteBot: TestRecipient = { id: "bot:reroute", name: "Reroute", behavior: "reroute" };
+    const inlineBot: TestRecipient = {
+      id: "bot:inline",
+      name: "Helper",
+      behavior: "inline-mention",
+    };
+    const all: ReadonlyArray<TestRecipient> = [defaultBot, rerouteBot, inlineBot];
+    expect(rerouteComposerRecipients(all)).toEqual([defaultBot, rerouteBot]);
+    expect(matchComposerRecipients(all, "hel")).toEqual([inlineBot]);
+    expect(
+      parseComposerRecipientMessage("@Helper run checks", rerouteComposerRecipients(all)),
+    ).toBeNull();
+    expect(
+      parseComposerRecipientMessage("@Default run checks", rerouteComposerRecipients(all)),
+    ).toEqual({
+      recipient: defaultBot,
+      text: "run checks",
+    });
   });
 });

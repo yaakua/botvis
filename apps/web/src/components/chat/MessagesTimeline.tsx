@@ -269,6 +269,11 @@ interface MessagesTimelineProps {
   footer?: ReactNode;
   /** Controls shown under one assistant message's text, such as quick replies. */
   assistantMessageFooter?: { readonly messageId: MessageId; readonly content: ReactNode } | null;
+  /** Dynamic per-message footer rendered for assistant messages (for example feedback/actions). */
+  renderAssistantMessageFooter?:
+    | ((messageId: MessageId, runId: RunId | null) => ReactNode)
+    | null
+    | undefined;
 
   listRef: React.RefObject<LegendListRef | null>;
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -381,6 +386,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   worktreeSetup = null,
   footer = null,
   assistantMessageFooter = null,
+  renderAssistantMessageFooter = null,
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
@@ -1163,6 +1169,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const sharedState: TimelineRowSharedState = {
     assistantMessageFooter,
+    renderAssistantMessageFooter,
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
     canOperateThread,

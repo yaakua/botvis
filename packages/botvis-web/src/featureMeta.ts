@@ -43,5 +43,11 @@ export const BOTVIS_WEB_FEATURE_META = {
       description: "Cross-provider handoffs, approvals, and linked Botvis tasks.",
       shortcut: "H" as const,
     },
+    {
+      id: "botvis.quick-commands",
+      label: "Quick Commands",
+      description: "Project quick script commands, AI command proposals, and live structured logs.",
+      shortcut: "Q" as const,
+    },
   ],
 } as const;

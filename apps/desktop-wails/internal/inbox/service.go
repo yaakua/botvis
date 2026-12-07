@@ -1590,11 +1590,11 @@ func (s *Service) MarkTasksRead(ctx context.Context, taskIDs []string, userID st
 	return receipts, nil
 }
 
-// BatchTaskAction executes guarded, idempotent batch actions (mark_read, archive, cancel, retry).
+// BatchTaskAction executes guarded, idempotent batch actions (mark_read, archive, cancel, retry, delete).
 func (s *Service) BatchTaskAction(ctx context.Context, input domain.BatchTaskActionInput) (domain.BatchTaskResult, error) {
 	action := strings.TrimSpace(input.Action)
 	switch action {
-	case "mark_read", "archive", "cancel", "retry":
+	case "mark_read", "archive", "cancel", "retry", "delete":
 	default:
 		return domain.BatchTaskResult{}, domain.NewValidationError("invalid batch action %q", input.Action)
 	}
@@ -1859,6 +1859,44 @@ func (s *Service) executeBatchTaskAction(
 						TaskID:     taskID,
 						Status:     "succeeded",
 						TaskStatus: &newSt,
+					})
+				}
+
+			case "delete":
+				if hasActiveRun || hasActiveLease {
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "invalid_state",
+						Reason:     "Cannot delete task while a run or lease is active; cancel it first",
+						TaskStatus: &taskStatus,
+					})
+				} else {
+					if _, err := tx.ExecContext(ctx, "DELETE FROM task_project_links WHERE task_id = ?", taskID); err != nil {
+						return fmt.Errorf("delete task project links %s: %w", taskID, err)
+					}
+					if _, err := tx.ExecContext(ctx, "DELETE FROM read_receipts WHERE task_id = ?", taskID); err != nil {
+						return fmt.Errorf("delete read receipts %s: %w", taskID, err)
+					}
+					if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", taskID); err != nil {
+						return fmt.Errorf("delete task %s: %w", taskID, err)
+					}
+					reason := strings.TrimSpace(input.Reason)
+					if reason == "" {
+						reason = "batch_delete"
+					}
+					ev, err := s.st.Events().AppendTx(ctx, tx, "task", taskID, "task.deleted", map[string]any{
+						"taskId":         taskID,
+						"previousStatus": task.Status,
+						"reason":         reason,
+					}, nowTS)
+					if err != nil {
+						return err
+					}
+					pendingEvents = append(pendingEvents, ev)
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "succeeded",
+						TaskStatus: &taskStatus,
 					})
 				}
 			}

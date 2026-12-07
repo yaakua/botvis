@@ -157,11 +157,7 @@ export interface BotMemoryPolicy {
   shareProjectMemory?: boolean | undefined;
 }
 
-export type BotvisRuntimeMode =
-  | "approval-required"
-  | "auto-accept-edits"
-  | "auto"
-  | "full-access";
+export type BotvisRuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
 export interface DynamicExecutorSpec {
   roleHint?: string | undefined;
@@ -169,10 +165,17 @@ export interface DynamicExecutorSpec {
   provider?: string | undefined;
   instanceId?: string | undefined;
   model?: string | undefined;
-  modelOptions?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
+  modelOptions?:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
   permissionMode?: PermissionMode | undefined;
   skillIds?: string[] | undefined;
+}
+
+export interface BotStarterPrompt {
+  label: string;
+  prompt: string;
 }
 
 export interface BotProfile {
@@ -182,6 +185,8 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  chatIntro?: string | null | undefined;
+  starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
   role?: BotvisBotRole | undefined;
   projectScope?: BotProjectScope | undefined;
@@ -482,7 +487,7 @@ export interface TaskReadReceipt {
   readAt: string;
 }
 
-export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry";
+export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry" | "delete";
 
 export type BatchTaskItemStatus =
   | "succeeded"
@@ -511,7 +516,7 @@ export interface BatchTaskResult {
 
 export type ScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
 export type ScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
-export type ScheduleProjectScopeMode = "inherit_bot" | "filter" | "explicit";
+export type ScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
 
 export interface SchedulePolicy {
   concurrencyPolicy: ScheduleConcurrencyPolicy;
@@ -1283,4 +1288,170 @@ export interface SupervisorDataStore {
     type: string,
     payload: Record<string, unknown>,
   ): Promise<DomainEvent>;
+}
+
+export type QuickCommandScope = "project" | "bot";
+
+export type QuickCommandCategory = "dev" | "test" | "build" | "lint" | "deploy" | "ops" | "custom";
+
+export type QuickCommandSource = "ai_confirmed" | "manual" | "imported_t3_json";
+
+export type QuickCommandRunStatus = "running" | "succeeded" | "failed" | "stopped";
+
+export interface QuickCommand {
+  id: string;
+  scope: QuickCommandScope;
+  projectId: string | null;
+  workspaceRoot: string | null;
+  botId: string | null;
+  name: string;
+  description: string | null;
+  command: string;
+  cwd: string | null;
+  category: QuickCommandCategory;
+  longRunning: boolean;
+  confirmBeforeRun: boolean;
+  source: QuickCommandSource;
+  sourceConversationId: string | null;
+  sourceThreadId: string | null;
+  pinned: boolean;
+  sortOrder: number;
+  lastRunId: string | null;
+  lastRunStatus: QuickCommandRunStatus | null;
+  lastRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuickCommandProposalItem {
+  action: "create" | "update";
+  targetCommandId?: string | null | undefined;
+  scope: QuickCommandScope;
+  projectId?: string | null | undefined;
+  workspaceRoot?: string | null | undefined;
+  botId?: string | null | undefined;
+  name: string;
+  description?: string | null | undefined;
+  command: string;
+  cwd?: string | null | undefined;
+  category: QuickCommandCategory;
+  longRunning?: boolean | undefined;
+  confirmBeforeRun?: boolean | undefined;
+}
+
+export type QuickCommandProposalStatus =
+  | "pending"
+  | "confirmed"
+  | "partially_confirmed"
+  | "dismissed";
+
+export interface QuickCommandProposal {
+  id: string;
+  scope: QuickCommandScope;
+  botId: string | null;
+  conversationId: string | null;
+  threadId: string | null;
+  projectId: string | null;
+  workspaceRoot: string | null;
+  messageId: string | null;
+  reason: string | null;
+  items: QuickCommandProposalItem[];
+  status: QuickCommandProposalStatus;
+  createdCommandIds?: string[] | undefined;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface QuickCommandRun {
+  id: string;
+  commandId: string;
+  commandName: string;
+  scope: QuickCommandScope;
+  projectId: string | null;
+  botId: string | null;
+  commandSnapshot: string;
+  cwd: string;
+  status: QuickCommandRunStatus;
+  pid: number | null;
+  exitCode: number | null;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  logPath: string;
+  summaryTail: string | null;
+  triggeredBy: "user" | "bot_ui" | "project_ui";
+}
+
+export type SessionBackgroundTriggeredBy = "user" | "bot_ui" | "project_ui" | "session_ai";
+
+export interface SessionBackgroundRun {
+  id: string;
+  label: string;
+  scope: QuickCommandScope;
+  projectId: string | null;
+  botId: string | null;
+  conversationId: string | null;
+  threadId: string | null;
+  command: string;
+  cwd: string;
+  status: QuickCommandRunStatus;
+  pid: number | null;
+  exitCode: number | null;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  summaryTail: string | null;
+  triggeredBy: SessionBackgroundTriggeredBy;
+}
+
+export interface ThreadMemoryCitation {
+  id: string;
+  scope: BotMemoryScope;
+  category?: BotMemoryCategory | undefined;
+  summary?: string | null | undefined;
+  content: string;
+  projectId?: string | null | undefined;
+}
+
+export interface ThreadProjectHint {
+  id: string;
+  name: string;
+  workspaceRoot?: string | null | undefined;
+}
+
+export interface ThreadTurnEnrichmentPayload {
+  choiceCard?: BotChoiceCard | null | undefined;
+  projectAction?: BotProjectActionProposal | null | undefined;
+  quickCommandProposal?: QuickCommandProposal | null | undefined;
+  quickCommandProposalIds?: string[] | undefined;
+  memoryProposalIds?: string[] | undefined;
+  autoRecordedMemoryIds?: string[] | undefined;
+  dispatchedTaskIds?: string[] | undefined;
+  citations?: ThreadMemoryCitation[] | undefined;
+  projectHints?: ThreadProjectHint[] | undefined;
+  referencedProjectIds?: string[] | undefined;
+  ontologyHighlights?: OntologyContextHighlight[] | undefined;
+  proposedPlanMarkdown?: string | null | undefined;
+}
+
+export interface ThreadTurnEnrichment extends ThreadTurnEnrichmentPayload {
+  threadId: string;
+  messageId: string;
+  botId: string | null;
+  projectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadBotvisContextResponse {
+  mode: "bot" | "project";
+  bot: BotProfile | null;
+  project: ProjectInstance | null;
+  conversationId: string | null;
+  tasks: Task[];
+  approvals: ApprovalRequest[];
+  memoryProposals: MemoryProposal[];
+  quickCommandProposals: QuickCommandProposal[];
+  turnEnrichments: ThreadTurnEnrichment[];
+  legacyMessages: ConversationMessage[];
 }

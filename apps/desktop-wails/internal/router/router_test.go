@@ -469,6 +469,21 @@ func TestPlanRouteAmbiguityLowConfidenceAndPortfolio(t *testing.T) {
 		t.Fatalf("expected requiresConfirmation=false for unbound bot chat")
 	}
 
+	mentionedChatPlan, err := env.svc.PlanRoute(ctx, domain.RouteInput{
+		Text:              "@portal-v1 帮我判断这个网站能不能提交 AdSense",
+		CurrentBotID:      &opsBot.ID,
+		ConversationScope: "bot",
+	})
+	if err != nil {
+		t.Fatalf("PlanRoute bot chat with @project mention: %v", err)
+	}
+	if mentionedChatPlan.Status != "ready" || mentionedChatPlan.IntentKind != "bot_chat" || mentionedChatPlan.Project != nil {
+		t.Fatalf("expected bot_chat with nil bound project when @mentioning in bot conversation, got %+v", mentionedChatPlan)
+	}
+	if len(mentionedChatPlan.TargetProjects) != 1 || mentionedChatPlan.TargetProjects[0].ID != "portal-v1" {
+		t.Fatalf("expected referenced project portal-v1 in TargetProjects, got %+v", mentionedChatPlan.TargetProjects)
+	}
+
 	fanoutPlan, err := env.svc.PlanRoute(ctx, domain.RouteInput{
 		Text:         "检查我管辖的所有项目健康状态",
 		CurrentBotID: &opsBot.ID,

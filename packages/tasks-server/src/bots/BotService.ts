@@ -242,6 +242,8 @@ export class BotService extends Context.Service<
     readonly ensureDefault: Effect.Effect<Bot, TaskError>;
     /** Emits when a bot's memory mode changes, so clients can list its memory tools again. */
     readonly memoryModeChanges: Stream.Stream<void>;
+    /** Emits whenever a bot is created, updated, or removed. */
+    readonly botChanges: Stream.Stream<void>;
     readonly recover: Effect.Effect<void, TaskError>;
     readonly save: (input: BotWriteInput) => Effect.Effect<Bot, TaskError>;
     /**
@@ -367,6 +369,7 @@ const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const memoryLock = yield* Semaphore.make(1);
   const memoryModeChanges = yield* PubSub.unbounded<void>();
+  const botChanges = yield* PubSub.unbounded<void>();
   const rows = sql<BotRow>`SELECT agent_id AS "agentId", thread_id AS "threadId",
     project_id AS "projectId", allowed_projects_json AS allowed, adopted, appearance_json AS appearance,
     memory_mode AS "memoryMode" FROM bots`;
@@ -870,6 +873,7 @@ const make = Effect.gen(function* () {
     );
     const bot = yield* get(input.id);
     if (memoryModeChanged) yield* PubSub.publish(memoryModeChanges, undefined);
+    yield* PubSub.publish(botChanges, undefined);
     yield* ensureThread(bot, existing ? existing.adopted === 1 : input.threadId !== undefined);
     const thread = (yield* threads.getThreadRecords(threadId, [])).thread;
     const commandSuffix = yield* crypto.uuidV4();
@@ -1185,6 +1189,7 @@ const make = Effect.gen(function* () {
   );
   return BotService.of({
     memoryModeChanges: Stream.fromPubSub(memoryModeChanges),
+    botChanges: Stream.fromPubSub(botChanges),
     list: rows.pipe(
       Effect.flatMap((items) =>
         Effect.forEach(items, (row) =>
@@ -1382,6 +1387,7 @@ const make = Effect.gen(function* () {
         botNames.delete(bot.threadId);
         generating.delete(bot.threadId);
         yield* taskAgents.scheduleAgentChanged({ agent: bot.agent, reason: "deleted" });
+        yield* PubSub.publish(botChanges, undefined);
       },
       memoryLock.withPermits(1),
       lock.withPermits(1),

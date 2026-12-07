@@ -44,16 +44,20 @@ export interface TurnContextNotice {
   readonly detail?: string;
 }
 type Resolver = (input: TurnContextInput) => Effect.Effect<TurnContext, Error>;
-let resolver: Resolver | undefined;
+const resolvers: Resolver[] = [];
+const COMPOSITE_MARKER_PREFIX = "composite:";
 
 export const registerTurnContextResolver = (value: Resolver) =>
   Effect.acquireRelease(
     Effect.sync(() => {
-      resolver = value;
+      resolvers.push(value);
     }),
     () =>
       Effect.sync(() => {
-        if (resolver === value) resolver = undefined;
+        const index = resolvers.lastIndexOf(value);
+        if (index !== -1) {
+          resolvers.splice(index, 1);
+        }
       }),
   );
 
@@ -79,22 +83,100 @@ export class TurnContextError extends Schema.TaggedError<TurnContextError>()("Tu
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
+function parseCompositeMarker(deliveredMarker: string | undefined): Record<string, string> {
+  if (!deliveredMarker || !deliveredMarker.startsWith(COMPOSITE_MARKER_PREFIX)) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(deliveredMarker.slice(COMPOSITE_MARKER_PREFIX.length));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string") {
+        out[key] = value;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function formatCompositeMarker(results: ReadonlyArray<TurnContext>): string | undefined {
+  const nextSubMarkers: Record<string, string> = {};
+  let hasAnyMarker = false;
+  for (let index = 0; index < results.length; index += 1) {
+    const subMarker = results[index]!.marker;
+    if (subMarker !== undefined) {
+      hasAnyMarker = true;
+      nextSubMarkers[String(index)] = subMarker;
+    }
+  }
+  return hasAnyMarker ? `${COMPOSITE_MARKER_PREFIX}${JSON.stringify(nextSubMarkers)}` : undefined;
+}
+
+function mapResolverError(cause: Error): TurnContextError {
+  return new TurnContextError({
+    message: cause.message,
+    ...(isTurnContextRefusal(cause) ? { refusal: cause } : {}),
+    cause,
+  });
+}
+
 // Unlike optional tool hints, a failed context/access read must stop the turn.
 export const turnContextFor = (
   input: TurnContextInput,
-): Effect.Effect<TurnContext, TurnContextError> =>
-  resolver === undefined
-    ? Effect.succeed({ text: "" })
-    : resolver(input).pipe(
-        Effect.mapError(
-          (cause) =>
-            new TurnContextError({
-              message: cause.message,
-              ...(isTurnContextRefusal(cause) ? { refusal: cause } : {}),
-              cause,
-            }),
-        ),
-      );
+): Effect.Effect<TurnContext, TurnContextError> => {
+  if (resolvers.length === 0) {
+    return Effect.succeed({ text: "" });
+  }
+  if (resolvers.length === 1) {
+    return resolvers[0]!(input).pipe(Effect.mapError(mapResolverError));
+  }
+
+  const snapshot = [...resolvers];
+  const priorSubMarkers = parseCompositeMarker(input.deliveredMarker);
+  const { deliveredMarker: _compositeMarker, ...baseInput } = input;
+
+  return Effect.gen(function* () {
+    const results: TurnContext[] = [];
+    for (let index = 0; index < snapshot.length; index += 1) {
+      const subDelivered = priorSubMarkers[String(index)];
+      const resolverInput: TurnContextInput =
+        subDelivered !== undefined ? { ...baseInput, deliveredMarker: subDelivered } : baseInput;
+      results.push(yield* snapshot[index]!(resolverInput));
+    }
+
+    const text = results
+      .map((result) => result.text)
+      .filter((part) => part.length > 0)
+      .join("\n\n");
+
+    const marker = formatCompositeMarker(results);
+
+    const producingResults = results.filter(
+      (result) => result.text.length > 0 || result.marker !== undefined,
+    );
+    const update =
+      producingResults.length > 0 && producingResults.every((result) => result.update !== undefined)
+        ? producingResults
+            .map((result) => result.update!)
+            .filter((part) => part.length > 0)
+            .join("\n\n")
+        : undefined;
+
+    const notice = results.find((result) => result.notice !== undefined)?.notice;
+
+    return {
+      text,
+      ...(marker !== undefined ? { marker } : {}),
+      ...(update !== undefined ? { update } : {}),
+      ...(notice !== undefined ? { notice } : {}),
+    };
+  }).pipe(Effect.mapError(mapResolverError));
+};
 
 /**
  * The marker of the latest turn context this native conversation accepted. A compaction in or

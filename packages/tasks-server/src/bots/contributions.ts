@@ -7,11 +7,14 @@ import {
 } from "@t3tools/tasks-contracts/v1";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import {
   defineNamespacedRpcContribution,
   forkParked,
+  publishExternalBotsSnapshot,
   registerThreadProjectMoveGate,
   registerTurnContextResolver,
+  type ExternalBotSnapshotEntry,
 } from "../../../../apps/server/src/extensionApi.ts";
 import { retryOperational } from "../retryOperational.ts";
 import { BotMentions, withMentionNote } from "./BotMentions.ts";
@@ -25,10 +28,36 @@ export const BotContextLive = Layer.effectDiscard(
       Effect.zipWith(bots.context(input), mentions.note(input), withMentionNote),
     );
     yield* registerThreadProjectMoveGate(bots.projectMoveRefusal);
+    const syncBotsSnapshot = bots.list.pipe(
+      Effect.map((list): ReadonlyArray<ExternalBotSnapshotEntry> =>
+        list.map((bot) => ({
+          id: String(bot.agent.id),
+          name: bot.agent.name,
+          isDefault: bot.isDefault === true,
+          enabled: bot.agent.enabled,
+          role: bot.agent.config.role ?? "",
+          instructions: bot.agent.config.instructions ?? "",
+          provider: String(bot.agent.config.modelSelection.instanceId),
+          model: bot.agent.config.modelSelection.model,
+          threadId: String(bot.threadId),
+          projectId: String(bot.projectId),
+          allowedProjectIds: bot.allowedProjectIds.map(String),
+        })),
+      ),
+      Effect.tap((snapshot) => Effect.sync(() => publishExternalBotsSnapshot(snapshot))),
+      Effect.catch((cause) => Effect.logWarning("Failed to publish bot sync snapshot", { cause })),
+    );
     yield* forkParked(
       bots.recover.pipe(
         Effect.catch((cause) => Effect.logError("Bot chat recovery failed", { cause })),
+        Effect.andThen(syncBotsSnapshot),
         Effect.andThen(retryOperational(bots.followChatRenames, { operation: "bot-chat-renames" })),
+      ),
+    );
+    yield* forkParked(
+      bots.botChanges.pipe(
+        Stream.debounce("100 millis"),
+        Stream.runForEach(() => syncBotsSnapshot),
       ),
     );
     // A reply's command id names the mention and run, so both posting one records it once.

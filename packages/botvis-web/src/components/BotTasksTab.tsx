@@ -17,6 +17,7 @@ import {
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, sortInboxTasks } from "../sorting.ts";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
+import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 
 type TaskFilter = "all" | "active" | "needs_action" | "done";
@@ -166,8 +167,8 @@ export function BotTasksTab({
         <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
           {filteredTasks.map((task) => {
             const linkedProjects = task.linkedProjectIds
-              .map((projectId) => projectMap.get(projectId)?.name)
-              .filter((name): name is string => Boolean(name));
+              .map((projectId) => projectMap.get(projectId))
+              .filter((project): project is ProjectInstance => Boolean(project));
             const sessionTarget = extractTaskSessionTarget(task);
             const canOpenSession =
               sessionTarget !== null &&
@@ -202,7 +203,15 @@ export function BotTasksTab({
                   ) : null}
                   <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
                     <span>{task.id}</span>
-                    {linkedProjects.length > 0 ? <span>· {linkedProjects.join(", ")}</span> : null}
+                    {linkedProjects.map((proj) => (
+                      <BotvisProjectIdentity
+                        key={proj.id}
+                        project={proj}
+                        maxTags={2}
+                        iconClassName="size-3 shrink-0"
+                        nameClassName="text-[11px] text-muted-foreground"
+                      />
+                    ))}
                     <span>· {formatRelativeTime(task.updatedAt)}</span>
                   </div>
                 </button>

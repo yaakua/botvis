@@ -94,7 +94,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       backupsDir: NodePath.join(dir, "backups"),
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(3);
+    expect(store.database.getSchemaVersion()).toBe(4);
 
     // Legacy bot-owned 'global' row is now 'bot' scope and keeps bot_a ownership
     const migrated = store.governance.getBotMemory("mem_legacy_v2");

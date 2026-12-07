@@ -19,6 +19,7 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { useBotvisText } from "../i18n.ts";
+import { BotvisProjectIcon, BotvisProjectTags } from "./BotvisProjectIdentity.tsx";
 
 export function extractMessageProjectAction(
   meta: Record<string, unknown> | undefined,
@@ -88,10 +89,7 @@ export function BotProjectActionDialog({
 }: BotProjectActionDialogProps) {
   const t = useBotvisText();
   const isSingle = proposal.selectionMode === "single";
-  const activeProjects = useMemo(
-    () => projects.filter((p) => p.status === "active"),
-    [projects],
-  );
+  const activeProjects = useMemo(() => projects.filter((p) => p.status === "active"), [projects]);
   const suggestedSet = useMemo(
     () => new Set(proposal.suggestedProjectIds),
     [proposal.suggestedProjectIds],
@@ -246,10 +244,12 @@ export function BotProjectActionDialog({
                       ) : null}
                     </span>
                     <span className="min-w-0 flex-1 space-y-0.5">
-                      <span className="flex items-center gap-1.5">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <BotvisProjectIcon project={proj} className="size-3.5 shrink-0" />
                         <span className="truncate text-[13px] font-medium text-foreground">
                           {proj.name}
                         </span>
+                        <BotvisProjectTags project={proj} maxTags={2} />
                         {isRecommended ? (
                           <Badge variant="secondary" size="sm">
                             {t("Suggested", "AI 推荐")}
@@ -307,12 +307,7 @@ export function BotProjectActionDialog({
         </DialogPanel>
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={submitting}
-            onClick={onCancelAction}
-          >
+          <Button type="button" variant="outline" disabled={submitting} onClick={onCancelAction}>
             {t("Cancel & keep chatting", "取消，继续对话")}
           </Button>
           <Button
@@ -320,10 +315,7 @@ export function BotProjectActionDialog({
             variant="default"
             disabled={submitting || selectedIds.length === 0}
             onClick={() =>
-              onConfirm(
-                selectedIds,
-                selectedIds.length <= 1 ? "single_session" : executionMode,
-              )
+              onConfirm(selectedIds, selectedIds.length <= 1 ? "single_session" : executionMode)
             }
           >
             {submitting
@@ -361,15 +353,15 @@ export function BotProjectActionInlineCard({
     proposal.status === "confirmed"
       ? (proposal.confirmedProjectIds ?? [])
       : proposal.suggestedProjectIds;
-  const displayNames = displayIds
-    .map((id) => projectsById.get(id)?.name ?? id)
-    .filter(Boolean);
+  const displayNames = displayIds.map((id) => projectsById.get(id)?.name ?? id).filter(Boolean);
 
   if (proposal.status === "cancelled") {
     return (
       <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
         <FolderGit2Icon className="size-3.5 shrink-0" />
-        <span>{t("Project operation cancelled. Continuing chat.", "已取消项目操作，继续当前对话。")}</span>
+        <span>
+          {t("Project operation cancelled. Continuing chat.", "已取消项目操作，继续当前对话。")}
+        </span>
       </div>
     );
   }

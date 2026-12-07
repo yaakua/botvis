@@ -388,4 +388,17 @@ describe("SidebarCompactThreadRow", () => {
       "Thread plain",
     );
   });
+
+  it("shows a bordered project badge on flat session rows when enabled, and hides it in folder rows", async () => {
+    await render([
+      rowProps({ thread: thread("session"), showProjectBadge: true }),
+      rowProps({ thread: thread("folder-child"), variant: "folder", showProjectBadge: true }),
+      rowProps({ thread: thread("no-project"), projectDisplayName: null, showProjectBadge: true }),
+    ]);
+    const [sessionRow, folderRow, noProjectRow] = compactRows();
+    const badge = sessionRow?.querySelector("[data-testid='sidebar-row-project-badge']");
+    expect(badge?.textContent).toBe("UpComputer");
+    expect(folderRow?.querySelector("[data-testid='sidebar-row-project-badge']")).toBeNull();
+    expect(noProjectRow?.querySelector("[data-testid='sidebar-row-project-badge']")).toBeNull();
+  });
 });

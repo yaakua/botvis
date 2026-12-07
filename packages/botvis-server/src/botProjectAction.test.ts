@@ -27,9 +27,23 @@ describe("botProjectAction", () => {
       const projB = projects.find((p) => p.name === "apbtweaks")!;
 
       const guidance = buildBotProjectActionGuidance(projects);
-      expect(guidance).toContain("```botvis-project-action");
-      expect(guidance).toContain(projA.id);
-      expect(guidance).toContain("adventbuds.com");
+      expect(guidance).toContain("[Workspace Context Note]");
+      expect(guidance).toContain("2 local workspace project(s)");
+      expect(guidance).toContain("@project");
+      expect(guidance).toContain("botvis_list_projects");
+      expect(guidance).toContain("botvis_dispatch_project_task");
+      expect(guidance).toContain("botvis_list_quick_commands");
+      expect(guidance).toContain("botvis_propose_quick_commands");
+      // Never dump full project catalog or force ```botvis-project-action JSON blocks into prompts
+      expect(guidance).not.toContain("```botvis-project-action");
+      expect(guidance).not.toContain("```botvis-quick-command");
+      expect(guidance).not.toContain(projA.id);
+
+      const guidanceWithHints = buildBotProjectActionGuidance(projects, { hintProjects: [projA] });
+      expect(guidanceWithHints).toContain("Optional reference project hint(s):");
+      expect(guidanceWithHints).toContain("adventbuds.com");
+      expect(guidanceWithHints).toContain(`path: ${projA.realPath}`);
+      expect(guidanceWithHints).not.toContain("apbtweaks");
 
       const raw = [
         "这需要进入站点仓库排查死链和 sitemap，请确认要操作的项目。",
@@ -83,9 +97,9 @@ describe("botProjectAction", () => {
       expect(confirmed.task?.scope).toBe("portfolio");
       expect(confirmed.childTasks).toHaveLength(2);
       expect(confirmed.dispatchTargets).toHaveLength(2);
-      expect(
-        (confirmed.message.metadata?.projectAction as { status?: string })?.status,
-      ).toBe("confirmed");
+      expect((confirmed.message.metadata?.projectAction as { status?: string })?.status).toBe(
+        "confirmed",
+      );
 
       // Single-session mode across multiple projects creates 1 combined task in a new Bot conversation
       const msgSingle = cp.store.inbox.addConversationMessage({
@@ -136,9 +150,9 @@ describe("botProjectAction", () => {
       });
       const cancelled = cp.resolveProjectAction(conv.id, msg2.id, { decision: "cancel" });
       expect(cancelled.task).toBeNull();
-      expect(
-        (cancelled.message.metadata?.projectAction as { status?: string })?.status,
-      ).toBe("cancelled");
+      expect((cancelled.message.metadata?.projectAction as { status?: string })?.status).toBe(
+        "cancelled",
+      );
     } finally {
       cp.close();
       NodeFS.rmSync(tmpDir, { recursive: true, force: true });

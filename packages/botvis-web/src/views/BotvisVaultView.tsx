@@ -46,6 +46,7 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
+import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   bumpBotvisEventVersion,
@@ -954,23 +955,21 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
               ) : null}
 
               {secretScope === "project" ? (
-                <label className="block space-y-1">
+                <div className="space-y-1">
                   <span className="font-medium text-foreground">
                     {t("Owner Project", "所属项目")}
                   </span>
-                  <select
-                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                    value={secretProjectId}
-                    onChange={(e) => setSecretProjectId(e.target.value)}
-                  >
-                    <option value="">{t("Select a Project", "选择项目")}</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  <BotvisProjectPicker
+                    projects={projects}
+                    mode="single"
+                    compact
+                    suggestionsPlacement="inline"
+                    selectedIds={secretProjectId ? [secretProjectId] : []}
+                    onChange={(ids) => setSecretProjectId(ids[0] ?? "")}
+                    ariaLabel={t("Owner Project", "所属项目")}
+                    placeholder={t("Type project keyword...", "输入关键词选择项目...")}
+                  />
+                </div>
               ) : null}
 
               {bots.length > 0 ? (

@@ -8,36 +8,28 @@ import type {
 const PROJECT_ACTION_FENCE_RE = /```botvis-project-action\s*\n([\s\S]*?)```/i;
 const INCOMPLETE_PROJECT_ACTION_FENCE_RE = /```botvis-project-action\b[\s\S]*$/i;
 
-export function buildBotProjectActionGuidance(projects: ReadonlyArray<ProjectInstance>): string {
-  const active = projects.filter((p) => p.status === "active").slice(0, 30);
-  if (active.length === 0) return "";
+export function buildBotProjectActionGuidance(
+  projects: ReadonlyArray<ProjectInstance>,
+  options?: {
+    readonly hintProjects?: ReadonlyArray<ProjectInstance> | undefined;
+  },
+): string {
+  const active = projects.filter((p) => p.status === "active");
+  const hints = (options?.hintProjects ?? []).filter((p) => p.status === "active").slice(0, 5);
+  if (active.length === 0 && hints.length === 0) return "";
 
-  const catalog = active
-    .map((p) => {
-      const tags = [...(p.userTags ?? []), ...(p.derivedTags ?? [])].slice(0, 4).join(",");
-      return `- id: "${p.id}" | name: "${p.name}"${p.kind ? ` | kind: ${p.kind}` : ""}${tags ? ` | tags: ${tags}` : ""}`;
-    })
-    .join("\n");
-
-  return [
-    "[Managed Projects & Project Operation Confirmation]",
-    "Most messages here are direct conversations with you. Answer normally without forcing project selection.",
-    "ONLY when the user's request genuinely requires running a session, inspecting files/code, deploying, or executing operations against one or more managed projects below, briefly explain your plan and append a ```botvis-project-action JSON block so the UI pops up a confirmation dialog for the user to confirm the exact projects:",
-    "```botvis-project-action",
-    "{",
-    '  "title": "Short summary of the project operation",',
-    '  "reason": "One-line reason why these project(s) need to be operated on",',
-    '  "taskPrompt": "Concrete instruction to execute in the confirmed project(s)",',
-    '  "selectionMode": "multiple",',
-    '  "executionMode": "per_project",',
-    '  "suggestedProjectIds": ["project-id-1"]',
-    "}",
-    "```",
-    'Use "selectionMode": "single" when only one project makes sense, or "multiple" when operating across multiple projects.',
-    'Use "executionMode": "single_session" when the change across multiple projects is small/uniform and one session can handle all of them; use "per_project" when each project needs substantial or independent changes in its own child session.',
-    "Managed projects:",
-    catalog,
-  ].join("\n");
+  const lines = [
+    `[Workspace Context Note] ${active.length} local workspace project(s) are registered in this environment.`,
+    "Focus directly on the user's request. Mentioning a project with `@project` provides project context and does NOT automatically mean you must dispatch a task to that project.",
+    "Decide yourself whether to evaluate, answer, or execute the request directly in this conversation, interact with the referenced project as needed, or call `botvis_list_projects` and `botvis_dispatch_project_task` only when dedicated local repository work (such as code changes, commits, builds, or multi-project execution) genuinely needs to be dispatched.",
+    "Similarly, when the user mentions another Bot with `@bot`, handle the request in this conversation first with full context; if information should be synced or work delegated to that Bot, synthesize the relevant self-contained context and call `botvis_list_bots` / `botvis_dispatch_bot_task`.",
+    "When the user asks for reusable quick commands on the right-hand Quick Commands panel (dev, test, build, lint, deploy, or ops scripts), call `botvis_list_quick_commands` first to inspect existing commands and `botvis_propose_quick_commands` so the user can review and confirm them.",
+  ];
+  if (hints.length > 0) {
+    const names = hints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
+    lines.push(`Optional reference project hint(s): ${names}.`);
+  }
+  return lines.join("\n");
 }
 
 function resolveSuggestedProjectIds(

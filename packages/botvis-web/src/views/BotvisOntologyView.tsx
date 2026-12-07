@@ -44,6 +44,7 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
+import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { OntologyGraphCanvas } from "../components/OntologyGraphCanvas.tsx";
 import type { OntologyFilterPreset } from "../components/ontologyGraph.logic.ts";
@@ -125,7 +126,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [preset, setPreset] = useState<OntologyFilterPreset>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [globalStatusFilter, setGlobalStatusFilter] = useState<BotMemoryStatus | "">("active");
-  const [projectFilterId, setProjectFilterId] = useState("");
+  const [projectFilterIds, setProjectFilterIds] = useState<string[]>([]);
 
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const selectedEntityIdRef = useRef<string | null>(null);
@@ -276,15 +277,18 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
 
   const sharedProjectMemories = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const projectFilterSet = new Set(projectFilterIds);
     return graph.memories.filter((mem) => {
       if (mem.scope !== "project") return false;
-      if (projectFilterId && mem.projectId !== projectFilterId) return false;
+      if (projectFilterSet.size > 0 && (!mem.projectId || !projectFilterSet.has(mem.projectId))) {
+        return false;
+      }
       if (!query) return true;
       const projectName = mem.projectId ? (projectsById.get(mem.projectId)?.name ?? "") : "";
       const haystack = [mem.summary ?? "", mem.content ?? "", projectName].join(" ").toLowerCase();
       return haystack.includes(query);
     });
-  }, [graph.memories, projectFilterId, projectsById, searchQuery]);
+  }, [graph.memories, projectFilterIds, projectsById, searchQuery]);
 
   const filteredGlobalMemories = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -2014,19 +2018,17 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                 ) : null}
 
                 {registryTab === "project" ? (
-                  <select
-                    aria-label={t("Filter by project", "按项目筛选")}
-                    className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                    value={projectFilterId}
-                    onChange={(e) => setProjectFilterId(e.target.value)}
-                  >
-                    <option value="">{t("All Projects", "全部项目")}</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
+                  <BotvisProjectPicker
+                    projects={projects}
+                    mode="multiple"
+                    compact
+                    suggestionsPlacement="popover"
+                    selectedIds={projectFilterIds}
+                    onChange={setProjectFilterIds}
+                    ariaLabel={t("Filter by project", "按项目筛选")}
+                    placeholder={t("Filter by project...", "输入关键词筛选项目...")}
+                    className="min-w-48 max-w-72"
+                  />
                 ) : null}
               </div>
 

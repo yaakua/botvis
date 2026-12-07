@@ -32,6 +32,8 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
+import { BotvisProjectIcon } from "./BotvisProjectIdentity.tsx";
+import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
@@ -541,21 +543,19 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
           </label>
 
           {newScope === "project" ? (
-            <label className="space-y-1">
+            <div className="space-y-1">
               <span className="font-medium text-foreground">{t("Project", "所属项目")}</span>
-              <select
-                className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
-                value={newProjectId}
-                onChange={(e) => setNewProjectId(e.target.value)}
-              >
-                <option value="">{t("Select project", "选择项目")}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <BotvisProjectPicker
+                projects={projects}
+                mode="single"
+                compact
+                suggestionsPlacement="inline"
+                selectedIds={newProjectId ? [newProjectId] : []}
+                onChange={(ids) => setNewProjectId(ids[0] ?? "")}
+                ariaLabel={t("Project", "所属项目")}
+                placeholder={t("Type project keyword...", "输入关键词选择项目...")}
+              />
+            </div>
           ) : (
             <label className="space-y-1">
               <span className="font-medium text-foreground">
@@ -620,9 +620,10 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         <div className="space-y-2">
           {memories.map((entry) => {
             const isEditing = editingMemoryId === entry.id;
-            const projectName = entry.projectId
-              ? (projects.find((p) => p.id === entry.projectId)?.name ?? entry.projectId)
-              : null;
+            const linkedProject = entry.projectId
+              ? projects.find((p) => p.id === entry.projectId)
+              : undefined;
+            const projectName = entry.projectId ? (linkedProject?.name ?? entry.projectId) : null;
             const authorBotId = entry.sourceBotId ?? entry.botId;
             const authorBotName = authorBotId
               ? (botsById.get(authorBotId)?.name ?? authorBotId)
@@ -659,7 +660,10 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                       </Badge>
                     ) : null}
                     {projectName ? (
-                      <Badge size="sm" variant="outline">
+                      <Badge size="sm" variant="outline" className="gap-1">
+                        {linkedProject ? (
+                          <BotvisProjectIcon project={linkedProject} className="size-3 shrink-0" />
+                        ) : null}
                         {projectName}
                       </Badge>
                     ) : null}

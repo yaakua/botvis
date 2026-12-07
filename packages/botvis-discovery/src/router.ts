@@ -208,6 +208,13 @@ export function classifyIntent(
   } = {},
 ): RouteIntentKind {
   if (options.forceFanout) return "portfolio_fanout";
+  // In a Bot-scoped conversation (not bound to a specific project), keep messages in bot_chat
+  // even when the user mentions @project, a path, a URL, or a project alias. Mentioned projects
+  // are attached as reference context so the active Bot can judge whether to answer/execute
+  // directly or dispatch a project task.
+  if (options.conversationScope === "bot" && !options.currentProjectId) {
+    return "bot_chat";
+  }
   if (mentions.project || mentions.path || mentions.url) return "single_project";
   if (options.currentProjectId && options.conversationScope === "project") {
     return "single_project";
@@ -216,9 +223,6 @@ export function classifyIntent(
     return "bot_chat";
   }
   if (options.hasAliasMatch) return "single_project";
-  if (options.conversationScope === "bot" && !options.currentProjectId) {
-    return "bot_chat";
-  }
   if (!options.currentProjectId && isPortfolioRequest(text)) {
     return "portfolio_fanout";
   }
@@ -506,21 +510,39 @@ export function buildRoutePlan(input: RouteInput): RoutePlan {
   });
 
   // v0.2 Unbound pure Bot chat: never force project picker / needs_confirmation when discussing,
-  // brainstorming, managing memories/skills/schedules, or when no project execution is requested.
+  // brainstorming, managing memories/skills/schedules, or when talking in a bot-scoped conversation.
+  // Explicitly mentioned projects (@project, path, URL) are attached as targetProjects context
+  // so the Bot can judge whether to answer/execute directly or dispatch a project task.
   if (intentKind === "bot_chat") {
     const chatBot = activeBot ?? selectBot(input, mentions, null, requestedTags);
+    const referencedProjects: ProjectInstance[] = [];
+    const seenProjectIds = new Set<string>();
+    for (const token of mentions.projectTokens ?? []) {
+      const matched = input.projects.find((p) => projectMatchesToken(p, token));
+      if (matched && !seenProjectIds.has(matched.id)) {
+        seenProjectIds.add(matched.id);
+        referencedProjects.push(matched);
+      }
+    }
+    if (explicitProject && !seenProjectIds.has(explicitProject.id)) {
+      seenProjectIds.add(explicitProject.id);
+      referencedProjects.push(explicitProject);
+    }
     return {
       status: "ready",
       intentKind: "bot_chat",
       bot: chatBot,
       workerBot: null,
       project: null,
-      targetProjects: [],
-      executorSpec: deriveDynamicExecutor(chatBot, input.text, null),
+      targetProjects: referencedProjects,
+      executorSpec: deriveDynamicExecutor(chatBot, input.text, referencedProjects[0] ?? null),
       candidates: [],
       taskScope: "bot",
       workerRole: "worker",
-      reasons: ["unbound bot conversation (no project binding required)"],
+      reasons:
+        referencedProjects.length > 0
+          ? ["bot conversation with referenced project context (bot decides whether to dispatch)"]
+          : ["unbound bot conversation (no project binding required)"],
       explicitMentions: mentions,
       inferredTags: requestedTags,
       inferredCapabilities: requestedCapabilities,

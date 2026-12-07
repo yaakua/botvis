@@ -294,6 +294,16 @@ interface ComposerSendInput {
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
   /** UpComputer: a fixed title for the thread this send creates, kept over a generated one. */
   readonly newThreadTitle?: string | null;
+  /** Botvis: ensures a bot conversation thread on first send from a draft thread. */
+  readonly onEnsureBotThreadForFirstSend?:
+    | ((
+        firstMessageText: string,
+      ) => Promise<{ readonly conversationId: string; readonly threadId: ThreadId }>)
+    | undefined;
+  /** Botvis: notifies the host once the first turn starts on the ensured bot thread. */
+  readonly onFirstSendCompleted?:
+    | ((conversationId: string, threadId: ThreadId) => void)
+    | undefined;
 }
 
 /**
@@ -377,6 +387,8 @@ export function useComposerSend(input: ComposerSendInput) {
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
     newThreadTitle,
+    onEnsureBotThreadForFirstSend,
+    onFirstSendCompleted,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -951,7 +963,8 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       return;
     }
-    if (!activeProject) {
+    const isBotFirstSend = isLocalDraftThread && onEnsureBotThreadForFirstSend !== undefined;
+    if (!activeProject && !isBotFirstSend) {
       toastManager.add(
         stackedThreadToast({
           type: "warning",
@@ -1321,7 +1334,7 @@ export function useComposerSend(input: ComposerSendInput) {
       usesAttachmentUploads: turnUsesAttachmentUploads,
       draftTarget: composerDraftTarget,
     });
-    if (multipleModelSelections !== null) {
+    if (multipleModelSelections !== null && activeProject) {
       await sendToMultipleModels({
         threadId: threadIdForSend,
         project: activeProject,
@@ -1394,9 +1407,8 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
     }
-    const sentDraftThreadRef = isLocalDraftThread
-      ? scopeThreadRef(environmentId, threadIdForSend)
-      : null;
+    const sentDraftThreadRef =
+      isLocalDraftThread && !isBotFirstSend ? scopeThreadRef(environmentId, threadIdForSend) : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(composerDraftTarget);
@@ -1450,11 +1462,32 @@ export function useComposerSend(input: ComposerSendInput) {
       failure = turnAttachmentsResult;
     }
 
+    let targetThreadIdForSend = threadIdForSend;
+    let ensuredBotThread: { readonly conversationId: string; readonly threadId: ThreadId } | null =
+      null;
+    if (failure === null && isBotFirstSend) {
+      const ensureResult = await settlePromise(() =>
+        onEnsureBotThreadForFirstSend(messageTextForSend),
+      );
+      if (ensureResult._tag === "Failure") {
+        failure = ensureResult;
+      } else {
+        ensuredBotThread = ensureResult.value;
+        targetThreadIdForSend = ensureResult.value.threadId;
+        if (!shouldQueueBehindActiveRun && targetThreadIdForSend !== threadIdForSend) {
+          anchorNewTurn(
+            scopedThreadKey(scopeThreadRef(activeThread.environmentId, targetThreadIdForSend)),
+            messageIdForSend,
+          );
+        }
+      }
+    }
+
     if (failure === null && compactBeforeSend) {
       const compactResult = await startThreadTurn({
         environmentId,
         input: {
-          threadId: threadIdForSend,
+          threadId: targetThreadIdForSend,
           message: {
             messageId: newMessageId(),
             role: "user",
@@ -1475,10 +1508,11 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
+      const shouldCreateThread = isLocalDraftThread && !isBotFirstSend && activeProject !== null;
       const bootstrap =
-        isLocalDraftThread || baseBranchForWorktree
+        shouldCreateThread || (baseBranchForWorktree && activeProject !== null)
           ? {
-              ...(isLocalDraftThread
+              ...(shouldCreateThread
                 ? {
                     createThread: {
                       projectId: activeProject.id,
@@ -1492,7 +1526,7 @@ export function useComposerSend(input: ComposerSendInput) {
                     },
                   }
                 : {}),
-              ...(baseBranchForWorktree
+              ...(baseBranchForWorktree && activeProject !== null
                 ? {
                     prepareWorktree: {
                       projectCwd: activeProject.workspaceRoot,
@@ -1505,8 +1539,8 @@ export function useComposerSend(input: ComposerSendInput) {
             }
           : undefined;
       const backgroundThreadRef =
-        submissionIntent === "background" && isLocalDraftThread
-          ? scopeThreadRef(environmentId, threadIdForSend)
+        !isBotFirstSend && submissionIntent === "background" && isLocalDraftThread
+          ? scopeThreadRef(environmentId, targetThreadIdForSend)
           : null;
       // Read the live session, not the render snapshot: the draft is finalized away once the
       // thread exists.
@@ -1519,7 +1553,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = startThreadTurn({
         environmentId,
         input: {
-          threadId: threadIdForSend,
+          threadId: targetThreadIdForSend,
           message: {
             messageId: messageIdForSend,
             role: "user",
@@ -1542,7 +1576,7 @@ export function useComposerSend(input: ComposerSendInput) {
           createdAt: messageCreatedAt,
         },
       });
-      if (backgroundThreadRef) {
+      if (backgroundThreadRef && activeProject) {
         try {
           backgroundDraftOpened = Boolean(
             await handleNewThread(
@@ -1572,7 +1606,7 @@ export function useComposerSend(input: ComposerSendInput) {
         turnStartSucceeded = true;
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
-            scopeThreadRef(environmentId, threadIdForSend),
+            scopeThreadRef(environmentId, targetThreadIdForSend),
             checkoutPullRequestUrl,
           );
         }
@@ -1590,6 +1624,15 @@ export function useComposerSend(input: ComposerSendInput) {
           } else {
             clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
           }
+        }
+        if (ensuredBotThread !== null) {
+          if (draftId) {
+            setDraftFirstSendPending(draftId, false);
+            if (useComposerDraftStore.getState().getDraftSession(draftId)) {
+              useComposerDraftStore.getState().clearDraftThread(composerDraftTarget);
+            }
+          }
+          onFirstSendCompleted?.(ensuredBotThread.conversationId, ensuredBotThread.threadId);
         }
         if (backgroundThreadRef) {
           if (backgroundDraftOpened) {
@@ -1609,6 +1652,7 @@ export function useComposerSend(input: ComposerSendInput) {
             });
           }
         } else if (
+          !isBotFirstSend &&
           submissionIntent === "background" &&
           currentRouteThreadKeyRef.current === routeThreadKey
         ) {
@@ -1620,7 +1664,12 @@ export function useComposerSend(input: ComposerSendInput) {
 
     if (failure !== null) {
       if (draftId) setDraftFirstSendPending(draftId, false);
-      if (isLocalDraftThread && draftId && draftThread) {
+      if (
+        isLocalDraftThread &&
+        draftId &&
+        draftThread &&
+        (!isBotFirstSend || useComposerDraftStore.getState().getDraftSession(draftId) !== null)
+      ) {
         restoreFailedDraftThread(
           draftId,
           draftThread,
@@ -1700,6 +1749,7 @@ export function useComposerSend(input: ComposerSendInput) {
           threadActionErrorText(error, "send your message", SEND_FAILURE_TAIL),
         );
         if (
+          !isBotFirstSend &&
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
         ) {

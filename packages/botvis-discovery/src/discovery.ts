@@ -73,10 +73,34 @@ export const CONFIG_FILE_WHITELIST = new Set<string>([
   "expo.json",
   "pyproject.toml",
   "requirements.txt",
+  "Pipfile",
   "Cargo.toml",
   "go.mod",
   "pubspec.yaml",
   "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "settings.gradle",
+  "settings.gradle.kts",
+  "composer.json",
+  "Gemfile",
+  "mix.exs",
+  "wails.json",
+  "tauri.conf.json",
+  "angular.json",
+  "nest-cli.json",
+  "wrangler.toml",
+  "wrangler.json",
+  "wrangler.jsonc",
+  "deno.json",
+  "deno.jsonc",
+  "bunfig.toml",
+  "capacitor.config.json",
+  "capacitor.config.ts",
+  "ionic.config.json",
+  "project.config.json",
+  "CMakeLists.txt",
+  "tsconfig.json",
   "Info.plist",
   "README.md",
   "readme.md",
@@ -98,6 +122,20 @@ export const CONFIG_FILE_WHITELIST = new Set<string>([
 
 const IMAGE_EXTENSIONS = new Set([".svg", ".png", ".ico", ".webp", ".jpg", ".jpeg", ".icns"]);
 const LOGO_BASENAME_PATTERN = /^(logo|icon|favicon|app-?icon|apple-touch-icon)(\.[^.]+)?$/i;
+const WEB_FAVICON_PATTERN = /^(favicon|apple-touch-icon(?:-precomposed)?)\.(svg|png|ico|webp)$/i;
+const WEB_ASSET_ICON_PATTERN = /^(logo|icon|app-?icon)\.(svg|png|ico|webp|jpg|jpeg)$/i;
+const PLAYSTORE_ICON_PATTERN = /^ic_launcher-playstore\.(png|webp)$/i;
+const ANDROID_DENSITY_DIRS = [
+  "mipmap-xxxhdpi",
+  "mipmap-xxhdpi",
+  "mipmap-xhdpi",
+  "mipmap-hdpi",
+  "mipmap-mdpi",
+  "drawable-xxxhdpi",
+  "drawable-xxhdpi",
+  "drawable-xhdpi",
+  "drawable",
+] as const;
 
 const MAX_METADATA_BYTES = 64 * 1024; // strict 64 KiB cap per config file
 
@@ -232,7 +270,24 @@ function tagsAndKind(evidence: DetectionEvidence[]): {
       "astro.config",
       "nuxt.config",
       "svelte.config",
+      "vue.config",
+      "angular.json",
+      "remix.config",
+      "gatsby.config",
+      "docusaurus.config",
       "web-framework",
+      "next",
+      "astro",
+      "nuxt",
+      "svelte",
+      "vue",
+      "angular",
+      "remix",
+      "gatsby",
+      "solid",
+      "qwik",
+      "docusaurus",
+      "vitepress",
     ].some((signal) => signals.has(signal))
   ) {
     tags.add("web");
@@ -242,23 +297,79 @@ function tagsAndKind(evidence: DetectionEvidence[]): {
   if (signals.has("vite.config") || signals.has("vite")) tags.add("vite");
   if (signals.has("nuxt.config") || signals.has("nuxt")) tags.add("nuxt");
   if (signals.has("svelte.config") || signals.has("svelte")) tags.add("svelte");
+  if (signals.has("vue.config") || signals.has("vue")) tags.add("vue");
+  if (signals.has("angular.json") || signals.has("angular")) tags.add("angular");
+  if (signals.has("remix.config") || signals.has("remix")) tags.add("remix");
+  if (signals.has("gatsby.config") || signals.has("gatsby")) tags.add("gatsby");
+  if (signals.has("solid")) tags.add("solid");
+  if (signals.has("qwik")) tags.add("qwik");
+  if (signals.has("docusaurus.config") || signals.has("docusaurus")) tags.add("docusaurus");
+  if (signals.has("vitepress")) tags.add("vitepress");
+  if (signals.has("react")) tags.add("react");
+  if (signals.has("tsconfig") || signals.has("typescript")) tags.add("typescript");
+  if (signals.has("deno")) tags.add("deno");
+  if (signals.has("bun")) tags.add("bun");
+  if (signals.has("wrangler")) tags.add("cloudflare-workers");
+  if (signals.has("nest-cli.json") || signals.has("nestjs")) tags.add("nestjs");
+  if (signals.has("hono")) tags.add("hono");
+  if (signals.has("fastify")) tags.add("fastify");
+  if (signals.has("express")) tags.add("express");
+  if (signals.has("koa")) tags.add("koa");
+  if (signals.has("trpc")) tags.add("trpc");
+
   if (signals.has("electron") || signals.has("electron-builder")) {
     tags.add("electron");
     tags.add("desktop");
   }
-  if (signals.has("expo") || signals.has("react-native") || signals.has("mobile-js")) {
+  if (signals.has("tauri")) {
+    tags.add("tauri");
+    tags.add("desktop");
+    tags.add("rust");
+  }
+  if (signals.has("wails")) {
+    tags.add("wails");
+    tags.add("desktop");
+    tags.add("go");
+  }
+  if (signals.has("unity")) {
+    tags.add("unity");
+    tags.add("csharp");
+  }
+
+  if (
+    [
+      "expo",
+      "react-native",
+      "mobile-js",
+      "capacitor",
+      "ionic",
+      "uniapp",
+      "taro",
+      "miniprogram",
+    ].some((signal) => signals.has(signal))
+  ) {
     tags.add("mobile");
     if (signals.has("expo")) tags.add("expo");
     if (signals.has("react-native")) tags.add("react-native");
+    if (signals.has("capacitor")) tags.add("capacitor");
+    if (signals.has("ionic")) tags.add("ionic");
+    if (signals.has("uniapp")) tags.add("uniapp");
+    if (signals.has("taro")) tags.add("taro");
+    if (signals.has("miniprogram")) tags.add("miniprogram");
   }
+
   if (
-    ["xcodeproj", "xcworkspace", "Package.swift", "Podfile", "Info.plist"].some((signal) =>
-      signals.has(signal),
+    ["xcodeproj", "xcworkspace", "Package.swift", "Podfile", "Info.plist", "ios-dir"].some(
+      (signal) => signals.has(signal),
     )
   ) {
     tags.add("apple");
     if (signals.has("Package.swift")) tags.add("swift");
+    if (signals.has("Podfile") || signals.has("Info.plist") || signals.has("ios-dir")) {
+      tags.add("ios");
+    }
   }
+
   if (
     [
       "settings.gradle",
@@ -267,26 +378,103 @@ function tagsAndKind(evidence: DetectionEvidence[]): {
       "gradlew",
       "pom.xml",
       "java-src",
+      "kotlin-src",
+      "kotlin",
+      "android",
+      "spring-boot",
+      "quarkus",
+      "micronaut",
     ].some((signal) => signals.has(signal))
   ) {
     if (
       signals.has("AndroidManifest.xml") ||
       signals.has("settings.gradle") ||
-      signals.has("gradlew")
+      signals.has("gradlew") ||
+      signals.has("android")
     ) {
       tags.add("android");
     }
     if (signals.has("pom.xml") || signals.has("java-src") || signals.has("build.gradle")) {
       tags.add("java");
     }
+    if (signals.has("kotlin-src") || signals.has("kotlin")) {
+      tags.add("kotlin");
+    }
+    if (signals.has("spring-boot")) tags.add("spring-boot");
+    if (signals.has("quarkus")) tags.add("quarkus");
+    if (signals.has("micronaut")) tags.add("micronaut");
   }
-  if (["pyproject.toml", "requirements.txt", "manage.py"].some((signal) => signals.has(signal))) {
+
+  if (
+    ["pyproject.toml", "requirements.txt", "Pipfile", "manage.py", "fastapi", "flask"].some(
+      (signal) => signals.has(signal),
+    )
+  ) {
     tags.add("python");
-    if (signals.has("manage.py")) tags.add("django");
+    if (signals.has("manage.py") || signals.has("django")) tags.add("django");
+    if (signals.has("fastapi")) tags.add("fastapi");
+    if (signals.has("flask")) tags.add("flask");
+    if (signals.has("streamlit")) tags.add("streamlit");
+    if (signals.has("gradio")) tags.add("gradio");
+    if (signals.has("pytorch")) tags.add("pytorch");
   }
-  if (signals.has("go.mod")) tags.add("go");
-  if (signals.has("Cargo.toml")) tags.add("rust");
-  if (signals.has("pubspec.yaml")) tags.add("flutter");
+
+  if (signals.has("go.mod") || signals.has("gin") || signals.has("fiber") || signals.has("echo")) {
+    tags.add("go");
+    if (signals.has("gin")) tags.add("gin");
+    if (signals.has("fiber")) tags.add("fiber");
+    if (signals.has("echo")) tags.add("echo");
+  }
+  if (signals.has("grpc")) tags.add("grpc");
+
+  if (
+    signals.has("Cargo.toml") ||
+    signals.has("axum") ||
+    signals.has("actix") ||
+    signals.has("rocket")
+  ) {
+    tags.add("rust");
+    if (signals.has("axum")) tags.add("axum");
+    if (signals.has("actix")) tags.add("actix");
+    if (signals.has("rocket")) tags.add("rocket");
+  }
+
+  if (signals.has("pubspec.yaml")) {
+    tags.add("flutter");
+    tags.add("dart");
+  }
+
+  if (
+    ["composer.json", "artisan", "wordpress", "laravel", "symfony"].some((signal) =>
+      signals.has(signal),
+    )
+  ) {
+    tags.add("php");
+    if (signals.has("artisan") || signals.has("laravel")) tags.add("laravel");
+    if (signals.has("symfony")) tags.add("symfony");
+    if (signals.has("wordpress")) tags.add("wordpress");
+  }
+
+  if (signals.has("Gemfile") || signals.has("rails")) {
+    tags.add("ruby");
+    if (signals.has("rails")) tags.add("rails");
+  }
+
+  if (signals.has("dotnet")) {
+    tags.add("dotnet");
+    tags.add("csharp");
+  }
+
+  if (signals.has("mix.exs") || signals.has("phoenix")) {
+    tags.add("elixir");
+    if (signals.has("phoenix")) tags.add("phoenix");
+  }
+
+  if (signals.has("CMakeLists.txt")) {
+    tags.add("cpp");
+    tags.add("cmake");
+  }
+
   if (["Dockerfile", "docker-compose.yml"].some((signal) => signals.has(signal))) {
     tags.add("docker");
     tags.add("container");
@@ -313,7 +501,12 @@ function tagsAndKind(evidence: DetectionEvidence[]): {
       !tags.has("backend") &&
       !tags.has("go") &&
       !tags.has("python") &&
-      !tags.has("rust"))
+      !tags.has("rust") &&
+      !tags.has("java") &&
+      !tags.has("php") &&
+      !tags.has("ruby") &&
+      !tags.has("dotnet") &&
+      !tags.has("elixir"))
   ) {
     kind = "infra";
   } else if (tags.has("desktop") || (tags.has("apple") && signals.has("xcodeproj"))) {
@@ -322,12 +515,64 @@ function tagsAndKind(evidence: DetectionEvidence[]): {
     tags.has("mobile") ||
     tags.has("flutter") ||
     tags.has("android") ||
-    tags.has("apple")
+    tags.has("apple") ||
+    tags.has("unity")
   ) {
     kind = "app";
+  } else if (
+    tags.has("nestjs") ||
+    tags.has("spring-boot") ||
+    tags.has("quarkus") ||
+    tags.has("micronaut") ||
+    tags.has("fastapi") ||
+    tags.has("flask") ||
+    tags.has("django") ||
+    tags.has("laravel") ||
+    tags.has("symfony") ||
+    tags.has("rails") ||
+    tags.has("phoenix") ||
+    tags.has("gin") ||
+    tags.has("fiber") ||
+    tags.has("echo") ||
+    tags.has("axum") ||
+    tags.has("actix") ||
+    tags.has("rocket") ||
+    tags.has("hono") ||
+    tags.has("fastify") ||
+    tags.has("express") ||
+    tags.has("koa")
+  ) {
+    kind =
+      tags.has("web") &&
+      !tags.has("python") &&
+      !tags.has("go") &&
+      !tags.has("rust") &&
+      !tags.has("java") &&
+      !tags.has("php") &&
+      !tags.has("ruby") &&
+      !tags.has("elixir")
+        ? tags.has("nestjs") ||
+          tags.has("fastify") ||
+          tags.has("express") ||
+          tags.has("koa") ||
+          tags.has("hono")
+          ? "backend"
+          : "web"
+        : "backend";
   } else if (tags.has("web")) {
     kind = "web";
-  } else if (tags.has("python") || tags.has("go") || tags.has("rust") || tags.has("java")) {
+  } else if (
+    tags.has("python") ||
+    tags.has("go") ||
+    tags.has("rust") ||
+    tags.has("java") ||
+    tags.has("kotlin") ||
+    tags.has("php") ||
+    tags.has("ruby") ||
+    tags.has("dotnet") ||
+    tags.has("elixir") ||
+    tags.has("cpp")
+  ) {
     kind = "backend";
   } else if (signals.has("git") || signals.has("git-worktree") || tags.size > 0) {
     kind = "library";
@@ -422,47 +667,212 @@ async function discoverLogos(
     }
   }
 
-  // Priority 4: public/, assets/, static/
-  for (const sub of ["public", "assets", "static"]) {
-    if (!metadata.directories.has(sub)) continue;
-    const subDir = join(projectDir, sub);
-    try {
-      const entries = await fs.readdir(subDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        const ext = extname(entry.name).toLowerCase();
-        if (IMAGE_EXTENSIONS.has(ext) && LOGO_BASENAME_PATTERN.test(entry.name)) {
-          pushCandidate(4, "public_assets", join(subDir, entry.name));
+  // Priority 4 & 5: Unified bounded BFS across web favicons, multi-module assets, and iOS/Android app icons
+  const rankWebAssetFile = (name: string): number => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("favicon.")) {
+      if (lower.endsWith(".svg")) return 0;
+      if (lower.endsWith(".png")) return 1;
+      if (lower.endsWith(".ico")) return 2;
+      if (lower.endsWith(".webp")) return 3;
+      return 4;
+    }
+    if (lower.startsWith("apple-touch-icon")) return 5;
+    if (
+      lower.startsWith("icon.") ||
+      lower.startsWith("app-icon.") ||
+      lower.startsWith("appicon.")
+    ) {
+      return 6;
+    }
+    return 7;
+  };
+
+  const scoreAppleIconFile = async (dir: string, name: string): Promise<number> => {
+    const lower = name.toLowerCase();
+    const ext = extname(lower);
+    let score = ext === ".icns" ? -500 : 100;
+    if (lower.includes("1024")) score += 1000;
+    if (lower.includes("@3x")) score += 500;
+    else if (lower.includes("@2x")) score += 300;
+    const dimMatch = lower.match(/(?:^|[^0-9])(\d{2,4})x\1(?:[^0-9]|$)/);
+    const singleDimMatch = lower.match(/[-_](\d{2,4})(?:@|\.)/);
+    const dim = Number(dimMatch?.[1] ?? singleDimMatch?.[1] ?? 0);
+    if (Number.isFinite(dim) && dim > 0) score += dim;
+    const st = await safeStat(join(dir, name));
+    if (st) score += Math.min(200, Math.floor(st.size / 1024));
+    return score;
+  };
+
+  const rankAndroidIconFile = (name: string): number => {
+    const lower = name.toLowerCase();
+    if (lower.includes("_background.")) return 999;
+    if (/^ic_launcher\.(png|webp|svg)$/.test(lower)) return 0;
+    if (/^ic_launcher_round\.(png|webp|svg)$/.test(lower)) return 1;
+    if (/^(app_icon|icon|logo)\.(png|webp|svg)$/.test(lower)) return 2;
+    if (/^ic_launcher_foreground\.(png|webp|svg)$/.test(lower)) return 3;
+    return 10;
+  };
+
+  const webAssetDirNames = new Set(["public", "static", "assets", "resources"]);
+  const excludedSet = new Set(DEFAULT_EXCLUDED_DIRECTORIES);
+  const visitedDirs = new Set<string>();
+  const playstoreIcons: string[] = [];
+  const mobileIconResults: string[] = [];
+  let visitedCount = 0;
+  const MAX_LOGO_SCAN_DIRS = 400;
+  const MAX_LOGO_SCAN_DEPTH = 7;
+
+  const queue: Array<{
+    dir: string;
+    name: string;
+    relPath: string;
+    depth: number;
+    inWebAssetDir: boolean;
+    inXcassets: boolean;
+  }> = [];
+
+  for (const dirName of [...metadata.directories].sort()) {
+    if (dirName.startsWith(".") || excludedSet.has(dirName)) continue;
+    queue.push({
+      dir: join(projectDir, dirName),
+      name: dirName,
+      relPath: dirName,
+      depth: 1,
+      inWebAssetDir: webAssetDirNames.has(dirName),
+      inXcassets: dirName.toLowerCase().endsWith(".xcassets"),
+    });
+  }
+
+  while (queue.length > 0 && visitedCount < MAX_LOGO_SCAN_DIRS) {
+    const current = queue.shift()!;
+    if (visitedDirs.has(current.dir)) continue;
+    visitedDirs.add(current.dir);
+    visitedCount += 1;
+
+    // 1. iOS / Apple *.appiconset
+    if (current.name.toLowerCase().endsWith(".appiconset")) {
+      try {
+        const entries = await fs.readdir(current.dir, { withFileTypes: true });
+        const imgFiles = entries
+          .filter(
+            (e) =>
+              e.isFile() &&
+              !e.isSymbolicLink() &&
+              IMAGE_EXTENSIONS.has(extname(e.name).toLowerCase()),
+          )
+          .map((e) => e.name)
+          .sort();
+        if (imgFiles.length > 0) {
+          let bestName = imgFiles[0]!;
+          let bestScore = await scoreAppleIconFile(current.dir, bestName);
+          for (let i = 1; i < imgFiles.length; i += 1) {
+            const candidateName = imgFiles[i]!;
+            const s = await scoreAppleIconFile(current.dir, candidateName);
+            if (s > bestScore) {
+              bestScore = s;
+              bestName = candidateName;
+            }
+          }
+          mobileIconResults.push(join(current.dir, bestName));
         }
+      } catch {
+        // ignore unreadable appiconset
+      }
+      continue;
+    }
+
+    // 2. Android res directory
+    if (current.name === "res") {
+      let foundInRes = false;
+      for (const densityDir of ANDROID_DENSITY_DIRS) {
+        const targetDir = join(current.dir, densityDir);
+        try {
+          const entries = await fs.readdir(targetDir, { withFileTypes: true });
+          const imgs = entries
+            .filter((e) => {
+              if (!e.isFile() || e.isSymbolicLink()) return false;
+              const ext = extname(e.name).toLowerCase();
+              return (
+                (ext === ".png" ||
+                  ext === ".webp" ||
+                  ext === ".svg" ||
+                  ext === ".jpg" ||
+                  ext === ".jpeg") &&
+                !/_background\./i.test(e.name)
+              );
+            })
+            .map((e) => e.name)
+            .sort((a, b) => rankAndroidIconFile(a) - rankAndroidIconFile(b) || a.localeCompare(b));
+          if (imgs.length > 0) {
+            mobileIconResults.push(join(targetDir, imgs[0]!));
+            foundInRes = true;
+            break;
+          }
+        } catch {
+          // density dir missing
+        }
+      }
+      if (foundInRes) continue;
+    }
+
+    try {
+      const entries = await fs.readdir(current.dir, { withFileTypes: true });
+      const matchedWebFiles: string[] = [];
+      const subDirs: string[] = [];
+      const isNextAppDir =
+        (current.name === "app" ||
+          current.relPath === "src/app" ||
+          current.relPath.endsWith("/src/app") ||
+          current.relPath.endsWith("/app")) &&
+        !current.relPath.toLowerCase().includes("android");
+
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isFile()) {
+          if (current.inXcassets) continue;
+          if (PLAYSTORE_ICON_PATTERN.test(entry.name)) {
+            playstoreIcons.push(join(current.dir, entry.name));
+            continue;
+          }
+          const isTargetFavicon = WEB_FAVICON_PATTERN.test(entry.name);
+          const isWebAsset =
+            (current.inWebAssetDir || isNextAppDir) && WEB_ASSET_ICON_PATTERN.test(entry.name);
+          if (isTargetFavicon || isWebAsset) {
+            matchedWebFiles.push(entry.name);
+          }
+        } else if (entry.isDirectory() && current.depth < MAX_LOGO_SCAN_DEPTH) {
+          if (entry.name.startsWith(".") || excludedSet.has(entry.name)) {
+            continue;
+          }
+          subDirs.push(entry.name);
+        }
+      }
+
+      matchedWebFiles.sort(
+        (a, b) => rankWebAssetFile(a) - rankWebAssetFile(b) || a.localeCompare(b),
+      );
+      for (const fileName of matchedWebFiles) {
+        pushCandidate(4, "public_assets", join(current.dir, fileName));
+      }
+
+      for (const subName of subDirs.sort()) {
+        queue.push({
+          dir: join(current.dir, subName),
+          name: subName,
+          relPath: `${current.relPath}/${subName}`,
+          depth: current.depth + 1,
+          inWebAssetDir: current.inWebAssetDir || webAssetDirNames.has(subName),
+          inXcassets: current.inXcassets || subName.toLowerCase().endsWith(".xcassets"),
+        });
       }
     } catch {
       // ignore unreadable subdirectory
     }
   }
 
-  // Priority 5: iOS and Android App Icon directories
-  const mobileIconDirs = [
-    join(projectDir, "Assets.xcassets", "AppIcon.appiconset"),
-    join(projectDir, "ios", "Runner", "Assets.xcassets", "AppIcon.appiconset"),
-    join(projectDir, "app", "src", "main", "res", "mipmap-xxxhdpi"),
-    join(projectDir, "app", "src", "main", "res", "mipmap-xxhdpi"),
-    join(projectDir, "android", "app", "src", "main", "res", "mipmap-xxxhdpi"),
-  ];
-  for (const iconDir of mobileIconDirs) {
-    if (!pathInside(projectDir, iconDir)) continue;
-    try {
-      const entries = await fs.readdir(iconDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        const ext = extname(entry.name).toLowerCase();
-        if (IMAGE_EXTENSIONS.has(ext)) {
-          pushCandidate(5, "mobile_icon", join(iconDir, entry.name));
-          break;
-        }
-      }
-    } catch {
-      // ignore missing mobile icon dir
-    }
+  for (const p of [...playstoreIcons, ...mobileIconResults]) {
+    pushCandidate(5, "mobile_icon", p);
   }
 
   // Priority 6: README image references
@@ -534,6 +944,28 @@ async function detect(
     ["vite.config", "vite.config.*", 0.75, "Vite configuration"],
     ["nuxt.config", "nuxt.config.*", 0.85, "Nuxt configuration"],
     ["svelte.config", "svelte.config.*", 0.8, "Svelte configuration"],
+    ["vue.config", "vue.config.*", 0.8, "Vue CLI configuration"],
+    ["angular.json", "angular.json", 0.85, "Angular workspace configuration"],
+    ["remix.config", "remix.config.*", 0.85, "Remix configuration"],
+    ["remix.config", "react-router.config.*", 0.85, "React Router framework configuration"],
+    ["gatsby.config", "gatsby-config.*", 0.85, "Gatsby configuration"],
+    ["docusaurus.config", "docusaurus.config.*", 0.85, "Docusaurus configuration"],
+    ["nest-cli.json", "nest-cli.json", 0.85, "NestJS CLI configuration"],
+    ["wrangler", "wrangler.toml", 0.8, "Cloudflare Wrangler configuration"],
+    ["wrangler", "wrangler.json", 0.8, "Cloudflare Wrangler configuration"],
+    ["wrangler", "wrangler.jsonc", 0.8, "Cloudflare Wrangler configuration"],
+    ["deno", "deno.json", 0.85, "Deno configuration"],
+    ["deno", "deno.jsonc", 0.85, "Deno configuration"],
+    ["bun", "bunfig.toml", 0.45, "Bun configuration"],
+    ["bun", "bun.lock", 0.3, "Bun lockfile"],
+    ["bun", "bun.lockb", 0.3, "Bun binary lockfile"],
+    ["tsconfig", "tsconfig.json", 0.25, "TypeScript configuration"],
+    ["wails", "wails.json", 0.9, "Wails desktop configuration"],
+    ["tauri", "tauri.conf.json", 0.9, "Tauri desktop configuration"],
+    ["tauri", "src-tauri", 0.9, "Tauri Rust source directory"],
+    ["capacitor", "capacitor.config.*", 0.85, "Capacitor mobile configuration"],
+    ["ionic", "ionic.config.json", 0.85, "Ionic configuration"],
+    ["miniprogram", "app.wxss", 0.85, "WeChat Mini Program stylesheet"],
     ["electron-builder", "electron-builder.*", 0.9, "Electron Builder configuration"],
     ["xcodeproj", "*.xcodeproj", 0.95, "Xcode project"],
     ["xcworkspace", "*.xcworkspace", 0.95, "Xcode workspace"],
@@ -547,10 +979,19 @@ async function detect(
     ["pom.xml", "pom.xml", 0.9, "Maven project object model"],
     ["pyproject.toml", "pyproject.toml", 0.9, "Python project manifest"],
     ["requirements.txt", "requirements.txt", 0.65, "Python requirements"],
+    ["Pipfile", "Pipfile", 0.8, "Python Pipenv manifest"],
     ["manage.py", "manage.py", 0.8, "Django project entry point"],
     ["go.mod", "go.mod", 0.95, "Go module"],
     ["Cargo.toml", "Cargo.toml", 0.95, "Rust package manifest"],
     ["pubspec.yaml", "pubspec.yaml", 0.95, "Flutter/Dart package manifest"],
+    ["composer.json", "composer.json", 0.85, "PHP Composer manifest"],
+    ["artisan", "artisan", 0.8, "Laravel Artisan CLI"],
+    ["wordpress", "wp-config.php", 0.85, "WordPress configuration"],
+    ["Gemfile", "Gemfile", 0.85, "Ruby Bundler manifest"],
+    ["dotnet", "*.csproj", 0.85, ".NET C# project"],
+    ["dotnet", "*.sln", 0.85, ".NET solution"],
+    ["CMakeLists.txt", "CMakeLists.txt", 0.8, "CMake C/C++ build file"],
+    ["mix.exs", "mix.exs", 0.85, "Elixir Mix project"],
     ["Dockerfile", "Dockerfile", 0.65, "Docker image definition"],
     ["docker-compose.yml", "docker-compose.yml", 0.7, "Docker Compose definition"],
     ["docker-compose.yml", "docker-compose.yaml", 0.7, "Docker Compose definition"],
@@ -579,11 +1020,12 @@ async function detect(
     addEvidence(evidence, "*.tf", path, 0.85, "Terraform configuration");
   }
 
-  // Check Java standard source layout (src/main/java or src/test/java)
+  // Check Java/Kotlin standard source layout (src/main/java, src/test/java, src/main/kotlin)
   if (dirs.has("src")) {
-    const [mainJava, testJava] = await Promise.all([
+    const [mainJava, testJava, mainKotlin] = await Promise.all([
       safeStat(join(path, "src", "main", "java")),
       safeStat(join(path, "src", "test", "java")),
+      safeStat(join(path, "src", "main", "kotlin")),
     ]);
     if (mainJava?.isDirectory || testJava?.isDirectory) {
       addEvidence(
@@ -594,6 +1036,44 @@ async function detect(
         "Java standard source tree",
       );
     }
+    if (mainKotlin?.isDirectory) {
+      addEvidence(
+        evidence,
+        "kotlin-src",
+        join(path, "src", "main", "kotlin"),
+        0.7,
+        "Kotlin standard source tree",
+      );
+    }
+  }
+
+  // Check standard Android app/src/main/AndroidManifest.xml layout
+  if (dirs.has("app")) {
+    const appManifest = await safeStat(join(path, "app", "src", "main", "AndroidManifest.xml"));
+    if (appManifest?.isFile) {
+      addEvidence(
+        evidence,
+        "AndroidManifest.xml",
+        join(path, "app", "src", "main", "AndroidManifest.xml"),
+        0.9,
+        "Android application manifest",
+      );
+    }
+  }
+
+  // Check Unity project layout
+  if (dirs.has("Assets") && dirs.has("ProjectSettings") && dirs.has("Packages")) {
+    addEvidence(evidence, "unity", pathFor("ProjectSettings"), 0.9, "Unity project directories");
+  }
+
+  if (names.has("build.gradle.kts")) {
+    addEvidence(
+      evidence,
+      "kotlin",
+      pathFor("build.gradle.kts"),
+      0.15,
+      "Kotlin Gradle build script",
+    );
   }
 
   if (
@@ -639,11 +1119,71 @@ async function detect(
           addEvidence(evidence, "vite", pathFor("package.json"), 0.3, "Vite dependency");
         if (allDeps.nuxt)
           addEvidence(evidence, "nuxt", pathFor("package.json"), 0.35, "Nuxt dependency");
-        if (allDeps.svelte)
+        if (allDeps.svelte || allDeps["@sveltejs/kit"])
           addEvidence(evidence, "svelte", pathFor("package.json"), 0.3, "Svelte dependency");
+        if (allDeps.vue || allDeps["@vue/cli-service"])
+          addEvidence(evidence, "vue", pathFor("package.json"), 0.3, "Vue dependency");
+        if (allDeps["@angular/core"])
+          addEvidence(evidence, "angular", pathFor("package.json"), 0.35, "Angular dependency");
+        if (
+          allDeps["@remix-run/react"] ||
+          allDeps["@remix-run/node"] ||
+          allDeps["@react-router/dev"]
+        )
+          addEvidence(evidence, "remix", pathFor("package.json"), 0.35, "Remix dependency");
+        if (allDeps.gatsby)
+          addEvidence(evidence, "gatsby", pathFor("package.json"), 0.35, "Gatsby dependency");
+        if (allDeps["solid-js"])
+          addEvidence(evidence, "solid", pathFor("package.json"), 0.3, "SolidJS dependency");
+        if (allDeps["@builder.io/qwik"])
+          addEvidence(evidence, "qwik", pathFor("package.json"), 0.3, "Qwik dependency");
+        if (allDeps["@docusaurus/core"])
+          addEvidence(
+            evidence,
+            "docusaurus",
+            pathFor("package.json"),
+            0.35,
+            "Docusaurus dependency",
+          );
+        if (allDeps.vitepress)
+          addEvidence(evidence, "vitepress", pathFor("package.json"), 0.3, "VitePress dependency");
+        if (allDeps.react || allDeps["react-dom"])
+          addEvidence(evidence, "react", pathFor("package.json"), 0.15, "React dependency");
+        if (allDeps.typescript)
+          addEvidence(
+            evidence,
+            "typescript",
+            pathFor("package.json"),
+            0.15,
+            "TypeScript dependency",
+          );
+        if (allDeps["@nestjs/core"])
+          addEvidence(evidence, "nestjs", pathFor("package.json"), 0.35, "NestJS dependency");
+        if (allDeps.hono)
+          addEvidence(evidence, "hono", pathFor("package.json"), 0.2, "Hono dependency");
+        if (allDeps.fastify)
+          addEvidence(evidence, "fastify", pathFor("package.json"), 0.2, "Fastify dependency");
+        if (allDeps.express)
+          addEvidence(evidence, "express", pathFor("package.json"), 0.2, "Express dependency");
+        if (allDeps.koa)
+          addEvidence(evidence, "koa", pathFor("package.json"), 0.2, "Koa dependency");
+        if (allDeps["@trpc/server"])
+          addEvidence(evidence, "trpc", pathFor("package.json"), 0.15, "tRPC dependency");
+        if (allDeps.wrangler)
+          addEvidence(evidence, "wrangler", pathFor("package.json"), 0.25, "Wrangler dependency");
         if (allDeps.electron || allDeps["electron-builder"]) {
           addEvidence(evidence, "electron", pathFor("package.json"), 0.9, "Electron dependency");
         }
+        if (allDeps["@tauri-apps/cli"] || allDeps["@tauri-apps/api"])
+          addEvidence(evidence, "tauri", pathFor("package.json"), 0.85, "Tauri dependency");
+        if (allDeps["@capacitor/core"])
+          addEvidence(evidence, "capacitor", pathFor("package.json"), 0.8, "Capacitor dependency");
+        if (allDeps["@ionic/angular"] || allDeps["@ionic/react"] || allDeps["@ionic/vue"])
+          addEvidence(evidence, "ionic", pathFor("package.json"), 0.8, "Ionic dependency");
+        if (allDeps["@dcloudio/uni-app"])
+          addEvidence(evidence, "uniapp", pathFor("package.json"), 0.8, "uni-app dependency");
+        if (allDeps["@tarojs/taro"])
+          addEvidence(evidence, "taro", pathFor("package.json"), 0.8, "Taro dependency");
         if (allDeps.expo)
           addEvidence(evidence, "expo", pathFor("package.json"), 0.85, "Expo dependency");
         if (allDeps["react-native"]) {
@@ -692,6 +1232,313 @@ async function detect(
     if (plist) {
       const iconMatch = plist.match(/<key>CFBundleIconFile<\/key>\s*<string>([^<]+)<\/string>/i);
       if (iconMatch?.[1]) configIconCandidates.push(iconMatch[1]);
+    }
+  }
+
+  if (names.has("project.config.json")) {
+    const contents = await boundedReadConfig(path, "project.config.json", maxBytes);
+    if (contents && (/"miniprogramRoot"/i.test(contents) || /"appid"/i.test(contents))) {
+      addEvidence(
+        evidence,
+        "miniprogram",
+        pathFor("project.config.json"),
+        0.85,
+        "Mini Program config",
+      );
+    }
+  }
+
+  for (const pyFile of ["pyproject.toml", "requirements.txt", "Pipfile"]) {
+    if (!names.has(pyFile)) continue;
+    const contents = await boundedReadConfig(path, pyFile, maxBytes);
+    if (!contents) continue;
+    const pyMatches: [string, RegExp, string][] = [
+      ["fastapi", /\bfastapi\b/i, "FastAPI Python dependency"],
+      ["flask", /\bflask\b/i, "Flask Python dependency"],
+      ["django", /\bdjango\b/i, "Django Python dependency"],
+      ["streamlit", /\bstreamlit\b/i, "Streamlit Python dependency"],
+      ["gradio", /\bgradio\b/i, "Gradio Python dependency"],
+      ["pytorch", /\b(?:pytorch|torch)\b/i, "PyTorch Python dependency"],
+    ];
+    for (const [sig, re, detail] of pyMatches) {
+      if (re.test(contents)) addEvidence(evidence, sig, pathFor(pyFile), 0.15, detail);
+    }
+  }
+
+  for (const jvmFile of ["pom.xml", "build.gradle", "build.gradle.kts"]) {
+    if (!names.has(jvmFile)) continue;
+    const contents = await boundedReadConfig(path, jvmFile, maxBytes);
+    if (!contents) continue;
+    if (/spring-boot|org\.springframework\.boot/i.test(contents)) {
+      addEvidence(evidence, "spring-boot", pathFor(jvmFile), 0.15, "Spring Boot dependency");
+    }
+    if (/io\.quarkus/i.test(contents)) {
+      addEvidence(evidence, "quarkus", pathFor(jvmFile), 0.15, "Quarkus dependency");
+    }
+    if (/io\.micronaut/i.test(contents)) {
+      addEvidence(evidence, "micronaut", pathFor(jvmFile), 0.15, "Micronaut dependency");
+    }
+    if (/org\.jetbrains\.kotlin|\bkotlin\b/i.test(contents)) {
+      addEvidence(evidence, "kotlin", pathFor(jvmFile), 0.15, "Kotlin JVM configuration");
+    }
+    if (/com\.android\.(?:application|library)/i.test(contents)) {
+      addEvidence(evidence, "android", pathFor(jvmFile), 0.15, "Android Gradle plugin");
+    }
+  }
+
+  if (names.has("go.mod")) {
+    const contents = await boundedReadConfig(path, "go.mod", maxBytes);
+    if (contents) {
+      if (contents.includes("github.com/wailsapp/wails")) {
+        addEvidence(evidence, "wails", pathFor("go.mod"), 0.15, "Wails Go dependency");
+      }
+      if (contents.includes("github.com/gin-gonic/gin")) {
+        addEvidence(evidence, "gin", pathFor("go.mod"), 0.15, "Gin Go dependency");
+      }
+      if (contents.includes("github.com/gofiber/fiber")) {
+        addEvidence(evidence, "fiber", pathFor("go.mod"), 0.15, "Fiber Go dependency");
+      }
+      if (contents.includes("github.com/labstack/echo")) {
+        addEvidence(evidence, "echo", pathFor("go.mod"), 0.15, "Echo Go dependency");
+      }
+      if (contents.includes("google.golang.org/grpc")) {
+        addEvidence(evidence, "grpc", pathFor("go.mod"), 0.15, "gRPC Go dependency");
+      }
+    }
+  }
+
+  if (names.has("Cargo.toml")) {
+    const contents = await boundedReadConfig(path, "Cargo.toml", maxBytes);
+    if (contents) {
+      if (/\btauri\b/i.test(contents)) {
+        addEvidence(evidence, "tauri", pathFor("Cargo.toml"), 0.15, "Tauri Rust dependency");
+      }
+      if (/\baxum\b/i.test(contents)) {
+        addEvidence(evidence, "axum", pathFor("Cargo.toml"), 0.15, "Axum Rust dependency");
+      }
+      if (/\bactix-web\b/i.test(contents)) {
+        addEvidence(evidence, "actix", pathFor("Cargo.toml"), 0.15, "Actix Web Rust dependency");
+      }
+      if (/\brocket\b/i.test(contents)) {
+        addEvidence(evidence, "rocket", pathFor("Cargo.toml"), 0.15, "Rocket Rust dependency");
+      }
+    }
+  }
+
+  if (names.has("composer.json")) {
+    const contents = await boundedReadConfig(path, "composer.json", maxBytes);
+    if (contents) {
+      if (contents.includes("laravel/framework")) {
+        addEvidence(evidence, "laravel", pathFor("composer.json"), 0.15, "Laravel dependency");
+      }
+      if (contents.includes("symfony/framework-bundle")) {
+        addEvidence(evidence, "symfony", pathFor("composer.json"), 0.15, "Symfony dependency");
+      }
+    }
+  }
+
+  if (names.has("Gemfile")) {
+    const contents = await boundedReadConfig(path, "Gemfile", maxBytes);
+    if (contents && /\brails\b/i.test(contents)) {
+      addEvidence(evidence, "rails", pathFor("Gemfile"), 0.15, "Ruby on Rails dependency");
+    }
+  }
+
+  if (names.has("mix.exs")) {
+    const contents = await boundedReadConfig(path, "mix.exs", maxBytes);
+    if (contents && /:phoenix\b/i.test(contents)) {
+      addEvidence(evidence, "phoenix", pathFor("mix.exs"), 0.15, "Phoenix Elixir dependency");
+    }
+  }
+
+  if (names.has("pubspec.yaml")) {
+    const contents = await boundedReadConfig(path, "pubspec.yaml", maxBytes);
+    if (contents) {
+      const iconMatch = contents.match(/image_path\s*:\s*["']?([^\s"']+)/m);
+      if (iconMatch?.[1]) configIconCandidates.push(iconMatch[1]);
+    }
+  }
+
+  for (const tauriRel of ["tauri.conf.json", join("src-tauri", "tauri.conf.json")]) {
+    const full = join(path, tauriRel);
+    const st = await safeStat(full);
+    if (!st?.isFile) continue;
+    try {
+      const handle = await fs.open(full, "r");
+      try {
+        const buffer = Buffer.alloc(maxBytes);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+        const parsed = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8")) as {
+          bundle?: { icon?: unknown };
+        };
+        addEvidence(evidence, "tauri", full, 0, "Tauri configuration");
+        if (Array.isArray(parsed.bundle?.icon)) {
+          const baseDir = tauriRel.includes("src-tauri") ? "src-tauri" : ".";
+          for (const ic of parsed.bundle.icon) {
+            if (typeof ic === "string" && ic.trim()) {
+              configIconCandidates.push(baseDir === "." ? ic.trim() : join(baseDir, ic.trim()));
+            }
+          }
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      // ignore invalid tauri.conf.json
+    }
+  }
+
+  // Lightweight submodule framework peek (weight 0 so root confidence/reviewState remain unchanged)
+  const peekSubdirs: string[] = [];
+  const directModuleNames = [
+    "frontend",
+    "backend",
+    "server",
+    "client",
+    "web",
+    "mobile",
+    "ios",
+    "android",
+    "desktop",
+    "src-tauri",
+    "composeApp",
+  ];
+  for (const sub of directModuleNames) {
+    if (dirs.has(sub)) peekSubdirs.push(join(path, sub));
+  }
+  const containerDirs = ["apps", "packages", "services", "modules"];
+  let containerChildrenAdded = 0;
+  for (const container of containerDirs) {
+    if (!dirs.has(container) || containerChildrenAdded >= 8) continue;
+    try {
+      const containerEntries = await fs.readdir(join(path, container), { withFileTypes: true });
+      for (const entry of containerEntries.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (containerChildrenAdded >= 8) break;
+        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+        peekSubdirs.push(join(path, container, entry.name));
+        containerChildrenAdded += 1;
+      }
+    } catch {
+      // ignore unreadable container
+    }
+  }
+
+  for (const subDir of peekSubdirs.slice(0, 12)) {
+    try {
+      const subMeta = await readDirectory(subDir);
+      const subNames = subMeta.files;
+      const subDirs = subMeta.directories;
+      const subBase = basename(subDir);
+      if (subBase === "ios" && (subNames.size > 0 || subDirs.size > 0)) {
+        addEvidence(evidence, "ios-dir", subDir, 0, "iOS module directory");
+      }
+      if (subBase === "android" && (subNames.size > 0 || subDirs.size > 0)) {
+        addEvidence(evidence, "android", subDir, 0, "Android module directory");
+      }
+      if ([...subNames].some((n) => n.startsWith("next.config.")))
+        addEvidence(evidence, "next", subDir, 0, "Submodule Next.js");
+      if ([...subNames].some((n) => n.startsWith("astro.config.")))
+        addEvidence(evidence, "astro", subDir, 0, "Submodule Astro");
+      if ([...subNames].some((n) => n.startsWith("nuxt.config.")))
+        addEvidence(evidence, "nuxt", subDir, 0, "Submodule Nuxt");
+      if ([...subNames].some((n) => n.startsWith("svelte.config.")))
+        addEvidence(evidence, "svelte", subDir, 0, "Submodule Svelte");
+      if (subNames.has("angular.json"))
+        addEvidence(evidence, "angular", subDir, 0, "Submodule Angular");
+      if (subNames.has("wails.json")) addEvidence(evidence, "wails", subDir, 0, "Submodule Wails");
+      if (subNames.has("tauri.conf.json"))
+        addEvidence(evidence, "tauri", subDir, 0, "Submodule Tauri");
+      if (subNames.has("go.mod"))
+        addEvidence(evidence, "go.mod", join(subDir, "go.mod"), 0, "Submodule Go");
+      if (subNames.has("Cargo.toml"))
+        addEvidence(evidence, "Cargo.toml", join(subDir, "Cargo.toml"), 0, "Submodule Rust");
+      if (subNames.has("pyproject.toml"))
+        addEvidence(
+          evidence,
+          "pyproject.toml",
+          join(subDir, "pyproject.toml"),
+          0,
+          "Submodule Python",
+        );
+      if (subNames.has("requirements.txt"))
+        addEvidence(
+          evidence,
+          "requirements.txt",
+          join(subDir, "requirements.txt"),
+          0,
+          "Submodule Python",
+        );
+      if (subNames.has("pubspec.yaml"))
+        addEvidence(evidence, "pubspec.yaml", join(subDir, "pubspec.yaml"), 0, "Submodule Flutter");
+      if (subNames.has("pom.xml"))
+        addEvidence(evidence, "pom.xml", join(subDir, "pom.xml"), 0, "Submodule Maven");
+      if (subNames.has("AndroidManifest.xml"))
+        addEvidence(
+          evidence,
+          "AndroidManifest.xml",
+          join(subDir, "AndroidManifest.xml"),
+          0,
+          "Submodule Android",
+        );
+      if (subNames.has("Podfile"))
+        addEvidence(evidence, "Podfile", join(subDir, "Podfile"), 0, "Submodule iOS Podfile");
+      if ([...subDirs].some((d) => d.endsWith(".xcodeproj")))
+        addEvidence(evidence, "xcodeproj", subDir, 0, "Submodule Xcode");
+      if (subNames.has("package.json")) {
+        const subPkgRaw = await boundedReadConfig(subDir, "package.json", maxBytes);
+        if (subPkgRaw) {
+          try {
+            const subPkg = JSON.parse(subPkgRaw) as Record<string, unknown>;
+            const subAllDeps: Record<string, unknown> = {
+              ...(typeof subPkg.dependencies === "object" && subPkg.dependencies
+                ? (subPkg.dependencies as Record<string, unknown>)
+                : {}),
+              ...(typeof subPkg.devDependencies === "object" && subPkg.devDependencies
+                ? (subPkg.devDependencies as Record<string, unknown>)
+                : {}),
+            };
+            for (const [dep, sig] of [
+              ["next", "next"],
+              ["astro", "astro"],
+              ["nuxt", "nuxt"],
+              ["vue", "vue"],
+              ["@angular/core", "angular"],
+              ["svelte", "svelte"],
+              ["@nestjs/core", "nestjs"],
+              ["vite", "vite"],
+              ["expo", "expo"],
+              ["react-native", "react-native"],
+              ["electron", "electron"],
+              ["@tauri-apps/cli", "tauri"],
+            ] as const) {
+              if (subAllDeps[dep])
+                addEvidence(evidence, sig, join(subDir, "package.json"), 0, `Submodule ${sig}`);
+            }
+          } catch {
+            // ignore unparseable submodule package.json
+          }
+        }
+      }
+      if (subNames.has("pom.xml")) {
+        const subPom = await boundedReadConfig(subDir, "pom.xml", maxBytes);
+        if (subPom && /spring-boot|org\.springframework\.boot/i.test(subPom)) {
+          addEvidence(evidence, "spring-boot", join(subDir, "pom.xml"), 0, "Submodule Spring Boot");
+        }
+      }
+      if (subNames.has("pyproject.toml") || subNames.has("requirements.txt")) {
+        const pyName = subNames.has("pyproject.toml") ? "pyproject.toml" : "requirements.txt";
+        const subPy = await boundedReadConfig(subDir, pyName, maxBytes);
+        if (subPy) {
+          if (/\bfastapi\b/i.test(subPy))
+            addEvidence(evidence, "fastapi", join(subDir, pyName), 0, "Submodule FastAPI");
+          if (/\bdjango\b/i.test(subPy))
+            addEvidence(evidence, "django", join(subDir, pyName), 0, "Submodule Django");
+          if (/\bflask\b/i.test(subPy))
+            addEvidence(evidence, "flask", join(subDir, pyName), 0, "Submodule Flask");
+        }
+      }
+    } catch {
+      // ignore unreadable submodule
     }
   }
 
@@ -1079,6 +1926,33 @@ export class ProjectDiscovery {
       aborted,
       paused,
       errors,
+    };
+  }
+
+  static async inspectDirectory(projectDir: string): Promise<{
+    kind: ProjectKind;
+    derivedTags: string[];
+    logoRef: string | null;
+    logoCandidates: LogoCandidate[];
+    fingerprint: string;
+    gitCommonDir: string | null;
+    remoteUrl: string | null;
+    defaultBranch: string | null;
+    packageName: string | null;
+  }> {
+    const resolvedDir = normalizePath(projectDir);
+    const metadata = await readDirectory(resolvedDir);
+    const detected = await detect(resolvedDir, metadata);
+    return {
+      kind: detected.kind,
+      derivedTags: detected.tags,
+      logoRef: detected.logos[0]?.path ?? null,
+      logoCandidates: detected.logos,
+      fingerprint: detected.fingerprint,
+      gitCommonDir: detected.git.commonDir,
+      remoteUrl: detected.git.remoteUrl,
+      defaultBranch: detected.git.defaultBranch,
+      packageName: detected.packageName,
     };
   }
 

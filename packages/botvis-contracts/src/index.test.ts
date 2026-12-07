@@ -40,6 +40,18 @@ describe("@botvis/contracts", () => {
       expect(route.startsWith("/api/extensions/botvis.core/")).toBe(true);
     }
     expect(new Set(routes).size).toBe(routes.length);
+    expect(BOTVIS_HTTP_ROUTES.conversationEnsureThread).toBe(
+      "/api/extensions/botvis.core/conversations/:conversationId/ensure-thread",
+    );
+    expect(BOTVIS_HTTP_ROUTES.threadContext).toBe(
+      "/api/extensions/botvis.core/threads/:threadId/context",
+    );
+    expect(BOTVIS_HTTP_ROUTES.threadDispatchMention).toBe(
+      "/api/extensions/botvis.core/threads/:threadId/dispatch-mention",
+    );
+    expect(BOTVIS_HTTP_ROUTES.threadProjectAction).toBe(
+      "/api/extensions/botvis.core/threads/:threadId/project-action",
+    );
   });
 
   it("exposes all 9 canonical Supervisor tools and strict Inbox status ordering", () => {

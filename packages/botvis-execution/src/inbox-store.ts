@@ -21,6 +21,9 @@ import type {
   TaskReadReceipt,
   TaskStatus,
   TaskTransitionCommand,
+  ThreadTurnEnrichment,
+  ThreadTurnEnrichmentPayload,
+  UpsertThreadTurnContextInput,
 } from "./types.ts";
 
 export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
@@ -731,6 +734,30 @@ export class InboxStore {
           }
           continue;
         }
+        if (input.action === "delete") {
+          if (hasActiveRun || hasActiveLease) {
+            items.push({
+              taskId,
+              status: "invalid_state",
+              reason: "Cannot delete task while a run or lease is active; cancel it first",
+              taskStatus: task.status,
+            });
+          } else {
+            const deletedAt = this.now().toISOString();
+            this.db.prepare("DELETE FROM task_project_links WHERE task_id = ?").run(taskId);
+            this.db.prepare("DELETE FROM read_receipts WHERE task_id = ?").run(taskId);
+            this.db.prepare("DELETE FROM tasks WHERE id = ?").run(taskId);
+            this.events.append(
+              "task",
+              taskId,
+              "task.deleted",
+              { taskId, previousStatus: task.status, reason: input.reason ?? "batch_delete" },
+              deletedAt,
+            );
+            items.push({ taskId, status: "succeeded", taskStatus: task.status });
+          }
+          continue;
+        }
         if (hasActiveRun || hasActiveLease)
           items.push({
             taskId,
@@ -977,11 +1004,45 @@ export class InboxStore {
       .prepare(
         `SELECT * FROM conversation_messages
          WHERE sender_type != 'user'
-           AND json_extract(metadata, '$.status') IN ('pending', 'streaming')
+           AND json_extract(metadata, '$.status') IN ('pending', 'streaming', 'queued')
          ORDER BY created_at ASC
          LIMIT ?`,
       )
       .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToConversationMessage(r));
+  }
+
+  listRestartInterruptedConversationMessages(limit = 100): ConversationMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM conversation_messages
+         WHERE sender_type != 'user'
+           AND json_extract(metadata, '$.status') = 'failed'
+           AND json_extract(metadata, '$.error') = 'interrupted_by_restart'
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToConversationMessage(r));
+  }
+
+  listRecoverableMessagesForThread(threadId: string, limit = 20): ConversationMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM conversation_messages
+         WHERE sender_type != 'user'
+           AND json_extract(metadata, '$.threadId') = ?
+           AND (
+             json_extract(metadata, '$.status') IN ('pending', 'streaming')
+             OR (
+               json_extract(metadata, '$.status') = 'failed'
+               AND json_extract(metadata, '$.error') = 'interrupted_by_restart'
+             )
+           )
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(threadId, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.rowToConversationMessage(r));
   }
 
@@ -1008,4 +1069,184 @@ export class InboxStore {
       createdAt: String(r.created_at),
     };
   }
+
+  upsertThreadTurnContext(input: UpsertThreadTurnContextInput): ThreadTurnEnrichment {
+    const threadId = input.threadId.trim();
+    const messageId = input.messageId.trim();
+    if (!threadId || !messageId) {
+      throw new Error("threadId and messageId are required");
+    }
+
+    return this.database.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT * FROM botvis_thread_turn_context WHERE thread_id = ? AND message_id = ?")
+        .get(threadId, messageId) as Record<string, unknown> | undefined;
+
+      const existingPayload = existing
+        ? parseJson<Record<string, unknown>>(existing.payload_json, {})
+        : {};
+      const mergedPayload = mergeThreadTurnPayload(existingPayload, input.patch);
+      const botId =
+        input.botId !== undefined
+          ? (input.botId ?? null)
+          : existing?.bot_id
+            ? String(existing.bot_id)
+            : null;
+      const projectId =
+        input.projectId !== undefined
+          ? (input.projectId ?? null)
+          : existing?.project_id
+            ? String(existing.project_id)
+            : null;
+      const nowIso = this.now().toISOString();
+      const createdAt = existing ? String(existing.created_at) : nowIso;
+      const updatedAt = nowIso;
+
+      this.db
+        .prepare(
+          `INSERT INTO botvis_thread_turn_context
+            (thread_id, message_id, bot_id, project_id, payload_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(thread_id, message_id) DO UPDATE SET
+            bot_id = excluded.bot_id,
+            project_id = excluded.project_id,
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at`,
+        )
+        .run(
+          threadId,
+          messageId,
+          botId,
+          projectId,
+          JSON.stringify(mergedPayload),
+          createdAt,
+          updatedAt,
+        );
+
+      return buildThreadTurnEnrichment({
+        threadId,
+        messageId,
+        botId,
+        projectId,
+        payload: mergedPayload,
+        createdAt,
+        updatedAt,
+      });
+    });
+  }
+
+  listThreadTurnContexts(threadId: string, limit = 200): ThreadTurnEnrichment[] {
+    const trimmedThreadId = threadId.trim();
+    if (!trimmedThreadId) return [];
+    const safeLimit = Math.max(1, Math.min(limit, 1000));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM botvis_thread_turn_context
+         WHERE thread_id = ?
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT ?`,
+      )
+      .all(trimmedThreadId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((row) =>
+      buildThreadTurnEnrichment({
+        threadId: String(row.thread_id),
+        messageId: String(row.message_id),
+        botId: row.bot_id ? String(row.bot_id) : null,
+        projectId: row.project_id ? String(row.project_id) : null,
+        payload: parseJson<Record<string, unknown>>(row.payload_json, {}),
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      }),
+    );
+  }
+
+  listTasksForThread(
+    threadId: string,
+    conversationId?: string | null,
+    _projectId?: string | null,
+  ): Task[] {
+    const trimmedThreadId = threadId.trim();
+    const trimmedConvId = conversationId?.trim() || null;
+    if (!trimmedThreadId && !trimmedConvId) return [];
+
+    const clauses: string[] = [];
+    const params: NodeSqlite.SQLInputValue[] = [];
+    if (trimmedThreadId) {
+      clauses.push("json_extract(t.metadata, '$.sourceThreadId') = ?");
+      params.push(trimmedThreadId);
+    }
+    if (trimmedConvId) {
+      clauses.push("t.source_conversation_id = ?");
+      params.push(trimmedConvId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM tasks t
+         WHERE ${clauses.join(" OR ")}
+         ORDER BY t.created_at DESC, t.updated_at DESC, t.rowid DESC`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToTask);
+  }
+}
+
+function dedupeKeyForItem(item: unknown): string {
+  if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+    const record = item as Record<string, unknown>;
+    if (typeof record.id === "string" && record.id.length > 0) {
+      return `id:${record.id}`;
+    }
+    if (typeof record.entityId === "string" && record.entityId.length > 0) {
+      return `entityId:${record.entityId}`;
+    }
+  }
+  return `json:${JSON.stringify(item)}`;
+}
+
+function dedupeMergedArray(prev: unknown[], next: unknown[]): unknown[] {
+  const byKey = new Map<string, unknown>();
+  for (const item of prev) {
+    byKey.set(dedupeKeyForItem(item), item);
+  }
+  for (const item of next) {
+    byKey.set(dedupeKeyForItem(item), item);
+  }
+  return Array.from(byKey.values());
+}
+
+function mergeThreadTurnPayload(
+  existing: Record<string, unknown>,
+  patch: ThreadTurnEnrichmentPayload,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...existing };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      const prev = Array.isArray(merged[key]) ? (merged[key] as unknown[]) : [];
+      merged[key] = dedupeMergedArray(prev, value);
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+function buildThreadTurnEnrichment(input: {
+  threadId: string;
+  messageId: string;
+  botId: string | null;
+  projectId: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}): ThreadTurnEnrichment {
+  return {
+    ...(input.payload as ThreadTurnEnrichmentPayload),
+    threadId: input.threadId,
+    messageId: input.messageId,
+    botId: input.botId,
+    projectId: input.projectId,
+    createdAt: input.createdAt,
+    updatedAt: input.updatedAt,
+  };
 }

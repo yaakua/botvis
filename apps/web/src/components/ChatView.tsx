@@ -83,6 +83,7 @@ import {
   type MessageId,
   type ModelSelection,
   type PreviewAnnotationPayload,
+  type ProjectId,
   ProviderInstanceId,
   type RunId,
   type ServerProvider,
@@ -139,6 +140,7 @@ import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy"
 import { useAtomValue } from "@effect/atom-react";
 import {
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   type SetStateAction,
   use,
   useEffect,
@@ -173,10 +175,11 @@ import {
   deriveCanInterruptRunningThread,
   findRevertCheckpoint,
   isLatestRunSettled,
+  type TimelineEntry,
 } from "../session-logic";
 import { type LegendListRef } from "@legendapp/list/react";
 import { useWorkspaceMutationRefresh } from "../hooks/useWorkspaceMutationRefresh";
-import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
+import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useTheme } from "../hooks/useTheme";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -188,6 +191,7 @@ import { PopoverCreateHandle } from "./ui/popover";
 import {
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
+  selectCanGoBackRightPanel,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   useRightPanelStore,
@@ -215,7 +219,11 @@ import {
   isProductFeatureShown,
   resolveProductThreadReferenceCopyTarget,
 } from "~/product/productFlags";
-import { productChatEmptyState } from "~/product/ProductSlots";
+import {
+  ProductChatComposerAccessory,
+  ProductChatMessageFooter,
+  productChatEmptyState,
+} from "~/product/ProductSlots";
 import { useIssuesShown } from "~/issuesSetting/issuesShown";
 import { showsUpComputerComposerContextRow } from "~/composerContextRow/composerContextRowSurface";
 import { UpComputerComposerContextRow } from "~/composerContextRow/UpComputerComposerContextRow";
@@ -275,6 +283,7 @@ import {
   composerDraftHasUserContent,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
+  type DraftSessionState,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   DraftId,
@@ -446,8 +455,28 @@ const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
+const BOT_FALLBACK_DRAFT_CREATED_AT = "1970-01-01T00:00:00.000Z";
 
-type ChatViewProps =
+export interface ChatViewBotModeConfig {
+  readonly botId: string;
+  readonly conversationId: string | null;
+  readonly botName: string;
+  readonly hideHeader?: boolean | undefined;
+  readonly hideSingleRepoControls?: boolean | undefined;
+  readonly customEmptyState?: ReactNode | undefined;
+  readonly leadingEntries?: ReadonlyArray<TimelineEntry> | null | undefined;
+  readonly onEnsureBotThreadForFirstSend?:
+    | ((
+        firstMessageText: string,
+      ) => Promise<{ readonly conversationId: string; readonly threadId: ThreadId }>)
+    | undefined;
+  readonly onFirstSendCompleted?:
+    | ((conversationId: string, threadId: ThreadId) => void)
+    | undefined;
+  readonly onOpenChangedFiles?: (() => void) | undefined;
+}
+
+export type ChatViewProps =
   | {
       environmentId: EnvironmentId;
       threadId: ThreadId;
@@ -456,6 +485,7 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
+      botMode?: ChatViewBotModeConfig | undefined;
       routeKind: "server";
       draftId?: never;
     }
@@ -466,6 +496,7 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       embedded?: never;
+      botMode?: ChatViewBotModeConfig | undefined;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -485,8 +516,10 @@ export default function ChatView(props: ChatViewProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
+    botMode,
   } = props;
   const embedded = parentPanel !== undefined;
+  const hideSingleRepoControls = botMode?.hideSingleRepoControls === true;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -534,13 +567,30 @@ export default function ChatView(props: ChatViewProps) {
   );
   const baseComposerDraftTarget: ScopedThreadRef | DraftId =
     routeKind === "server" ? routeThreadRef : props.draftId;
-  const draftThread = useComposerDraftStore((store) =>
+  const storeDraftThread = useComposerDraftStore((store) =>
     routeKind === "server"
       ? store.getDraftSessionByRef(routeThreadRef)
       : draftId
-        ? store.getDraftSession(draftId)
+        ? (store.getDraftSession(draftId) ?? store.getDraftSessionByRef(routeThreadRef))
         : null,
   );
+  const draftThread: DraftSessionState | null =
+    storeDraftThread ??
+    (routeKind === "draft" && botMode
+      ? {
+          threadId,
+          environmentId,
+          projectId: "botvis-chat-project" as ProjectId,
+          logicalProjectKey: "botvis-chat-project",
+          createdAt: BOT_FALLBACK_DRAFT_CREATED_AT,
+          runtimeMode: DEFAULT_RUNTIME_MODE,
+          interactionMode: DEFAULT_INTERACTION_MODE,
+          branch: null,
+          worktreePath: null,
+          envMode: "local",
+          startFromOrigin: false,
+        }
+      : null);
   const serverThreadShell = useQuietThreadShell(routeThreadRef);
   const routeThreadDetailRef = resolveThreadDetailRef(routeThreadRef, {
     shellExists: serverThreadShell !== null,
@@ -1137,6 +1187,9 @@ export default function ChatView(props: ChatViewProps) {
   const activeRightPanelSurface = useRightPanelStore((state) =>
     selectActiveRightPanelSurface(state.byThreadKey, activeThreadRef),
   );
+  const canGoBackRightPanel = useRightPanelStore((state) =>
+    selectCanGoBackRightPanel(state.byThreadKey, state.historyByThreadKey, activeThreadRef),
+  );
   const activePreviewState = useThreadPreviewState(activeThreadRef);
   const activePreviewServerEpoch = activePreviewState.serverEpoch;
   const resolvePreviewRuntimeTabId = activeThreadRef
@@ -1663,11 +1716,16 @@ export default function ChatView(props: ChatViewProps) {
     threadId,
     emptyDraft: !isServerThread && optimisticUserMessages.length === 0,
   });
+  const mergedLeadingEntries =
+    botMode?.leadingEntries && agentSetupOffer?.entries
+      ? [...botMode.leadingEntries, ...agentSetupOffer.entries]
+      : (botMode?.leadingEntries ?? agentSetupOffer?.entries ?? null);
+  const hasLeadingEntries = (mergedLeadingEntries?.length ?? 0) > 0;
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
   );
   const timelineEmpty =
-    timelineEntries.length === 0 && !hasStreamedTimelineRows && agentSetupOffer === null;
+    timelineEntries.length === 0 && !hasStreamedTimelineRows && !hasLeadingEntries;
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
@@ -1695,14 +1753,16 @@ export default function ChatView(props: ChatViewProps) {
   const [dockedDraftHeroThreadKey, setDockedDraftHeroThreadKey] = useState<string | null>(null);
   const draftHeroDockRequested =
     activeThreadKey !== null && dockedDraftHeroThreadKey === activeThreadKey;
-  const isDraftHeroState = resolveDraftHeroState({
-    isLocalDraftThread,
-    hasTimelineEntries: !timelineEmpty,
-    isWorking,
-    draftHeroDockRequested,
-    backgroundSubmissionPending,
-    hasWorktreeSetupCard: worktreeSetup !== null,
-  });
+  const isDraftHeroState = botMode
+    ? false
+    : resolveDraftHeroState({
+        isLocalDraftThread,
+        hasTimelineEntries: !timelineEmpty,
+        isWorking,
+        draftHeroDockRequested,
+        backgroundSubmissionPending,
+        hasWorktreeSetupCard: worktreeSetup !== null,
+      });
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
     composerAnchorRef: draftHeroComposerAnchorRef,
@@ -1842,6 +1902,7 @@ export default function ChatView(props: ChatViewProps) {
   // no context strip, so it has no row either.
   const composerContextRowMounted =
     !embedded &&
+    !hideSingleRepoControls &&
     showsUpComputerComposerContextRow() &&
     composerMounted &&
     activeProject !== null &&
@@ -1878,6 +1939,7 @@ export default function ChatView(props: ChatViewProps) {
         );
   const showComposerContextStrip =
     !embedded &&
+    !hideSingleRepoControls &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
@@ -2490,6 +2552,7 @@ export default function ChatView(props: ChatViewProps) {
     copyRightPanelFilePathStable,
     createBrowserSurface,
     createBrowserSurfaceStable,
+    goBackRightPanelStable,
     moveRightPanelSurfaceStable,
     onOpenToolDiffStable,
     onOpenTurnDiffStable,
@@ -2962,6 +3025,7 @@ export default function ChatView(props: ChatViewProps) {
     if (embedded || backgroundThread) return;
     return window.desktopBridge?.onMenuAction((action) => {
       if (action === "rightPanel.toggle") toggleRightPanelStable();
+      else if (action === "rightPanel.back") goBackRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
     });
@@ -2969,6 +3033,7 @@ export default function ChatView(props: ChatViewProps) {
     embedded,
     backgroundThread,
     toggleRightPanelStable,
+    goBackRightPanelStable,
     toggleRightPanelMaximizedStable,
     closeActiveRightPanelSurfaceStable,
   ]);
@@ -3213,6 +3278,12 @@ export default function ChatView(props: ChatViewProps) {
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
     newThreadTitle: agentSetupOffer?.threadTitle ?? null,
+    ...(botMode?.onEnsureBotThreadForFirstSend
+      ? { onEnsureBotThreadForFirstSend: botMode.onEnsureBotThreadForFirstSend }
+      : {}),
+    ...(botMode?.onFirstSendCompleted
+      ? { onFirstSendCompleted: botMode.onFirstSendCompleted }
+      : {}),
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -3244,6 +3315,19 @@ export default function ChatView(props: ChatViewProps) {
     useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
     focusComposerStable();
   });
+  const renderAssistantMessageFooterStable = useStableCallback(
+    (messageId: MessageId, runId: RunId | null) =>
+      activeThread ? (
+        <ProductChatMessageFooter
+          environmentId={displayedThreadRef?.environmentId ?? activeThread.environmentId}
+          threadId={displayedThreadRef?.threadId ?? activeThread.id}
+          messageId={messageId}
+          runId={runId}
+          isBotMode={botMode !== undefined}
+          onSendPrompt={sendEmptyStatePromptStable}
+        />
+      ) : null,
+  );
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -3524,8 +3608,8 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    showTerminalControl: isProductFeatureShown("terminal"),
-    terminalAvailable: activeProject !== null,
+    showTerminalControl: isProductFeatureShown("terminal") && !hideSingleRepoControls,
+    terminalAvailable: activeProject !== null && !hideSingleRepoControls,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
     threadPanelOpen,
@@ -3590,7 +3674,7 @@ export default function ChatView(props: ChatViewProps) {
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
+        {embedded || botMode?.hideHeader ? null : (
           <header
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
@@ -3692,7 +3776,7 @@ export default function ChatView(props: ChatViewProps) {
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
-                  leadingEntries={agentSetupOffer?.entries ?? null}
+                  leadingEntries={mergedLeadingEntries}
                   assistantMessageFooter={
                     agentSetupOffer?.messageFooter({
                       send: sendAgentSetupReplyStable,
@@ -3762,7 +3846,10 @@ export default function ChatView(props: ChatViewProps) {
                   // Side chat runs keep no checkpoints to diff, and a fork would promote the side chat.
                   {...(embedded
                     ? {}
-                    : { onOpenTurnDiff: onOpenTurnDiffStable, onForkFromRun: onForkFromRunStable })}
+                    : {
+                        ...(hideSingleRepoControls ? {} : { onOpenTurnDiff: onOpenTurnDiffStable }),
+                        onForkFromRun: onForkFromRunStable,
+                      })}
                   onOpenThread={onOpenRelatedThreadStable}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
@@ -3791,16 +3878,19 @@ export default function ChatView(props: ChatViewProps) {
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyStateContent={
-                    isServerThread
-                      ? productChatEmptyState({
-                          environmentId:
-                            displayedThreadRef?.environmentId ?? activeThread.environmentId,
-                          threadId: displayedThreadRef?.threadId ?? activeThread.id,
-                          onSendPrompt: sendEmptyStatePromptStable,
-                          onInsertPrompt: insertEmptyStatePromptStable,
-                        })
-                      : null
+                    botMode
+                      ? (botMode.customEmptyState ?? null)
+                      : isServerThread
+                        ? productChatEmptyState({
+                            environmentId:
+                              displayedThreadRef?.environmentId ?? activeThread.environmentId,
+                            threadId: displayedThreadRef?.threadId ?? activeThread.id,
+                            onSendPrompt: sendEmptyStatePromptStable,
+                            onInsertPrompt: insertEmptyStatePromptStable,
+                          })
+                        : null
                   }
+                  renderAssistantMessageFooter={renderAssistantMessageFooterStable}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   {...(threadHistoryControls === undefined
@@ -3875,6 +3965,21 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    <ProductChatComposerAccessory
+                      environmentId={activeThread.environmentId}
+                      threadId={activeThread.id}
+                      projectId={activeProject?.id ?? null}
+                      workspaceRoot={activeProject?.workspaceRoot ?? null}
+                      isBotMode={botMode !== undefined}
+                      {...(botMode
+                        ? { botId: botMode.botId, conversationId: botMode.conversationId }
+                        : {})}
+                      onSendPrompt={sendEmptyStatePromptStable}
+                      onInsertPrompt={insertEmptyStatePromptStable}
+                      {...(botMode?.onOpenChangedFiles
+                        ? { onOpenChangedFiles: botMode.onOpenChangedFiles }
+                        : {})}
+                    />
                     <div className="relative">
                       <ComposerSurface.Shell
                         contextRow={showComposerContextStrip}
@@ -3913,11 +4018,15 @@ export default function ChatView(props: ChatViewProps) {
                               <ChatComposer
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
-                                multipleModelSelections={multipleModelSelections}
+                                multipleModelSelections={
+                                  hideSingleRepoControls ? null : multipleModelSelections
+                                }
                                 supportsMultipleModels={
+                                  !hideSingleRepoControls &&
                                   serverConfig?.environment.capabilities
                                     .requiredWorktreeBootstrap === true
                                 }
+                                disableWorkspacePathSearch={hideSingleRepoControls}
                                 onMultipleModelSelectionsChange={setMultipleModelSelectionsStable}
                                 composerRef={composerRef}
                                 composerDraftTarget={composerDraftTarget}
@@ -3937,7 +4046,7 @@ export default function ChatView(props: ChatViewProps) {
                                   forceExpandedMobileComposer && isDraftHeroState
                                 }
                                 projectSelectionRequired={
-                                  isLocalDraftThread && activeProject === null
+                                  !botMode && isLocalDraftThread && activeProject === null
                                 }
                                 phase={phase}
                                 canSteer={!compactionBlocksSteer}
@@ -4069,7 +4178,11 @@ export default function ChatView(props: ChatViewProps) {
                         </ComposerSurface.Host>
                         <div className="min-h-0">
                           <div
-                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
+                            data-terminal-open={
+                              !hideSingleRepoControls && terminalUiState.terminalOpen
+                                ? "true"
+                                : undefined
+                            }
                             className="relative z-0"
                           >
                             {showComposerContextStrip && (
@@ -4306,7 +4419,7 @@ export default function ChatView(props: ChatViewProps) {
           </ThreadFindCanvas>
         </div>
 
-        {embedded ? null : (
+        {embedded || hideSingleRepoControls ? null : (
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4353,6 +4466,9 @@ export default function ChatView(props: ChatViewProps) {
           previewRuntimeTabId={resolvePreviewRuntimeTabId}
           terminalLabelsById={activeTerminalLabelsById}
           onActivate={activateRightPanelSurfaceStable}
+          canGoBack={canGoBackRightPanel}
+          onBack={goBackRightPanelStable}
+          backShortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.back")}
           onCloseSurface={closeRightPanelSurfaceStable}
           onRenameDevice={(surfaceId, title) => {
             if (activeThreadRef)
@@ -4374,8 +4490,10 @@ export default function ChatView(props: ChatViewProps) {
           onAddFeatureSurface={addFeatureSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={activeProject !== null && canOperateTerminal}
-          diffAvailable={isServerThread && isGitRepo}
+          terminalAvailable={
+            activeProject !== null && canOperateTerminal && !hideSingleRepoControls
+          }
+          diffAvailable={isServerThread && isGitRepo && !hideSingleRepoControls}
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}

@@ -16,11 +16,15 @@ export const BOTVIS_HTTP_ROUTES = {
 
   // Bots, Conversations & Tasks (Section 14.2)
   conversations: `${BOTVIS_HTTP_BASE_PATH}/conversations`,
+  conversationEnsureThread: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/ensure-thread`,
   conversationMessages: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages`,
   conversationMessageCancel: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages/:messageId/cancel`,
   conversationMessageRetry: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages/:messageId/retry`,
   conversationMessageProjectAction: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages/:messageId/project-action`,
   conversationTimeline: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/timeline`,
+  threadContext: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/context`,
+  threadDispatchMention: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/dispatch-mention`,
+  threadProjectAction: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/project-action`,
   tasks: `${BOTVIS_HTTP_BASE_PATH}/tasks`,
   taskChildren: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/children`,
   taskRoute: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/route`,
@@ -30,6 +34,8 @@ export const BOTVIS_HTTP_ROUTES = {
   taskTimeline: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/timeline`,
   bots: `${BOTVIS_HTTP_BASE_PATH}/bots`,
   botById: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId`,
+  botRead: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/read`,
+  botChatProfile: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/chat-profile`,
   botActivity: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/activity`,
   botProjects: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/projects`,
   botTemplates: `${BOTVIS_HTTP_BASE_PATH}/bot-templates`,
@@ -45,6 +51,8 @@ export const BOTVIS_HTTP_ROUTES = {
 
   // Schedules (Section 9.5)
   schedules: `${BOTVIS_HTTP_BASE_PATH}/schedules`,
+  scheduleAiRefine: `${BOTVIS_HTTP_BASE_PATH}/schedules/ai-refine`,
+  schedulesStopActive: `${BOTVIS_HTTP_BASE_PATH}/schedules/stop-active`,
   scheduleById: `${BOTVIS_HTTP_BASE_PATH}/schedules/:scheduleId`,
   scheduleTrigger: `${BOTVIS_HTTP_BASE_PATH}/schedules/:scheduleId/trigger`,
   scheduleOccurrences: `${BOTVIS_HTTP_BASE_PATH}/schedules/:scheduleId/occurrences`,
@@ -99,6 +107,25 @@ export const BOTVIS_HTTP_ROUTES = {
   systemDataDir: `${BOTVIS_HTTP_BASE_PATH}/system/data-dir`,
   migrationExport: `${BOTVIS_HTTP_BASE_PATH}/migration/export`,
   migrationImport: `${BOTVIS_HTTP_BASE_PATH}/migration/import`,
+
+  // Quick Commands & Execution Runs
+  quickCommands: `${BOTVIS_HTTP_BASE_PATH}/quick-commands`,
+  quickCommandById: `${BOTVIS_HTTP_BASE_PATH}/quick-commands/:commandId`,
+  quickCommandRun: `${BOTVIS_HTTP_BASE_PATH}/quick-commands/:commandId/run`,
+  quickCommandRuns: `${BOTVIS_HTTP_BASE_PATH}/quick-commands/:commandId/runs`,
+  quickCommandRunById: `${BOTVIS_HTTP_BASE_PATH}/quick-command-runs/:runId`,
+  quickCommandRunStop: `${BOTVIS_HTTP_BASE_PATH}/quick-command-runs/:runId/stop`,
+  quickCommandRunLogs: `${BOTVIS_HTTP_BASE_PATH}/quick-command-runs/:runId/logs`,
+  quickCommandRunStream: `${BOTVIS_HTTP_BASE_PATH}/quick-command-runs/:runId/stream`,
+  quickCommandProposals: `${BOTVIS_HTTP_BASE_PATH}/quick-command-proposals`,
+  quickCommandProposalResolve: `${BOTVIS_HTTP_BASE_PATH}/quick-command-proposals/:proposalId/resolve`,
+  // Ephemeral Session Background Runs
+  backgroundRuns: `${BOTVIS_HTTP_BASE_PATH}/background-runs`,
+  backgroundRunById: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId`,
+  backgroundRunStop: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/stop`,
+  backgroundRunRestart: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/restart`,
+  backgroundRunLogs: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/logs`,
+  backgroundRunStream: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/stream`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

@@ -12,23 +12,34 @@ import {
   type ModelSelection,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import {
   ProviderRegistry,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
+import type { DomainEvent } from "@botvis/contracts";
 import {
+  buildScheduleChildConversationId,
   cancelBotvisChatTurn,
+  ensureBotvisConversationThread,
   launchBotvisChatTurn,
+  launchBotvisScheduleOccurrence,
   launchBotvisTaskSession,
+  reconcileBotvisTaskStatus,
+  reconcileBotvisTasksForConversation,
   reconcileStaleBotvisChatMessages,
   resolveHostModelSelection,
   retryBotvisChatMessage,
+  watchBotvisHostThreads,
+  watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
-import { BotvisControlPlane } from "./runtime.ts";
+import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
+import { BotvisTurnContextLive } from "./turnContext.ts";
 
 function makeFakeProvider(
   instanceId: string,
@@ -82,124 +93,155 @@ describe("Botvis chatBridge", () => {
     expect(resolved?.modelSelection.options).toEqual([{ id: "effort", value: "medium" }]);
   });
 
-  it.effect("dispatches a real provider turn and writes the assistant reply back to the message", () =>
-    Effect.gen(function* () {
-      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-"));
-      const cp = new BotvisControlPlane({ dataDir: tmpDir });
-      try {
-        const conv = cp.store.inbox.createConversation({
-          title: "Direct Chat",
-          botId: "bot-default",
-          scope: "bot",
-        });
-        const dispatched = cp.sendConversationMessage(conv.id, {
-          content: "你好",
-          targetBotId: "bot-default",
-          executorSpec: {
-            provider: "antigravity",
-            instanceId: "antigravity-dichtlulla",
-            model: "gemini-3-pro",
-            modelOptions: [{ id: "effort", value: "medium" }],
-          },
-          deferBotChatReply: true,
-        });
+  it("uses systemDefaultSelection when executorSpec has no explicit provider/model", () => {
+    const providers = [
+      makeFakeProvider("claudeAgent", "claudeAgent", [
+        { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      ]),
+      makeFakeProvider("codex-main", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+    ];
 
-        expect(dispatched.reply.content).toBe("");
-        expect(dispatched.reply.metadata?.status).toBe("pending");
+    const resolved = resolveHostModelSelection(
+      providers,
+      {},
+      {
+        id: "bot-default",
+        name: "Botvis",
+        enabled: true,
+        defaultProvider: "claude",
+        defaultModel: "claude-sonnet-4-5",
+      },
+      {
+        instanceId: ProviderInstanceId.make("codex-main"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    );
 
-        let resolveDone!: () => void;
-        const donePromise = new Promise<void>((resolve) => {
-          resolveDone = resolve;
-        });
-        const capturedSelections: ModelSelection[] = [];
-        const runId = RunId.make("run:test-1");
-        const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+    expect(resolved).not.toBeNull();
+    expect(resolved?.providerId).toBe("codex");
+    expect(resolved?.instanceId).toBe("codex-main");
+    expect(resolved?.model).toBe("gpt-5.4");
+    expect(resolved?.modelSelection.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+  });
 
-        cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
-          if (
-            ev.type === "conversation.message_updated" &&
-            ev.payload?.status === "completed"
-          ) {
-            resolveDone();
-          }
-        });
+  it.effect(
+    "dispatches a real provider turn and writes the assistant reply back to the message",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Direct Chat",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const dispatched = cp.sendConversationMessage(conv.id, {
+            content: "你好",
+            targetBotId: "bot-default",
+            executorSpec: {
+              provider: "antigravity",
+              instanceId: "antigravity-dichtlulla",
+              model: "gemini-3-pro",
+              modelOptions: [{ id: "effort", value: "medium" }],
+            },
+            deferBotChatReply: true,
+          });
 
-        const fakeProviders = Layer.mock(ProviderRegistry)({
-          getProviders: Effect.succeed([
-            makeFakeProvider("antigravity-dichtlulla", "antigravity", [
-              { slug: "gemini-3-pro", name: "Gemini 3 Pro" },
+          expect(dispatched.reply.content).toBe("");
+          expect(dispatched.reply.metadata?.status).toBe("pending");
+
+          let resolveDone!: () => void;
+          const donePromise = new Promise<void>((resolve) => {
+            resolveDone = resolve;
+          });
+          const capturedSelections: ModelSelection[] = [];
+          const runId = RunId.make("run:test-1");
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+
+          cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            if (ev.type === "conversation.message_updated" && ev.payload?.status === "completed") {
+              resolveDone();
+            }
+          });
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("antigravity-dichtlulla", "antigravity", [
+                { slug: "gemini-3-pro", name: "Gemini 3 Pro" },
+              ]),
             ]),
-          ]),
-        });
-        const fakeProjects = Layer.mock(ProjectService)({
-          bootstrap: () =>
-            Effect.succeed({
-              project: { id: ProjectId.make("botvis-chat-project") } as never,
-              created: false,
-            }),
-        });
-        const fakeThreads = Layer.mock(ThreadManagementService)({
-          hasReceipt: () => Effect.succeed(false),
-          dispatch: () => Effect.succeed({ sequence: 1 } as never),
-          sendToThread: (input) => {
-            if (input.modelSelection) capturedSelections.push(input.modelSelection);
-            return Effect.succeed({
-              run: { id: runId, status: "running" },
-            } as never);
-          },
-          streamDomainEvents: Stream.empty,
-          waitForThread: () =>
-            Effect.succeed({
-              threadId,
-              run: { id: runId, status: "completed" } as never,
-              timedOut: false,
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                {
-                  id: MessageId.make("msg:assistant-1"),
-                  role: "assistant",
-                  runId,
-                  text: "你好！我可以帮你分析代码、管理任务和回答问题。",
-                  streaming: false,
-                },
-              ],
-              runs: [{ id: runId, status: "completed" }],
-            } as never),
-        });
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: (input) => {
+              if (input.modelSelection) capturedSelections.push(input.modelSelection);
+              return Effect.succeed({
+                run: { id: runId, status: "running" },
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:assistant-1"),
+                    role: "assistant",
+                    runId,
+                    text: "你好！我可以帮你分析代码、管理任务和回答问题。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+              } as never),
+          });
 
-        const launched = yield* launchBotvisChatTurn({
-          cp,
-          conversationId: conv.id,
-          replyMessageId: dispatched.reply.id,
-          bot: dispatched.routePlan.bot ?? null,
-          userContent: "你好",
-          executorSpec: {
-            provider: "antigravity",
-            instanceId: "antigravity-dichtlulla",
-            model: "gemini-3-pro",
-            modelOptions: [{ id: "effort", value: "medium" }],
-          },
-        }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+          const launched = yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: dispatched.reply.id,
+            bot: dispatched.routePlan.bot ?? null,
+            userContent: "你好",
+            executorSpec: {
+              provider: "antigravity",
+              instanceId: "antigravity-dichtlulla",
+              model: "gemini-3-pro",
+              modelOptions: [{ id: "effort", value: "medium" }],
+            },
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
 
-        expect(launched).toBe(true);
-        yield* Effect.promise(() => donePromise);
+          expect(launched).toBe(true);
+          yield* Effect.promise(() => donePromise);
 
-        expect(capturedSelections).toHaveLength(1);
-        expect(String(capturedSelections[0]?.instanceId)).toBe("antigravity-dichtlulla");
-        expect(capturedSelections[0]?.model).toBe("gemini-3-pro");
+          expect(capturedSelections).toHaveLength(1);
+          expect(String(capturedSelections[0]?.instanceId)).toBe("antigravity-dichtlulla");
+          expect(capturedSelections[0]?.model).toBe("gemini-3-pro");
 
-        const updated = cp.store.inbox.getConversationMessage(dispatched.reply.id);
-        expect(updated?.content).toBe("你好！我可以帮你分析代码、管理任务和回答问题。");
-        expect(updated?.metadata?.status).toBe("completed");
-        expect(updated?.metadata?.model).toBe("gemini-3-pro");
-        expect(updated?.metadata?.instanceId).toBe("antigravity-dichtlulla");
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
+          const updated = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(updated?.content).toBe("你好！我可以帮你分析代码、管理任务和回答问题。");
+          expect(updated?.metadata?.status).toBe("completed");
+          expect(updated?.metadata?.model).toBe("gemini-3-pro");
+          expect(updated?.metadata?.instanceId).toBe("antigravity-dichtlulla");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
   );
 
   it.live("extracts botvis-choice card metadata from AI output and strips fenced JSON", () =>
@@ -343,502 +385,523 @@ describe("Botvis chatBridge", () => {
     }),
   );
 
-  it.live("launches real project task sessions, updates status to done without posting chat summary", () =>
-    Effect.gen(function* () {
-      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-task-session-"));
-      const cp = new BotvisControlPlane({ dataDir: tmpDir });
-      try {
-        const projDir = NodePath.join(tmpDir, "adventbuds");
-        NodeFS.mkdirSync(projDir, { recursive: true });
-        cp.syncWorkspaceProjects([{ name: "adventbuds.com", path: projDir }]);
-        const proj = cp.store.listProjects().find((p) => p.name === "adventbuds.com")!;
-        const conv = cp.store.inbox.createConversation({
-          title: "统一网站运营",
-          botId: "bot-default",
-          scope: "bot",
-          projectId: null,
-        });
-        const parentTask = cp.store.inbox.createTask({
-          title: "多站 SEO 巡检",
-          description: "检查死链和 sitemap",
-          scope: "portfolio",
-          primaryProjectId: null,
-          sourceConversationId: conv.id,
-          assignedBotId: "bot-default",
-          source: "chat",
-          status: "queued",
-        });
-        const childTask = cp.store.inbox.createChildTask(parentTask.id, {
-          title: "多站 SEO 巡检 (adventbuds.com)",
-          description: "检查死链和 sitemap",
-          scope: "project",
-          primaryProjectId: proj.id,
-          sourceConversationId: conv.id,
-          assignedBotId: "bot-default",
-          source: "chat",
-          status: "queued",
-        });
+  it.live(
+    "launches real project task sessions, updates status to done without posting chat summary",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-task-session-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const projDir = NodePath.join(tmpDir, "adventbuds");
+          NodeFS.mkdirSync(projDir, { recursive: true });
+          cp.syncWorkspaceProjects([{ name: "adventbuds.com", path: projDir }]);
+          const proj = cp.store.listProjects().find((p) => p.name === "adventbuds.com")!;
+          const conv = cp.store.inbox.createConversation({
+            title: "统一网站运营",
+            botId: "bot-default",
+            scope: "bot",
+            projectId: null,
+          });
+          const parentTask = cp.store.inbox.createTask({
+            title: "多站 SEO 巡检",
+            description: "检查死链和 sitemap",
+            scope: "portfolio",
+            primaryProjectId: null,
+            sourceConversationId: conv.id,
+            assignedBotId: "bot-default",
+            source: "chat",
+            status: "queued",
+          });
+          const childTask = cp.store.inbox.createChildTask(parentTask.id, {
+            title: "多站 SEO 巡检 (adventbuds.com)",
+            description: "检查死链和 sitemap",
+            scope: "project",
+            primaryProjectId: proj.id,
+            sourceConversationId: conv.id,
+            assignedBotId: "bot-default",
+            source: "chat",
+            status: "queued",
+          });
 
-        let resolveDone!: () => void;
-        const donePromise = new Promise<void>((resolve) => {
-          resolveDone = resolve;
-        });
-        cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
-          const taskPayload = ev.payload?.task as { id?: string; status?: string } | undefined;
-          if (ev.type === "task.updated" && taskPayload?.id === parentTask.id && taskPayload.status === "done") {
-            resolveDone();
-          }
-        });
+          let resolveDone!: () => void;
+          const donePromise = new Promise<void>((resolve) => {
+            resolveDone = resolve;
+          });
+          cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            const taskPayload = ev.payload?.task as { id?: string; status?: string } | undefined;
+            if (
+              ev.type === "task.updated" &&
+              taskPayload?.id === parentTask.id &&
+              taskPayload.status === "done"
+            ) {
+              resolveDone();
+            }
+          });
 
-        const threadId = ThreadId.make(`botvis:task:${childTask.id}`);
-        const runId = RunId.make("run:task-1");
-        const fakeProviders = Layer.mock(ProviderRegistry)({
-          getProviders: Effect.succeed([
-            makeFakeProvider("antigravity-1", "antigravity", [
-              { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+          const threadId = ThreadId.make(`botvis:task:${childTask.id}`);
+          const runId = RunId.make("run:task-1");
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("antigravity-1", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+              ]),
             ]),
-          ]),
-        });
-        const fakeProjects = Layer.mock(ProjectService)({
-          bootstrap: () =>
-            Effect.succeed({
-              project: { id: ProjectId.make(`botvis-proj-${proj.id}`) } as never,
-              created: false,
-            }),
-        });
-        const fakeThreads = Layer.mock(ThreadManagementService)({
-          hasReceipt: () => Effect.succeed(false),
-          dispatch: () => Effect.succeed({ sequence: 1 } as never),
-          sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
-          streamDomainEvents: Stream.empty,
-          waitForThread: () =>
-            Effect.succeed({
-              threadId,
-              run: { id: runId, status: "completed" } as never,
-              timedOut: false,
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                {
-                  id: MessageId.make("msg:task-1"),
-                  role: "assistant",
-                  runId,
-                  text: "Completed SEO audit with 0 broken links.",
-                  streaming: false,
-                },
-              ],
-              runs: [{ id: runId, status: "completed" }],
-            } as never),
-        });
-
-        const messagesBefore = cp.store.inbox.listConversationMessages(conv.id, 50).length;
-        const launched = yield* launchBotvisTaskSession({
-          cp,
-          task: childTask,
-          bot: cp.store.getBot("bot-default"),
-          targetProjects: [proj],
-        }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
-
-        expect(launched).toBe(true);
-        yield* Effect.promise(() => donePromise);
-
-        const finishedChild = cp.store.inbox.getTask(childTask.id);
-        const finishedParent = cp.store.inbox.getTask(parentTask.id);
-        expect(finishedChild?.status).toBe("done");
-        expect(finishedChild?.metadata?.threadId).toBe(String(threadId));
-        expect(finishedParent?.status).toBe("done");
-        // No extra summary message posted into the Bot conversation
-        expect(cp.store.inbox.listConversationMessages(conv.id, 50).length).toBe(messagesBefore);
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("runs combined multi-project task in a dedicated Bot conversation instead of first project", () =>
-    Effect.gen(function* () {
-      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-combo-"));
-      const cp = new BotvisControlPlane({ dataDir: tmpDir });
-      try {
-        const dirA = NodePath.join(tmpDir, "adventbuds");
-        const dirB = NodePath.join(tmpDir, "apbtweaks");
-        NodeFS.mkdirSync(dirA, { recursive: true });
-        NodeFS.mkdirSync(dirB, { recursive: true });
-        cp.syncWorkspaceProjects([
-          { name: "adventbuds.com", path: dirA },
-          { name: "apbtweaks", path: dirB },
-        ]);
-        const projects = cp.store.listProjects();
-        const projA = projects.find((p) => p.name === "adventbuds.com")!;
-        const projB = projects.find((p) => p.name === "apbtweaks")!;
-
-        const sourceConv = cp.store.inbox.createConversation({
-          title: "统一网站运营",
-          botId: "bot-default",
-          scope: "bot",
-          projectId: null,
-        });
-        const targetConv = cp.store.inbox.createConversation({
-          title: "梳理并总结多项目技术栈",
-          botId: "bot-default",
-          scope: "bot",
-          projectId: null,
-        });
-        const combinedTask = cp.store.inbox.createTask({
-          title: "梳理并总结多项目技术栈",
-          description: "统一分析所有项目技术栈",
-          scope: "portfolio",
-          primaryProjectId: null,
-          sourceConversationId: sourceConv.id,
-          assignedBotId: "bot-default",
-          source: "chat",
-          status: "queued",
-          metadata: {
-            executionMode: "single_session",
-            targetConversationId: targetConv.id,
-            targetCount: 2,
-          },
-        });
-
-        let resolveDone!: () => void;
-        const donePromise = new Promise<void>((resolve) => {
-          resolveDone = resolve;
-        });
-        cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
-          const taskPayload = ev.payload?.task as { id?: string; status?: string } | undefined;
-          if (
-            ev.type === "task.updated" &&
-            taskPayload?.id === combinedTask.id &&
-            taskPayload.status === "done"
-          ) {
-            resolveDone();
-          }
-        });
-
-        const bootstrappedProjectIds: string[] = [];
-        const threadId = ThreadId.make(`botvis:conv:${targetConv.id}`);
-        const runId = RunId.make("run:combo-1");
-        const fakeProviders = Layer.mock(ProviderRegistry)({
-          getProviders: Effect.succeed([
-            makeFakeProvider("antigravity-1", "antigravity", [
-              { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
-            ]),
-          ]),
-        });
-        const fakeProjects = Layer.mock(ProjectService)({
-          bootstrap: (input) => {
-            bootstrappedProjectIds.push(String(input.projectId));
-            return Effect.succeed({
-              project: { id: input.projectId } as never,
-              created: false,
-            });
-          },
-        });
-        const fakeThreads = Layer.mock(ThreadManagementService)({
-          hasReceipt: () => Effect.succeed(false),
-          dispatch: () => Effect.succeed({ sequence: 1 } as never),
-          sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
-          streamDomainEvents: Stream.empty,
-          waitForThread: () =>
-            Effect.succeed({
-              threadId,
-              run: { id: runId, status: "completed" } as never,
-              timedOut: false,
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                {
-                  id: MessageId.make("msg:combo-1"),
-                  role: "assistant",
-                  runId,
-                  text: "Summary across adventbuds.com and apbtweaks.",
-                  streaming: false,
-                },
-              ],
-              runs: [{ id: runId, status: "completed" }],
-              turnItems: [],
-            } as never),
-        });
-
-        const launched = yield* launchBotvisTaskSession({
-          cp,
-          task: combinedTask,
-          bot: cp.store.getBot("bot-default"),
-          targetProjects: [projA, projB],
-          targetConversationId: targetConv.id,
-        }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
-
-        expect(launched).toBe(true);
-        yield* Effect.promise(() => donePromise);
-
-        expect(bootstrappedProjectIds).toEqual(["botvis-chat-project"]);
-        const finished = cp.store.inbox.getTask(combinedTask.id);
-        expect(finished?.status).toBe("done");
-        expect(finished?.metadata?.targetConversationId).toBe(targetConv.id);
-        expect(finished?.metadata?.resultSummary).toContain("Summary across adventbuds.com");
-        const targetMessages = cp.store.inbox.listConversationMessages(targetConv.id, 20);
-        expect(targetMessages).toHaveLength(2);
-        expect(targetMessages[0]?.senderType).toBe("user");
-        expect(targetMessages[1]?.senderType).toBe("bot");
-        expect(targetMessages[1]?.content).toContain("Summary across adventbuds.com");
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("streams turn-item reasoning and tool steps with timing into message metadata.process", () =>
-    Effect.gen(function* () {
-      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-proc-"));
-      const cp = new BotvisControlPlane({ dataDir: tmpDir });
-      try {
-        const conv = cp.store.inbox.createConversation({
-          title: "Process Chat",
-          botId: "bot-default",
-          scope: "bot",
-        });
-        const dispatched = cp.sendConversationMessage(conv.id, {
-          content: "检查服务器状态",
-          targetBotId: "bot-default",
-          executorSpec: {
-            provider: "antigravity",
-            instanceId: "antigravity-1",
-            model: "gemini-4-neon",
-          },
-          deferBotChatReply: true,
-        });
-
-        let resolveDone!: () => void;
-        const donePromise = new Promise<void>((resolve) => {
-          resolveDone = resolve;
-        });
-        cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
-          if (ev.type === "conversation.message_updated" && ev.payload?.status === "completed") {
-            resolveDone();
-          }
-        });
-
-        const runId = RunId.make("run:process-1");
-        const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
-        const reasoningItem = {
-          id: "item:reason-1",
-          threadId,
-          runId,
-          type: "reasoning",
-          ordinal: 1,
-          status: "completed",
-          title: null,
-          text: "**Analyze request**\nChecking the target component and server status.",
-          streaming: false,
-          startedAt: "2026-12-05T08:00:00.000Z",
-          completedAt: "2026-12-05T08:00:05.000Z",
-        };
-        const commandItem = {
-          id: "item:cmd-1",
-          threadId,
-          runId,
-          type: "command_execution",
-          ordinal: 2,
-          status: "completed",
-          title: "Search BotChatTab.tsx",
-          input: "rg -n '正在思考回复' packages/botvis-web",
-          output: "BotChatTab.tsx:1318",
-          exitCode: 0,
-          startedAt: "2026-12-05T08:00:05.000Z",
-          completedAt: "2026-12-05T08:00:12.000Z",
-        };
-
-        const fakeProviders = Layer.mock(ProviderRegistry)({
-          getProviders: Effect.succeed([
-            makeFakeProvider("antigravity-1", "antigravity", [
-              { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
-            ]),
-          ]),
-        });
-        const fakeProjects = Layer.mock(ProjectService)({
-          bootstrap: () =>
-            Effect.succeed({
-              project: { id: ProjectId.make("botvis-chat-project") } as never,
-              created: false,
-            }),
-        });
-        const fakeThreads = Layer.mock(ThreadManagementService)({
-          hasReceipt: () => Effect.succeed(false),
-          dispatch: () => Effect.succeed({ sequence: 1 } as never),
-          sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
-          streamDomainEvents: Stream.fromIterable([
-            {
-              type: "turn-item.updated",
-              threadId,
-              payload: { ...reasoningItem, status: "running", streaming: true, completedAt: null },
-            },
-            {
-              type: "turn-item.updated",
-              threadId,
-              payload: commandItem,
-            },
-          ]) as never,
-          waitForThread: () =>
-            Effect.succeed({
-              threadId,
-              run: { id: runId, status: "completed" } as never,
-              timedOut: false,
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({
-              messages: [
-                {
-                  id: MessageId.make("msg:proc-1"),
-                  role: "assistant",
-                  runId,
-                  text: "检查完成，一切正常。",
-                  streaming: false,
-                },
-              ],
-              runs: [{ id: runId, status: "completed" }],
-              turnItems: [reasoningItem, commandItem],
-            } as never),
-        });
-
-        const launched = yield* launchBotvisChatTurn({
-          cp,
-          conversationId: conv.id,
-          replyMessageId: dispatched.reply.id,
-          bot: cp.store.getBot("bot-default"),
-          userContent: "检查服务器状态",
-          executorSpec: {
-            provider: "antigravity",
-            instanceId: "antigravity-1",
-            model: "gemini-4-neon",
-          },
-        }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
-
-        expect(launched).toBe(true);
-        yield* Effect.promise(() => donePromise);
-
-        const updated = cp.store.inbox.getConversationMessage(dispatched.reply.id);
-        expect(updated?.content).toBe("检查完成，一切正常。");
-        const process = updated?.metadata?.process as {
-          startedAt?: string;
-          completedAt?: string;
-          durationMs?: number;
-          steps?: Array<{
-            id: string;
-            type: string;
-            status: string;
-            title: string;
-            detail?: string;
-            durationMs?: number;
-          }>;
-        };
-        expect(process).toBeDefined();
-        expect(typeof process.startedAt).toBe("string");
-        expect(typeof process.completedAt).toBe("string");
-        expect(typeof process.durationMs).toBe("number");
-        expect(process.steps).toHaveLength(2);
-        expect(process.steps?.[0]).toMatchObject({
-          id: "item:reason-1",
-          type: "reasoning",
-          status: "completed",
-          title: "Analyze request",
-          durationMs: 5000,
-        });
-        expect(process.steps?.[1]).toMatchObject({
-          id: "item:cmd-1",
-          type: "command",
-          status: "completed",
-          title: "Search BotChatTab.tsx",
-          durationMs: 7000,
-        });
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("reconciles stale in-flight messages on startup (recovers completed, fails orphaned)", () =>
-    Effect.gen(function* () {
-      const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-"));
-      const cp = new BotvisControlPlane({ dataDir: tmpDir });
-      try {
-        const conv = cp.store.inbox.createConversation({
-          title: "Restart Recovery",
-          botId: "bot-default",
-          scope: "bot",
-        });
-
-        const d1 = cp.sendConversationMessage(conv.id, {
-          content: "第一个问题",
-          targetBotId: "bot-default",
-          deferBotChatReply: true,
-        });
-        const d2 = cp.sendConversationMessage(conv.id, {
-          content: "第二个问题",
-          targetBotId: "bot-default",
-          deferBotChatReply: true,
-        });
-
-        const thread1 = ThreadId.make(`botvis:conv:${conv.id}:1`);
-        const run1 = RunId.make("run:done-before-restart");
-        const thread2 = ThreadId.make(`botvis:conv:${conv.id}:2`);
-        const run2 = RunId.make("run:died-on-restart");
-
-        cp.store.inbox.updateConversationMessage(d1.reply.id, {
-          runId: String(run1),
-          metadata: { status: "streaming", threadId: String(thread1), runId: String(run1) },
-        });
-        cp.store.inbox.updateConversationMessage(d2.reply.id, {
-          runId: String(run2),
-          metadata: { status: "streaming", threadId: String(thread2), runId: String(run2) },
-        });
-
-        const fakeThreads = Layer.mock(ThreadManagementService)({
-          getThreadRecords: (tid) => {
-            if (tid === thread1) {
-              return Effect.succeed({
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make(`botvis-proj-${proj.id}`) } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
                 messages: [
                   {
-                    id: MessageId.make("msg:recovered"),
+                    id: MessageId.make("msg:task-1"),
                     role: "assistant",
-                    runId: run1,
-                    text: "重启前已经生成的完整回复。",
+                    runId,
+                    text: "Completed SEO audit with 0 broken links.",
                     streaming: false,
                   },
                 ],
-                runs: [{ id: run1, status: "completed" }],
+                runs: [{ id: runId, status: "completed" }],
+              } as never),
+          });
+
+          const messagesBefore = cp.store.inbox.listConversationMessages(conv.id, 50).length;
+          const launched = yield* launchBotvisTaskSession({
+            cp,
+            task: childTask,
+            bot: cp.store.getBot("bot-default"),
+            targetProjects: [proj],
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+
+          expect(launched).toBe(true);
+          yield* Effect.promise(() => donePromise);
+
+          const finishedChild = cp.store.inbox.getTask(childTask.id);
+          const finishedParent = cp.store.inbox.getTask(parentTask.id);
+          expect(finishedChild?.status).toBe("done");
+          expect(finishedChild?.metadata?.threadId).toBe(String(threadId));
+          expect(finishedParent?.status).toBe("done");
+          // No extra summary message posted into the Bot conversation
+          expect(cp.store.inbox.listConversationMessages(conv.id, 50).length).toBe(messagesBefore);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "runs combined multi-project task in a dedicated Bot conversation instead of first project",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-combo-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const dirA = NodePath.join(tmpDir, "adventbuds");
+          const dirB = NodePath.join(tmpDir, "apbtweaks");
+          NodeFS.mkdirSync(dirA, { recursive: true });
+          NodeFS.mkdirSync(dirB, { recursive: true });
+          cp.syncWorkspaceProjects([
+            { name: "adventbuds.com", path: dirA },
+            { name: "apbtweaks", path: dirB },
+          ]);
+          const projects = cp.store.listProjects();
+          const projA = projects.find((p) => p.name === "adventbuds.com")!;
+          const projB = projects.find((p) => p.name === "apbtweaks")!;
+
+          const sourceConv = cp.store.inbox.createConversation({
+            title: "统一网站运营",
+            botId: "bot-default",
+            scope: "bot",
+            projectId: null,
+          });
+          const targetConv = cp.store.inbox.createConversation({
+            title: "梳理并总结多项目技术栈",
+            botId: "bot-default",
+            scope: "bot",
+            projectId: null,
+          });
+          const combinedTask = cp.store.inbox.createTask({
+            title: "梳理并总结多项目技术栈",
+            description: "统一分析所有项目技术栈",
+            scope: "portfolio",
+            primaryProjectId: null,
+            sourceConversationId: sourceConv.id,
+            assignedBotId: "bot-default",
+            source: "chat",
+            status: "queued",
+            metadata: {
+              executionMode: "single_session",
+              targetConversationId: targetConv.id,
+              targetCount: 2,
+            },
+          });
+
+          let resolveDone!: () => void;
+          const donePromise = new Promise<void>((resolve) => {
+            resolveDone = resolve;
+          });
+          cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            const taskPayload = ev.payload?.task as { id?: string; status?: string } | undefined;
+            if (
+              ev.type === "task.updated" &&
+              taskPayload?.id === combinedTask.id &&
+              taskPayload.status === "done"
+            ) {
+              resolveDone();
+            }
+          });
+
+          const bootstrappedProjectIds: string[] = [];
+          const threadId = ThreadId.make(`botvis:conv:${targetConv.id}`);
+          const runId = RunId.make("run:combo-1");
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("antigravity-1", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) => {
+              bootstrappedProjectIds.push(String(input.projectId));
+              return Effect.succeed({
+                project: { id: input.projectId } as never,
+                created: false,
+              });
+            },
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:combo-1"),
+                    role: "assistant",
+                    runId,
+                    text: "Summary across adventbuds.com and apbtweaks.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const launched = yield* launchBotvisTaskSession({
+            cp,
+            task: combinedTask,
+            bot: cp.store.getBot("bot-default"),
+            targetProjects: [projA, projB],
+            targetConversationId: targetConv.id,
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+
+          expect(launched).toBe(true);
+          yield* Effect.promise(() => donePromise);
+
+          expect(bootstrappedProjectIds).toEqual(["botvis-chat-project"]);
+          const finished = cp.store.inbox.getTask(combinedTask.id);
+          expect(finished?.status).toBe("done");
+          expect(finished?.metadata?.targetConversationId).toBe(targetConv.id);
+          expect(finished?.metadata?.resultSummary).toContain("Summary across adventbuds.com");
+          const targetMessages = cp.store.inbox.listConversationMessages(targetConv.id, 20);
+          expect(targetMessages).toHaveLength(2);
+          expect(targetMessages[0]?.senderType).toBe("user");
+          expect(targetMessages[1]?.senderType).toBe("bot");
+          expect(targetMessages[1]?.content).toContain("Summary across adventbuds.com");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "streams turn-item reasoning and tool steps with timing into message metadata.process",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-chatbridge-proc-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Process Chat",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const dispatched = cp.sendConversationMessage(conv.id, {
+            content: "检查服务器状态",
+            targetBotId: "bot-default",
+            executorSpec: {
+              provider: "antigravity",
+              instanceId: "antigravity-1",
+              model: "gemini-4-neon",
+            },
+            deferBotChatReply: true,
+          });
+
+          let resolveDone!: () => void;
+          const donePromise = new Promise<void>((resolve) => {
+            resolveDone = resolve;
+          });
+          cp.emitter.on("event", (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            if (ev.type === "conversation.message_updated" && ev.payload?.status === "completed") {
+              resolveDone();
+            }
+          });
+
+          const runId = RunId.make("run:process-1");
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const reasoningItem = {
+            id: "item:reason-1",
+            threadId,
+            runId,
+            type: "reasoning",
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            text: "**Analyze request**\nChecking the target component and server status.",
+            streaming: false,
+            startedAt: "2026-12-05T08:00:00.000Z",
+            completedAt: "2026-12-05T08:00:05.000Z",
+          };
+          const commandItem = {
+            id: "item:cmd-1",
+            threadId,
+            runId,
+            type: "command_execution",
+            ordinal: 2,
+            status: "completed",
+            title: "Search BotChatTab.tsx",
+            input: "rg -n '正在思考回复' packages/botvis-web",
+            output: "BotChatTab.tsx:1318",
+            exitCode: 0,
+            startedAt: "2026-12-05T08:00:05.000Z",
+            completedAt: "2026-12-05T08:00:12.000Z",
+          };
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("antigravity-1", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () => Effect.succeed({ run: { id: runId, status: "running" } } as never),
+            streamDomainEvents: Stream.fromIterable([
+              {
+                type: "turn-item.updated",
+                threadId,
+                payload: {
+                  ...reasoningItem,
+                  status: "running",
+                  streaming: true,
+                  completedAt: null,
+                },
+              },
+              {
+                type: "turn-item.updated",
+                threadId,
+                payload: commandItem,
+              },
+            ]) as never,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:proc-1"),
+                    role: "assistant",
+                    runId,
+                    text: "检查完成，一切正常。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [reasoningItem, commandItem],
+              } as never),
+          });
+
+          const launched = yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: dispatched.reply.id,
+            bot: cp.store.getBot("bot-default"),
+            userContent: "检查服务器状态",
+            executorSpec: {
+              provider: "antigravity",
+              instanceId: "antigravity-1",
+              model: "gemini-4-neon",
+            },
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+
+          expect(launched).toBe(true);
+          yield* Effect.promise(() => donePromise);
+
+          const updated = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(updated?.content).toBe("检查完成，一切正常。");
+          const process = updated?.metadata?.process as {
+            startedAt?: string;
+            completedAt?: string;
+            durationMs?: number;
+            steps?: Array<{
+              id: string;
+              type: string;
+              status: string;
+              title: string;
+              detail?: string;
+              durationMs?: number;
+            }>;
+          };
+          expect(process).toBeDefined();
+          expect(typeof process.startedAt).toBe("string");
+          expect(typeof process.completedAt).toBe("string");
+          expect(typeof process.durationMs).toBe("number");
+          expect(process.steps).toHaveLength(2);
+          expect(process.steps?.[0]).toMatchObject({
+            id: "item:reason-1",
+            type: "reasoning",
+            status: "completed",
+            title: "Analyze request",
+            durationMs: 5000,
+          });
+          expect(process.steps?.[1]).toMatchObject({
+            id: "item:cmd-1",
+            type: "command",
+            status: "completed",
+            title: "Search BotChatTab.tsx",
+            durationMs: 7000,
+          });
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "reconciles stale in-flight messages on startup (recovers completed, fails orphaned)",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Restart Recovery",
+            botId: "bot-default",
+            scope: "bot",
+          });
+
+          const d1 = cp.sendConversationMessage(conv.id, {
+            content: "第一个问题",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+          const d2 = cp.sendConversationMessage(conv.id, {
+            content: "第二个问题",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+
+          const thread1 = ThreadId.make(`botvis:conv:${conv.id}:1`);
+          const run1 = RunId.make("run:done-before-restart");
+          const thread2 = ThreadId.make(`botvis:conv:${conv.id}:2`);
+          const run2 = RunId.make("run:died-on-restart");
+
+          cp.store.inbox.updateConversationMessage(d1.reply.id, {
+            runId: String(run1),
+            metadata: { status: "streaming", threadId: String(thread1), runId: String(run1) },
+          });
+          cp.store.inbox.updateConversationMessage(d2.reply.id, {
+            runId: String(run2),
+            metadata: { status: "streaming", threadId: String(thread2), runId: String(run2) },
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: (tid) => {
+              if (tid === thread1) {
+                return Effect.succeed({
+                  messages: [
+                    {
+                      id: MessageId.make("msg:recovered"),
+                      role: "assistant",
+                      runId: run1,
+                      text: "重启前已经生成的完整回复。",
+                      streaming: false,
+                    },
+                  ],
+                  runs: [{ id: run1, status: "completed" }],
+                  turnItems: [],
+                } as never);
+              }
+              return Effect.succeed({
+                messages: [],
+                runs: [{ id: run2, status: "running" }],
                 turnItems: [],
               } as never);
-            }
-            return Effect.succeed({
-              messages: [],
-              runs: [{ id: run2, status: "running" }],
-              turnItems: [],
-            } as never);
-          },
-        });
+            },
+          });
 
-        const result = yield* reconcileStaleBotvisChatMessages(cp).pipe(
-          Effect.provide(fakeThreads),
-        );
-        expect(result).toEqual({ recovered: 1, failed: 1 });
+          const result = yield* reconcileStaleBotvisChatMessages(cp).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(result).toEqual({ recovered: 1, failed: 1 });
 
-        const msg1 = cp.store.inbox.getConversationMessage(d1.reply.id);
-        expect(msg1?.content).toBe("重启前已经生成的完整回复。");
-        expect(msg1?.metadata?.status).toBe("completed");
+          const msg1 = cp.store.inbox.getConversationMessage(d1.reply.id);
+          expect(msg1?.content).toBe("重启前已经生成的完整回复。");
+          expect(msg1?.metadata?.status).toBe("completed");
 
-        const msg2 = cp.store.inbox.getConversationMessage(d2.reply.id);
-        expect(msg2?.metadata?.status).toBe("failed");
-        expect(msg2?.metadata?.error).toBe("interrupted_by_restart");
-      } finally {
-        cp.close();
-        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    }),
+          const msg2 = cp.store.inbox.getConversationMessage(d2.reply.id);
+          expect(msg2?.metadata?.status).toBe("failed");
+          expect(msg2?.metadata?.error).toBe("interrupted_by_restart");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
   );
 
   it.effect("cancels an orphaned streaming message and retries it with a new attempt", () =>
@@ -1108,6 +1171,1506 @@ describe("Botvis chatBridge", () => {
             { type: "thread.runtime-mode.set", runtimeMode: "full-access" },
           ]);
         } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "reconciles an in_progress task to done when its targetConversation session already completed",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-task-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const mainConv = cp.store.inbox.createConversation({
+            title: "Main Bot",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const targetConv = cp.store.inbox.createConversation({
+            title: "Multi-project summary",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const task = cp.store.inbox.createTask({
+            title: "Multi-project summary",
+            description: "Summarize 30 projects",
+            scope: "portfolio",
+            sourceConversationId: mainConv.id,
+            assignedBotId: "bot-default",
+            source: "chat",
+            status: "in_progress",
+            metadata: {
+              targetConversationId: targetConv.id,
+              executionMode: "single_session",
+              targetCount: 30,
+            },
+          });
+          cp.store.inbox.addConversationMessage({
+            conversationId: targetConv.id,
+            senderType: "bot",
+            senderId: "bot-default",
+            taskId: task.id,
+            kind: "text",
+            content: "Completed summary across all 30 projects.",
+            metadata: { status: "completed" },
+          });
+
+          const result = yield* reconcileBotvisTaskStatus(cp, task.id);
+          expect(result.reconciled).toBe(true);
+          expect(result.task?.status).toBe("done");
+          expect(result.task?.metadata?.resultSummary).toBe(
+            "Completed summary across all 30 projects.",
+          );
+
+          // Second call is a no-op once already terminal.
+          const second = yield* reconcileBotvisTaskStatus(cp, task.id);
+          expect(second.reconciled).toBe(false);
+          expect(second.task?.status).toBe("done");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "reconciles an in_progress task from a completed host thread when viewing details or conversation",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-thread-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const mainConv = cp.store.inbox.createConversation({
+            title: "Main Bot",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const threadId = ThreadId.make("botvis:task:stale-1");
+          const runId = RunId.make("run:stale-1");
+          const task = cp.store.inbox.createTask({
+            title: "Audit repo",
+            scope: "project",
+            sourceConversationId: mainConv.id,
+            assignedBotId: "bot-default",
+            source: "chat",
+            status: "in_progress",
+            metadata: {
+              threadId: String(threadId),
+              runId: String(runId),
+            },
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:stale-1"),
+                    role: "assistant",
+                    runId,
+                    text: "Audit finished cleanly.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const count = yield* reconcileBotvisTasksForConversation(cp, mainConv.id).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(count).toBe(1);
+
+          const updated = cp.store.inbox.getTask(task.id);
+          expect(updated?.status).toBe("done");
+          expect(updated?.metadata?.resultSummary).toBe("Audit finished cleanly.");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "follows multi-hop restartContinuationOfRunId chain to recover both streaming and previously interrupted messages",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-chain-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Botvis",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const dStreaming = cp.sendConversationMessage(conv.id, {
+            content: "第一次重启前的提问",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+          const dPreviouslyFailed = cp.sendConversationMessage(conv.id, {
+            content: "继续重试一下，给你权限了",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+
+          const thread1 = ThreadId.make(`botvis:conv:${conv.id}:chain-1`);
+          const run1a = RunId.make("run:orig-1");
+          const run1b = RunId.make("run:cont-1-hop1");
+          const run1c = RunId.make("run:cont-1-hop2");
+
+          const thread2 = ThreadId.make(`botvis:conv:${conv.id}:chain-2`);
+          const run2a = RunId.make("run:orig-2");
+          const run2b = RunId.make("run:cont-2-hop1");
+
+          cp.store.inbox.updateConversationMessage(dStreaming.reply.id, {
+            runId: String(run1a),
+            metadata: { status: "streaming", threadId: String(thread1), runId: String(run1a) },
+          });
+          cp.store.inbox.updateConversationMessage(dPreviouslyFailed.reply.id, {
+            runId: String(run2a),
+            metadata: {
+              status: "failed",
+              error: "interrupted_by_restart",
+              threadId: String(thread2),
+              runId: String(run2a),
+            },
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: (tid) => {
+              if (tid === thread1) {
+                return Effect.succeed({
+                  messages: [
+                    {
+                      id: MessageId.make("msg:cont-1-final"),
+                      role: "assistant",
+                      runId: run1c,
+                      text: "两次重启后在第三跳续跑成功完成。",
+                      streaming: false,
+                    },
+                  ],
+                  runs: [
+                    { id: run1a, status: "cancelled" },
+                    { id: run1b, status: "cancelled", restartContinuationOfRunId: run1a },
+                    { id: run1c, status: "completed", restartContinuationOfRunId: run1b },
+                  ],
+                  turnItems: [],
+                } as never);
+              }
+              return Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:cont-2-final"),
+                    role: "assistant",
+                    runId: run2b,
+                    text: "已核对服务端重启后的持久化状态：13 个新建 Bot 均已保存。",
+                    streaming: false,
+                  },
+                ],
+                runs: [
+                  { id: run2a, status: "cancelled" },
+                  { id: run2b, status: "completed", restartContinuationOfRunId: run2a },
+                ],
+                turnItems: [],
+              } as never);
+            },
+          });
+
+          const result = yield* reconcileStaleBotvisChatMessages(cp).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(result).toEqual({ recovered: 2, failed: 0 });
+
+          const m1 = cp.store.inbox.getConversationMessage(dStreaming.reply.id);
+          expect(m1?.metadata?.status).toBe("completed");
+          expect(m1?.metadata?.error).toBeNull();
+          expect(m1?.runId).toBe(String(run1c));
+          expect(m1?.content).toBe("两次重启后在第三跳续跑成功完成。");
+
+          const m2 = cp.store.inbox.getConversationMessage(dPreviouslyFailed.reply.id);
+          expect(m2?.metadata?.status).toBe("completed");
+          expect(m2?.metadata?.error).toBeNull();
+          expect(m2?.runId).toBe(String(run2b));
+          expect(m2?.content).toBe("已核对服务端重启后的持久化状态：13 个新建 Bot 均已保存。");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "watchBotvisRestartContinuations updates an interrupted Botvis message when the continuation run completes",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-watch-cont-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Botvis",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const dispatched = cp.sendConversationMessage(conv.id, {
+            content: "继续执行",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const origRunId = RunId.make("run:orig");
+          const contRunId = RunId.make("run:continued");
+
+          cp.store.inbox.updateConversationMessage(dispatched.reply.id, {
+            runId: String(origRunId),
+            metadata: {
+              status: "failed",
+              error: "interrupted_by_restart",
+              threadId: String(threadId),
+              runId: String(origRunId),
+            },
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            streamDomainEvents: Stream.make({
+              type: "run.updated",
+              threadId,
+              payload: {
+                id: contRunId,
+                status: "completed",
+                restartContinuationOfRunId: origRunId,
+              },
+            } as never),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:continued-reply"),
+                    role: "assistant",
+                    runId: contRunId,
+                    text: "续跑已完成并返回结果。",
+                    streaming: false,
+                  },
+                ],
+                runs: [
+                  { id: origRunId, status: "cancelled" },
+                  { id: contRunId, status: "completed", restartContinuationOfRunId: origRunId },
+                ],
+                turnItems: [],
+              } as never),
+          });
+
+          yield* watchBotvisRestartContinuations(cp).pipe(Effect.provide(fakeThreads));
+
+          const updated = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(updated?.metadata?.status).toBe("completed");
+          expect(updated?.metadata?.error).toBeNull();
+          expect(updated?.runId).toBe(String(contRunId));
+          expect(updated?.content).toBe("续跑已完成并返回结果。");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
+    "strips incomplete botvis-quick-command blocks during streaming and creates/preserves QuickCommandProposal on completion",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-qc-bridge-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const repoDir = NodePath.join(tmpDir, "demo-app");
+          NodeFS.mkdirSync(repoDir, { recursive: true });
+          cp.syncWorkspaceProjects([{ name: "demo-app", path: repoDir }]);
+          const demoProj = cp.store.listProjects().find((p) => p.name === "demo-app")!;
+          const bot = cp.store.getBot("bot-default")!;
+
+          const conv = cp.store.inbox.createConversation({
+            title: "Quick Command Turn",
+            botId: bot.id,
+            scope: "bot",
+          });
+          const dispatched = cp.sendConversationMessage(conv.id, {
+            content: "帮我添加常用命令",
+            targetBotId: bot.id,
+            deferBotChatReply: true,
+          });
+
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const runId1 = RunId.make("run:qc-fallback-1");
+          let streamedVisible = "";
+          const streamWritten = yield* Deferred.make<void>();
+          let resolveDone1!: () => void;
+          const done1 = new Promise<void>((resolve) => {
+            resolveDone1 = resolve;
+          });
+
+          const unsub1 = cp.subscribe((ev) => {
+            if (ev.type !== "conversation.message_updated") return;
+            if (ev.payload?.messageId !== dispatched.reply.id) return;
+            if (ev.payload?.status === "streaming") {
+              const current =
+                cp.store.inbox.getConversationMessage(dispatched.reply.id)?.content ?? "";
+              if (current.length > 0) {
+                streamedVisible = current;
+                Deferred.doneUnsafe(streamWritten, Effect.void);
+              }
+            }
+            if (ev.payload?.status === "completed") {
+              resolveDone1();
+            }
+          });
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+
+          const fakeThreads1 = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () =>
+              Effect.succeed({
+                run: { id: runId1, status: "running" },
+              } as never),
+            streamDomainEvents: Stream.make({
+              type: "message.updated",
+              threadId,
+              payload: {
+                id: MessageId.make("msg:qc-stream-1"),
+                role: "assistant",
+                runId: runId1,
+                text: '已识别开发命令。\n\n```botvis-quick-command\n{"items":[{"name":"Dev"',
+              },
+            } as never),
+            waitForThread: () =>
+              Deferred.await(streamWritten).pipe(
+                Effect.as({
+                  threadId,
+                  run: { id: runId1, status: "completed" } as never,
+                  timedOut: false,
+                }),
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:qc-final-1"),
+                    role: "assistant",
+                    runId: runId1,
+                    text: [
+                      "已为你准备快捷命令提案。",
+                      "",
+                      "```botvis-quick-command",
+                      JSON.stringify({
+                        reason: "常用项目命令",
+                        items: [
+                          {
+                            scope: "project",
+                            projectId: "demo-app",
+                            name: "Start Dev",
+                            command: "pnpm dev",
+                            category: "dev",
+                            longRunning: true,
+                          },
+                        ],
+                      }),
+                      "```",
+                    ].join("\n"),
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId1, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const launched1 = yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: dispatched.reply.id,
+            bot,
+            userContent: "帮我添加常用命令",
+            executorSpec: { provider: "claude", model: "claude-sonnet-4-5" },
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads1)));
+
+          expect(launched1).toBe(true);
+          yield* Effect.promise(() => done1);
+          unsub1();
+
+          expect(streamedVisible).toBe("已识别开发命令。");
+          const msg1 = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(msg1?.content).toBe("已为你准备快捷命令提案。");
+          const fallbackProposal = msg1?.metadata?.quickCommandProposal as {
+            id: string;
+            status: string;
+            items: Array<{ projectId?: string; name: string }>;
+          };
+          expect(fallbackProposal?.id).toBeTruthy();
+          expect(fallbackProposal?.status).toBe("pending");
+          expect(fallbackProposal?.items[0]?.projectId).toBe(demoProj.id);
+          expect(cp.store.quickCommands.getProposal(fallbackProposal.id)?.messageId).toBe(
+            dispatched.reply.id,
+          );
+
+          // Turn 2: preserves existingReplyMeta.quickCommandProposal created by MCP tool during the turn
+          const dispatched2 = cp.sendConversationMessage(conv.id, {
+            content: "再加一个磁盘检查命令",
+            targetBotId: bot.id,
+            deferBotChatReply: true,
+          });
+          const mcpProposal = cp.createQuickCommandProposal({
+            scope: "bot",
+            botId: bot.id,
+            conversationId: conv.id,
+            messageId: dispatched2.reply.id,
+            reason: "MCP tool proposal",
+            items: [
+              {
+                action: "create",
+                scope: "bot",
+                botId: bot.id,
+                name: "Disk Usage",
+                command: "df -h",
+                category: "ops",
+              },
+            ],
+          });
+          cp.store.inbox.updateConversationMessage(dispatched2.reply.id, {
+            metadata: { quickCommandProposal: mcpProposal },
+          });
+
+          const runId2 = RunId.make("run:qc-mcp-2");
+          let resolveDone2!: () => void;
+          const done2 = new Promise<void>((resolve) => {
+            resolveDone2 = resolve;
+          });
+          const unsub2 = cp.subscribe((ev) => {
+            if (
+              ev.type === "conversation.message_updated" &&
+              ev.payload?.messageId === dispatched2.reply.id &&
+              ev.payload?.status === "completed"
+            ) {
+              resolveDone2();
+            }
+          });
+
+          const fakeThreads2 = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () =>
+              Effect.succeed({
+                run: { id: runId2, status: "running" },
+              } as never),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId,
+                run: { id: runId2, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:qc-final-2"),
+                    role: "assistant",
+                    runId: runId2,
+                    text: "已生成提案卡片，请点击确认。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId2, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: dispatched2.reply.id,
+            bot,
+            userContent: "再加一个磁盘检查命令",
+            executorSpec: { provider: "claude", model: "claude-sonnet-4-5" },
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads2)));
+
+          yield* Effect.promise(() => done2);
+          unsub2();
+
+          const msg2 = cp.store.inbox.getConversationMessage(dispatched2.reply.id);
+          expect(msg2?.content).toBe("已生成提案卡片，请点击确认。");
+          expect((msg2?.metadata?.quickCommandProposal as { id?: string })?.id).toBe(
+            mcpProposal.id,
+          );
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.live(
+    "runs scheduled occurrences in an isolated child conversation and posts concise summary reminders to the main conversation",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-sched-iso-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.getBot("bot-default")!;
+          const mainConv = cp.store.inbox.createConversation({
+            title: bot.name,
+            botId: bot.id,
+            scope: "bot",
+          });
+          const schedule = cp.store.schedules.createSchedule({
+            name: "Daily Digest",
+            botId: bot.id,
+            cron: "0 22 * * *",
+            promptTemplate: "Run full evening check and summarize karma.",
+            reportConversationId: mainConv.id,
+          });
+          const triggered = cp.store.schedules.triggerSchedule(schedule.id, {
+            scheduledAt: "2026-12-07T14:23:00.000Z",
+          });
+          const rootTask = triggered.rootTask!;
+          const expectedChildConvId = buildScheduleChildConversationId(rootTask.id);
+          const expectedThreadId = ThreadId.make(`botvis:conv:${expectedChildConvId}`);
+          const runId = RunId.make("run:sched-iso-1");
+
+          const taskDone = yield* Deferred.make<void>();
+          const unsub = cp.subscribe((ev) => {
+            if (ev.type !== "task.updated") return;
+            const task = (ev.payload as { task?: { id?: string; status?: string } })?.task;
+            if (task?.id === rootTask.id && (task.status === "done" || task.status === "failed")) {
+              Deferred.doneUnsafe(taskDone, Effect.void);
+            }
+          });
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () =>
+              Effect.succeed({
+                run: { id: runId, status: "running" },
+              } as never),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Effect.succeed({
+                threadId: expectedThreadId,
+                run: { id: runId, status: "completed" } as never,
+                timedOut: false,
+              }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:sched-iso-1"),
+                    role: "assistant",
+                    runId,
+                    text: "Evening check complete: karma +12, account healthy.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const launched = yield* launchBotvisScheduleOccurrence({
+            cp,
+            schedule,
+            occurrence: triggered.occurrence,
+            rootTask,
+            childTasks: triggered.childTasks,
+          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+
+          expect(launched).toBe(true);
+          yield* Deferred.await(taskDone);
+          unsub();
+
+          // Child conversation holds the full prompt and bot reply.
+          const childConv = cp.store.inbox
+            .listConversations()
+            .find((c) => c.id === expectedChildConvId);
+          expect(childConv?.botId).toBe(bot.id);
+          const childMessages = cp.store.inbox.listConversationMessages(expectedChildConvId);
+          expect(
+            childMessages.some(
+              (m) => m.senderType === "user" && m.content?.includes("Run full evening check"),
+            ),
+          ).toBe(true);
+          expect(
+            childMessages.some(
+              (m) =>
+                m.senderType === "bot" &&
+                m.content?.includes("Evening check complete: karma +12, account healthy."),
+            ),
+          ).toBe(true);
+
+          // Main conversation only has concise task_card summaries (trigger + completion reminder).
+          const mainMessages = cp.store.inbox.listConversationMessages(mainConv.id);
+          expect(mainMessages.every((m) => m.kind === "task_card")).toBe(true);
+          expect(mainMessages.length).toBe(2);
+          expect(mainMessages[0]?.content).toContain('Schedule "Daily Digest" triggered.');
+          expect(mainMessages[1]?.content).toContain('Schedule "Daily Digest" completed.');
+          expect(mainMessages[1]?.content).toContain("Evening check complete: karma +12");
+          expect(mainMessages[1]?.metadata?.targetConversationId).toBe(expectedChildConvId);
+
+          // Task metadata points to the isolated child conversation.
+          const updatedTask = cp.store.inbox.getTask(rootTask.id);
+          expect(updatedTask?.status).toBe("done");
+          expect(updatedTask?.metadata?.targetConversationId).toBe(expectedChildConvId);
+          expect(updatedTask?.metadata?.reportConversationId).toBe(mainConv.id);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "marks a follow-up reply as steered instead of mirroring the active run when steer_active occurs",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chat-steer-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Google Adsense管理",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const sharedRunId = RunId.make("run-shared-1");
+          const releaseRun = yield* Deferred.make<void>();
+          const firstStarted = yield* Deferred.make<void>();
+          const secondSteered = yield* Deferred.make<void>();
+          const firstCompleted = yield* Deferred.make<void>();
+          let sendCount = 0;
+
+          const first = cp.sendConversationMessage(conv.id, {
+            content: "先检查 papikost-hub",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+          const second = cp.sendConversationMessage(conv.id, {
+            content: "顺便也检查一下账号归属",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+
+          const onEvent = (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            if (ev.type !== "conversation.message_updated") return;
+            const messageId = ev.payload?.messageId;
+            const status = ev.payload?.status;
+            if (messageId === first.reply.id && status === "streaming") {
+              const current = cp.store.inbox.getConversationMessage(first.reply.id);
+              if (current?.runId === String(sharedRunId)) {
+                Deferred.doneUnsafe(firstStarted, Effect.void);
+              }
+            }
+            if (messageId === second.reply.id && status === "steered") {
+              Deferred.doneUnsafe(secondSteered, Effect.void);
+            }
+            if (messageId === first.reply.id && status === "completed") {
+              Deferred.doneUnsafe(firstCompleted, Effect.void);
+            }
+          };
+          cp.emitter.on("event", onEvent);
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: () =>
+              Effect.sync(() => {
+                sendCount += 1;
+                return {
+                  delivery: sendCount === 1 ? "started" : "steered",
+                  run: { id: sharedRunId, status: "running" },
+                } as never;
+              }),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Deferred.await(releaseRun).pipe(
+                Effect.as({
+                  timedOut: false,
+                  run: { id: sharedRunId, status: "completed" },
+                } as never),
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("m-final"),
+                    role: "assistant",
+                    runId: sharedRunId,
+                    text: "已合并两项检查并完成。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: sharedRunId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: first.reply.id,
+            bot: first.routePlan.bot ?? null,
+            userContent: "先检查 papikost-hub",
+            executorSpec: {},
+          }).pipe(Effect.provide(layer));
+          yield* Deferred.await(firstStarted);
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: second.reply.id,
+            bot: second.routePlan.bot ?? null,
+            userContent: "顺便也检查一下账号归属",
+            executorSpec: {},
+          }).pipe(Effect.provide(layer));
+          yield* Deferred.await(secondSteered);
+
+          const steeredReply = cp.store.inbox.getConversationMessage(second.reply.id);
+          expect(steeredReply?.metadata?.status).toBe("steered");
+          expect(steeredReply?.metadata?.steeredIntoMessageId).toBe(first.reply.id);
+          expect(steeredReply?.metadata?.process).toBeUndefined();
+          expect(steeredReply?.content).toBe("");
+
+          yield* Deferred.succeed(releaseRun, undefined);
+          yield* Deferred.await(firstCompleted);
+          cp.emitter.off("event", onEvent);
+
+          const primaryReply = cp.store.inbox.getConversationMessage(first.reply.id);
+          expect(primaryReply?.metadata?.status).toBe("completed");
+          expect(primaryReply?.content).toBe("已合并两项检查并完成。");
+          // Second reply remains steered and does not duplicate the primary reply's text.
+          const steeredAfter = cp.store.inbox.getConversationMessage(second.reply.id);
+          expect(steeredAfter?.metadata?.status).toBe("steered");
+          expect(steeredAfter?.content).toBe("");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "tracks queued delivery lifecycle and persists proposedPlanMarkdown on completion",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chat-queue-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Queued Conversation",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const queuedRunId = RunId.make("run-queued-1");
+          const eventQueue = yield* Queue.unbounded<unknown>();
+          const releaseWait = yield* Deferred.make<void>();
+          const markedQueued = yield* Deferred.make<void>();
+          const becameStreaming = yield* Deferred.make<void>();
+          const completed = yield* Deferred.make<void>();
+          const recordedSendInputs: Array<{ mode?: unknown; freshContext?: unknown }> = [];
+
+          const dispatched = cp.sendConversationMessage(conv.id, {
+            content: "排队任务测试",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+
+          const onEvent = (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            if (ev.type !== "conversation.message_updated") return;
+            if (ev.payload?.messageId !== dispatched.reply.id) return;
+            const status = ev.payload?.status;
+            if (status === "queued") Deferred.doneUnsafe(markedQueued, Effect.void);
+            if (status === "streaming") {
+              const current = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+              if (
+                current?.runId === String(queuedRunId) &&
+                current.metadata?.status === "streaming"
+              ) {
+                Deferred.doneUnsafe(becameStreaming, Effect.void);
+              }
+            }
+            if (status === "completed") Deferred.doneUnsafe(completed, Effect.void);
+          };
+          cp.emitter.on("event", onEvent);
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            dispatch: () => Effect.succeed({ sequence: 1 } as never),
+            sendToThread: (input) =>
+              Effect.sync(() => {
+                recordedSendInputs.push({ mode: input.mode, freshContext: input.freshContext });
+                return {
+                  delivery: "queued",
+                  run: { id: queuedRunId, status: "queued" },
+                } as never;
+              }),
+            streamDomainEvents: Stream.fromQueue(eventQueue) as never,
+            waitForThread: () =>
+              Deferred.await(releaseWait).pipe(
+                Effect.as({
+                  timedOut: false,
+                  run: { id: queuedRunId, status: "completed" },
+                } as never),
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:queued-final"),
+                    role: "assistant",
+                    runId: queuedRunId,
+                    text: "排队任务已完成。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: queuedRunId, status: "completed" }],
+                turnItems: [
+                  {
+                    id: "plan-1",
+                    threadId,
+                    runId: queuedRunId,
+                    ordinal: 1,
+                    type: "proposed_plan",
+                    planId: "plan-id-1",
+                    markdown: "# Rollout Plan\n1. Verify migrations\n2. Deploy",
+                    streaming: false,
+                    status: "completed",
+                  },
+                ],
+              } as never),
+          });
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: dispatched.reply.id,
+            bot: dispatched.routePlan.bot ?? null,
+            userContent: "排队任务测试",
+            dispatchMode: "queue",
+            executorSpec: {},
+          }).pipe(Effect.provide(layer));
+
+          yield* Deferred.await(markedQueued);
+          expect(recordedSendInputs).toEqual([{ mode: "queue", freshContext: undefined }]);
+          expect(cp.store.inbox.getConversationMessage(dispatched.reply.id)?.metadata?.status).toBe(
+            "queued",
+          );
+
+          yield* Queue.offer(eventQueue, {
+            type: "run.updated",
+            threadId,
+            payload: { id: queuedRunId, status: "running" },
+          });
+          yield* Deferred.await(becameStreaming);
+          expect(cp.store.inbox.getConversationMessage(dispatched.reply.id)?.metadata?.status).toBe(
+            "streaming",
+          );
+
+          yield* Deferred.succeed(releaseWait, undefined);
+          yield* Deferred.await(completed);
+          cp.emitter.off("event", onEvent);
+
+          const finished = cp.store.inbox.getConversationMessage(dispatched.reply.id);
+          expect(finished?.metadata?.status).toBe("completed");
+          expect(finished?.content).toBe("排队任务已完成。");
+          expect(finished?.metadata?.proposedPlanMarkdown).toBe(
+            "# Rollout Plan\n1. Verify migrations\n2. Deploy",
+          );
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "cancels active turn on restart delivery and forwards freshContext and interactionMode",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-chat-restart-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const conv = cp.store.inbox.createConversation({
+            title: "Restart Conversation",
+            botId: "bot-default",
+            scope: "bot",
+          });
+          const firstRunId = RunId.make("run-first-1");
+          const restartRunId = RunId.make("run-restart-2");
+          const firstStarted = yield* Deferred.make<void>();
+          const firstCancelled = yield* Deferred.make<void>();
+          const restartCompleted = yield* Deferred.make<void>();
+          const releaseSecond = yield* Deferred.make<void>();
+          const neverEnds = yield* Deferred.make<void>();
+          const dispatchedCommands: Array<{ type: string; interactionMode?: unknown }> = [];
+          const sendCalls: Array<{ mode?: unknown; freshContext?: unknown }> = [];
+          let callIdx = 0;
+
+          const first = cp.sendConversationMessage(conv.id, {
+            content: "旧任务",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+          const second = cp.sendConversationMessage(conv.id, {
+            content: "打断重来",
+            targetBotId: "bot-default",
+            deferBotChatReply: true,
+          });
+
+          const onEvent = (ev: { type?: string; payload?: Record<string, unknown> }) => {
+            if (ev.type !== "conversation.message_updated") return;
+            if (ev.payload?.messageId === first.reply.id) {
+              if (ev.payload?.status === "streaming") {
+                const msg = cp.store.inbox.getConversationMessage(first.reply.id);
+                if (msg?.runId === String(firstRunId))
+                  Deferred.doneUnsafe(firstStarted, Effect.void);
+              } else if (ev.payload?.status === "cancelled") {
+                Deferred.doneUnsafe(firstCancelled, Effect.void);
+              }
+            }
+            if (ev.payload?.messageId === second.reply.id && ev.payload?.status === "completed") {
+              Deferred.doneUnsafe(restartCompleted, Effect.void);
+            }
+          };
+          cp.emitter.on("event", onEvent);
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("claudeAgent", "claudeAgent", [
+                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              ]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: () =>
+              Effect.succeed({
+                project: { id: ProjectId.make("botvis-chat-project") } as never,
+                created: false,
+              }),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: (cmdId) =>
+              Effect.succeed(String(cmdId).includes("botvis:thread:create:") && callIdx > 0),
+            dispatch: (cmd) =>
+              Effect.sync(() => {
+                dispatchedCommands.push({
+                  type: cmd.type,
+                  interactionMode: "interactionMode" in cmd ? cmd.interactionMode : undefined,
+                });
+                return { sequence: dispatchedCommands.length } as never;
+              }),
+            sendToThread: (input) =>
+              Effect.sync(() => {
+                callIdx += 1;
+                sendCalls.push({ mode: input.mode, freshContext: input.freshContext });
+                return callIdx === 1
+                  ? ({ delivery: "started", run: { id: firstRunId, status: "running" } } as never)
+                  : ({
+                      delivery: "restarted",
+                      run: { id: restartRunId, status: "running" },
+                    } as never);
+              }),
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              input.runId === firstRunId
+                ? Deferred.await(neverEnds).pipe(
+                    Effect.as({
+                      timedOut: false,
+                      run: { id: firstRunId, status: "cancelled" },
+                    } as never),
+                  )
+                : Deferred.await(releaseSecond).pipe(
+                    Effect.as({
+                      timedOut: false,
+                      run: { id: restartRunId, status: "completed" },
+                    } as never),
+                  ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:restart-final"),
+                    role: "assistant",
+                    runId: restartRunId,
+                    text: "已重启并完成新请求。",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: restartRunId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+          const layer = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: first.reply.id,
+            bot: first.routePlan.bot ?? null,
+            userContent: "旧任务",
+            executorSpec: {},
+          }).pipe(Effect.provide(layer));
+          yield* Deferred.await(firstStarted);
+
+          yield* launchBotvisChatTurn({
+            cp,
+            conversationId: conv.id,
+            replyMessageId: second.reply.id,
+            bot: second.routePlan.bot ?? null,
+            userContent: "打断重来",
+            dispatchMode: "restart",
+            freshContext: true,
+            interactionMode: "plan",
+            executorSpec: {},
+          }).pipe(Effect.provide(layer));
+          yield* Deferred.await(firstCancelled);
+
+          const cancelledFirst = cp.store.inbox.getConversationMessage(first.reply.id);
+          expect(cancelledFirst?.metadata?.status).toBe("cancelled");
+          expect(cancelledFirst?.metadata?.error).toBe("cancelled_by_restart");
+          expect(sendCalls[1]).toEqual({ mode: "restart", freshContext: true });
+          expect(dispatchedCommands).toContainEqual({
+            type: "thread.interaction-mode.set",
+            interactionMode: "plan",
+          });
+
+          yield* Deferred.succeed(releaseSecond, undefined);
+          yield* Deferred.await(restartCompleted);
+          cp.emitter.off("event", onEvent);
+
+          const finishedSecond = cp.store.inbox.getConversationMessage(second.reply.id);
+          expect(finishedSecond?.metadata?.status).toBe("completed");
+          expect(finishedSecond?.content).toBe("已重启并完成新请求。");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "ensureBotvisConversationThread is idempotent and launchBotvisChatTurn passes clean userContent when BotvisTurnContextLive is registered",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-ensure-thread-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-ensure",
+            name: "Ensure Bot",
+            enabled: true,
+            instructions: "You are a helpful release assistant.",
+            defaultProvider: "codex",
+            defaultModel: "gpt-5.4",
+            permissionMode: "approval_required",
+          });
+          const conv = cp.store.inbox.createConversation({
+            title: "New Conversation",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const pending = cp.store.inbox.addConversationMessage({
+            conversationId: conv.id,
+            senderType: "bot",
+            senderId: bot.id,
+            kind: "text",
+            content: "",
+            metadata: { status: "pending" },
+          });
+
+          const dispatched: Array<{
+            type: string;
+            threadId?: string | undefined;
+            runtimeMode?: string | undefined;
+            title?: string | undefined;
+          }> = [];
+          const sentTexts: string[] = [];
+          const createdThreads = new Set<string>();
+          const turnDone = yield* Deferred.make<void>();
+          const finishWait = yield* Deferred.make<void>();
+
+          const fakeProviders = Layer.succeed(ProviderRegistry, {
+            getProviders: Effect.succeed([
+              makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+            ]),
+          } as never);
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({
+                project: {
+                  id: input.projectId,
+                  title: input.title,
+                  workspaceRoot: input.workspaceRoot,
+                },
+                created: true,
+              } as never),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: (cmdId) => Effect.succeed(createdThreads.has(String(cmdId))),
+            getThreadShell: (tid) =>
+              Effect.succeed(createdThreads.has(String(tid)) ? ({ id: tid } as never) : null),
+            dispatch: (cmd) =>
+              Effect.sync(() => {
+                if (cmd.type === "thread.create") {
+                  createdThreads.add(String(cmd.commandId));
+                  createdThreads.add(String(cmd.threadId));
+                }
+                dispatched.push({
+                  type: cmd.type,
+                  threadId: "threadId" in cmd ? String(cmd.threadId) : undefined,
+                  runtimeMode: "runtimeMode" in cmd ? String(cmd.runtimeMode) : undefined,
+                  title: "title" in cmd ? String(cmd.title) : undefined,
+                });
+                return { sequence: dispatched.length } as never;
+              }),
+            sendToThread: (input) =>
+              Effect.sync(() => {
+                sentTexts.push(input.text);
+                return {
+                  delivery: "started",
+                  run: { id: RunId.make("run:clean-1"), status: "running" },
+                } as never;
+              }),
+            streamDomainEvents: Stream.empty,
+            waitForThread: () =>
+              Deferred.await(finishWait).pipe(
+                Effect.as({
+                  timedOut: false,
+                  run: { id: RunId.make("run:clean-1"), status: "completed" },
+                } as never),
+              ),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:clean-reply"),
+                    role: "assistant",
+                    runId: RunId.make("run:clean-1"),
+                    text: "Clean response",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: RunId.make("run:clean-1"), status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const baseLayers = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+          const firstEnsure = yield* ensureBotvisConversationThread(cp, conv.id).pipe(
+            Effect.provide(baseLayers),
+          );
+          expect(firstEnsure).toEqual({
+            projectId: "botvis-chat-project",
+            threadId: `botvis:conv:${conv.id}`,
+            created: true,
+          });
+          expect(dispatched[0]).toMatchObject({
+            type: "thread.create",
+            threadId: `botvis:conv:${conv.id}`,
+            runtimeMode: "approval-required",
+            title: "Ensure Bot",
+          });
+
+          const secondEnsure = yield* ensureBotvisConversationThread(cp, conv.id).pipe(
+            Effect.provide(baseLayers),
+          );
+          expect(secondEnsure).toEqual({
+            projectId: "botvis-chat-project",
+            threadId: `botvis:conv:${conv.id}`,
+            created: false,
+          });
+          expect(dispatched).toHaveLength(1);
+
+          // Register BotvisTurnContextLive so launchBotvisChatTurn sends clean userContent without [Role: ...]
+          const turnCtxLayer = BotvisTurnContextLive.pipe(
+            Layer.provide(Layer.succeed(BotvisControlPlaneService, cp)),
+          );
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(turnCtxLayer);
+              yield* launchBotvisChatTurn({
+                cp,
+                conversationId: conv.id,
+                replyMessageId: pending.id,
+                bot,
+                userContent: "Check release health",
+                executorSpec: {},
+                onComplete: () => {
+                  Deferred.doneUnsafe(turnDone, Effect.void);
+                },
+              }).pipe(Effect.provide(baseLayers));
+              yield* Deferred.succeed(finishWait, undefined);
+              yield* Deferred.await(turnDone);
+            }),
+          );
+
+          expect(sentTexts[0]).toBe("Check release health");
+          expect(sentTexts[0]).not.toContain("[Role:");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "watchBotvisHostThreads mirrors user messages, auto-titles untitled conversations, and parses structured enrichments on completion",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-watch-host-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        const events: DomainEvent[] = [];
+        const unsubscribe = cp.subscribe((evt) => events.push(evt));
+
+        try {
+          const alphaPath = NodePath.join(tmpDir, "alpha-app");
+          NodeFS.mkdirSync(alphaPath, { recursive: true });
+          cp.syncWorkspaceProjects([{ name: "alpha-app", path: alphaPath }]);
+
+          const bot = cp.store.saveBot({
+            id: "bot-host-watch",
+            name: "Host Watch Bot",
+            enabled: true,
+          });
+          const conv = cp.store.inbox.createConversation({
+            title: "New Conversation",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const runId = RunId.make("run:host-1");
+          const assistantHostMsgId = MessageId.make("msg:host-assistant-1");
+
+          const eventQueue = yield* Queue.unbounded<Record<string, unknown>>();
+          const watcherFinished = yield* Deferred.make<void>();
+          const completionEventSeen = yield* Deferred.make<void>();
+          const unsubCtx = cp.subscribe((evt) => {
+            if (evt.type === "thread.context_updated") {
+              Deferred.doneUnsafe(completionEventSeen, Effect.void);
+            }
+          });
+
+          const completionResponseText = [
+            "Here are the recommended quick commands and choices:",
+            "```botvis-quick-command",
+            JSON.stringify({
+              reason: "Useful scripts",
+              items: [{ scope: "bot", name: "Host Check", command: "uptime", category: "ops" }],
+            }),
+            "```",
+            "```botvis-choice",
+            JSON.stringify({
+              question: "Proceed with release?",
+              selectionMode: "single",
+              options: [
+                { id: "yes", label: "Yes" },
+                { id: "no", label: "No" },
+              ],
+            }),
+            "```",
+          ].join("\n\n");
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            streamDomainEvents: Stream.fromQueue(eventQueue) as never,
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: assistantHostMsgId,
+                    role: "assistant",
+                    runId,
+                    text: completionResponseText,
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: runId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const watchFiber = yield* watchBotvisHostThreads(cp).pipe(
+            Effect.ensuring(Deferred.succeed(watcherFinished, undefined)),
+            Effect.provide(fakeThreads),
+            Effect.forkDetach,
+          );
+
+          const baseEvent = {
+            eventId: "evt-1",
+            sequence: 1,
+            projectId: ProjectId.make("botvis-chat-project"),
+            threadId,
+            occurredAt: "2026-05-01T10:00:00.000Z",
+          };
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            type: "message.updated",
+            payload: {
+              id: MessageId.make("msg:host-user-1"),
+              threadId,
+              runId: null,
+              nodeId: null,
+              role: "user",
+              text: "Audit uptime scripts and ask before releasing",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: "2026-05-01T10:00:00.000Z",
+              updatedAt: "2026-05-01T10:00:00.000Z",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 2,
+            type: "run.created",
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              status: "running",
+              createdAt: "2026-05-01T10:00:01.000Z",
+              updatedAt: "2026-05-01T10:00:01.000Z",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 3,
+            type: "message.updated",
+            payload: {
+              id: assistantHostMsgId,
+              threadId,
+              runId,
+              nodeId: null,
+              role: "assistant",
+              text: "Here are the recommended quick commands and choices:\n\n```botvis-quick",
+              attachments: [],
+              streaming: true,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: "2026-05-01T10:00:02.000Z",
+              updatedAt: "2026-05-01T10:00:02.000Z",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 4,
+            type: "run.updated",
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 1,
+              status: "completed",
+              createdAt: "2026-05-01T10:00:01.000Z",
+              updatedAt: "2026-05-01T10:00:03.000Z",
+            },
+          });
+
+          yield* Deferred.await(completionEventSeen);
+          yield* Queue.shutdown(eventQueue);
+          yield* Deferred.await(watcherFinished);
+          void watchFiber;
+          unsubCtx();
+
+          const updatedConv = cp.store.inbox.listConversations().find((c) => c.id === conv.id);
+          expect(updatedConv?.title).toBe("Audit uptime scripts and ask before releasing");
+
+          const messages = cp.store.inbox.listConversationMessages(conv.id, 20);
+          expect(messages.some((m) => m.senderType === "user")).toBe(true);
+          const assistantMsg = messages.find((m) => m.senderType === "bot");
+          expect(assistantMsg?.metadata?.status).toBe("completed");
+          expect((assistantMsg?.metadata?.choiceCard as { question?: string })?.question).toBe(
+            "Proceed with release?",
+          );
+
+          const enrichments = cp.store.inbox.listThreadTurnContexts(String(threadId));
+          expect(enrichments).toHaveLength(1);
+          expect(enrichments[0]?.messageId).toBe(String(assistantHostMsgId));
+          expect(enrichments[0]?.choiceCard?.question).toBe("Proceed with release?");
+          expect(enrichments[0]?.quickCommandProposal?.items[0]?.name).toBe("Host Check");
+          expect(cp.store.quickCommands.listProposals({ threadId: String(threadId) })).toHaveLength(
+            1,
+          );
+          expect(events.some((e) => e.type === "conversation.updated")).toBe(true);
+          expect(events.some((e) => e.type === "conversation.message_updated")).toBe(true);
+          expect(events.some((e) => e.type === "thread.context_updated")).toBe(true);
+        } finally {
+          unsubscribe();
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
         }

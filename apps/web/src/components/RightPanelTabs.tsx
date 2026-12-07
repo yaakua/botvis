@@ -39,6 +39,7 @@ import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dn
 import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  ArrowLeft,
   Blocks,
   CircleDotIcon,
   Smartphone,
@@ -140,6 +141,9 @@ export interface RightPanelTabsProps {
   previewRuntimeTabId?: ((tabId: string) => string) | undefined;
   terminalLabelsById: ReadonlyMap<string, string>;
   onActivate: (surface: RightPanelSurface) => void;
+  canGoBack?: boolean;
+  onBack?: (() => void) | undefined;
+  backShortcutLabel?: string | null;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
@@ -1493,6 +1497,36 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         )}
         data-right-panel-tabbar
       >
+        {props.onBack ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={cn(
+                    "inline-flex shrink-0",
+                    ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
+                  )}
+                >
+                  <Button
+                    aria-label={gt("Back to previous panel view")}
+                    data-right-panel-back
+                    disabled={!props.canGoBack}
+                    onClick={props.onBack}
+                    size="icon"
+                    variant="ghost-muted"
+                  >
+                    <ArrowLeft className="size-4" />
+                  </Button>
+                </span>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {props.backShortcutLabel
+                ? gt("Back ({shortcut})", { shortcut: props.backShortcutLabel })
+                : gt("Back")}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
         <ScrollArea
           radius="none"
           ref={attachTabList}

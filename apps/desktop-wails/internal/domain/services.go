@@ -117,9 +117,11 @@ type CreateBotInput struct {
 	Name                string           `json:"name"`
 	Enabled             *bool            `json:"enabled,omitempty"`
 	Avatar              *string          `json:"avatar,omitempty"`
-	Description         string           `json:"description,omitempty"`
-	Instructions        string           `json:"instructions,omitempty"`
-	CustomRoleLabel     *string          `json:"customRoleLabel,omitempty"`
+	Description         string             `json:"description,omitempty"`
+	Instructions        string             `json:"instructions,omitempty"`
+	ChatIntro           *string            `json:"chatIntro,omitempty"`
+	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
+	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
 	Role                string           `json:"role,omitempty"`
 	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
 	SkillIDs            []string         `json:"skillIds,omitempty"`
@@ -140,9 +142,11 @@ type UpdateBotInput struct {
 	Name                *string          `json:"name,omitempty"`
 	Enabled             *bool            `json:"enabled,omitempty"`
 	Avatar              *string          `json:"avatar,omitempty"`
-	Description         *string          `json:"description,omitempty"`
-	Instructions        *string          `json:"instructions,omitempty"`
-	CustomRoleLabel     *string          `json:"customRoleLabel,omitempty"`
+	Description         *string            `json:"description,omitempty"`
+	Instructions        *string            `json:"instructions,omitempty"`
+	ChatIntro           *string            `json:"chatIntro,omitempty"`
+	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
+	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
 	Role                *string          `json:"role,omitempty"`
 	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
 	SkillIDs            []string         `json:"skillIds,omitempty"`

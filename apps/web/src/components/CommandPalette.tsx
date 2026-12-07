@@ -69,6 +69,7 @@ import {
   FolderCogIcon,
   FolderGit2Icon,
   FolderIcon,
+  FolderOpenIcon,
   FolderPlusIcon,
   FolderSearchIcon,
   MessageSquareDashedIcon,
@@ -191,6 +192,7 @@ import {
   isProductFeatureShown,
   resolveProductThreadReferenceCopyTarget,
 } from "../product/productFlags";
+import { hasBotvisFeature } from "../product/ProductSlots";
 import { useSendFeedbackPaletteItem } from "../sendFeedback/useSendFeedbackPaletteItem";
 import { useProductPanelSurfacePaletteItems } from "../product/useProductPanelSurfacePaletteItems";
 import { useThreadProjectMovePaletteItem } from "../threadProjectMove/useThreadProjectMovePaletteItem";
@@ -243,8 +245,10 @@ import {
   buildPaletteRemoteSourceReadiness,
   errorMessage,
   getEnvironmentBrowsePlatform,
+  isLoopbackHostname,
   remoteProjectInputPlaceholder,
   reduceCommandPaletteSearchState,
+  resolveNativeProjectFolderPickerMode,
   type SearchOverlayMode,
 } from "./CommandPalette.logic";
 import { resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
@@ -495,6 +499,9 @@ function OpenCommandPaletteDialog(props: {
   const createProject = useAtomCommand(projectEnvironment.create, {
     reportFailure: false,
   });
+  const pickServerDirectory = useAtomCommand(projectEnvironment.pickDirectory, {
+    reportFailure: false,
+  });
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "project unarchive",
   });
@@ -685,23 +692,53 @@ function OpenCommandPaletteDialog(props: {
     }) ?? null;
   const browseEnvironmentId = addProjectEnvironmentId ?? defaultAddProjectEnvironmentId;
   const canCreateProject = useEnvironmentScope(browseEnvironmentId, AuthOrchestrationOperateScope);
+  const canPickBrowseServerDirectory = useAtomValue(
+    projectEnvironment.pickDirectory.permissionAtom(browseEnvironmentId),
+  );
+  const fileManagerName = getLocalFileManagerName(navigator.platform, messages);
   const browseEnvironment =
     environments.find((environment) => environment.environmentId === browseEnvironmentId) ?? null;
-  const browseEnvironmentIsDesktopLocal =
-    browseEnvironment !== null && isDesktopLocalConnectionTarget(browseEnvironment.entry.target);
-  // pickFolder routes desktop-local environments by pool id, not catalog environmentId.
-  const browseDesktopInstanceId = (() => {
-    if (!browseEnvironmentIsDesktopLocal || browseEnvironment === null) {
+  const getDesktopInstanceIdForEnvironment = (
+    environmentId: EnvironmentId | null,
+  ): string | null => {
+    if (environmentId === null) {
       return null;
     }
-    const displayUrl = browseEnvironment.displayUrl;
+    const environment =
+      environments.find((candidate) => candidate.environmentId === environmentId) ?? null;
+    if (environment === null || !isDesktopLocalConnectionTarget(environment.entry.target)) {
+      return null;
+    }
+    const displayUrl = environment.displayUrl;
     if (displayUrl === null) {
       return null;
     }
     return (
       desktopLocalBootstraps.find((bootstrap) => bootstrap.httpBaseUrl === displayUrl)?.id ?? null
     );
-  })();
+  };
+  const resolveNativeFolderPickerModeFor = (environmentId: EnvironmentId | null) => {
+    const environment =
+      environmentId === null
+        ? null
+        : (environments.find((candidate) => candidate.environmentId === environmentId) ?? null);
+    return resolveNativeProjectFolderPickerMode({
+      environmentId,
+      primaryEnvironmentId,
+      isDesktopLocal:
+        environment !== null && isDesktopLocalConnectionTarget(environment.entry.target),
+      desktopInstanceId: getDesktopInstanceIdForEnvironment(environmentId),
+      hasDesktopBridge: typeof window !== "undefined" && window.desktopBridge !== undefined,
+      canPickServerDirectory:
+        environmentId === null
+          ? false
+          : environmentId === browseEnvironmentId
+            ? canPickBrowseServerDirectory
+            : readEnvironmentScope(environmentId, AuthFilesystemReadScope),
+      isLoopbackOrigin:
+        typeof window !== "undefined" && isLoopbackHostname(window.location.hostname),
+    });
+  };
   const sourceControlDiscovery = useEnvironmentQuery(
     browseEnvironmentId === null
       ? null
@@ -1127,6 +1164,34 @@ function OpenCommandPaletteDialog(props: {
         },
       },
     ];
+
+    if (resolveNativeFolderPickerModeFor(environmentId) !== null) {
+      sourceItems.unshift({
+        kind: "action",
+        value: `action:add-project:${environmentId}:open-local-folder`,
+        searchTerms: [
+          "local",
+          "folder",
+          "directory",
+          "open",
+          "choose",
+          "picker",
+          "native",
+          fileManagerName,
+        ],
+        title: gt("Open local folder"),
+        description: gt("Choose a folder in {app}", { app: fileManagerName }),
+        icon: <FolderOpenIcon className={ITEM_ICON_CLASS} />,
+        disabled: isPickingProjectFolder,
+        keepOpen: true,
+        run: async () => {
+          const baseDir = environments
+            .find((candidate) => candidate.environmentId === environmentId)
+            ?.serverConfig?.settings.addProjectBaseDirectory?.trim();
+          await handleOpenLocalFolderFromSources(environmentId, baseDir || undefined);
+        },
+      });
+    }
 
     if (newProjectsRootFor(environmentId) !== null) {
       sourceItems.unshift({
@@ -2115,7 +2180,9 @@ function OpenCommandPaletteDialog(props: {
           input: { projectId: existing.id, archived: false },
         }).then((result) => reportProjectFailure(gt("Failed to unarchive project"), result));
       }
-      selectAddedProjectInSidebar(scopeProjectRef(existing.environmentId, existing.id));
+      if (!hasBotvisFeature) {
+        selectAddedProjectInSidebar(scopeProjectRef(existing.environmentId, existing.id));
+      }
       const latestThread = getLatestThreadForProject(
         threads.filter((thread) => thread.environmentId === existing.environmentId),
         existing.id,
@@ -2185,7 +2252,9 @@ function OpenCommandPaletteDialog(props: {
 
     // UpComputer: a draft armed to move into the project added here takes this one.
     claimDraftMoveForAddedProject(scopeProjectRef(input.environmentId, projectId));
-    selectAddedProjectInSidebar(scopeProjectRef(input.environmentId, projectId));
+    if (!hasBotvisFeature) {
+      selectAddedProjectInSidebar(scopeProjectRef(input.environmentId, projectId));
+    }
     const navigationResult = await settlePromise(() =>
       handleNewThread(scopeProjectRef(input.environmentId, projectId)),
     );
@@ -2453,7 +2522,9 @@ function OpenCommandPaletteDialog(props: {
     );
     // UpComputer: claimed before the palette closes, which disarms an unclaimed draft move.
     claimDraftMoveForAddedProject(projectRef);
-    selectAddedProjectInSidebar(projectRef);
+    if (!hasBotvisFeature) {
+      selectAddedProjectInSidebar(projectRef);
+    }
     setOpen(false);
     await waitForProject(projectRef, 3_000).catch(() => null);
     const navigationResult = await settlePromise(() => handleNewThread(projectRef));
@@ -2733,14 +2804,8 @@ function OpenCommandPaletteDialog(props: {
     query.trim().length > 0 &&
     canCreateProjectInEnvironment(browseEnvironment?.connection.phase) &&
     !isRemoteProjectPending;
-  const fileManagerName = getLocalFileManagerName(navigator.platform, messages);
   const canOpenProjectFromFileManager =
-    isBrowsing &&
-    browseEnvironmentId !== null &&
-    (browseEnvironmentId === primaryEnvironmentId ||
-      (browseEnvironmentIsDesktopLocal && browseDesktopInstanceId !== null)) &&
-    typeof window !== "undefined" &&
-    window.desktopBridge !== undefined;
+    isBrowsing && resolveNativeFolderPickerModeFor(browseEnvironmentId) !== null;
   const fileManagerInitialPath = (() => {
     if (!canOpenProjectFromFileManager) {
       return undefined;
@@ -2959,47 +3024,82 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const handleOpenProjectFromFileManager = async () => {
-    if (!canOpenProjectFromFileManager || isPickingProjectFolder) {
-      return;
+  const pickNativeProjectFolder = async (options: {
+    readonly environmentId: EnvironmentId;
+    readonly initialPath?: string;
+  }): Promise<{
+    readonly environmentId: EnvironmentId;
+    readonly rawCwd: string;
+    readonly platform: string;
+    readonly isWsl: boolean;
+  } | null> => {
+    const pickerMode = resolveNativeFolderPickerModeFor(options.environmentId);
+    if (!pickerMode || isPickingProjectFolder) {
+      return null;
     }
-    const api = readLocalApi();
-    if (!api) {
-      return;
-    }
+
+    const targetEnvironment =
+      environments.find((candidate) => candidate.environmentId === options.environmentId) ?? null;
+    const targetPlatform = getEnvironmentBrowsePlatform(
+      targetEnvironment?.serverConfig?.environment.platform.os,
+    );
 
     setIsPickingProjectFolder(true);
     let pickedPath: string | null = null;
     let desktopWslState: DesktopWslState | null = null;
     try {
-      desktopWslState =
-        browseEnvironmentId === primaryEnvironmentId && browseEnvironmentPlatform === "Linux"
-          ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
-          : null;
-      // WSL-only primaries need their pool id from desktop settings; the native picker converts WSL UNC
-      // paths.
-      const pickerTargetEnvironmentId = resolveProjectPickerTarget({
-        browseEnvironmentId,
-        primaryEnvironmentId,
-        desktopInstanceId: browseDesktopInstanceId,
-        wslConfiguration: desktopWslState,
-      });
-      const pickerOptions = {
-        ...(fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : {}),
-        ...(pickerTargetEnvironmentId ? { targetEnvironmentId: pickerTargetEnvironmentId } : {}),
-      };
-      pickedPath = await api.dialogs.pickFolder(
-        Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,
-      );
+      if (pickerMode === "desktop") {
+        const api = readLocalApi();
+        if (!api) {
+          setIsPickingProjectFolder(false);
+          return null;
+        }
+        desktopWslState =
+          options.environmentId === primaryEnvironmentId && targetPlatform === "Linux"
+            ? ((await window.desktopBridge?.getWslState().catch(() => null)) ?? null)
+            : null;
+        // WSL-only primaries need their pool id from desktop settings; the native picker converts WSL UNC
+        // paths.
+        const pickerTargetEnvironmentId = resolveProjectPickerTarget({
+          browseEnvironmentId: options.environmentId,
+          primaryEnvironmentId,
+          desktopInstanceId: getDesktopInstanceIdForEnvironment(options.environmentId),
+          wslConfiguration: desktopWslState,
+        });
+        const pickerOptions = {
+          ...(options.initialPath ? { initialPath: options.initialPath } : {}),
+          ...(pickerTargetEnvironmentId ? { targetEnvironmentId: pickerTargetEnvironmentId } : {}),
+        };
+        pickedPath = await api.dialogs.pickFolder(
+          Object.keys(pickerOptions).length > 0 ? pickerOptions : undefined,
+        );
+      } else {
+        const result = await pickServerDirectory({
+          environmentId: options.environmentId,
+          input: options.initialPath ? { initialPath: options.initialPath } : {},
+        });
+        if (result._tag === "Success") {
+          pickedPath = result.value.path;
+        } else if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt("Could not open the folder picker."),
+              description: errorToastDescription(error),
+            }),
+          );
+        }
+      }
     } catch {
       setIsPickingProjectFolder(false);
-      return;
+      return null;
     }
     setIsPickingProjectFolder(false);
     if (!pickedPath) {
-      return;
+      return null;
     }
-    if (parseWslUncPath(pickedPath)) {
+    if (pickerMode === "desktop" && parseWslUncPath(pickedPath)) {
       if (desktopWslState === null) {
         desktopWslState = (await window.desktopBridge?.getWslState().catch(() => null)) ?? null;
       }
@@ -3039,47 +3139,79 @@ function OpenCommandPaletteDialog(props: {
             description: gt("Start the matching WSL backend, then choose the folder again."),
           }),
         );
-        return;
+        return null;
       }
-      if (addProjectCloneFlow?.step === "confirm") {
-        if (selection.environmentId !== addProjectCloneFlow.environmentId) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt("Clone failed"),
-              description: gt("Choose a folder in the environment the repository is cloned into."),
-            }),
-          );
-          return;
-        }
-        await submitAddProjectCloneFlow(
-          getCloneDestinationForPickedFolder({
-            pickedPath: selection.linuxPath,
-            cloneDirectoryName: pinnedCloneDirectoryName,
-            caseSensitive: true,
+      return {
+        environmentId: selection.environmentId,
+        rawCwd: selection.linuxPath,
+        platform: "Linux",
+        isWsl: true,
+      };
+    }
+    return {
+      environmentId: options.environmentId,
+      rawCwd: pickedPath,
+      platform: targetPlatform,
+      isWsl: false,
+    };
+  };
+
+  const handleOpenLocalFolderFromSources = async (
+    environmentId: EnvironmentId,
+    initialPath?: string,
+  ) => {
+    const picked = await pickNativeProjectFolder({
+      environmentId,
+      ...(initialPath ? { initialPath } : {}),
+    });
+    if (!picked) {
+      return;
+    }
+    await handleAddProjectForEnvironment({
+      environmentId: picked.environmentId,
+      rawCwd: picked.rawCwd,
+      platform: picked.platform,
+      currentProjectCwd: null,
+    });
+  };
+
+  const handleOpenProjectFromFileManager = async () => {
+    if (!canOpenProjectFromFileManager || browseEnvironmentId === null) {
+      return;
+    }
+    const picked = await pickNativeProjectFolder({
+      environmentId: browseEnvironmentId,
+      ...(fileManagerInitialPath ? { initialPath: fileManagerInitialPath } : {}),
+    });
+    if (!picked) {
+      return;
+    }
+    if (addProjectCloneFlow?.step === "confirm") {
+      if (picked.isWsl && picked.environmentId !== addProjectCloneFlow.environmentId) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Clone failed"),
+            description: gt("Choose a folder in the environment the repository is cloned into."),
           }),
         );
         return;
       }
-      await handleAddProjectForEnvironment({
-        environmentId: selection.environmentId,
-        rawCwd: selection.linuxPath,
-        platform: "Linux",
-        currentProjectCwd: null,
-      });
-      return;
-    }
-    if (addProjectCloneFlow?.step === "confirm") {
       await submitAddProjectCloneFlow(
         getCloneDestinationForPickedFolder({
-          pickedPath,
+          pickedPath: picked.rawCwd,
           cloneDirectoryName: pinnedCloneDirectoryName,
-          caseSensitive: !isWindowsPlatform(browseEnvironmentPlatform),
+          caseSensitive: picked.isWsl || !isWindowsPlatform(picked.platform),
         }),
       );
       return;
     }
-    await handleAddProject(pickedPath);
+    await handleAddProjectForEnvironment({
+      environmentId: picked.environmentId,
+      rawCwd: picked.rawCwd,
+      platform: picked.platform,
+      currentProjectCwd: picked.isWsl ? null : currentProjectCwdForBrowse,
+    });
   };
 
   const submitButtonId = useId();

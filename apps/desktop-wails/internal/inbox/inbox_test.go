@@ -373,6 +373,21 @@ func TestBatchTaskActionGuardsAndIdempotency(t *testing.T) {
 		t.Fatalf("unexpected cancel counts: %+v", cancelRes)
 	}
 
+	// Delete: blocks queuedLeaseTask (active lease); deletes cancelled queuedFreeTask.
+	deleteRes, err := svc.BatchTaskAction(ctx, domain.BatchTaskActionInput{
+		Action:  "delete",
+		TaskIDs: []string{queuedLeaseTask.Task.ID, queuedFreeTask.Task.ID},
+	})
+	if err != nil {
+		t.Fatalf("BatchTaskAction delete: %v", err)
+	}
+	if deleteRes.Succeeded != 1 || deleteRes.Failed != 1 {
+		t.Fatalf("unexpected delete counts: %+v", deleteRes)
+	}
+	if _, err := svc.GetTaskDetail(ctx, queuedFreeTask.Task.ID); err == nil {
+		t.Fatalf("expected deleted task %s to be gone", queuedFreeTask.Task.ID)
+	}
+
 	// Invalid action returns ValidationError.
 	_, err = svc.BatchTaskAction(ctx, domain.BatchTaskActionInput{
 		Action:  "nuke",

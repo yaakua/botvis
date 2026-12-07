@@ -1,10 +1,10 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES, type ProviderInstanceId } from "@t3tools/contracts";
 import type { CSSProperties } from "react";
 import { msg, type useGT } from "gt-react";
 
 import { resolveModelPickerSelectedModel } from "../components/chat/ModelPickerContent";
 import { getTriggerDisplayModelName, type ModelEsque } from "../components/chat/providerIconUtils";
-import type { ProviderInstanceEntry } from "../providerInstances";
+import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../providerInstances";
 import { productSurface } from "../product/productFlags";
 import {
   COMPOSER_BODY_PADDING_CLASS,
@@ -101,11 +101,59 @@ export function composerIdlePlaceholder(isExistingThread: boolean): string {
     : NEW_THREAD_COMPOSER_PLACEHOLDER;
 }
 
-/**
- * "Claude · Claude Opus 5.5": the provider and model in one label, as V1's
- * picker showed them. Null when the picker should keep upstream's trigger.
- */
-export function composerModelPickerLabel(
+export interface ComposerModelPickerParts {
+  readonly providerLabel: string;
+  readonly accountLabel: string | null;
+  readonly modelLabel: string | null;
+  readonly fullText: string;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function splitComposerProviderAccount(
+  entry: ProviderInstanceEntry,
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry>,
+): { providerLabel: string; accountLabel: string | null } {
+  const rawName = entry.displayName.trim();
+  const driverLabel =
+    entry.driverKind !== "acpRegistry" && entry.driverKind !== "openaiCompatible"
+      ? PROVIDER_DISPLAY_NAMES[entry.driverKind]
+      : undefined;
+
+  if (driverLabel) {
+    const escapedDriver = escapeRegExp(driverLabel);
+    const sepMatch = new RegExp(`^${escapedDriver}\\s*[-·:\\u2013\\u2014]\\s*(.+)$`, "i").exec(
+      rawName,
+    );
+    if (sepMatch?.[1]?.trim()) {
+      return { providerLabel: driverLabel, accountLabel: sepMatch[1].trim() };
+    }
+
+    const parenMatch = new RegExp(`^${escapedDriver}\\s*\\(([^)]+)\\)$`, "i").exec(rawName);
+    if (parenMatch?.[1]?.trim()) {
+      return {
+        providerLabel: driverLabel,
+        accountLabel: entry.snapshot.auth.email?.trim() || parenMatch[1].trim(),
+      };
+    }
+
+    if (
+      rawName.toLowerCase() === driverLabel.toLowerCase() &&
+      shouldShowInstanceBadge(entry, instanceEntries)
+    ) {
+      const email = entry.snapshot.auth.email?.trim();
+      if (email) {
+        return { providerLabel: driverLabel, accountLabel: email };
+      }
+    }
+  }
+
+  return { providerLabel: rawName, accountLabel: null };
+}
+
+export function composerModelPickerParts(
   input: {
     activeInstanceId: ProviderInstanceId;
     model: string;
@@ -113,11 +161,15 @@ export function composerModelPickerLabel(
     modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   },
   gt: ReturnType<typeof useGT>,
-): string | null {
+): ComposerModelPickerParts | null {
   const entry = input.instanceEntries.find(
     (candidate) => candidate.instanceId === input.activeInstanceId,
   );
   if (!entry) return null;
+  const { providerLabel, accountLabel } = splitComposerProviderAccount(
+    entry,
+    input.instanceEntries,
+  );
   const options = input.modelOptionsByInstance.get(input.activeInstanceId) ?? [];
   // The same fallback upstream's trigger uses for its model name.
   const selected =
@@ -132,7 +184,12 @@ export function composerModelPickerLabel(
   // Before its first check a provider lists no models, so a saved model it
   // does not list yet is not known to be unavailable; its raw id is no label.
   if (entry.snapshot.statusPending === true && (!selected || selected.isUnavailable)) {
-    return entry.displayName;
+    return {
+      providerLabel,
+      accountLabel,
+      modelLabel: null,
+      fullText: entry.displayName,
+    };
   }
   const selectedName = selected ? getTriggerDisplayModelName(selected, entry.driverKind) : null;
   const modelName =
@@ -141,5 +198,26 @@ export function composerModelPickerLabel(
       : selected?.isUnavailable
         ? gt("{model} (Unavailable)", { model: selectedName })
         : selectedName;
-  return `${entry.displayName} · ${modelName}`;
+  return {
+    providerLabel,
+    accountLabel,
+    modelLabel: modelName,
+    fullText: `${entry.displayName} · ${modelName}`,
+  };
+}
+
+/**
+ * "Claude · Claude Opus 5.5": the provider and model in one label, as V1's
+ * picker showed them. Null when the picker should keep upstream's trigger.
+ */
+export function composerModelPickerLabel(
+  input: {
+    activeInstanceId: ProviderInstanceId;
+    model: string;
+    instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+    modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
+  },
+  gt: ReturnType<typeof useGT>,
+): string | null {
+  return composerModelPickerParts(input, gt)?.fullText ?? null;
 }

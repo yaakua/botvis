@@ -15,6 +15,7 @@ import {
   PROJECTION_SCHEMA_VERSION,
   type BotvisDatabaseOptions,
 } from "./projection-db.ts";
+import { QuickCommandStore } from "./quick-command-store.ts";
 import { ScheduleStore } from "./schedule-store.ts";
 import {
   SqliteExecutionPersistence,
@@ -24,6 +25,7 @@ import {
   type BotMemoryPolicy,
   type BotProfile,
   type BotProjectScope,
+  type BotStarterPrompt,
   type DomainEvent,
   type HandoffRecord,
   type MigrationAssetBundle,
@@ -47,6 +49,7 @@ export * from "./inbox-store.ts";
 export * from "./schedule-store.ts";
 export * from "./governance-store.ts";
 export * from "./ontology-store.ts";
+export * from "./quick-command-store.ts";
 
 export interface BotvisProjectionsStoreOptions extends BotvisDatabaseOptions {
   dbPath?: string | undefined;
@@ -164,6 +167,21 @@ function normalizeBotProjectScope(
   return { mode: "all" };
 }
 
+function normalizeBotStarterPrompts(raw: unknown): BotStarterPrompt[] {
+  if (!Array.isArray(raw)) return [];
+  const prompts: BotStarterPrompt[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const label = typeof rec.label === "string" ? rec.label.trim() : "";
+    const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+    if (!label || !prompt) continue;
+    prompts.push({ label, prompt });
+    if (prompts.length >= 4) break;
+  }
+  return prompts;
+}
+
 function rowToBot(row: Record<string, unknown>): BotProfile {
   const allowedRootGroupIds = parseJson<string[]>(row.allowed_root_group_ids, []);
   const allowedTags = parseJson<string[]>(row.allowed_tags, []);
@@ -183,6 +201,7 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
       ? String(row.model)
       : undefined;
   const skillIds = parseJson<string[]>(row.skill_ids, parseJson<string[]>(row.skills, []));
+  const starterPrompts = normalizeBotStarterPrompts(parseJson<unknown>(row.starter_prompts, []));
   return {
     id: String(row.id),
     name: String(row.name),
@@ -191,6 +210,8 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
     avatar: row.avatar ? String(row.avatar) : null,
     description: row.description ? String(row.description) : undefined,
     instructions: row.instructions ? String(row.instructions) : undefined,
+    chatIntro: row.chat_intro ? String(row.chat_intro) : null,
+    starterPrompts,
     customRoleLabel: row.custom_role_label ? String(row.custom_role_label) : null,
     projectScope: normalizeBotProjectScope(parsedScope, allowedRootGroupIds, allowedTags),
     skillIds,
@@ -226,6 +247,7 @@ export class BotvisProjectionsStore {
   readonly schedules: ScheduleStore;
   readonly governance: GovernanceStore;
   readonly ontology: OntologyStore;
+  readonly quickCommands: QuickCommandStore;
   private readonly now: () => Date;
 
   constructor(options: BotvisProjectionsStoreOptions = {}) {
@@ -239,6 +261,7 @@ export class BotvisProjectionsStore {
     this.schedules = new ScheduleStore(this.database, this.inbox, this.events, this.now);
     this.governance = new GovernanceStore(this.database, this.inbox, this.events, this.now);
     this.ontology = new OntologyStore(this.database, this.governance, this.events, this.now);
+    this.quickCommands = new QuickCommandStore(this.database, this.now);
   }
 
   close(): void {
@@ -525,8 +548,13 @@ export class BotvisProjectionsStore {
     );
     const memoryPolicy = normalizeBotMemoryPolicy(bot.memoryPolicy);
     const skillIds = [...(bot.skillIds ?? bot.skills ?? [])];
+    const starterPrompts = normalizeBotStarterPrompts(bot.starterPrompts ?? []);
+    const chatIntro =
+      typeof bot.chatIntro === "string" && bot.chatIntro.trim() ? bot.chatIntro.trim() : null;
     const stored: BotProfile = {
       ...bot,
+      chatIntro,
+      starterPrompts,
       provider,
       model,
       defaultProvider: provider,
@@ -541,8 +569,8 @@ export class BotvisProjectionsStore {
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_provider, default_model, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_provider, default_model, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -550,6 +578,8 @@ export class BotvisProjectionsStore {
           avatar = excluded.avatar,
           description = excluded.description,
           instructions = excluded.instructions,
+          chat_intro = excluded.chat_intro,
+          starter_prompts = excluded.starter_prompts,
           custom_role_label = excluded.custom_role_label,
           project_scope_json = excluded.project_scope_json,
           skill_ids = excluded.skill_ids,
@@ -578,6 +608,8 @@ export class BotvisProjectionsStore {
         stored.avatar ?? null,
         stored.description ?? null,
         stored.instructions ?? null,
+        stored.chatIntro ?? null,
+        JSON.stringify(starterPrompts),
         stored.customRoleLabel ?? null,
         JSON.stringify(projectScope),
         JSON.stringify(skillIds),

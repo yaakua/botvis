@@ -14,7 +14,9 @@ import { cn } from "../lib/utils";
 import { WEB_PRODUCT } from "./productEntry";
 import { useHiddenRightPanelSurfaces } from "./rightPanelSurfaceVisibility";
 import type {
+  ExperimentalWebChatComposerAccessoryProps,
   ExperimentalWebChatEmptyStateProps,
+  ExperimentalWebChatMessageFooterProps,
   ExperimentalWebRightPanelSurfaceContribution,
   ExperimentalWebRightPanelSurfaceProps,
   ExperimentalWebThreadAccessoryProps,
@@ -47,6 +49,39 @@ export function chatHeaderAccessoryElements(
   return product.features.flatMap((feature) =>
     feature.chatHeaderAccessory
       ? [createElement(feature.chatHeaderAccessory, { ...props, key: feature.id })]
+      : [],
+  );
+}
+
+export function threadDetailsAccessoryElements(
+  product: ExperimentalWebProductComposition,
+  props: ExperimentalWebRightPanelSurfaceProps,
+): ReadonlyArray<ReactNode> {
+  return product.features.flatMap((feature) =>
+    feature.threadDetailsAccessory
+      ? [createElement(feature.threadDetailsAccessory, { ...props, key: feature.id })]
+      : [],
+  );
+}
+
+export function chatComposerAccessoryElements(
+  product: ExperimentalWebProductComposition,
+  props: ExperimentalWebChatComposerAccessoryProps,
+): ReadonlyArray<ReactNode> {
+  return product.features.flatMap((feature) =>
+    feature.chatComposerAccessory
+      ? [createElement(feature.chatComposerAccessory, { ...props, key: feature.id })]
+      : [],
+  );
+}
+
+export function chatMessageFooterElements(
+  product: ExperimentalWebProductComposition,
+  props: ExperimentalWebChatMessageFooterProps,
+): ReadonlyArray<ReactNode> {
+  return product.features.flatMap((feature) =>
+    feature.chatMessageFooter
+      ? [createElement(feature.chatMessageFooter, { ...props, key: feature.id })]
       : [],
   );
 }
@@ -180,6 +215,18 @@ export function ProductThreadRowAccessory(props: ExperimentalWebThreadRowAccesso
 
 export function ProductChatHeaderAccessory(props: ExperimentalWebThreadAccessoryProps) {
   return chatHeaderAccessoryElements(WEB_PRODUCT, props);
+}
+
+export function ProductThreadDetailsAccessory(props: ExperimentalWebRightPanelSurfaceProps) {
+  return threadDetailsAccessoryElements(WEB_PRODUCT, props);
+}
+
+export function ProductChatComposerAccessory(props: ExperimentalWebChatComposerAccessoryProps) {
+  return chatComposerAccessoryElements(WEB_PRODUCT, props);
+}
+
+export function ProductChatMessageFooter(props: ExperimentalWebChatMessageFooterProps) {
+  return chatMessageFooterElements(WEB_PRODUCT, props);
 }
 
 export function productChatEmptyState(props: ExperimentalWebChatEmptyStateProps): ReactNode {

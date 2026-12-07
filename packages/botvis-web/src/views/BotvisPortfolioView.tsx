@@ -1,10 +1,9 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
@@ -35,6 +34,12 @@ import {
 } from "~/components/ui/select";
 
 import type { ProjectDetailResponse } from "../api.ts";
+import { BotvisProjectIcon, BotvisProjectTags } from "../components/BotvisProjectIdentity.tsx";
+import {
+  normalizeProjectRootPath,
+  selectCoreProjectTags,
+  selectWorkspaceProjectsNeedingSync,
+} from "../components/projectIdentity.logic.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   HealthStatusBadge,
@@ -124,6 +129,8 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
     return list;
   }, [workspaceProjects]);
 
+  const attemptedWorkspaceSyncRef = useRef<Set<string>>(new Set());
+
   const [rootGroups, setRootGroups] = useState<ProjectRootGroup[]>([]);
   const [candidatesByGroup, setCandidatesByGroup] = useState<Record<string, ProjectCandidate[]>>(
     {},
@@ -166,14 +173,17 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
       ]);
       let projectList = initialProjectList;
       if (workspaceSyncCandidates.length > 0) {
-        const knownPaths = new Set(
-          projectList.map((project) => project.realPath.replace(/\/+$/, "")),
+        const needingSync = selectWorkspaceProjectsNeedingSync(
+          projectList,
+          workspaceSyncCandidates,
+        ).filter(
+          (item) => !attemptedWorkspaceSyncRef.current.has(normalizeProjectRootPath(item.path)),
         );
-        const missing = workspaceSyncCandidates.filter(
-          (candidate) => !knownPaths.has(candidate.path.replace(/\/+$/, "")),
-        );
-        if (missing.length > 0) {
-          const synced = await api.syncWorkspaceProjects(missing).catch(() => null);
+        if (needingSync.length > 0) {
+          for (const item of needingSync) {
+            attemptedWorkspaceSyncRef.current.add(normalizeProjectRootPath(item.path));
+          }
+          const synced = await api.syncWorkspaceProjects(needingSync).catch(() => null);
           if (synced && synced.projects.length > 0) {
             projectList = synced.projects;
           }
@@ -823,7 +833,16 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <FolderGit2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <BotvisProjectIcon
+                            project={{
+                              name: draft.name,
+                              realPath: candidate.realPath,
+                              workspaceRoot: candidate.workspaceRoot,
+                              logoRef: candidate.logoRef ?? null,
+                              userLogoRef: draft.userLogoRef || null,
+                            }}
+                            className="size-4 shrink-0"
+                          />
                           <span className="text-[13px] font-semibold text-foreground">
                             {draft.name}
                           </span>
@@ -988,16 +1007,13 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
               <div className="divide-y divide-border">
                 {filteredProjects.map((project) => {
                   const selected = project.id === selectedProjectId;
-                  const visibleUserTags = project.userTags.slice(0, 2);
-                  const visibleDerivedTags = project.derivedTags.slice(
-                    0,
-                    Math.max(0, 3 - visibleUserTags.length),
-                  );
-                  const hiddenTagCount =
-                    project.userTags.length +
-                    project.derivedTags.length -
-                    visibleUserTags.length -
-                    visibleDerivedTags.length;
+                  const coreTags = selectCoreProjectTags(project, 3);
+                  const totalUniqueTags = new Set(
+                    [...project.userTags, ...project.derivedTags]
+                      .map((t) => t.trim().toLowerCase())
+                      .filter((t) => t && t !== "unknown"),
+                  ).size;
+                  const hiddenTagCount = Math.max(0, totalUniqueTags - coreTags.length);
 
                   return (
                     <button
@@ -1017,6 +1033,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
 
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
+                          <BotvisProjectIcon project={project} className="size-4 shrink-0" />
                           <span
                             className={`size-1.5 shrink-0 rounded-full ${healthDotClass(project.healthStatus)}`}
                           />
@@ -1028,13 +1045,15 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                           {project.status !== "active" ? (
                             <ProjectStatusBadge status={project.status} />
                           ) : null}
-                          <span className="font-mono text-[10.5px] text-muted-foreground">
-                            {project.kind}
-                          </span>
+                          {project.kind && project.kind !== "unknown" ? (
+                            <span className="font-mono text-[10.5px] text-muted-foreground">
+                              {project.kind}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pl-3.5 font-mono text-[11px] text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2 pl-6 font-mono text-[11px] text-muted-foreground">
                         <span className="min-w-0 truncate">{project.realPath}</span>
                         {project.defaultBranch ? (
                           <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px]">
@@ -1044,19 +1063,11 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                         ) : null}
                       </div>
 
-                      {visibleUserTags.length > 0 || visibleDerivedTags.length > 0 ? (
-                        <div className="flex flex-wrap items-center gap-1 pl-3.5 pt-0.5">
-                          {visibleUserTags.map((tag) => (
+                      {coreTags.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1 pl-6 pt-0.5">
+                          {coreTags.map((tag) => (
                             <span
-                              key={`u:${tag}`}
-                              className="inline-flex items-center rounded border border-border bg-card px-1.5 py-px font-mono text-[10.5px] text-foreground"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                          {visibleDerivedTags.map((tag) => (
-                            <span
-                              key={`d:${tag}`}
+                              key={tag}
                               className="inline-flex items-center rounded border border-border/70 bg-muted/35 px-1.5 py-px font-mono text-[10.5px] text-muted-foreground"
                             >
                               {tag}
@@ -1095,12 +1106,17 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        <BotvisProjectIcon
+                          project={projectDetail.project}
+                          className="size-5 shrink-0"
+                        />
                         <span
                           className={`size-2 shrink-0 rounded-full ${healthDotClass(projectDetail.project.healthStatus)}`}
                         />
                         <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
                           {projectDetail.project.name}
                         </h3>
+                        <BotvisProjectTags project={projectDetail.project} maxTags={3} />
                         <HealthStatusBadge status={projectDetail.project.healthStatus} />
                         <ProjectStatusBadge status={projectDetail.project.status} />
                       </div>

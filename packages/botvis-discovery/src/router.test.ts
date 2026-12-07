@@ -476,7 +476,7 @@ describe("routing (Section 8.2 priority chain)", () => {
     );
   });
 
-  it("keeps dedicated bot-scope conversations in bot_chat unless a specific project is named", () => {
+  it("keeps dedicated bot-scope conversations in bot_chat and attaches @project mentions as context", () => {
     const genericWebChat = buildRoutePlan({
       text: "帮我检查一下所有网站的 SEO 和死链问题",
       bots,
@@ -486,16 +486,27 @@ describe("routing (Section 8.2 priority chain)", () => {
     expect(genericWebChat.intentKind).toBe("bot_chat");
     expect(genericWebChat.status).toBe("ready");
     expect(genericWebChat.project).toBeNull();
+    expect(genericWebChat.targetProjects).toEqual([]);
 
     const explicitProjectChat = buildRoutePlan({
-      text: "帮我检查一下 @plotlyzer 的 SEO 和死链问题",
+      text: "@plotlyzer 帮我判断这个网站能不能提交 AdSense",
       bots,
       projects: [webSiteA, webSiteB],
       conversationScope: "bot",
     });
-    expect(explicitProjectChat.intentKind).toBe("single_project");
+    expect(explicitProjectChat.intentKind).toBe("bot_chat");
     expect(explicitProjectChat.status).toBe("ready");
-    expect(explicitProjectChat.project?.id).toBe("plotlyzer");
+    expect(explicitProjectChat.project).toBeNull();
+    expect(explicitProjectChat.targetProjects?.map((p) => p.id)).toEqual(["plotlyzer"]);
+
+    const multiProjectChat = buildRoutePlan({
+      text: "@plotlyzer @texelgrove 对比一下这两个站点是否适合一起提交",
+      bots,
+      projects: [webSiteA, webSiteB],
+      conversationScope: "bot",
+    });
+    expect(multiProjectChat.intentKind).toBe("bot_chat");
+    expect(multiProjectChat.targetProjects?.map((p) => p.id)).toEqual(["plotlyzer", "texelgrove"]);
   });
 });
 

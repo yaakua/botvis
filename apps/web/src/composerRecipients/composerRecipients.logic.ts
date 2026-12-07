@@ -1,41 +1,81 @@
 const MAX_MENU_RECIPIENTS = 8;
+const MAX_MENU_RECIPIENTS_PER_GROUP = 6;
+const BOTVIS_INTERNAL_THREAD_PREFIX = "botvis:";
 
 interface NamedRecipient {
   readonly id?: string | undefined;
   readonly name: string;
+  readonly group?: string | undefined;
+  readonly searchTerms?: ReadonlyArray<string> | undefined;
 }
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 const sameName = (left: string, right: string) => fold(left) === fold(right);
 
+function scoreRecipientMatch(recipient: NamedRecipient, needle: string): number | null {
+  if (needle.length === 0) return 0;
+  const lower = fold(recipient.name);
+  if (lower.startsWith(needle)) return 0;
+  if (lower.split(/[\s_-]+/u).some((word) => word.startsWith(needle))) return 1;
+  if (lower.includes(needle)) return 2;
+
+  for (const term of recipient.searchTerms ?? []) {
+    const lowerTerm = fold(term.trim());
+    if (!lowerTerm) continue;
+    if (lowerTerm.startsWith(needle)) return 3;
+    if (lowerTerm.includes(needle)) return 4;
+  }
+  return null;
+}
+
 /**
  * The recipients an `@` query names, best first: names that start with it, then names with a
- * word that does, then names that contain it. Ties keep the given order.
+ * word that does, then names that contain it, then matching search terms (aliases/ids/paths).
+ * When recipients declare `group` (e.g. "bot" vs "project"), each group receives its own
+ * balanced quota so one group never crowds out another.
  */
 export function matchComposerRecipients<R extends NamedRecipient>(
   recipients: ReadonlyArray<R>,
   query: string,
 ): R[] {
   const needle = fold(query.trim());
-  const rank = (name: string) => {
-    const lower = fold(name);
-    if (lower.startsWith(needle)) return 0;
-    if (lower.split(/\s+/u).some((word) => word.startsWith(needle))) return 1;
-    return lower.includes(needle) ? 2 : null;
-  };
-  return recipients
-    .flatMap((recipient, index) => {
-      const score = rank(recipient.name);
-      return score === null ? [] : [{ recipient, score, index }];
-    })
-    .toSorted((left, right) => left.score - right.score || left.index - right.index)
-    .slice(0, MAX_MENU_RECIPIENTS)
-    .map(({ recipient }) => recipient);
+  const seenIds = new Set<string>();
+  const scored: Array<{ readonly recipient: R; readonly score: number; readonly index: number }> = [];
+
+  for (let index = 0; index < recipients.length; index += 1) {
+    const recipient = recipients[index]!;
+    if (recipient.id !== undefined) {
+      if (seenIds.has(recipient.id)) continue;
+      seenIds.add(recipient.id);
+    }
+    const score = scoreRecipientMatch(recipient, needle);
+    if (score !== null) {
+      scored.push({ recipient, score, index });
+    }
+  }
+
+  const sorted = scored.toSorted((left, right) => left.score - right.score || left.index - right.index);
+  const hasGroups = sorted.some((entry) => Boolean(entry.recipient.group));
+  if (!hasGroups) {
+    return sorted.slice(0, MAX_MENU_RECIPIENTS).map(({ recipient }) => recipient);
+  }
+
+  const groupCounts = new Map<string, number>();
+  const balanced: R[] = [];
+  for (const { recipient } of sorted) {
+    const groupKey = recipient.group ?? "__default__";
+    const count = groupCounts.get(groupKey) ?? 0;
+    if (count >= MAX_MENU_RECIPIENTS_PER_GROUP) continue;
+    groupCounts.set(groupKey, count + 1);
+    balanced.push(recipient);
+  }
+  return balanced;
 }
 
 /**
- * Leaves out the environment's threads that are a recipient's own chat, so the `@` menu offers
- * that name once, as the recipient, and never as a thread to attach.
+ * Leaves out the environment's threads that are a recipient's own chat (and Botvis internal
+ * `botvis:*` bot conversation/task threads), so the `@` menu offers each bot once as a
+ * recipient and never floods the list with duplicate bot-named threads.
  */
 export function withoutComposerRecipientChats<
   S extends { readonly environmentId: string; readonly id: string },
@@ -45,8 +85,11 @@ export function withoutComposerRecipientChats<
   recipients: ReadonlyArray<{ readonly chatThreadId?: string | undefined }>,
 ): ReadonlyArray<S> {
   const chats = new Set(recipients.flatMap((recipient) => recipient.chatThreadId ?? []));
-  if (chats.size === 0) return shells;
-  return shells.filter((shell) => shell.environmentId !== environmentId || !chats.has(shell.id));
+  return shells.filter(
+    (shell) =>
+      shell.environmentId !== environmentId ||
+      (!chats.has(shell.id) && !shell.id.startsWith(BOTVIS_INTERNAL_THREAD_PREFIX)),
+  );
 }
 
 /**
@@ -186,4 +229,15 @@ export function parseComposerRecipientMessage<R extends NamedRecipient>(
     }
   }
   return { recipient, text: (message + text.slice(from)).trim() };
+}
+
+interface AddressableRecipient extends NamedRecipient {
+  readonly behavior?: "reroute" | "inline-mention" | undefined;
+}
+
+/** Filters recipients that reroute submission (`behavior` defaults to `"reroute"`). */
+export function rerouteComposerRecipients<R extends AddressableRecipient>(
+  recipients: ReadonlyArray<R>,
+): ReadonlyArray<R> {
+  return recipients.filter((recipient) => recipient.behavior !== "inline-mention");
 }

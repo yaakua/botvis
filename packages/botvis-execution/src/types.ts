@@ -1,6 +1,7 @@
 // @effect-diagnostics globalDate:off
 import type * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
+import type { QuickCommandProposal } from "./quick-command-store.ts";
 
 export type RunStatus =
   | "queued"
@@ -516,11 +517,7 @@ export interface BotMemoryPolicy {
   shareProjectMemory?: boolean | undefined;
 }
 
-export type BotvisRuntimeMode =
-  | "approval-required"
-  | "auto-accept-edits"
-  | "auto"
-  | "full-access";
+export type BotvisRuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 
 export interface DynamicExecutorSpec {
   roleHint?: string | undefined;
@@ -528,10 +525,17 @@ export interface DynamicExecutorSpec {
   provider?: string | undefined;
   instanceId?: string | undefined;
   model?: string | undefined;
-  modelOptions?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined;
+  modelOptions?:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
   permissionMode?: PermissionMode | undefined;
   skillIds?: string[] | undefined;
+}
+
+export interface BotStarterPrompt {
+  label: string;
+  prompt: string;
 }
 
 export interface BotProfile {
@@ -541,6 +545,8 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  chatIntro?: string | null | undefined;
+  starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
   role?: "supervisor" | "domain" | "worker" | "reviewer" | "observer" | undefined;
   projectScope?: BotProjectScope | undefined;
@@ -695,7 +701,7 @@ export interface TaskReadReceipt {
 
 export type ScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
 export type ScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
-export type ScheduleProjectScopeMode = "inherit_bot" | "filter" | "explicit";
+export type ScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
 
 export interface Schedule {
   id: string;
@@ -1213,7 +1219,7 @@ export interface IdempotencyRecord {
   expiresAt: string | null;
 }
 
-export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry";
+export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry" | "delete";
 
 export type BatchTaskItemStatus =
   | "succeeded"
@@ -3268,4 +3274,82 @@ export class SqliteExecutionPersistence implements ExecutionPersistence {
       createdAt: String(r.created_at),
     }));
   }
+}
+
+export type ThreadChoiceSelectionMode = "single" | "multiple";
+
+export interface ThreadChoiceOption {
+  id: string;
+  label: string;
+  description?: string | undefined;
+}
+
+export interface ThreadChoiceCard {
+  question: string;
+  selectionMode: ThreadChoiceSelectionMode;
+  options: ThreadChoiceOption[];
+  allowCustomInput?: boolean | undefined;
+  customInputPlaceholder?: string | undefined;
+  submitLabel?: string | undefined;
+}
+
+export type ThreadProjectExecutionMode = "single_session" | "per_project";
+
+export interface ThreadProjectActionProposal {
+  title: string;
+  reason?: string | undefined;
+  taskPrompt: string;
+  selectionMode: ThreadChoiceSelectionMode;
+  executionMode?: ThreadProjectExecutionMode | undefined;
+  suggestedProjectIds: string[];
+  status?: "pending" | "confirmed" | "cancelled" | undefined;
+  confirmedProjectIds?: string[] | undefined;
+  createdTaskId?: string | undefined;
+}
+
+export interface ThreadMemoryCitation {
+  id: string;
+  scope: BotMemoryScope;
+  category?: BotMemoryCategory | undefined;
+  summary?: string | null | undefined;
+  content: string;
+  projectId?: string | null | undefined;
+}
+
+export interface ThreadProjectHint {
+  id: string;
+  name: string;
+  workspaceRoot?: string | null | undefined;
+}
+
+export interface ThreadTurnEnrichmentPayload {
+  choiceCard?: ThreadChoiceCard | null | undefined;
+  projectAction?: ThreadProjectActionProposal | null | undefined;
+  quickCommandProposal?: QuickCommandProposal | null | undefined;
+  quickCommandProposalIds?: string[] | undefined;
+  memoryProposalIds?: string[] | undefined;
+  autoRecordedMemoryIds?: string[] | undefined;
+  dispatchedTaskIds?: string[] | undefined;
+  citations?: ThreadMemoryCitation[] | undefined;
+  projectHints?: ThreadProjectHint[] | undefined;
+  referencedProjectIds?: string[] | undefined;
+  ontologyHighlights?: OntologyContextHighlight[] | undefined;
+  proposedPlanMarkdown?: string | null | undefined;
+}
+
+export interface ThreadTurnEnrichment extends ThreadTurnEnrichmentPayload {
+  threadId: string;
+  messageId: string;
+  botId: string | null;
+  projectId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertThreadTurnContextInput {
+  threadId: string;
+  messageId: string;
+  botId?: string | null | undefined;
+  projectId?: string | null | undefined;
+  patch: ThreadTurnEnrichmentPayload;
 }

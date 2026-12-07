@@ -68,6 +68,10 @@ export interface TimelineRowSharedState {
   onUseArtifactTemplate: (template: CodexArtifactTemplate) => void;
   onSendAppMessage: ((text: string) => Promise<void>) | undefined;
   assistantMessageFooter: { readonly messageId: MessageId; readonly content: ReactNode } | null;
+  renderAssistantMessageFooter?:
+    | ((messageId: MessageId, runId: RunId | null) => ReactNode)
+    | null
+    | undefined;
   onAppFullscreenChange: (rowId: string, fullscreen: boolean) => void;
   onRunShellCommand: ((command: string) => void) | undefined;
   findActive: boolean;

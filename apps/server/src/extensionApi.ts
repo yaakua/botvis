@@ -7,6 +7,7 @@
  * `binCli.ts`. Keep this module light: feature packages import it, so it must
  * not pull in `server.ts` or the CLI.
  */
+export * from "./product/BotSyncBridge.ts";
 export * from "./product/FeatureMigrations.ts";
 export * from "./product/FeatureProjects.ts";
 export * from "./product/HttpRouteContribution.ts";

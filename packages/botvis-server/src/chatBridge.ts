@@ -4,8 +4,11 @@ import * as NodePath from "node:path";
 import type {
   AssembledBotContext,
   BotProfile,
+  ConversationMessage,
   DynamicExecutorSpec,
   ProjectInstance,
+  Schedule,
+  ScheduleOccurrence,
   Task,
   TaskStatus,
 } from "@botvis/contracts";
@@ -17,26 +20,50 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type ChatAttachment,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import {
+  isActiveRun,
   ProviderRegistry,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
+import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
+import {
+  buildBotChatProfileAiPrompt,
+  buildFallbackBotChatProfile,
+  hasBotChatProfile,
+  parseBotChatProfileResponse,
+  type BotChatProfile,
+} from "./botChatProfile.ts";
 import { extractBotChoiceCard, stripIncompleteChoiceBlock } from "./botOnboarding.ts";
+import {
+  buildScheduleAiRefinePrompt,
+  parseScheduleAiRefineOutput,
+  type ScheduleAiRefineDraft,
+  type ScheduleAiRefineOutput,
+  type ScheduleAiRefineTurn,
+} from "./scheduleAiRefine.ts";
 import {
   buildBotProjectActionGuidance,
   extractBotProjectAction,
   stripIncompleteProjectActionBlock,
 } from "./botProjectAction.ts";
+import {
+  extractBotQuickCommandProposal,
+  stripIncompleteQuickCommandBlock,
+} from "./botQuickCommand.ts";
 import { normalizeProviderId } from "./routes-accounts.ts";
 import {
   BotChatProcessTracker,
@@ -44,6 +71,7 @@ import {
   type BotChatProcessSummary,
 } from "./chatProcess.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
+import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
 const BOTVIS_CHAT_PROJECT_FOLDER = "botvis-chat";
 const BOTVIS_CHAT_PROJECT_TITLE = "Botvis";
@@ -141,11 +169,16 @@ export interface BotvisChatTurnInput {
   readonly replyMessageId: string;
   readonly bot: BotProfile | null;
   readonly userContent: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly executorSpec: DynamicExecutorSpec;
   readonly assembledContext?: AssembledBotContext | null | undefined;
+  readonly hintProjects?: ReadonlyArray<ProjectInstance> | undefined;
   readonly promptOverride?: string | undefined;
   readonly threadIdOverride?: string | undefined;
   readonly attempt?: number | undefined;
+  readonly dispatchMode?: "auto" | "steer" | "queue" | "restart" | undefined;
+  readonly freshContext?: boolean | undefined;
+  readonly interactionMode?: "default" | "plan" | undefined;
   readonly fallbackOnFailure?:
     | {
         readonly content: string;
@@ -164,10 +197,18 @@ function isProviderHealthy(provider: ServerProvider): boolean {
   );
 }
 
+const readSystemDefaultModelSelection = Effect.gen(function* () {
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  if (Option.isNone(settingsOpt)) return null;
+  const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+  return settings?.defaultModelSelection ?? null;
+});
+
 export function resolveHostModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   executorSpec: DynamicExecutorSpec,
   bot: BotProfile | null,
+  systemDefaultSelection?: ModelSelection | null,
 ): {
   readonly modelSelection: ModelSelection;
   readonly providerId: string;
@@ -177,12 +218,21 @@ export function resolveHostModelSelection(
   if (providers.length === 0) return null;
 
   const requestedInstanceId = executorSpec.instanceId?.trim();
-  const requestedProvider = executorSpec.provider?.trim() || bot?.defaultProvider || bot?.provider;
-  const normalizedProvider = requestedProvider ? normalizeProviderId(requestedProvider) : null;
+  const requestedProvider = executorSpec.provider?.trim();
+  const requestedModel = executorSpec.model?.trim();
+  const hasExplicitRequest = Boolean(requestedInstanceId || requestedProvider || requestedModel);
+
+  const effectiveInstanceId =
+    requestedInstanceId ||
+    (!hasExplicitRequest && systemDefaultSelection?.instanceId
+      ? String(systemDefaultSelection.instanceId).trim()
+      : undefined);
+  const effectiveProvider = requestedProvider || bot?.defaultProvider || bot?.provider;
+  const normalizedProvider = effectiveProvider ? normalizeProviderId(effectiveProvider) : null;
 
   let matched: ServerProvider | undefined;
-  if (requestedInstanceId) {
-    matched = providers.find((p) => String(p.instanceId) === requestedInstanceId);
+  if (effectiveInstanceId) {
+    matched = providers.find((p) => String(p.instanceId) === effectiveInstanceId);
   }
   if (!matched && normalizedProvider) {
     matched =
@@ -195,22 +245,42 @@ export function resolveHostModelSelection(
   }
   if (!matched) return null;
 
-  const requestedModel = executorSpec.model?.trim();
+  const systemModel =
+    !hasExplicitRequest &&
+    systemDefaultSelection?.model &&
+    String(matched.instanceId) === String(systemDefaultSelection.instanceId)
+      ? systemDefaultSelection.model.trim()
+      : undefined;
   const botModel = bot?.defaultModel?.trim() || bot?.model?.trim();
   const matchedModel =
     (requestedModel && matched.models.some((m) => m.slug === requestedModel)
       ? requestedModel
       : null) ??
     requestedModel ??
+    (systemModel && matched.models.some((m) => m.slug === systemModel) ? systemModel : null) ??
+    systemModel ??
     (botModel && matched.models.some((m) => m.slug === botModel) ? botModel : null) ??
     matched.models[0]?.slug ??
     botModel;
 
   if (!matchedModel) return null;
 
-  const options =
+  const fallbackSystemOptions =
+    !hasExplicitRequest &&
+    systemDefaultSelection?.options &&
+    systemDefaultSelection.options.length > 0 &&
+    String(matched.instanceId) === String(systemDefaultSelection.instanceId)
+      ? systemDefaultSelection.options
+      : undefined;
+
+  const rawOptions =
     executorSpec.modelOptions && executorSpec.modelOptions.length > 0
-      ? executorSpec.modelOptions.map((item) => ({
+      ? executorSpec.modelOptions
+      : fallbackSystemOptions;
+
+  const options =
+    rawOptions && rawOptions.length > 0
+      ? rawOptions.map((item) => ({
           id: item.id,
           value: item.value,
         }))
@@ -250,20 +320,31 @@ export function buildChatTurnPrompt(options: {
   readonly bot: BotProfile | null;
   readonly userContent: string;
   readonly managedProjects: ReadonlyArray<ProjectInstance>;
+  readonly hintProjects?: ReadonlyArray<ProjectInstance> | undefined;
   readonly assembledContext?: AssembledBotContext | null | undefined;
   readonly isFollowUp: boolean;
 }): string {
-  const { bot, userContent, managedProjects, assembledContext, isFollowUp } = options;
+  const { bot, userContent, managedProjects, hintProjects, assembledContext, isFollowUp } = options;
 
   if (isFollowUp) {
-    if (!hasActiveMemoryOrOntologyContext(assembledContext) || !assembledContext) {
-      return userContent;
+    const sections: string[] = [];
+    if (hasActiveMemoryOrOntologyContext(assembledContext) && assembledContext) {
+      const compactContext = formatAssembledContextPrompt(assembledContext, {
+        maxChars: 2400,
+      }).trim();
+      if (compactContext) {
+        sections.push(`[Active Memory & Ontology Context]\n${compactContext}`);
+      }
     }
-    const compactContext = formatAssembledContextPrompt(assembledContext, {
-      maxChars: 2400,
-    }).trim();
-    if (!compactContext) return userContent;
-    return `[Active Memory & Ontology Context]\n${compactContext}\n\n---\n\n${userContent}`;
+    const activeHints = (hintProjects ?? []).filter((p) => p.status === "active").slice(0, 5);
+    if (activeHints.length > 0) {
+      const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
+      sections.push(
+        `[Workspace Context Note] Optional reference project hint(s): ${names}. Treat mentioned projects as context first and decide yourself whether to handle the request directly or dispatch a project task via \`botvis_dispatch_project_task\`.`,
+      );
+    }
+    if (sections.length === 0) return userContent;
+    return `${sections.join("\n\n")}\n\n---\n\n${userContent}`;
   }
 
   const sections: string[] = [];
@@ -277,7 +358,7 @@ export function buildChatTurnPrompt(options: {
       sections.push(contextPrompt);
     }
   }
-  const projectGuidance = buildBotProjectActionGuidance(managedProjects);
+  const projectGuidance = buildBotProjectActionGuidance(managedProjects, { hintProjects });
   if (projectGuidance) {
     sections.push(projectGuidance);
   }
@@ -314,6 +395,64 @@ function formatErrorMessage(cause: unknown): string {
   return String(cause || "Provider execution failed.");
 }
 
+function createQuickCommandProposalSafe(
+  cp: BotvisControlPlane,
+  input: Parameters<BotvisControlPlane["createQuickCommandProposal"]>[0],
+) {
+  try {
+    return cp.createQuickCommandProposal(input);
+  } catch {
+    return null;
+  }
+}
+
+function findSteeredPrimaryReplyId(
+  cp: BotvisControlPlane,
+  conversationId: string,
+  replyMessageId: string,
+  threadId: ThreadId,
+  runId: RunId,
+  isSteeredDelivery: boolean,
+): string | null {
+  for (const [otherReplyId, otherTurn] of activeChatTurns) {
+    if (otherReplyId === replyMessageId || otherTurn.cancelled) continue;
+    if (otherTurn.conversationId !== conversationId) continue;
+    if (otherTurn.runId === runId) {
+      return otherReplyId;
+    }
+    if (isSteeredDelivery && otherTurn.threadId === threadId) {
+      return otherReplyId;
+    }
+  }
+  const recent =
+    typeof cp.store.inbox.listRecentConversationMessages === "function"
+      ? cp.store.inbox.listRecentConversationMessages(conversationId, 20)
+      : cp.store.inbox.listConversationMessages(conversationId, 50);
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const msg = recent[i];
+    if (!msg || msg.id === replyMessageId || msg.senderType === "user") continue;
+    const status = typeof msg.metadata?.status === "string" ? msg.metadata.status : null;
+    if (status !== "streaming" && status !== "pending") continue;
+    if (msg.runId === String(runId) || msg.metadata?.runId === String(runId)) {
+      return msg.id;
+    }
+  }
+  return null;
+}
+
+function extractProposedPlanMarkdown(
+  turnItems: ReadonlyArray<Parameters<BotChatProcessTracker["upsertTurnItem"]>[0]> | undefined,
+): string | null {
+  if (!turnItems || turnItems.length === 0) return null;
+  for (let i = turnItems.length - 1; i >= 0; i -= 1) {
+    const item = turnItems[i];
+    if (item && item.type === "proposed_plan" && item.markdown.trim().length > 0) {
+      return item.markdown;
+    }
+  }
+  return null;
+}
+
 export const hasHostChatRuntime = Effect.gen(function* () {
   const threads = yield* Effect.serviceOption(ThreadManagementService);
   const projects = yield* Effect.serviceOption(ProjectService);
@@ -345,7 +484,13 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
   };
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
-  const resolved = resolveHostModelSelection(availableProviders, input.executorSpec, input.bot);
+  const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const resolved = resolveHostModelSelection(
+    availableProviders,
+    input.executorSpec,
+    input.bot,
+    systemDefaultSelection,
+  );
   if (!resolved) {
     if (input.fallbackOnFailure) {
       updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
@@ -413,18 +558,28 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     });
     activeTurn.projectId = project.id;
 
-    const rawThreadKey = input.threadIdOverride ?? `botvis:conv:${input.conversationId}`;
+    const hostThreadTag = input.bot?.tags?.find((tag) => tag.startsWith("host-thread:"));
+    const hostThreadId = hostThreadTag ? hostThreadTag.slice("host-thread:".length).trim() : "";
+    const rawThreadKey =
+      input.threadIdOverride ?? (hostThreadId || `botvis:conv:${input.conversationId}`);
     const threadId = ThreadId.make(rawThreadKey);
     activeTurn.threadId = threadId;
-    const attemptSuffix =
-      input.attempt && input.attempt > 1 ? `:attempt:${input.attempt}` : "";
+    const attemptSuffix = input.attempt && input.attempt > 1 ? `:attempt:${input.attempt}` : "";
     const runtimeMode = resolveRequestedRuntimeMode(input.executorSpec, "full-access");
     const createCommandId = CommandId.make(
       input.threadIdOverride
         ? `botvis:thread:create:${input.threadIdOverride}`
-        : `botvis:thread:create:${input.conversationId}`,
+        : hostThreadId
+          ? `botvis:thread:create:${hostThreadId}`
+          : `botvis:thread:create:${input.conversationId}`,
     );
-    const alreadyCreated = yield* threads.hasReceipt(createCommandId);
+    const alreadyCreated =
+      (yield* threads.hasReceipt(createCommandId)) ||
+      (hostThreadId.length > 0 &&
+        (yield* threads.getThreadRecords(threadId, []).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )));
     if (!alreadyCreated) {
       yield* threads.dispatch({
         type: "thread.create",
@@ -436,32 +591,55 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
         title: input.bot?.name ?? "Botvis",
         modelSelection: resolved.modelSelection,
         runtimeMode,
-        interactionMode: "default",
+        interactionMode: input.interactionMode ?? "default",
         branch: null,
         worktreePath: null,
       });
-    } else if (input.executorSpec.runtimeMode && VALID_RUNTIME_MODES.has(input.executorSpec.runtimeMode)) {
-      yield* threads.dispatch({
-        type: "thread.runtime-mode.set",
-        commandId: CommandId.make(`botvis:runtime-mode:${input.replyMessageId}${attemptSuffix}`),
-        threadId,
-        runtimeMode,
-      });
+    } else {
+      if (
+        input.executorSpec.runtimeMode &&
+        VALID_RUNTIME_MODES.has(input.executorSpec.runtimeMode)
+      ) {
+        yield* threads.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make(`botvis:runtime-mode:${input.replyMessageId}${attemptSuffix}`),
+          threadId,
+          runtimeMode,
+        });
+      }
+      if (input.interactionMode) {
+        yield* threads.dispatch({
+          type: "thread.interaction-mode.set",
+          commandId: CommandId.make(
+            `botvis:interaction-mode:${input.replyMessageId}${attemptSuffix}`,
+          ),
+          threadId,
+          interactionMode: input.interactionMode,
+        });
+      }
     }
 
     const managedProjects = input.bot
       ? input.cp.store.resolveBotManagedProjects(input.bot)
       : input.cp.store.listProjects().filter((p) => p.status === "active");
 
+    const turnAttachments = input.attachments ? [...input.attachments] : [];
+    const effectiveUserContent =
+      input.userContent.trim() ||
+      (turnAttachments.length > 0 ? "Please inspect the attached file(s)." : "");
+
     const promptText =
       input.promptOverride ??
-      buildChatTurnPrompt({
-        bot: input.bot,
-        userContent: input.userContent,
-        managedProjects,
-        assembledContext: input.assembledContext,
-        isFollowUp: alreadyCreated,
-      });
+      (isBotvisTurnContextRegistered()
+        ? effectiveUserContent
+        : buildChatTurnPrompt({
+            bot: input.bot,
+            userContent: effectiveUserContent,
+            managedProjects,
+            hintProjects: input.hintProjects,
+            assembledContext: input.assembledContext,
+            isFollowUp: alreadyCreated,
+          }));
 
     const turnCommandId = CommandId.make(`botvis:msg:${input.replyMessageId}${attemptSuffix}`);
     const turnMessageId = MessageId.make(`botvis:msg:${input.replyMessageId}${attemptSuffix}`);
@@ -472,18 +650,83 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       threadId,
       messageId: turnMessageId,
       text: promptText,
-      attachments: [],
+      attachments: turnAttachments,
       modelSelection: resolved.modelSelection,
-      mode: "auto",
+      mode: input.dispatchMode ?? "auto",
+      ...(input.freshContext ? { freshContext: true } : {}),
       createdBy: "user",
       creationSource: "web",
     });
     activeTurn.runId = sent.run.id;
 
+    if (sent.delivery === "restarted") {
+      const restartedAt = new Date().toISOString();
+      for (const [otherReplyId, otherTurn] of activeChatTurns) {
+        if (
+          otherReplyId === input.replyMessageId ||
+          otherTurn.cancelled ||
+          otherTurn.conversationId !== input.conversationId ||
+          otherTurn.threadId !== threadId
+        ) {
+          continue;
+        }
+        otherTurn.cancelled = true;
+        activeChatTurns.delete(otherReplyId);
+        if (otherTurn.fiber) {
+          yield* Fiber.interrupt(otherTurn.fiber).pipe(Effect.ignore);
+        }
+        const supersededProcess = otherTurn.processTracker.finalize(
+          undefined,
+          restartedAt,
+          "cancelled",
+        );
+        updateAndBroadcast(input.cp, input.conversationId, otherReplyId, {
+          metadata: {
+            status: "cancelled",
+            error: "cancelled_by_restart",
+            process: supersededProcess,
+          },
+        });
+        otherTurn.onComplete?.({
+          status: "cancelled",
+          text: "",
+          error: "cancelled_by_restart",
+        });
+      }
+    }
+
+    const steeredPrimaryReplyId =
+      sent.delivery === "restarted"
+        ? null
+        : findSteeredPrimaryReplyId(
+            input.cp,
+            input.conversationId,
+            input.replyMessageId,
+            threadId,
+            sent.run.id,
+            sent.delivery === "steered",
+          );
+    if (steeredPrimaryReplyId !== null) {
+      updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
+        content: "",
+        runId: String(sent.run.id),
+        metadata: {
+          status: "steered",
+          steeredIntoMessageId: steeredPrimaryReplyId,
+          threadId: String(threadId),
+          runId: String(sent.run.id),
+          process: undefined,
+        },
+      });
+      notifyOutcome({ status: "completed", text: "" });
+      return;
+    }
+
+    let currentStatus: "queued" | "streaming" = sent.delivery === "queued" ? "queued" : "streaming";
     updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
       runId: String(sent.run.id),
       metadata: {
-        status: "streaming",
+        status: currentStatus,
         threadId: String(threadId),
         runId: String(sent.run.id),
       },
@@ -496,13 +739,37 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
         Effect.sync(() => {
           if (event.threadId !== threadId) return;
 
+          if (event.type === "run.updated") {
+            const run = event.payload;
+            if (run.id !== sent.run.id) return;
+            if (
+              currentStatus === "queued" &&
+              (run.status === "starting" || run.status === "running")
+            ) {
+              currentStatus = "streaming";
+              updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
+                metadata: {
+                  status: "streaming",
+                  process: processTracker.snapshot(),
+                },
+              });
+            }
+            return;
+          }
+
           if (event.type === "turn-item.updated") {
             const item = event.payload;
             if (item.runId !== null && item.runId !== sent.run.id) return;
             const result = processTracker.upsertTurnItem(item);
             if (!result.changed) return;
+            const becameStreaming = currentStatus === "queued";
+            currentStatus = "streaming";
             const now = Date.now();
-            if (result.structural || now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
+            if (
+              becameStreaming ||
+              result.structural ||
+              now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
+            ) {
               lastProcessBroadcastAt = now;
               updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
                 metadata: {
@@ -519,10 +786,11 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           if (msg.role !== "assistant") return;
           if (msg.runId !== null && msg.runId !== sent.run.id) return;
           if (msg.text && msg.text !== lastStreamedText) {
+            currentStatus = "streaming";
             lastStreamedText = msg.text;
             lastProcessBroadcastAt = Date.now();
-            const visibleText = stripIncompleteProjectActionBlock(
-              stripIncompleteChoiceBlock(msg.text),
+            const visibleText = stripIncompleteQuickCommandBlock(
+              stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
             );
             updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
               content: visibleText,
@@ -616,7 +884,11 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       }
       updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
         content: `Model turn ${finalRun.status} without a response.`,
-        metadata: { status: "failed", error: finalRun.status, process: finalProcess },
+        metadata: {
+          status: finalRun.status === "cancelled" ? "cancelled" : "failed",
+          error: finalRun.status,
+          process: finalProcess,
+        },
       });
       notifyOutcome({
         status: finalRun.status === "cancelled" ? "cancelled" : "failed",
@@ -641,24 +913,33 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       return;
     }
 
-    const parsedAction = extractBotProjectAction(finalText, managedProjects);
-    const parsedChoice = extractBotChoiceCard(parsedAction.text);
-    const completionMetadata: Record<string, unknown> = {
-      status: "completed",
-      process: finalProcess,
-      ...(parsedChoice.choiceCard ? { choiceCard: parsedChoice.choiceCard } : {}),
-      ...(parsedAction.projectAction ? { projectAction: parsedAction.projectAction } : {}),
-    };
-    if (!parsedChoice.choiceCard && input.fallbackOnFailure?.metadata?.choiceCard) {
-      completionMetadata.choiceCard = input.fallbackOnFailure.metadata.choiceCard;
-    }
-
-    const finalContent = parsedChoice.text || finalText || "(Empty response)";
-    updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
-      content: finalContent,
-      metadata: completionMetadata,
+    const hostAssistantMessage = [
+      ...runMessages,
+      ...(fallbackAssistant ? [fallbackAssistant] : []),
+    ].at(-1);
+    const completion = finalizeBotAssistantCompletion({
+      cp: input.cp,
+      bot: input.bot,
+      conversationId: input.conversationId,
+      threadId: String(threadId),
+      projectId: null,
+      replyMessageId: input.replyMessageId,
+      quickCommandMessageId: input.replyMessageId,
+      enrichmentMessageId: hostAssistantMessage?.id
+        ? String(hostAssistantMessage.id)
+        : input.replyMessageId,
+      rawText: finalText,
+      managedProjects,
+      turnItems: runTurnItems,
+      finalProcess,
+      existingMetadata: input.cp.store.inbox.getConversationMessage(input.replyMessageId)?.metadata,
+      fallbackChoiceCard: input.fallbackOnFailure?.metadata?.choiceCard,
     });
-    notifyOutcome({ status: "completed", text: finalContent });
+    updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
+      content: completion.finalContent,
+      metadata: completion.completionMetadata,
+    });
+    notifyOutcome({ status: "completed", text: completion.finalContent });
   }).pipe(
     Effect.catch((cause) =>
       Effect.sync(() => {
@@ -734,15 +1015,26 @@ export const cancelBotvisChatTurn = Effect.fn("BotvisChatBridge.cancel")(functio
   }
 
   if (Option.isSome(threadsOpt) && projectId && threadId) {
-    yield* threadsOpt.value
-      .interruptThread({
-        projectId,
-        commandId: CommandId.make(`botvis:cancel:${input.messageId}:${Date.now()}`),
-        threadId,
-        ...(runId ? { runId } : {}),
-        reason: "Stopped by user",
-      })
-      .pipe(Effect.ignore);
+    if (existing.metadata?.status === "queued" && runId) {
+      yield* threadsOpt.value
+        .dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`botvis:cancel-queued:${input.messageId}:${Date.now()}`),
+          threadId,
+          runId,
+        })
+        .pipe(Effect.ignore);
+    } else {
+      yield* threadsOpt.value
+        .interruptThread({
+          projectId,
+          commandId: CommandId.make(`botvis:cancel:${input.messageId}:${Date.now()}`),
+          threadId,
+          ...(runId ? { runId } : {}),
+          reason: "Stopped by user",
+        })
+        .pipe(Effect.ignore);
+    }
   }
 
   const finalProcess = active
@@ -761,15 +1053,450 @@ export const cancelBotvisChatTurn = Effect.fn("BotvisChatBridge.cancel")(functio
       process: finalProcess,
     },
   });
-  active?.onComplete?.({ status: "cancelled", text: "", error: "cancelled_by_user" });
+  if (active?.onComplete) {
+    active.onComplete({ status: "cancelled", text: "", error: "cancelled_by_user" });
+  } else if (existing.taskId) {
+    patchTaskMetadata(input.cp, existing.taskId, { error: "cancelled_by_user" });
+    const cancelledTask = safeTransitionTaskStatus(
+      input.cp,
+      existing.taskId,
+      "cancelled",
+      "Session cancelled",
+    );
+    if (cancelledTask?.parentTaskId) {
+      syncParentPortfolioTaskStatus(input.cp, cancelledTask.parentTaskId);
+    }
+  }
 
   return input.cp.store.inbox.getConversationMessage(input.messageId);
+});
+
+interface RunLike {
+  readonly id: RunId;
+  readonly status: string;
+  readonly restartContinuationOfRunId?: RunId | undefined;
+}
+
+interface ThreadRecordsLike {
+  readonly messages: ReadonlyArray<{
+    readonly role: string;
+    readonly runId: RunId | null;
+    readonly text: string;
+  }>;
+  readonly runs: ReadonlyArray<RunLike>;
+  readonly turnItems?:
+    | ReadonlyArray<Parameters<BotChatProcessTracker["upsertTurnItem"]>[0]>
+    | undefined;
+}
+
+function resolveContinuationRunChain<R extends RunLike>(
+  runs: ReadonlyArray<R>,
+  rawRunId: string | null,
+): {
+  readonly rootRun: R | null;
+  readonly latestRun: R | null;
+  readonly chainRunIds: ReadonlySet<string>;
+} {
+  const rootRun = rawRunId
+    ? (runs.find((r) => String(r.id) === rawRunId) ?? null)
+    : (runs.at(-1) ?? null);
+  if (!rootRun) {
+    return { rootRun: null, latestRun: null, chainRunIds: new Set() };
+  }
+
+  const chainRunIds = new Set<string>([String(rootRun.id)]);
+  let current = rootRun;
+  for (let hops = 0; hops < runs.length; hops += 1) {
+    const next = runs.find(
+      (candidate) =>
+        candidate.restartContinuationOfRunId === current.id &&
+        !chainRunIds.has(String(candidate.id)),
+    );
+    if (!next) break;
+    chainRunIds.add(String(next.id));
+    current = next;
+  }
+
+  return { rootRun, latestRun: current, chainRunIds };
+}
+
+function applyCompletedRunToConversationMessage(
+  cp: BotvisControlPlane,
+  msg: ConversationMessage,
+  records: ThreadRecordsLike,
+  latestRun: RunLike,
+  chainRunIds: ReadonlySet<string>,
+  completedAt: string,
+): boolean {
+  const latestRunMessages = records.messages.filter(
+    (m) => m.role === "assistant" && m.runId === latestRun.id && m.text.trim().length > 0,
+  );
+  const chainMessages =
+    latestRunMessages.length > 0
+      ? latestRunMessages
+      : records.messages.filter(
+          (m) =>
+            m.role === "assistant" &&
+            m.runId !== null &&
+            chainRunIds.has(String(m.runId)) &&
+            m.text.trim().length > 0,
+        );
+  const finalText = chainMessages
+    .map((m) => m.text)
+    .join("\n\n")
+    .trim();
+  if (!finalText) {
+    return false;
+  }
+
+  const bot = msg.senderId ? cp.store.getBot(msg.senderId) : null;
+  const managedProjects = bot
+    ? cp.store.resolveBotManagedProjects(bot)
+    : cp.store.listProjects().filter((p) => p.status === "active");
+  const parsedAction = extractBotProjectAction(finalText, managedProjects);
+  const parsedQuickCommand = extractBotQuickCommandProposal(parsedAction.text, {
+    defaultScope: "bot",
+    defaultBotId: bot?.id ?? null,
+    availableProjects: managedProjects,
+  });
+  const parsedChoice = extractBotChoiceCard(parsedQuickCommand.text);
+
+  const rawProcess =
+    msg.metadata?.process && typeof msg.metadata.process === "object"
+      ? (msg.metadata.process as { startedAt?: string })
+      : null;
+  const tracker = new BotChatProcessTracker(rawProcess?.startedAt ?? msg.createdAt);
+  const runTurnItems = (records.turnItems ?? []).filter(
+    (item) => item.runId === null || chainRunIds.has(String(item.runId)),
+  );
+  const finalProcess = tracker.finalize(runTurnItems, completedAt, "completed");
+
+  const resolvedProjectAction =
+    parsedAction.projectAction ??
+    (msg.metadata?.projectAction && typeof msg.metadata.projectAction === "object"
+      ? msg.metadata.projectAction
+      : null);
+  let resolvedQuickCommandProposal =
+    msg.metadata?.quickCommandProposal && typeof msg.metadata.quickCommandProposal === "object"
+      ? msg.metadata.quickCommandProposal
+      : null;
+  if (!resolvedQuickCommandProposal && parsedQuickCommand.proposal) {
+    const uniqueProjIds = new Set(
+      parsedQuickCommand.proposal.items
+        .map((item) => item.projectId)
+        .filter((v): v is string => Boolean(v)),
+    );
+    const proposalProjectId = uniqueProjIds.size === 1 ? [...uniqueProjIds][0]! : null;
+    const proposalWorkspaceRoot = proposalProjectId
+      ? (parsedQuickCommand.proposal.items.find((i) => i.projectId === proposalProjectId)
+          ?.workspaceRoot ?? null)
+      : null;
+    try {
+      resolvedQuickCommandProposal = cp.createQuickCommandProposal({
+        scope: parsedQuickCommand.proposal.scope,
+        botId: bot?.id ?? null,
+        conversationId: msg.conversationId,
+        threadId: typeof msg.metadata?.threadId === "string" ? msg.metadata.threadId : null,
+        projectId: proposalProjectId,
+        workspaceRoot: proposalWorkspaceRoot,
+        messageId: msg.id,
+        reason: parsedQuickCommand.proposal.reason,
+        items: parsedQuickCommand.proposal.items,
+      });
+    } catch {
+      // Ignore malformed fallback fence so the text response still completes cleanly.
+    }
+  }
+
+  const fallbackProposalText =
+    parsedQuickCommand.proposal && resolvedQuickCommandProposal
+      ? parsedQuickCommand.proposal.reason || "Proposed quick commands"
+      : "";
+
+  const proposedPlanMarkdown = extractProposedPlanMarkdown(runTurnItems);
+  updateAndBroadcast(cp, msg.conversationId, msg.id, {
+    runId: String(latestRun.id),
+    content: parsedChoice.text || fallbackProposalText || finalText,
+    metadata: {
+      status: "completed",
+      error: null,
+      runId: String(latestRun.id),
+      process: finalProcess,
+      ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
+      ...(parsedChoice.choiceCard ? { choiceCard: parsedChoice.choiceCard } : {}),
+      ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
+      ...(resolvedQuickCommandProposal
+        ? { quickCommandProposal: resolvedQuickCommandProposal }
+        : {}),
+    },
+  });
+  return true;
+}
+
+const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedRun")(function* (
+  cp: BotvisControlPlane,
+  msg: ConversationMessage,
+  threadId: ThreadId,
+  continuedRunId: RunId,
+  chainRunIds: ReadonlySet<string>,
+) {
+  if (activeChatTurns.has(msg.id)) return;
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return;
+  const threads = threadsOpt.value;
+
+  const rawProcess =
+    msg.metadata?.process && typeof msg.metadata.process === "object"
+      ? (msg.metadata.process as { startedAt?: string })
+      : null;
+  const processTracker = new BotChatProcessTracker(rawProcess?.startedAt ?? msg.createdAt);
+  const trackedRunIds = new Set<string>(chainRunIds);
+  trackedRunIds.add(String(continuedRunId));
+
+  const activeTurn: ActiveBotChatTurn = {
+    conversationId: msg.conversationId,
+    replyMessageId: msg.id,
+    processTracker,
+    fiber: null,
+    projectId: ProjectId.make("botvis-chat-project"),
+    threadId,
+    runId: continuedRunId,
+    cancelled: false,
+  };
+  activeChatTurns.set(msg.id, activeTurn);
+
+  updateAndBroadcast(cp, msg.conversationId, msg.id, {
+    runId: String(continuedRunId),
+    metadata: {
+      status: "streaming",
+      error: null,
+      threadId: String(threadId),
+      runId: String(continuedRunId),
+      process: processTracker.snapshot(),
+    },
+  });
+
+  const followInBackground = Effect.gen(function* () {
+    let lastStreamedText = "";
+    let lastProcessBroadcastAt = 0;
+
+    const streamWatcher =
+      typeof threads.streamDomainEvents !== "undefined"
+        ? yield* threads.streamDomainEvents.pipe(
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                if (event.threadId !== threadId) return;
+
+                if (event.type === "run.created" || event.type === "run.updated") {
+                  const run = event.payload;
+                  if (
+                    run.restartContinuationOfRunId !== undefined &&
+                    trackedRunIds.has(String(run.restartContinuationOfRunId))
+                  ) {
+                    trackedRunIds.add(String(run.id));
+                    activeTurn.runId = run.id;
+                  }
+                  return;
+                }
+
+                if (event.type === "turn-item.updated") {
+                  const item = event.payload;
+                  if (item.runId !== null && !trackedRunIds.has(String(item.runId))) return;
+                  const result = processTracker.upsertTurnItem(item);
+                  if (!result.changed) return;
+                  const now = Date.now();
+                  if (
+                    result.structural ||
+                    now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
+                  ) {
+                    lastProcessBroadcastAt = now;
+                    updateAndBroadcast(cp, msg.conversationId, msg.id, {
+                      metadata: {
+                        status: "streaming",
+                        process: processTracker.snapshot(),
+                      },
+                    });
+                  }
+                  return;
+                }
+
+                if (event.type !== "message.updated") return;
+                const updated = event.payload;
+                if (updated.role !== "assistant") return;
+                if (updated.runId !== null && !trackedRunIds.has(String(updated.runId))) return;
+                if (updated.text && updated.text !== lastStreamedText) {
+                  lastStreamedText = updated.text;
+                  lastProcessBroadcastAt = Date.now();
+                  const visibleText = stripIncompleteQuickCommandBlock(
+                    stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
+                  );
+                  updateAndBroadcast(cp, msg.conversationId, msg.id, {
+                    content: visibleText,
+                    metadata: {
+                      status: "streaming",
+                      process: processTracker.snapshot(),
+                    },
+                  });
+                }
+              }),
+            ),
+            Effect.ignore,
+            Effect.forkDetach,
+          )
+        : null;
+
+    yield* threads
+      .waitForThread({
+        projectId: ProjectId.make("botvis-chat-project"),
+        threadId,
+        runId: continuedRunId,
+        timeoutMs: BOTVIS_CHAT_TURN_TIMEOUT_MS,
+      })
+      .pipe(Effect.ensuring(streamWatcher ? Fiber.interrupt(streamWatcher) : Effect.void));
+
+    if (activeTurn.cancelled) return;
+
+    const records = yield* threads
+      .getThreadRecords(threadId, ["messages", "runs", "turnItems"])
+      .pipe(Effect.orElseSucceed(() => null));
+    const completedAt = new Date().toISOString();
+
+    if (records) {
+      const originRunId =
+        msg.runId ??
+        (typeof msg.metadata?.runId === "string" ? msg.metadata.runId : String(continuedRunId));
+      const { latestRun, chainRunIds: finalChainIds } = resolveContinuationRunChain(
+        records.runs,
+        originRunId,
+      );
+      if (
+        latestRun &&
+        latestRun.status === "completed" &&
+        applyCompletedRunToConversationMessage(
+          cp,
+          msg,
+          records,
+          latestRun,
+          finalChainIds,
+          completedAt,
+        )
+      ) {
+        if (msg.taskId) {
+          yield* reconcileBotvisTaskStatus(cp, msg.taskId).pipe(Effect.ignore);
+        }
+        return;
+      }
+
+      if (latestRun && !isActiveRun(latestRun as never)) {
+        const finalProcess = processTracker.finalize(
+          (records.turnItems ?? []).filter(
+            (item) => item.runId === null || finalChainIds.has(String(item.runId)),
+          ),
+          completedAt,
+          latestRun.status === "cancelled" ? "cancelled" : "failed",
+        );
+        updateAndBroadcast(cp, msg.conversationId, msg.id, {
+          runId: String(latestRun.id),
+          metadata: {
+            status: "failed",
+            error: latestRun.status === "cancelled" ? "interrupted_by_restart" : latestRun.status,
+            runId: String(latestRun.id),
+            process: finalProcess,
+          },
+        });
+        if (msg.taskId) {
+          yield* reconcileBotvisTaskStatus(cp, msg.taskId).pipe(Effect.ignore);
+        }
+      }
+    }
+  }).pipe(
+    Effect.ignore,
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (activeChatTurns.get(msg.id) === activeTurn) {
+          activeChatTurns.delete(msg.id);
+        }
+      }),
+    ),
+  );
+
+  yield* Effect.forkDetach(followInBackground);
+});
+
+export const watchBotvisRestartContinuations = Effect.fn(
+  "BotvisChatBridge.watchRestartContinuations",
+)(function* (cp: BotvisControlPlane) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return;
+  const threads = threadsOpt.value;
+  if (!threads.streamDomainEvents) return;
+
+  yield* threads.streamDomainEvents.pipe(
+    Stream.filter(
+      (event) =>
+        (event.type === "run.created" || event.type === "run.updated") &&
+        event.payload.restartContinuationOfRunId !== undefined,
+    ),
+    Stream.runForEach((event) =>
+      Effect.gen(function* () {
+        if (event.type !== "run.created" && event.type !== "run.updated") return;
+        const run = event.payload;
+        if (run.restartContinuationOfRunId === undefined) return;
+        const candidates = cp.store.inbox.listRecoverableMessagesForThread(
+          String(event.threadId),
+          20,
+        );
+        if (candidates.length === 0) return;
+
+        const records = yield* threads
+          .getThreadRecords(event.threadId, ["messages", "runs", "turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!records) return;
+
+        const completedAt = new Date().toISOString();
+        for (const msg of candidates) {
+          if (activeChatTurns.has(msg.id)) continue;
+          const rawRunId =
+            msg.runId ?? (typeof msg.metadata?.runId === "string" ? msg.metadata.runId : null);
+          const { latestRun, chainRunIds } = resolveContinuationRunChain(records.runs, rawRunId);
+          if (!latestRun || !chainRunIds.has(String(run.id))) continue;
+
+          if (latestRun.status === "completed") {
+            if (
+              applyCompletedRunToConversationMessage(
+                cp,
+                msg,
+                records,
+                latestRun,
+                chainRunIds,
+                completedAt,
+              ) &&
+              msg.taskId
+            ) {
+              yield* reconcileBotvisTaskStatus(cp, msg.taskId).pipe(Effect.ignore);
+            }
+            continue;
+          }
+
+          if (isActiveRun(latestRun as never)) {
+            yield* attachToContinuedBotChatRun(cp, msg, event.threadId, latestRun.id, chainRunIds);
+          }
+        }
+      }).pipe(Effect.ignore),
+    ),
+    Effect.ignore,
+  );
 });
 
 export const reconcileStaleBotvisChatMessages = Effect.fn("BotvisChatBridge.reconcileStale")(
   function* (cp: BotvisControlPlane) {
     const stale = cp.store.inbox.listInFlightConversationMessages(200);
-    if (stale.length === 0) {
+    const staleIds = new Set(stale.map((msg) => msg.id));
+    const previouslyInterrupted = cp.store.inbox
+      .listRestartInterruptedConversationMessages(100)
+      .filter((msg) => !staleIds.has(msg.id));
+
+    if (stale.length === 0 && previouslyInterrupted.length === 0) {
       return { recovered: 0, failed: 0 };
     }
 
@@ -778,71 +1505,54 @@ export const reconcileStaleBotvisChatMessages = Effect.fn("BotvisChatBridge.reco
     let recovered = 0;
     let failed = 0;
 
-    for (const msg of stale) {
+    const candidates = [
+      ...stale.map((msg) => ({ msg, wasInFlight: true })),
+      ...previouslyInterrupted.map((msg) => ({ msg, wasInFlight: false })),
+    ];
+
+    for (const { msg, wasInFlight } of candidates) {
       if (activeChatTurns.has(msg.id)) continue;
 
-      const rawThreadId =
-        typeof msg.metadata?.threadId === "string" ? msg.metadata.threadId : null;
+      const rawThreadId = typeof msg.metadata?.threadId === "string" ? msg.metadata.threadId : null;
       const rawRunId =
         msg.runId ?? (typeof msg.metadata?.runId === "string" ? msg.metadata.runId : null);
 
       let didRecover = false;
       if (Option.isSome(threadsOpt) && rawThreadId) {
+        const threadId = ThreadId.make(rawThreadId);
         const records = yield* threadsOpt.value
-          .getThreadRecords(ThreadId.make(rawThreadId), ["messages", "runs", "turnItems"])
+          .getThreadRecords(threadId, ["messages", "runs", "turnItems"])
           .pipe(Effect.orElseSucceed(() => null));
 
         if (records) {
-          const matchingRun = rawRunId
-            ? records.runs.find((r) => String(r.id) === rawRunId) ?? null
-            : records.runs.at(-1) ?? null;
+          const { latestRun, chainRunIds } = resolveContinuationRunChain(records.runs, rawRunId);
 
-          if (matchingRun && matchingRun.status === "completed") {
-            const runMessages = records.messages.filter(
-              (m) =>
-                m.role === "assistant" &&
-                (rawRunId ? String(m.runId) === rawRunId : m.runId === matchingRun.id) &&
-                m.text.trim().length > 0,
-            );
-            const finalText = runMessages.map((m) => m.text).join("\n\n").trim();
-            if (finalText) {
-              const bot = msg.senderId ? cp.store.getBot(msg.senderId) : null;
-              const managedProjects = bot
-                ? cp.store.resolveBotManagedProjects(bot)
-                : cp.store.listProjects().filter((p) => p.status === "active");
-              const parsedAction = extractBotProjectAction(finalText, managedProjects);
-              const parsedChoice = extractBotChoiceCard(parsedAction.text);
-
-              const rawProcess =
-                msg.metadata?.process && typeof msg.metadata.process === "object"
-                  ? (msg.metadata.process as { startedAt?: string })
-                  : null;
-              const tracker = new BotChatProcessTracker(rawProcess?.startedAt ?? msg.createdAt);
-              const runTurnItems = (records.turnItems ?? []).filter(
-                (item) => item.runId === null || item.runId === matchingRun.id,
-              );
-              const finalProcess = tracker.finalize(runTurnItems, completedAt, "completed");
-
-              updateAndBroadcast(cp, msg.conversationId, msg.id, {
-                content: parsedChoice.text || finalText,
-                metadata: {
-                  status: "completed",
-                  error: null,
-                  process: finalProcess,
-                  ...(parsedChoice.choiceCard ? { choiceCard: parsedChoice.choiceCard } : {}),
-                  ...(parsedAction.projectAction
-                    ? { projectAction: parsedAction.projectAction }
-                    : {}),
-                },
-              });
+          if (latestRun && latestRun.status === "completed") {
+            if (
+              applyCompletedRunToConversationMessage(
+                cp,
+                msg,
+                records,
+                latestRun,
+                chainRunIds,
+                completedAt,
+              )
+            ) {
               recovered += 1;
               didRecover = true;
             }
+          } else if (
+            latestRun &&
+            latestRun.restartContinuationOfRunId !== undefined &&
+            isActiveRun(latestRun as never)
+          ) {
+            yield* attachToContinuedBotChatRun(cp, msg, threadId, latestRun.id, chainRunIds);
+            didRecover = true;
           }
         }
       }
 
-      if (!didRecover) {
+      if (!didRecover && wasInFlight) {
         const finalProcess = finalizeExistingProcessMetadata(
           msg.metadata?.process,
           msg.createdAt,
@@ -860,9 +1570,408 @@ export const reconcileStaleBotvisChatMessages = Effect.fn("BotvisChatBridge.reco
       }
     }
 
+    const affectedTaskIds = new Set<string>();
+    for (const msg of stale) {
+      if (msg.taskId) affectedTaskIds.add(msg.taskId);
+    }
+    for (const msg of previouslyInterrupted) {
+      if (msg.taskId) affectedTaskIds.add(msg.taskId);
+    }
+    for (const activeTask of cp.store.inbox.listTasks({ status: "in_progress", limit: 200 })) {
+      affectedTaskIds.add(activeTask.id);
+    }
+    for (const queuedTask of cp.store.inbox.listTasks({ status: "queued", limit: 200 })) {
+      affectedTaskIds.add(queuedTask.id);
+    }
+    for (const taskId of affectedTaskIds) {
+      yield* reconcileBotvisTaskStatus(cp, taskId).pipe(Effect.ignore);
+    }
+
     return { recovered, failed };
   },
 );
+
+const IN_FLIGHT_CHAT_STATUSES = new Set(["pending", "streaming", "thinking"]);
+
+function reconcileTaskFromSingleSession(
+  cp: BotvisControlPlane,
+  taskId: string,
+  targetStatus: "done" | "failed" | "cancelled",
+  reason: string,
+  summary?: string,
+  error?: string,
+): Task | null {
+  const patch: Record<string, unknown> = {};
+  if (summary && summary.trim().length > 0) {
+    patch.resultSummary = summary.trim().slice(0, 240);
+  }
+  if (error) {
+    patch.error = error;
+  }
+  if (Object.keys(patch).length > 0) {
+    patchTaskMetadata(cp, taskId, patch);
+  }
+  const updated = safeTransitionTaskStatus(cp, taskId, targetStatus, reason);
+  if (updated?.parentTaskId) {
+    syncParentPortfolioTaskStatus(cp, updated.parentTaskId);
+  }
+  return updated;
+}
+
+/**
+ * Checks whether an active (`in_progress` / `queued`) task's underlying conversation
+ * or host thread has already reached a terminal state, and reconciles the task status
+ * if a completion/failure callback was missed (e.g., after a restart or disconnect).
+ */
+export const reconcileBotvisTaskStatus = Effect.fn("BotvisChatBridge.reconcileTaskStatus")(
+  function* (cp: BotvisControlPlane, taskId: string) {
+    const task = cp.store.inbox.getTask(taskId);
+    if (!task) {
+      return { reconciled: false, task: null as Task | null };
+    }
+    if (task.status !== "in_progress" && task.status !== "queued") {
+      return { reconciled: false, task };
+    }
+
+    // Do not override tasks with an actively managed orchestrator run.
+    const activeRuns = cp.orchestrator
+      .listRuns({ taskId })
+      .filter((r) => r.status === "running" || r.status === "queued" || r.status === "paused");
+    if (activeRuns.length > 0) {
+      return { reconciled: false, task };
+    }
+
+    // 1. Portfolio parent tasks reconcile via their child tasks.
+    const children = cp.store.inbox.listTasks({ parentTaskId: task.id, limit: 200 });
+    if (children.length > 0) {
+      for (const child of children) {
+        if (child.status === "in_progress" || child.status === "queued") {
+          yield* reconcileSingleTaskSession(cp, child);
+        }
+      }
+      syncParentPortfolioTaskStatus(cp, task.id);
+      const refreshed = cp.store.inbox.getTask(task.id);
+      return { reconciled: refreshed?.status !== task.status, task: refreshed };
+    }
+
+    return yield* reconcileSingleTaskSession(cp, task);
+  },
+);
+
+const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTask")(function* (
+  cp: BotvisControlPlane,
+  task: Task,
+) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  const targetConversationId =
+    typeof task.metadata?.targetConversationId === "string" &&
+    task.metadata.targetConversationId.trim().length > 0
+      ? task.metadata.targetConversationId.trim()
+      : null;
+
+  // Case A: Task executed inside a spawned Bot conversation (`targetConversationId`).
+  if (targetConversationId) {
+    const messages = cp.store.inbox.listConversationMessages(targetConversationId, 200);
+    const botMessages = messages.filter((m) => m.senderType !== "user");
+    const taskReply =
+      [...botMessages].reverse().find((m) => m.taskId === task.id) ?? botMessages.at(-1) ?? null;
+
+    if (taskReply) {
+      if (activeChatTurns.has(taskReply.id)) {
+        return { reconciled: false, task };
+      }
+
+      const rawStatus =
+        typeof taskReply.metadata?.status === "string" ? taskReply.metadata.status : null;
+      const contentText = (taskReply.content ?? "").trim();
+
+      if (
+        rawStatus === "completed" ||
+        (rawStatus !== "failed" &&
+          rawStatus !== "cancelled" &&
+          (!rawStatus || !IN_FLIGHT_CHAT_STATUSES.has(rawStatus)) &&
+          contentText.length > 0)
+      ) {
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          "done",
+          "Reconciled from completed session",
+          contentText,
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+
+      if (rawStatus === "cancelled") {
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          "cancelled",
+          "Reconciled from cancelled session",
+          contentText,
+          typeof taskReply.metadata?.error === "string" ? taskReply.metadata.error : "cancelled",
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+
+      if (rawStatus === "failed") {
+        const errorText =
+          typeof taskReply.metadata?.error === "string" ? taskReply.metadata.error : "failed";
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          "failed",
+          `Reconciled from failed session (${errorText})`,
+          contentText,
+          errorText,
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+
+      // Reply is still marked in-flight in DB, but not in activeChatTurns.
+      // Check the underlying host thread if available.
+      const rawThreadId =
+        typeof taskReply.metadata?.threadId === "string"
+          ? taskReply.metadata.threadId
+          : typeof task.metadata?.threadId === "string"
+            ? task.metadata.threadId
+            : `botvis:conv:${targetConversationId}`;
+      const rawRunId =
+        taskReply.runId ??
+        (typeof taskReply.metadata?.runId === "string" ? taskReply.metadata.runId : null);
+
+      if (Option.isSome(threadsOpt) && rawThreadId) {
+        const records = yield* threadsOpt.value
+          .getThreadRecords(ThreadId.make(rawThreadId), ["messages", "runs", "turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+
+        if (records) {
+          const matchingRun = rawRunId
+            ? (records.runs.find((r) => String(r.id) === rawRunId) ?? null)
+            : (records.runs.at(-1) ?? null);
+
+          if (matchingRun && matchingRun.status === "completed") {
+            const runMessages = records.messages.filter(
+              (m) =>
+                m.role === "assistant" &&
+                (rawRunId ? String(m.runId) === rawRunId : m.runId === matchingRun.id) &&
+                m.text.trim().length > 0,
+            );
+            const finalText = runMessages
+              .map((m) => m.text)
+              .join("\n\n")
+              .trim();
+            const completedAt = new Date().toISOString();
+            const finalProcess = finalizeExistingProcessMetadata(
+              taskReply.metadata?.process,
+              taskReply.createdAt,
+              completedAt,
+              "completed",
+            );
+            updateAndBroadcast(cp, targetConversationId, taskReply.id, {
+              ...(finalText ? { content: finalText } : {}),
+              metadata: {
+                status: "completed",
+                error: null,
+                process: finalProcess,
+              },
+            });
+            const updated = reconcileTaskFromSingleSession(
+              cp,
+              task.id,
+              "done",
+              "Reconciled from completed host thread",
+              finalText || contentText,
+            );
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+
+          if (
+            matchingRun &&
+            (matchingRun.status === "failed" ||
+              matchingRun.status === "cancelled" ||
+              matchingRun.status === "interrupted")
+          ) {
+            const completedAt = new Date().toISOString();
+            const terminalStatus = matchingRun.status === "cancelled" ? "cancelled" : "failed";
+            const finalProcess = finalizeExistingProcessMetadata(
+              taskReply.metadata?.process,
+              taskReply.createdAt,
+              completedAt,
+              terminalStatus,
+            );
+            updateAndBroadcast(cp, targetConversationId, taskReply.id, {
+              metadata: {
+                status: terminalStatus,
+                error: matchingRun.status,
+                process: finalProcess,
+              },
+            });
+            const updated = reconcileTaskFromSingleSession(
+              cp,
+              task.id,
+              terminalStatus,
+              `Reconciled from ${matchingRun.status} host thread`,
+              contentText,
+              matchingRun.status,
+            );
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+        }
+      }
+    }
+    return { reconciled: false, task };
+  }
+
+  // Case B: Task executed directly in a host thread (`botvis:task:<taskId>`).
+  const rawThreadId =
+    typeof task.metadata?.threadId === "string" && task.metadata.threadId.trim().length > 0
+      ? task.metadata.threadId.trim()
+      : null;
+  if (Option.isSome(threadsOpt) && rawThreadId) {
+    const records = yield* threadsOpt.value
+      .getThreadRecords(ThreadId.make(rawThreadId), ["messages", "runs"])
+      .pipe(Effect.orElseSucceed(() => null));
+    if (records) {
+      const rawRunId =
+        typeof task.metadata?.runId === "string" && task.metadata.runId.trim().length > 0
+          ? task.metadata.runId.trim()
+          : null;
+      const matchingRun = rawRunId
+        ? (records.runs.find((r) => String(r.id) === rawRunId) ?? null)
+        : (records.runs.at(-1) ?? null);
+
+      if (matchingRun && matchingRun.status === "completed") {
+        const runMessages = records.messages.filter(
+          (m) =>
+            m.role === "assistant" &&
+            (rawRunId ? String(m.runId) === rawRunId : m.runId === matchingRun.id) &&
+            m.text.trim().length > 0,
+        );
+        const summary = runMessages
+          .map((m) => m.text.trim())
+          .join("\n")
+          .slice(0, 240);
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          "done",
+          "Reconciled from completed host thread",
+          summary,
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+
+      if (
+        matchingRun &&
+        (matchingRun.status === "failed" ||
+          matchingRun.status === "cancelled" ||
+          matchingRun.status === "interrupted")
+      ) {
+        const targetStatus = matchingRun.status === "cancelled" ? "cancelled" : "failed";
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          targetStatus,
+          `Reconciled from ${matchingRun.status} host thread`,
+          undefined,
+          matchingRun.status,
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+    }
+  }
+
+  return { reconciled: false, task };
+});
+
+/**
+ * Reconciles any active tasks linked to a conversation (either as its target execution
+ * conversation or spawned from it) when the user views that conversation.
+ */
+export const reconcileBotvisTasksForConversation = Effect.fn(
+  "BotvisChatBridge.reconcileTasksForConversation",
+)(function* (cp: BotvisControlPlane, conversationId: string) {
+  const candidates = [
+    ...cp.store.inbox.listTasks({ status: "in_progress", limit: 200 }),
+    ...cp.store.inbox.listTasks({ status: "queued", limit: 200 }),
+  ].filter(
+    (t) =>
+      t.sourceConversationId === conversationId ||
+      t.metadata?.targetConversationId === conversationId,
+  );
+  let reconciledCount = 0;
+  for (const candidate of candidates) {
+    const res = yield* reconcileBotvisTaskStatus(cp, candidate.id).pipe(
+      Effect.orElseSucceed(() => ({ reconciled: false, task: null })),
+    );
+    if (res.reconciled) reconciledCount += 1;
+  }
+  return reconciledCount;
+});
+
+/**
+ * Stops any active chat turn or host thread associated with a task that was cancelled.
+ */
+export const cancelBotvisTaskSession = Effect.fn("BotvisChatBridge.cancelTaskSession")(function* (
+  cp: BotvisControlPlane,
+  taskId: string,
+) {
+  const task = cp.store.inbox.getTask(taskId);
+  if (!task) return;
+
+  const targetConversationId =
+    typeof task.metadata?.targetConversationId === "string" &&
+    task.metadata.targetConversationId.trim().length > 0
+      ? task.metadata.targetConversationId.trim()
+      : null;
+
+  if (targetConversationId) {
+    const messages = cp.store.inbox.listConversationMessages(targetConversationId, 200);
+    const inFlightReplies = messages.filter(
+      (m) =>
+        m.senderType !== "user" &&
+        m.taskId === taskId &&
+        (activeChatTurns.has(m.id) ||
+          (typeof m.metadata?.status === "string" &&
+            IN_FLIGHT_CHAT_STATUSES.has(m.metadata.status))),
+    );
+    for (const reply of inFlightReplies) {
+      yield* cancelBotvisChatTurn({
+        cp,
+        conversationId: targetConversationId,
+        messageId: reply.id,
+      }).pipe(Effect.ignore);
+    }
+    return;
+  }
+
+  const rawThreadId =
+    typeof task.metadata?.threadId === "string" && task.metadata.threadId.trim().length > 0
+      ? task.metadata.threadId.trim()
+      : null;
+  const rawProjectId =
+    typeof task.metadata?.hostProjectId === "string" &&
+    task.metadata.hostProjectId.trim().length > 0
+      ? task.metadata.hostProjectId.trim()
+      : null;
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isSome(threadsOpt) && rawThreadId && rawProjectId) {
+    const rawRunId =
+      typeof task.metadata?.runId === "string" && task.metadata.runId.trim().length > 0
+        ? RunId.make(task.metadata.runId.trim())
+        : undefined;
+    yield* threadsOpt.value
+      .interruptThread({
+        projectId: ProjectId.make(rawProjectId),
+        commandId: CommandId.make(`botvis:task-cancel:${taskId}:${Date.now()}`),
+        threadId: ThreadId.make(rawThreadId),
+        ...(rawRunId ? { runId: rawRunId } : {}),
+        reason: "Task abandoned by user",
+      })
+      .pipe(Effect.ignore);
+  }
+});
 
 export const retryBotvisChatMessage = Effect.fn("BotvisChatBridge.retry")(function* (input: {
   readonly cp: BotvisControlPlane;
@@ -899,7 +2008,8 @@ export const retryBotvisChatMessage = Effect.fn("BotvisChatBridge.retry")(functi
   const bot = botId ? input.cp.store.getBot(botId) : null;
 
   const prevRetryCount =
-    typeof existing.metadata?.retryCount === "number" && Number.isFinite(existing.metadata.retryCount)
+    typeof existing.metadata?.retryCount === "number" &&
+    Number.isFinite(existing.metadata.retryCount)
       ? existing.metadata.retryCount
       : 0;
   const nextRetryCount = prevRetryCount + 1;
@@ -924,8 +2034,19 @@ export const retryBotvisChatMessage = Effect.fn("BotvisChatBridge.retry")(functi
       process: null,
       choiceCard: null,
       projectAction: null,
+      quickCommandProposal: null,
     },
   });
+
+  const rawReferencedProjectIds = Array.isArray(existing.metadata?.referencedProjectIds)
+    ? existing.metadata.referencedProjectIds.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0,
+      )
+    : [];
+  const hintProjects =
+    rawReferencedProjectIds.length > 0
+      ? input.cp.store.listProjects().filter((p) => rawReferencedProjectIds.includes(p.id))
+      : undefined;
 
   const launched = yield* launchBotvisChatTurn({
     cp: input.cp,
@@ -934,6 +2055,7 @@ export const retryBotvisChatMessage = Effect.fn("BotvisChatBridge.retry")(functi
     bot,
     userContent,
     executorSpec,
+    ...(hintProjects && hintProjects.length > 0 ? { hintProjects } : {}),
     attempt: nextRetryCount + 1,
   });
 
@@ -947,7 +2069,7 @@ export const retryBotvisChatMessage = Effect.fn("BotvisChatBridge.retry")(functi
   return input.cp.store.inbox.getConversationMessage(input.messageId);
 });
 
-function patchTaskMetadata(
+export function patchTaskMetadata(
   cp: BotvisControlPlane,
   taskId: string,
   patch: Record<string, unknown>,
@@ -967,7 +2089,25 @@ function patchTaskMetadata(
   return updated;
 }
 
-function safeTransitionTaskStatus(
+const activeScheduleTaskIds = new Set<string>();
+
+function isBotvisScheduleTaskLive(taskId: string): boolean {
+  return activeScheduleTaskIds.has(taskId);
+}
+
+function syncScheduleOccurrencesForTask(cp: BotvisControlPlane, task: Task): void {
+  if (!task.scheduleId) return;
+  if (task.status !== "done" && task.status !== "failed" && task.status !== "cancelled") return;
+  activeScheduleTaskIds.delete(task.id);
+  const reconciled = cp.store.schedules.reconcileActiveOccurrences(task.scheduleId);
+  for (const occ of reconciled) {
+    cp.publishDomainEvent("schedule", occ.scheduleId, "schedule.occurrence_updated", {
+      occurrence: occ,
+    });
+  }
+}
+
+export function safeTransitionTaskStatus(
   cp: BotvisControlPlane,
   taskId: string,
   nextStatus: TaskStatus,
@@ -976,7 +2116,10 @@ function safeTransitionTaskStatus(
   try {
     let existing = cp.store.inbox.getTask(taskId);
     if (!existing) return null;
-    if (existing.status === nextStatus) return existing;
+    if (existing.status === nextStatus) {
+      syncScheduleOccurrencesForTask(cp, existing);
+      return existing;
+    }
 
     // Follow TASK_TRANSITIONS: queued -> in_progress -> to_verify -> done (or failed)
     if (nextStatus === "done") {
@@ -992,6 +2135,7 @@ function safeTransitionTaskStatus(
 
     const updated = cp.store.inbox.updateTaskStatus(taskId, nextStatus, { reason });
     cp.publishDomainEvent("task", taskId, "task.updated", { task: updated });
+    syncScheduleOccurrencesForTask(cp, updated);
     return updated;
   } catch {
     return cp.store.inbox.getTask(taskId);
@@ -1027,25 +2171,22 @@ function syncParentPortfolioTaskStatus(cp: BotvisControlPlane, parentTaskId: str
   safeTransitionTaskStatus(cp, parentTaskId, "done");
 }
 
-function buildProjectTaskPrompt(
+export function buildProjectTaskPrompt(
   bot: BotProfile | null,
   task: Task,
   targetProjects: ReadonlyArray<ProjectInstance>,
 ): string {
+  const body = (task.description || task.title).trim();
   const sections: string[] = [];
-  if (bot?.instructions?.trim()) {
-    sections.push(`[Bot Role: ${bot.name}]\n${bot.instructions.trim()}`);
+  const instructions = bot?.instructions?.trim();
+  if (instructions) {
+    sections.push(instructions);
   }
   if (targetProjects.length > 1) {
-    const list = targetProjects.map((p) => `- ${p.name}: ${p.realPath}`).join("\n");
-    sections.push(
-      `[Target Projects (Single Combined Session)]\nYou are handling this task across ${targetProjects.length} projects in a single session:\n${list}`,
-    );
-  } else if (targetProjects.length === 1) {
-    const p = targetProjects[0]!;
-    sections.push(`[Target Project]\n${p.name} (${p.realPath})`);
+    const paths = targetProjects.map((p) => `${p.name} (${p.realPath})`).join(", ");
+    sections.push(`[Workspace Context Note] Target workspace paths: ${paths}.`);
   }
-  sections.push(`[Task: ${task.title}]\n${task.description || task.title}`);
+  sections.push(body);
   return sections.join("\n\n");
 }
 
@@ -1076,13 +2217,16 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
   const projects = projectsOpt.value;
   const providers = providersOpt.value;
 
-  const executorSpec: DynamicExecutorSpec = input.executorSpec ?? {
-    provider: input.bot?.defaultProvider ?? input.bot?.provider,
-    model: input.bot?.defaultModel ?? input.bot?.model,
-  };
+  const executorSpec: DynamicExecutorSpec = input.executorSpec ?? {};
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
-  const resolved = resolveHostModelSelection(availableProviders, executorSpec, input.bot);
+  const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const resolved = resolveHostModelSelection(
+    availableProviders,
+    executorSpec,
+    input.bot,
+    systemDefaultSelection,
+  );
   if (!resolved) {
     safeTransitionTaskStatus(
       input.cp,
@@ -1300,4 +2444,1378 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
 
   yield* Effect.forkDetach(runInBackground);
   return true;
+});
+
+const BOTVIS_CHAT_PROFILE_TIMEOUT_MS = 45_000;
+const inFlightChatProfileGenerations = new Map<string, Deferred.Deferred<BotProfile>>();
+let chatProfileNonce = 0;
+
+export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatProfile")(
+  function* (input: {
+    readonly cp: BotvisControlPlane;
+    readonly botId: string;
+    readonly locale?: "zh" | "en" | undefined;
+    readonly force?: boolean | undefined;
+    readonly background?: boolean | undefined;
+  }) {
+    const current = input.cp.store.getBot(input.botId);
+    if (!current) return null;
+
+    if (!input.force && hasBotChatProfile(current)) {
+      return { bot: current, generated: false };
+    }
+
+    const existingDeferred = inFlightChatProfileGenerations.get(input.botId);
+    if (existingDeferred && !input.force) {
+      if (input.background) {
+        return { bot: current, generated: false };
+      }
+      const resolvedBot = yield* Deferred.await(existingDeferred);
+      return { bot: resolvedBot, generated: true };
+    }
+
+    const deferred = yield* Deferred.make<BotProfile>();
+    inFlightChatProfileGenerations.set(input.botId, deferred);
+
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+    const projectsOpt = yield* Effect.serviceOption(ProjectService);
+    const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
+    const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+
+    let resolvedBotRef = current;
+    const runGeneration = Effect.gen(function* () {
+      const latestBot = input.cp.store.getBot(input.botId);
+      if (!latestBot) {
+        return resolvedBotRef;
+      }
+
+      const managedProjects = input.cp.store.resolveBotManagedProjects(latestBot);
+      const skills = input.cp.store.governance.listBotSkills(latestBot.id, { enabledOnly: true });
+
+      let generatedProfile: BotChatProfile | null = null;
+
+      if (Option.isSome(threadsOpt) && Option.isSome(projectsOpt) && Option.isSome(providersOpt)) {
+        const threads = threadsOpt.value;
+        const projects = projectsOpt.value;
+        const providers = providersOpt.value;
+        const availableProviders = yield* providers.getProviders.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        const resolved = resolveHostModelSelection(
+          availableProviders,
+          {
+            provider: latestBot.defaultProvider ?? latestBot.provider,
+            model: latestBot.defaultModel ?? latestBot.model,
+          },
+          latestBot,
+        );
+
+        if (resolved) {
+          const baseDir = Option.isSome(serverConfigOpt)
+            ? serverConfigOpt.value.baseDir
+            : input.cp.dataDirLayout.dataDir;
+          const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
+          NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+
+          const { project } = yield* projects.bootstrap({
+            commandId: CommandId.make("botvis:project:bootstrap"),
+            projectId: ProjectId.make("botvis-chat-project"),
+            title: BOTVIS_CHAT_PROJECT_TITLE,
+            workspaceRoot,
+          });
+
+          chatProfileNonce += 1;
+          const nonce = `${Date.now()}-${chatProfileNonce}`;
+          const threadId = ThreadId.make(`botvis:chat-profile:${latestBot.id}:${nonce}`);
+          const createCommandId = CommandId.make(
+            `botvis:thread:create:chat-profile:${latestBot.id}:${nonce}`,
+          );
+          const turnCommandId = CommandId.make(`botvis:msg:chat-profile:${latestBot.id}:${nonce}`);
+          const turnMessageId = MessageId.make(`botvis:msg:chat-profile:${latestBot.id}:${nonce}`);
+
+          yield* threads.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: createCommandId,
+            threadId,
+            projectId: project.id,
+            title: `${latestBot.name} Profile`,
+            modelSelection: resolved.modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+
+          const promptText = buildBotChatProfileAiPrompt({
+            bot: latestBot,
+            managedProjects,
+            skills,
+            preferredLocale: input.locale,
+          });
+
+          const sent = yield* threads.sendToThread({
+            projectId: project.id,
+            commandId: turnCommandId,
+            threadId,
+            messageId: turnMessageId,
+            text: promptText,
+            attachments: [],
+            modelSelection: resolved.modelSelection,
+            mode: "auto",
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          const waitResult = yield* threads.waitForThread({
+            projectId: project.id,
+            threadId,
+            runId: sent.run.id,
+            timeoutMs: BOTVIS_CHAT_PROFILE_TIMEOUT_MS,
+          });
+
+          if (!waitResult.timedOut) {
+            const records = yield* threads.getThreadRecords(threadId, ["messages", "runs"]);
+            const runMessages = records.messages.filter(
+              (m) => m.role === "assistant" && m.runId === sent.run.id && m.text.trim().length > 0,
+            );
+            const fallbackAssistant = [...records.messages]
+              .reverse()
+              .find((m) => m.role === "assistant" && m.text.trim().length > 0);
+            const rawText =
+              runMessages.length > 0
+                ? runMessages.map((m) => m.text).join("\n\n")
+                : (fallbackAssistant?.text ?? "");
+            generatedProfile = parseBotChatProfileResponse(rawText);
+          }
+        }
+      }
+
+      const finalProfile = generatedProfile ?? buildFallbackBotChatProfile(latestBot, input.locale);
+
+      const stillExists = input.cp.store.getBot(latestBot.id);
+      if (stillExists) {
+        resolvedBotRef = input.cp.updateBot(latestBot.id, {
+          chatIntro: finalProfile.chatIntro,
+          starterPrompts: [...finalProfile.starterPrompts],
+        });
+      }
+      return resolvedBotRef;
+    }).pipe(
+      Effect.catch(() =>
+        Effect.sync(() => {
+          const stillExists = input.cp.store.getBot(input.botId);
+          if (stillExists) {
+            const fallbackProfile = buildFallbackBotChatProfile(stillExists, input.locale);
+            resolvedBotRef = input.cp.updateBot(stillExists.id, {
+              chatIntro: fallbackProfile.chatIntro,
+              starterPrompts: [...fallbackProfile.starterPrompts],
+            });
+          }
+          return resolvedBotRef;
+        }),
+      ),
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (inFlightChatProfileGenerations.get(input.botId) === deferred) {
+            inFlightChatProfileGenerations.delete(input.botId);
+          }
+          yield* Deferred.succeed(deferred, resolvedBotRef).pipe(Effect.ignore);
+        }),
+      ),
+    );
+
+    if (input.background) {
+      yield* Effect.forkDetach(runGeneration.pipe(Effect.ignore));
+      return { bot: current, generated: false };
+    }
+
+    const savedBot = yield* runGeneration;
+    return { bot: savedBot, generated: true };
+  },
+);
+
+const BOTVIS_SCHEDULE_REFINE_TIMEOUT_MS = 60_000;
+let scheduleRefineNonce = 0;
+
+export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWithAi")(
+  function* (input: {
+    readonly cp: BotvisControlPlane;
+    readonly kind: "botvis" | "host";
+    readonly scheduleId?: string | undefined;
+    readonly botId?: string | undefined;
+    readonly draft: ScheduleAiRefineDraft;
+    readonly instruction: string;
+    readonly history?: ReadonlyArray<ScheduleAiRefineTurn> | undefined;
+    readonly locale?: "zh" | "en" | undefined;
+  }): Effect.fn.Return<ScheduleAiRefineOutput & { readonly modelLabel: string | null }, Error> {
+    const existingSchedule =
+      input.kind === "botvis" && input.scheduleId
+        ? input.cp.store.schedules.getSchedule(input.scheduleId)
+        : null;
+
+    const resolvedBotId = input.botId ?? existingSchedule?.botId ?? null;
+    const bot = resolvedBotId ? input.cp.store.getBot(resolvedBotId) : null;
+    const managedProjects = bot ? input.cp.store.resolveBotManagedProjects(bot) : [];
+
+    const mergedDraft: ScheduleAiRefineDraft = {
+      name: input.draft.name ?? existingSchedule?.name,
+      cron: input.draft.cron ?? existingSchedule?.cron,
+      timezone: input.draft.timezone ?? existingSchedule?.timezone,
+      promptTemplate: input.draft.promptTemplate ?? existingSchedule?.promptTemplate,
+      enabled: input.draft.enabled ?? existingSchedule?.enabled,
+      projectScopeMode: input.draft.projectScopeMode ?? existingSchedule?.projectScopeMode,
+      concurrencyPolicy: input.draft.concurrencyPolicy ?? existingSchedule?.concurrencyPolicy,
+      misfirePolicy: input.draft.misfirePolicy ?? existingSchedule?.misfirePolicy,
+    };
+
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+    const projectsOpt = yield* Effect.serviceOption(ProjectService);
+    const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
+    const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+
+    if (Option.isNone(threadsOpt) || Option.isNone(projectsOpt) || Option.isNone(providersOpt)) {
+      return yield* Effect.fail(
+        new Error(
+          "AI schedule assistant is unavailable because no host provider runtime is active.",
+        ),
+      );
+    }
+
+    const threads = threadsOpt.value;
+    const projects = projectsOpt.value;
+    const providers = providersOpt.value;
+    const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
+    const resolved = resolveHostModelSelection(
+      availableProviders,
+      {
+        provider: bot?.defaultProvider ?? bot?.provider,
+        model: bot?.defaultModel ?? bot?.model,
+      },
+      bot,
+    );
+
+    if (!resolved) {
+      return yield* Effect.fail(
+        new Error(
+          "No AI provider or model is currently ready. Configure a provider in Settings first.",
+        ),
+      );
+    }
+
+    const baseDir = Option.isSome(serverConfigOpt)
+      ? serverConfigOpt.value.baseDir
+      : input.cp.dataDirLayout.dataDir;
+    const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
+    NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+
+    const { project } = yield* projects.bootstrap({
+      commandId: CommandId.make("botvis:project:bootstrap"),
+      projectId: ProjectId.make("botvis-chat-project"),
+      title: BOTVIS_CHAT_PROJECT_TITLE,
+      workspaceRoot,
+    });
+
+    scheduleRefineNonce += 1;
+    const key = (input.scheduleId ?? resolvedBotId ?? "draft").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const nonce = `${Date.now()}-${scheduleRefineNonce}`;
+    const threadId = ThreadId.make(`botvis:schedule-refine:${key}:${nonce}`);
+    const createCommandId = CommandId.make(`botvis:thread:create:schedule-refine:${key}:${nonce}`);
+    const turnCommandId = CommandId.make(`botvis:msg:schedule-refine:${key}:${nonce}`);
+    const turnMessageId = MessageId.make(`botvis:msg:schedule-refine:${key}:${nonce}`);
+
+    yield* threads.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: createCommandId,
+      threadId,
+      projectId: project.id,
+      title: `Schedule Refine: ${mergedDraft.name ?? key}`,
+      modelSelection: resolved.modelSelection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+
+    const promptText = buildScheduleAiRefinePrompt({
+      kind: input.kind,
+      draft: mergedDraft,
+      instruction: input.instruction,
+      history: input.history,
+      bot,
+      managedProjects,
+      locale: input.locale,
+    });
+
+    const sent = yield* threads.sendToThread({
+      projectId: project.id,
+      commandId: turnCommandId,
+      threadId,
+      messageId: turnMessageId,
+      text: promptText,
+      attachments: [],
+      modelSelection: resolved.modelSelection,
+      mode: "auto",
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const waitResult = yield* threads.waitForThread({
+      projectId: project.id,
+      threadId,
+      runId: sent.run.id,
+      timeoutMs: BOTVIS_SCHEDULE_REFINE_TIMEOUT_MS,
+    });
+
+    if (waitResult.timedOut) {
+      return yield* Effect.fail(new Error("AI schedule assistant timed out. Please try again."));
+    }
+
+    const records = yield* threads.getThreadRecords(threadId, ["messages", "runs"]);
+    const runMessages = records.messages.filter(
+      (m) => m.role === "assistant" && m.runId === sent.run.id && m.text.trim().length > 0,
+    );
+    const fallbackAssistant = [...records.messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.text.trim().length > 0);
+    const rawText =
+      runMessages.length > 0
+        ? runMessages.map((m) => m.text).join("\n\n")
+        : (fallbackAssistant?.text ?? "");
+
+    if (!rawText.trim()) {
+      return yield* Effect.fail(new Error("AI returned an empty response. Please retry."));
+    }
+
+    const parsed = parseScheduleAiRefineOutput(rawText, input.kind);
+    return {
+      ...parsed,
+      modelLabel: `${resolved.providerId} / ${resolved.model}`,
+    };
+  },
+);
+
+export const reconcileScheduleOccurrencesForHost = Effect.fn(
+  "BotvisChatBridge.reconcileScheduleOccurrences",
+)(function* (cp: BotvisControlPlane, scheduleId?: string) {
+  const hasRuntime = yield* hasHostChatRuntime;
+  const reconciled = cp.store.schedules.reconcileActiveOccurrences(
+    scheduleId,
+    hasRuntime
+      ? {
+          isTaskActive: isBotvisScheduleTaskLive,
+          reason: "Previous occurrence had no active execution and was cleared",
+        }
+      : undefined,
+  );
+  for (const occ of reconciled) {
+    cp.publishDomainEvent("schedule", occ.scheduleId, "schedule.occurrence_updated", {
+      occurrence: occ,
+    });
+  }
+  return reconciled;
+});
+
+const SCHEDULE_CHILD_CONVERSATION_PREFIX = "conv_sched_";
+
+export function isScheduleChildConversationId(conversationId: string): boolean {
+  return conversationId.startsWith(SCHEDULE_CHILD_CONVERSATION_PREFIX);
+}
+
+export function buildScheduleChildConversationId(taskId: string): string {
+  return `${SCHEDULE_CHILD_CONVERSATION_PREFIX}${taskId}`;
+}
+
+function formatScheduleRunStamp(isoTimestamp: string): string {
+  const parsed = new Date(isoTimestamp);
+  if (Number.isNaN(parsed.getTime())) return isoTimestamp.slice(0, 16);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+function resolveScheduleReportConversationId(cp: BotvisControlPlane, schedule: Schedule): string {
+  const allConversations = cp.store.inbox.listConversations();
+  if (schedule.reportConversationId) {
+    const existing = allConversations.find((c) => c.id === schedule.reportConversationId);
+    if (existing) return existing.id;
+  }
+  const botConversation = allConversations.find(
+    (c) => c.botId === schedule.botId && !isScheduleChildConversationId(c.id),
+  );
+  if (botConversation) {
+    return botConversation.id;
+  }
+  const bot = cp.store.getBot(schedule.botId);
+  const created = cp.store.inbox.createConversation({
+    title: bot?.name ?? schedule.name,
+    scope: "bot",
+    botId: schedule.botId,
+  });
+  return created.id;
+}
+
+function ensureScheduleTriggerCardInReportConversation(input: {
+  readonly cp: BotvisControlPlane;
+  readonly reportConversationId: string;
+  readonly childConversationId: string;
+  readonly schedule: Schedule;
+  readonly occurrence: ScheduleOccurrence;
+  readonly rootTask: Task;
+}): void {
+  const existingMessages = input.cp.store.inbox.listConversationMessages(
+    input.reportConversationId,
+  );
+  const alreadyHasCard = existingMessages.some(
+    (msg) => msg.taskId === input.rootTask.id && msg.kind === "task_card",
+  );
+  if (alreadyHasCard) return;
+
+  input.cp.store.inbox.addConversationMessage({
+    conversationId: input.reportConversationId,
+    senderType: "bot",
+    senderId: input.schedule.botId,
+    taskId: input.rootTask.id,
+    kind: "task_card",
+    content: input.occurrence.contextSummary
+      ? `Schedule "${input.schedule.name}" triggered. ${input.occurrence.contextSummary}`
+      : `Schedule "${input.schedule.name}" triggered.`,
+    metadata: {
+      scheduleId: input.schedule.id,
+      scheduleName: input.schedule.name,
+      occurrenceId: input.occurrence.id,
+      targetConversationId: input.childConversationId,
+      resolvedProjectIds: input.occurrence.resolvedProjectIds ?? [],
+      childTaskIds: [],
+    },
+  });
+}
+
+function postScheduleOutcomeReminder(input: {
+  readonly cp: BotvisControlPlane;
+  readonly reportConversationId: string;
+  readonly childConversationId: string;
+  readonly schedule: Schedule;
+  readonly occurrence: ScheduleOccurrence;
+  readonly rootTask: Task;
+  readonly status: "completed" | "failed" | "cancelled";
+  readonly summary?: string | undefined;
+  readonly error?: string | undefined;
+}): void {
+  const trimmedSummary = input.summary?.trim() ?? "";
+  const content =
+    input.status === "completed"
+      ? trimmedSummary
+        ? `Schedule "${input.schedule.name}" completed. ${trimmedSummary}`
+        : `Schedule "${input.schedule.name}" completed.`
+      : input.status === "cancelled"
+        ? `Schedule "${input.schedule.name}" cancelled.`
+        : trimmedSummary
+          ? `Schedule "${input.schedule.name}" failed (${input.error ?? "error"}). ${trimmedSummary}`
+          : `Schedule "${input.schedule.name}" failed (${input.error ?? "error"}).`;
+
+  input.cp.store.inbox.addConversationMessage({
+    conversationId: input.reportConversationId,
+    senderType: "bot",
+    senderId: input.schedule.botId,
+    taskId: input.rootTask.id,
+    kind: "task_card",
+    content,
+    metadata: {
+      scheduleId: input.schedule.id,
+      scheduleName: input.schedule.name,
+      occurrenceId: input.occurrence.id,
+      targetConversationId: input.childConversationId,
+      scheduleOutcome: input.status,
+      ...(input.error ? { error: input.error } : {}),
+      ...(trimmedSummary ? { resultSummary: trimmedSummary } : {}),
+    },
+  });
+}
+
+export const launchBotvisScheduleOccurrence = Effect.fn(
+  "BotvisChatBridge.launchScheduleOccurrence",
+)(function* (input: {
+  readonly cp: BotvisControlPlane;
+  readonly schedule: Schedule;
+  readonly occurrence: ScheduleOccurrence;
+  readonly rootTask: Task;
+  readonly childTasks: ReadonlyArray<Task>;
+}) {
+  const hasRuntime = yield* hasHostChatRuntime;
+  if (!hasRuntime) return false;
+
+  const { cp, schedule, occurrence, rootTask } = input;
+  const bot = cp.store.getBot(schedule.botId);
+  const executorSpec = schedule.executorOverride ?? undefined;
+
+  // Always execute a scheduled run as 1 single Bot conversation turn inside an
+  // isolated child conversation so the main Bot conversation only keeps concise
+  // trigger/outcome summary cards.
+  const hintProjectIds = (occurrence.resolvedProjectIds ?? []).slice(0, 5);
+  const hintProjects = hintProjectIds
+    .map((pid) => cp.store.getProject(pid))
+    .filter((proj): proj is ProjectInstance => Boolean(proj && proj.status === "active"));
+
+  const reportConversationId = resolveScheduleReportConversationId(cp, schedule);
+  const childConversationId = buildScheduleChildConversationId(rootTask.id);
+  const childTitle = `${schedule.name} · ${formatScheduleRunStamp(occurrence.scheduledAt)}`;
+  cp.store.inbox.createConversation({
+    id: childConversationId,
+    title: childTitle,
+    scope: "bot",
+    botId: schedule.botId,
+  });
+
+  ensureScheduleTriggerCardInReportConversation({
+    cp,
+    reportConversationId,
+    childConversationId,
+    schedule,
+    occurrence,
+    rootTask,
+  });
+
+  const promptBody = schedule.promptTemplate.trim() || schedule.name;
+
+  cp.store.inbox.addConversationMessage({
+    conversationId: childConversationId,
+    senderType: "user",
+    senderId: "local-user",
+    taskId: rootTask.id,
+    kind: "text",
+    content: promptBody,
+    metadata: {
+      scheduleId: schedule.id,
+      scheduleName: schedule.name,
+      occurrenceId: occurrence.id,
+      reportConversationId,
+      source: "schedule",
+    },
+  });
+
+  const pendingReply = cp.store.inbox.addConversationMessage({
+    conversationId: childConversationId,
+    senderType: "bot",
+    senderId: schedule.botId,
+    taskId: rootTask.id,
+    kind: "text",
+    content: "",
+    metadata: {
+      status: "pending",
+      scheduleId: schedule.id,
+      occurrenceId: occurrence.id,
+      reportConversationId,
+    },
+  });
+
+  patchTaskMetadata(cp, rootTask.id, {
+    targetConversationId: childConversationId,
+    reportConversationId,
+    threadId: `botvis:conv:${childConversationId}`,
+  });
+  activeScheduleTaskIds.add(rootTask.id);
+  safeTransitionTaskStatus(cp, rootTask.id, "in_progress");
+
+  const launched = yield* launchBotvisChatTurn({
+    cp,
+    conversationId: childConversationId,
+    replyMessageId: pendingReply.id,
+    bot,
+    userContent: promptBody,
+    hintProjects,
+    executorSpec: executorSpec ?? {},
+    onComplete: (outcome) => {
+      activeScheduleTaskIds.delete(rootTask.id);
+      const summary = outcome.text.trim().slice(0, 240);
+      if (outcome.status === "completed") {
+        if (summary) {
+          patchTaskMetadata(cp, rootTask.id, { resultSummary: summary });
+        }
+        postScheduleOutcomeReminder({
+          cp,
+          reportConversationId,
+          childConversationId,
+          schedule,
+          occurrence,
+          rootTask,
+          status: "completed",
+          summary,
+        });
+        safeTransitionTaskStatus(cp, rootTask.id, "done");
+      } else {
+        const errMsg =
+          outcome.error === "timeout"
+            ? "Scheduled run timed out"
+            : outcome.status === "cancelled"
+              ? "Scheduled run cancelled"
+              : `Scheduled run ${outcome.error ?? "failed"}`;
+        patchTaskMetadata(cp, rootTask.id, {
+          ...(summary ? { resultSummary: summary } : {}),
+          error: outcome.error ?? outcome.status,
+        });
+        postScheduleOutcomeReminder({
+          cp,
+          reportConversationId,
+          childConversationId,
+          schedule,
+          occurrence,
+          rootTask,
+          status: outcome.status === "cancelled" ? "cancelled" : "failed",
+          summary,
+          error: outcome.error ?? outcome.status,
+        });
+        safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
+      }
+    },
+  });
+
+  if (!launched) {
+    activeScheduleTaskIds.delete(rootTask.id);
+    const errMsg = "No available model provider configured to run schedule";
+    patchTaskMetadata(cp, rootTask.id, { error: errMsg });
+    postScheduleOutcomeReminder({
+      cp,
+      reportConversationId,
+      childConversationId,
+      schedule,
+      occurrence,
+      rootTask,
+      status: "failed",
+      error: errMsg,
+    });
+    safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
+  }
+  return launched;
+});
+
+const BOTVIS_SCHEDULE_TICK_MS = 30_000;
+
+export const startBotvisScheduleRunner = Effect.fn("BotvisChatBridge.scheduleRunner")(function* (
+  cp: BotvisControlPlane,
+) {
+  // Wait briefly for host services and provider registry to initialize.
+  yield* Effect.sleep("5 seconds");
+
+  while (true) {
+    const hasRuntime = yield* hasHostChatRuntime;
+    if (hasRuntime) {
+      yield* reconcileScheduleOccurrencesForHost(cp).pipe(Effect.ignore);
+      const dueResults = cp.store.schedules.evaluateDueSchedules();
+      for (const due of dueResults) {
+        const schedule = cp.store.schedules.getSchedule(due.scheduleId);
+        if (!schedule) continue;
+        for (const occ of due.triggeredOccurrences) {
+          if (occ.status === "skipped" || !occ.rootTaskId) continue;
+          const rootTask = cp.store.inbox.getTask(occ.rootTaskId);
+          if (!rootTask) continue;
+          const childTasks = cp.store.inbox.listTasks({
+            parentTaskId: rootTask.id,
+            includeArchived: true,
+          });
+          cp.publishDomainEvent("schedule", schedule.id, "schedule.triggered", {
+            occurrenceId: occ.id,
+            rootTaskId: rootTask.id,
+            resolvedProjectIds: occ.resolvedProjectIds ?? [],
+            childCount: childTasks.length,
+          });
+          yield* launchBotvisScheduleOccurrence({
+            cp,
+            schedule,
+            occurrence: occ,
+            rootTask,
+            childTasks,
+          }).pipe(Effect.ignore);
+        }
+      }
+    }
+    yield* Effect.sleep(`${BOTVIS_SCHEDULE_TICK_MS} millis`);
+  }
+});
+
+export const stopAllActiveBotvisScheduleRuns = Effect.fn(
+  "BotvisChatBridge.stopAllActiveScheduleRuns",
+)(function* (
+  cp: BotvisControlPlane,
+  options: {
+    readonly titleContains?: string | undefined;
+    readonly archiveThreads?: boolean | undefined;
+  } = {},
+) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  let interruptedThreads = 0;
+  let archivedThreads = 0;
+  let cancelledTasks = 0;
+
+  // 1. Cancel any open schedule-originated Botvis tasks.
+  const allOpenTasks = cp.store.inbox
+    .listTasks({ limit: 500 })
+    .filter(
+      (task) =>
+        (task.source === "schedule" || task.scheduleId !== null) &&
+        task.status !== "done" &&
+        task.status !== "failed" &&
+        task.status !== "cancelled",
+    );
+  for (const task of allOpenTasks) {
+    if (options.titleContains && !task.title.includes(options.titleContains)) continue;
+    activeScheduleTaskIds.delete(task.id);
+    yield* cancelBotvisTaskSession(cp, task.id).pipe(Effect.ignore);
+    safeTransitionTaskStatus(cp, task.id, "cancelled", "Stopped by user");
+    cancelledTasks += 1;
+  }
+
+  // 2. Interrupt (and optionally archive) active host threads spawned by Botvis task sessions.
+  if (Option.isSome(threadsOpt)) {
+    const threads = threadsOpt.value;
+    const shell = yield* threads
+      .getShellSnapshot({ location: "active" })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell) {
+      for (const thread of shell.threads) {
+        const isBotvisTaskThread = String(thread.id).startsWith("botvis:task:");
+        const matchesTitle = options.titleContains
+          ? thread.title.includes(options.titleContains)
+          : false;
+        if (!isBotvisTaskThread && !matchesTitle) continue;
+        if (options.titleContains && !thread.title.includes(options.titleContains)) continue;
+
+        const hasLiveRun = thread.activeRunId !== null;
+        if (hasLiveRun || isBotvisTaskThread) {
+          yield* threads
+            .interruptThread({
+              projectId: thread.projectId,
+              commandId: CommandId.make(`botvis:stop-sched:${String(thread.id)}:${Date.now()}`),
+              threadId: thread.id,
+              ...(thread.activeRunId ? { runId: thread.activeRunId } : {}),
+              reason: "Scheduled task runs stopped by user",
+            })
+            .pipe(Effect.ignore);
+          if (hasLiveRun) {
+            interruptedThreads += 1;
+          }
+        }
+
+        if (options.archiveThreads) {
+          yield* threads
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(`botvis:archive-sched:${String(thread.id)}:${Date.now()}`),
+              threadId: thread.id,
+            })
+            .pipe(Effect.ignore);
+          archivedThreads += 1;
+        }
+      }
+    }
+  }
+
+  // 3. Reconcile all remaining active schedule occurrences.
+  const reconciled = cp.store.schedules.reconcileActiveOccurrences(undefined, {
+    clearInactive: true,
+    reason: "Stopped by user",
+  });
+  for (const occ of reconciled) {
+    cp.publishDomainEvent("schedule", occ.scheduleId, "schedule.occurrence_updated", {
+      occurrence: occ,
+    });
+  }
+
+  return {
+    interruptedThreads,
+    archivedThreads,
+    cancelledTasks,
+    reconciledOccurrences: reconciled.length,
+  };
+});
+
+function finalizeBotAssistantCompletion(input: {
+  readonly cp: BotvisControlPlane;
+  readonly bot: BotProfile | null;
+  readonly conversationId: string;
+  readonly threadId: string;
+  readonly projectId: string | null;
+  readonly replyMessageId: string;
+  readonly quickCommandMessageId?: string | undefined;
+  readonly enrichmentMessageId: string;
+  readonly rawText: string;
+  readonly managedProjects: ReadonlyArray<ProjectInstance>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly finalProcess: BotChatProcessSummary;
+  readonly existingMetadata?: Record<string, unknown> | undefined;
+  readonly fallbackChoiceCard?: unknown;
+}): {
+  readonly finalContent: string;
+  readonly completionMetadata: Record<string, unknown>;
+} {
+  const parsedAction = extractBotProjectAction(input.rawText, input.managedProjects);
+  const parsedQuickCommand = extractBotQuickCommandProposal(parsedAction.text, {
+    defaultScope: "bot",
+    defaultBotId: input.bot?.id ?? null,
+    availableProjects: input.managedProjects,
+  });
+  const parsedChoice = extractBotChoiceCard(parsedQuickCommand.text);
+  const resolvedProjectAction =
+    parsedAction.projectAction ??
+    (input.existingMetadata?.projectAction &&
+    typeof input.existingMetadata.projectAction === "object"
+      ? (input.existingMetadata.projectAction as NonNullable<
+          ReturnType<typeof extractBotProjectAction>["projectAction"]
+        >)
+      : null);
+  let resolvedQuickCommandProposal =
+    input.existingMetadata?.quickCommandProposal &&
+    typeof input.existingMetadata.quickCommandProposal === "object"
+      ? (input.existingMetadata.quickCommandProposal as NonNullable<
+          ReturnType<typeof createQuickCommandProposalSafe>
+        >)
+      : null;
+
+  if (!resolvedQuickCommandProposal && parsedQuickCommand.proposal) {
+    const uniqueProjIds = new Set(
+      parsedQuickCommand.proposal.items
+        .map((item) => item.projectId)
+        .filter((v): v is string => Boolean(v)),
+    );
+    const proposalProjectId = uniqueProjIds.size === 1 ? [...uniqueProjIds][0]! : null;
+    const proposalWorkspaceRoot = proposalProjectId
+      ? (parsedQuickCommand.proposal.items.find((i) => i.projectId === proposalProjectId)
+          ?.workspaceRoot ?? null)
+      : null;
+    resolvedQuickCommandProposal = createQuickCommandProposalSafe(input.cp, {
+      scope: parsedQuickCommand.proposal.scope,
+      botId: input.bot?.id ?? null,
+      conversationId: input.conversationId,
+      threadId: input.threadId,
+      projectId: proposalProjectId,
+      workspaceRoot: proposalWorkspaceRoot,
+      messageId: input.quickCommandMessageId ?? input.enrichmentMessageId,
+      reason: parsedQuickCommand.proposal.reason,
+      items: parsedQuickCommand.proposal.items,
+    });
+  }
+
+  const proposedPlanMarkdown = extractProposedPlanMarkdown(input.turnItems);
+  const choiceCard =
+    parsedChoice.choiceCard ??
+    (input.fallbackChoiceCard && typeof input.fallbackChoiceCard === "object"
+      ? (input.fallbackChoiceCard as NonNullable<
+          ReturnType<typeof extractBotChoiceCard>["choiceCard"]
+        >)
+      : null);
+
+  const completionMetadata: Record<string, unknown> = {
+    status: "completed",
+    process: input.finalProcess,
+    ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
+    ...(choiceCard ? { choiceCard } : {}),
+    ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
+    ...(resolvedQuickCommandProposal ? { quickCommandProposal: resolvedQuickCommandProposal } : {}),
+  };
+
+  if (proposedPlanMarkdown || choiceCard || resolvedProjectAction || resolvedQuickCommandProposal) {
+    input.cp.store.inbox.upsertThreadTurnContext({
+      threadId: input.threadId,
+      messageId: input.enrichmentMessageId,
+      botId: input.bot?.id ?? null,
+      projectId: input.projectId,
+      patch: {
+        ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
+        ...(choiceCard ? { choiceCard } : {}),
+        ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
+        ...(resolvedQuickCommandProposal
+          ? {
+              quickCommandProposal: resolvedQuickCommandProposal,
+              quickCommandProposalIds: [resolvedQuickCommandProposal.id],
+            }
+          : {}),
+      },
+    });
+    input.cp.publishDomainEvent("thread", input.threadId, "thread.context_updated", {
+      threadId: input.threadId,
+      messageId: input.enrichmentMessageId,
+      conversationId: input.conversationId,
+    });
+  }
+
+  const fallbackProposalText =
+    parsedQuickCommand.proposal && resolvedQuickCommandProposal
+      ? parsedQuickCommand.proposal.reason || "Proposed quick commands"
+      : "";
+  const finalContent =
+    parsedChoice.text || fallbackProposalText || input.rawText || "(Empty response)";
+
+  return {
+    finalContent,
+    completionMetadata,
+  };
+}
+
+/** Idempotently bootstraps `botvis-chat-project` and creates `botvis:conv:<conversationId>`. */
+export const ensureBotvisConversationThread = Effect.fn(
+  "BotvisChatBridge.ensureConversationThread",
+)(function* (cp: BotvisControlPlane, conversationId: string) {
+  const conv = cp.store.inbox.listConversations().find((c) => c.id === conversationId);
+  if (!conv) {
+    return yield* Effect.fail(new Error(`Conversation "${conversationId}" not found.`));
+  }
+  const bot = conv.botId ? cp.store.getBot(conv.botId) : null;
+
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  const projectsOpt = yield* Effect.serviceOption(ProjectService);
+  const providersOpt = yield* Effect.serviceOption(ProviderRegistry);
+  const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+
+  if (Option.isNone(threadsOpt) || Option.isNone(projectsOpt)) {
+    return yield* Effect.fail(new Error("Thread management service is unavailable."));
+  }
+  const threads = threadsOpt.value;
+  const projects = projectsOpt.value;
+
+  const baseDir = Option.isSome(serverConfigOpt)
+    ? serverConfigOpt.value.baseDir
+    : cp.dataDirLayout.dataDir;
+  const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
+  NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+  const { project } = yield* projects.bootstrap({
+    commandId: CommandId.make("botvis:project:bootstrap"),
+    projectId: ProjectId.make("botvis-chat-project"),
+    title: BOTVIS_CHAT_PROJECT_TITLE,
+    workspaceRoot,
+  });
+
+  const availableProviders = Option.isSome(providersOpt)
+    ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+    : [];
+  const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const resolved = resolveHostModelSelection(availableProviders, {}, bot, systemDefaultSelection);
+  const modelSelection: ModelSelection = resolved?.modelSelection ??
+    systemDefaultSelection ?? {
+      instanceId: ProviderInstanceId.make(
+        normalizeProviderId(bot?.defaultProvider || bot?.provider || "codex"),
+      ),
+      model: bot?.defaultModel?.trim() || bot?.model?.trim() || "gpt-5.4",
+    };
+  const runtimeMode: RuntimeMode =
+    bot?.permissionMode === "approval_required" ? "approval-required" : "full-access";
+  const threadTitle =
+    conv.title.trim() && conv.title.trim() !== "New Conversation"
+      ? conv.title.trim()
+      : (bot?.name ?? "Botvis");
+
+  const threadId = ThreadId.make(`botvis:conv:${conversationId}`);
+  const createCommandId = CommandId.make(`botvis:thread:create:${conversationId}`);
+  const hasReceipt = yield* threads.hasReceipt(createCommandId);
+  const hasShell =
+    typeof threads.getThreadShell === "function"
+      ? (yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))) !== null
+      : yield* threads.getThreadRecords(threadId, []).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+  const alreadyCreated = hasReceipt || hasShell;
+
+  if (!alreadyCreated) {
+    yield* threads.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: createCommandId,
+      threadId,
+      projectId: project.id,
+      title: threadTitle,
+      modelSelection,
+      runtimeMode,
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+  }
+
+  return {
+    projectId: String(project.id),
+    threadId: String(threadId),
+    created: !alreadyCreated,
+  };
+});
+
+interface WatchedHostRunState {
+  readonly conversationId: string;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly replyMessageId: string;
+  readonly botId: string;
+  readonly tracker: BotChatProcessTracker;
+  hostAssistantMessageId: string | null;
+  lastText: string;
+  lastBroadcastAt: number;
+  status: "queued" | "streaming" | "completed" | "failed" | "cancelled";
+  completed: boolean;
+}
+
+interface WatchedHostThreadState {
+  readonly mirroredUserMessages: Set<string>;
+  readonly mirroredRuns: Map<string, WatchedHostRunState>;
+  readonly latestRunByThread: Map<string, RunId>;
+}
+
+function isThreadTrackedByActiveChatTurn(
+  threadId: ThreadId,
+  runId: RunId | null | undefined,
+): boolean {
+  for (const turn of activeChatTurns.values()) {
+    if (turn.cancelled) continue;
+    if (turn.threadId === threadId || (runId && turn.runId === runId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ensureWatchedHostRun(
+  cp: BotvisControlPlane,
+  state: WatchedHostThreadState,
+  input: {
+    readonly conversationId: string;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly botId: string;
+    readonly startedAt: string;
+    readonly initialStatus: "queued" | "streaming";
+  },
+): WatchedHostRunState {
+  const key = `${input.conversationId}:${String(input.runId)}`;
+  const existing = state.mirroredRuns.get(key);
+  if (existing) return existing;
+
+  const existingMsgs = cp.store.inbox.listConversationMessages(input.conversationId, 30);
+  const existingRow = [...existingMsgs]
+    .reverse()
+    .find((m) => m.senderType !== "user" && m.runId === String(input.runId));
+
+  const tracker = new BotChatProcessTracker(input.startedAt);
+  let replyMessageId: string;
+  if (existingRow) {
+    replyMessageId = existingRow.id;
+  } else {
+    const created = cp.store.inbox.addConversationMessage({
+      conversationId: input.conversationId,
+      senderType: "bot",
+      senderId: input.botId,
+      runId: String(input.runId),
+      kind: "text",
+      content: "",
+      metadata: {
+        status: input.initialStatus,
+        threadId: String(input.threadId),
+        runId: String(input.runId),
+        process: tracker.snapshot(),
+      },
+    });
+    replyMessageId = created.id;
+    cp.publishDomainEvent("conversation", input.conversationId, "conversation.message_created", {
+      conversationId: input.conversationId,
+      messageId: replyMessageId,
+    });
+  }
+
+  const runState: WatchedHostRunState = {
+    conversationId: input.conversationId,
+    threadId: input.threadId,
+    runId: input.runId,
+    replyMessageId,
+    botId: input.botId,
+    tracker,
+    hostAssistantMessageId: null,
+    lastText: existingRow?.content ?? "",
+    lastBroadcastAt: 0,
+    status: input.initialStatus,
+    completed: false,
+  };
+  state.mirroredRuns.set(key, runState);
+  state.latestRunByThread.set(String(input.threadId), input.runId);
+  return runState;
+}
+
+const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatchedHostEvent")(
+  function* (
+    cp: BotvisControlPlane,
+    threads: (typeof ThreadManagementService)["Service"],
+    state: WatchedHostThreadState,
+    event: OrchestrationV2DomainEvent,
+  ) {
+    const threadIdStr = String(event.threadId);
+    if (!threadIdStr.startsWith("botvis:conv:")) return;
+    const convId = threadIdStr.slice("botvis:conv:".length);
+    const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
+    if (!conv) return;
+
+    const eventRunId =
+      event.type === "run.created" || event.type === "run.updated"
+        ? event.payload.id
+        : event.type === "message.updated" || event.type === "turn-item.updated"
+          ? event.payload.runId
+          : null;
+    if (isThreadTrackedByActiveChatTurn(event.threadId, eventRunId)) {
+      return;
+    }
+
+    const bot = conv.botId ? cp.store.getBot(conv.botId) : null;
+    const effectiveBotId = bot?.id ?? conv.botId ?? "bot-default";
+
+    if (event.type === "message.updated" && event.payload.role === "user") {
+      const msg = event.payload;
+      const cleanText = msg.text.trim();
+      const msgKey = `${convId}:${String(msg.id)}`;
+      if (!state.mirroredUserMessages.has(msgKey)) {
+        const recent = cp.store.inbox.listConversationMessages(convId, 30);
+        const alreadyStored = recent.some((m) => m.metadata?.hostMessageId === String(msg.id));
+        state.mirroredUserMessages.add(msgKey);
+        if (!alreadyStored && cleanText.length > 0) {
+          const userRow = cp.store.inbox.addConversationMessage({
+            conversationId: convId,
+            senderType: "user",
+            senderId: "local-user",
+            kind: "text",
+            content: cleanText,
+            metadata: {
+              hostMessageId: String(msg.id),
+              threadId: threadIdStr,
+            },
+          });
+          cp.publishDomainEvent("conversation", convId, "conversation.message_created", {
+            conversationId: convId,
+            messageId: userRow.id,
+          });
+        }
+      }
+
+      const currentTitle = conv.title.trim();
+      const isUntitled =
+        !currentTitle ||
+        currentTitle === "New Conversation" ||
+        currentTitle === "Untitled" ||
+        (bot !== null && currentTitle === bot.name);
+      if (isUntitled && cleanText.length > 0) {
+        const nextTitle = cleanText.replace(/\s+/g, " ").trim().slice(0, 60);
+        cp.store.inbox.createConversation({
+          id: conv.id,
+          botId: conv.botId,
+          title: nextTitle,
+          scope: conv.scope,
+          projectId: conv.projectId,
+        });
+        cp.publishDomainEvent("conversation", convId, "conversation.updated", {
+          conversationId: convId,
+          title: nextTitle,
+        });
+      }
+      return;
+    }
+
+    if (event.type === "run.created" || event.type === "run.updated") {
+      const run = event.payload;
+      const runState = ensureWatchedHostRun(cp, state, {
+        conversationId: convId,
+        threadId: event.threadId,
+        runId: run.id,
+        botId: effectiveBotId,
+        startedAt: new Date().toISOString(),
+        initialStatus:
+          run.status === "preparing" || run.status === "queued" ? "queued" : "streaming",
+      });
+
+      if (
+        run.status === "preparing" ||
+        run.status === "queued" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting"
+      ) {
+        const nextStatus: "queued" | "streaming" =
+          run.status === "preparing" || run.status === "queued" ? "queued" : "streaming";
+        if (runState.status !== nextStatus) {
+          runState.status = nextStatus;
+          updateAndBroadcast(cp, convId, runState.replyMessageId, {
+            metadata: {
+              status: nextStatus,
+              process: runState.tracker.snapshot(),
+            },
+          });
+        }
+        return;
+      }
+
+      if (runState.completed) return;
+      runState.completed = true;
+
+      if (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted") {
+        const terminalStatus = run.status === "cancelled" ? "cancelled" : "failed";
+        runState.status = terminalStatus;
+        const records = yield* threads
+          .getThreadRecords(event.threadId, ["turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+        const runTurnItems = (records?.turnItems ?? []).filter(
+          (item) => item.runId === null || item.runId === run.id,
+        );
+        const finalProcess = runState.tracker.finalize(
+          runTurnItems,
+          new Date().toISOString(),
+          terminalStatus,
+        );
+        updateAndBroadcast(cp, convId, runState.replyMessageId, {
+          content: runState.lastText || `Model turn ${run.status} without a response.`,
+          metadata: {
+            status: terminalStatus,
+            error: run.status,
+            process: finalProcess,
+          },
+        });
+        return;
+      }
+
+      if (run.status === "completed") {
+        runState.status = "completed";
+        const records = yield* threads
+          .getThreadRecords(event.threadId, ["messages", "turnItems"])
+          .pipe(Effect.orElseSucceed(() => null));
+        const runTurnItems = (records?.turnItems ?? []).filter(
+          (item) => item.runId === null || item.runId === run.id,
+        );
+        const runMessages = (records?.messages ?? []).filter(
+          (m) => m.role === "assistant" && m.runId === run.id && m.text.trim().length > 0,
+        );
+        const fallbackAssistant = [...(records?.messages ?? [])]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.text.trim().length > 0);
+        const rawFinalText =
+          runMessages.length > 0
+            ? runMessages.map((m) => m.text).join("\n\n")
+            : runState.lastText || fallbackAssistant?.text || "";
+        const hostAssistantMsgId =
+          runMessages.at(-1)?.id ?? fallbackAssistant?.id ?? runState.hostAssistantMessageId;
+        const managedProjects = bot
+          ? cp.store.resolveBotManagedProjects(bot)
+          : cp.store.listProjects().filter((p) => p.status === "active");
+        const finalProcess = runState.tracker.finalize(
+          runTurnItems,
+          new Date().toISOString(),
+          "completed",
+        );
+
+        const completion = finalizeBotAssistantCompletion({
+          cp,
+          bot,
+          conversationId: convId,
+          threadId: threadIdStr,
+          projectId: conv.projectId ?? null,
+          replyMessageId: runState.replyMessageId,
+          enrichmentMessageId: hostAssistantMsgId
+            ? String(hostAssistantMsgId)
+            : runState.replyMessageId,
+          rawText: rawFinalText,
+          managedProjects,
+          turnItems: runTurnItems,
+          finalProcess,
+          existingMetadata: cp.store.inbox.getConversationMessage(runState.replyMessageId)
+            ?.metadata,
+        });
+        updateAndBroadcast(cp, convId, runState.replyMessageId, {
+          content: completion.finalContent,
+          metadata: completion.completionMetadata,
+        });
+      }
+      return;
+    }
+
+    if (event.type === "turn-item.updated") {
+      const item = event.payload;
+      const runId = item.runId ?? state.latestRunByThread.get(threadIdStr);
+      if (!runId) return;
+      const runState = ensureWatchedHostRun(cp, state, {
+        conversationId: convId,
+        threadId: event.threadId,
+        runId,
+        botId: effectiveBotId,
+        startedAt: new Date().toISOString(),
+        initialStatus: "streaming",
+      });
+      if (runState.completed) return;
+      const result = runState.tracker.upsertTurnItem(item);
+      if (!result.changed) return;
+      const becameStreaming = runState.status === "queued";
+      runState.status = "streaming";
+      const now = Date.now();
+      if (
+        becameStreaming ||
+        result.structural ||
+        now - runState.lastBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
+      ) {
+        runState.lastBroadcastAt = now;
+        updateAndBroadcast(cp, convId, runState.replyMessageId, {
+          metadata: {
+            status: "streaming",
+            process: runState.tracker.snapshot(),
+          },
+        });
+      }
+      return;
+    }
+
+    if (event.type === "message.updated" && event.payload.role === "assistant") {
+      const msg = event.payload;
+      const runId = msg.runId ?? state.latestRunByThread.get(threadIdStr);
+      if (!runId) return;
+      const runState = ensureWatchedHostRun(cp, state, {
+        conversationId: convId,
+        threadId: event.threadId,
+        runId,
+        botId: effectiveBotId,
+        startedAt: new Date().toISOString(),
+        initialStatus: "streaming",
+      });
+      runState.hostAssistantMessageId = String(msg.id);
+      if (runState.completed) return;
+      if (msg.text && msg.text !== runState.lastText) {
+        runState.status = "streaming";
+        runState.lastText = msg.text;
+        runState.lastBroadcastAt = Date.now();
+        const visibleText = stripIncompleteQuickCommandBlock(
+          stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+        );
+        updateAndBroadcast(cp, convId, runState.replyMessageId, {
+          content: visibleText,
+          metadata: {
+            status: "streaming",
+            process: runState.tracker.snapshot(),
+          },
+        });
+      }
+    }
+  },
+);
+
+/**
+ * Mirrors external `botvis:conv:*` host-thread user messages, live run/turn-item progress,
+ * auto-titling, and structured completion blocks into Botvis conversations and turn context.
+ */
+export const watchBotvisHostThreads = Effect.fn("BotvisChatBridge.watchHostThreads")(function* (
+  cp: BotvisControlPlane,
+) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return;
+  const threads = threadsOpt.value;
+  const state: WatchedHostThreadState = {
+    mirroredUserMessages: new Set<string>(),
+    mirroredRuns: new Map<string, WatchedHostRunState>(),
+    latestRunByThread: new Map<string, RunId>(),
+  };
+
+  yield* threads.streamDomainEvents.pipe(
+    Stream.runForEach((event) =>
+      processWatchedHostThreadEvent(cp, threads, state, event).pipe(Effect.ignore),
+    ),
+  );
 });

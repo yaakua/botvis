@@ -187,7 +187,7 @@ export const BOTVIS_DISCOVERY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             ]
           : [],
       );
-      const result = ctx.cp.syncWorkspaceProjects(items);
+      const result = await ctx.cp.syncWorkspaceProjectsAsync(items);
       return jsonResponse(result);
     },
   ),

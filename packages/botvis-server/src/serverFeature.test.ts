@@ -8,13 +8,17 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter } from "effect/http";
 import {
+  ProjectStoreV2,
   ServerProduct,
+  ThreadManagementService,
   composeExperimentalServerFeatures,
   productFeatureLayer,
   productHttpRoutesLayer,
 } from "../../../apps/server/src/extensionApi.ts";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
+import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { PUBLIC_SERVER_PRODUCT } from "../../../apps/server/src/product/publicProduct.ts";
+import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 import {
   BotvisControlPlane,
   BotvisControlPlaneService,
@@ -182,6 +186,15 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     const providersRes = await api(BOTVIS_HTTP_ROUTES.providers);
     expect(providersRes.status).toBe(200);
     expect((providersRes.json.providers as unknown[]).length).toBeGreaterThanOrEqual(3);
+
+    const quickCommandsRes = await api(BOTVIS_HTTP_ROUTES.quickCommands);
+    expect(quickCommandsRes.status).toBe(200);
+    expect(quickCommandsRes.json.commands).toEqual([]);
+    expect(quickCommandsRes.json.activeRuns).toEqual([]);
+
+    const quickCommandProposalsRes = await api(BOTVIS_HTTP_ROUTES.quickCommandProposals);
+    expect(quickCommandProposalsRes.status).toBe(200);
+    expect(quickCommandProposalsRes.json.proposals).toEqual([]);
   });
 
   it("protects bot-default from deletion via runtime and HTTP API", async () => {
@@ -270,7 +283,9 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
         .sort();
       expect(botIds).toEqual(["bot-custom", "bot-default", "bot-release"]);
       expect(
-        upgraded.store.inbox.listConversations().some((c) => c.id === "conv-default" && c.botId === "bot-default"),
+        upgraded.store.inbox
+          .listConversations()
+          .some((c) => c.id === "conv-default" && c.botId === "bot-default"),
       ).toBe(true);
       expect(() => upgraded.deleteBot("bot-default")).toThrow(/cannot be deleted/i);
       upgraded.close();
@@ -386,6 +401,26 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       "Updated web fleet maintainer",
     );
 
+    const chatProfileRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/chat-profile`, {
+      method: "POST",
+      body: { locale: "en" },
+    });
+    expect(chatProfileRes.status).toBe(200);
+    expect(chatProfileRes.json.generated).toBe(true);
+    const profiledBot = chatProfileRes.json.bot as {
+      chatIntro: string;
+      starterPrompts: Array<{ label: string; prompt: string }>;
+    };
+    expect(profiledBot.chatIntro).toContain("Updated web fleet maintainer");
+    expect(profiledBot.starterPrompts).toHaveLength(2);
+
+    const chatProfileSecondRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/chat-profile`, {
+      method: "POST",
+      body: { locale: "en" },
+    });
+    expect(chatProfileSecondRes.status).toBe(200);
+    expect(chatProfileSecondRes.json.generated).toBe(false);
+
     const managedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/projects`);
     expect(managedRes.status).toBe(200);
     expect((managedRes.json.projects as Array<{ name: string }>).map((p) => p.name)).toEqual(
@@ -410,7 +445,7 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(chatRes.json.task).toBeNull();
     expect((chatRes.json.autoRecordedMemories as unknown[]).length).toBe(1);
 
-    // 2. Direct @Bot @Project route
+    // 2. @Bot @Project mention inside a bot-scoped conversation stays in bot_chat and attaches project context
     const directRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
       method: "POST",
       body: { content: "@WebBot @web-alpha fix hero button spacing" },
@@ -418,12 +453,49 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(directRes.status).toBe(201);
     const directPlan = directRes.json.routePlan as {
       status: string;
+      intentKind: string;
       bot: { name: string };
-      project: { name: string };
+      project: { name: string } | null;
+      targetProjects?: Array<{ id: string; name: string }>;
     };
     expect(directPlan.status).toBe("ready");
+    expect(directPlan.intentKind).toBe("bot_chat");
     expect(directPlan.bot.name).toBe("WebBot");
-    expect(directPlan.project.name).toBe("web-alpha");
+    expect(directPlan.project).toBeNull();
+    expect(directPlan.targetProjects?.map((p) => p.name)).toEqual(["web-alpha"]);
+    expect(directRes.json.task).toBeNull();
+    const directReply = directRes.json.reply as {
+      metadata?: { referencedProjectIds?: string[] };
+    };
+    expect(directReply.metadata?.referencedProjectIds).toEqual([
+      directPlan.targetProjects?.[0]?.id,
+    ]);
+
+    // 2b. Outside bot-scoped chat (global inbox), @Bot @Project still routes directly to single_project
+    const globalConvRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+      method: "POST",
+      body: { title: "Global Inbox", scope: "global" },
+    });
+    expect(globalConvRes.status).toBe(201);
+    const globalConvId = (globalConvRes.json.conversation as { id: string }).id;
+    const globalDirectRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/conversations/${globalConvId}/messages`,
+      {
+        method: "POST",
+        body: { content: "@WebBot @web-alpha fix hero button spacing" },
+      },
+    );
+    expect(globalDirectRes.status).toBe(201);
+    const globalDirectPlan = globalDirectRes.json.routePlan as {
+      status: string;
+      intentKind: string;
+      bot: { name: string };
+      project: { name: string } | null;
+    };
+    expect(globalDirectPlan.status).toBe("ready");
+    expect(globalDirectPlan.intentKind).toBe("single_project");
+    expect(globalDirectPlan.bot.name).toBe("WebBot");
+    expect(globalDirectPlan.project?.name).toBe("web-alpha");
 
     // 3. Portfolio fan-out across managed projects (explicit forceFanout; normal Bot chat stays with the Bot)
     const naturalChatRes = await api(`${BOTVIS_HTTP_BASE_PATH}/conversations/${convId}/messages`, {
@@ -730,7 +802,9 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       body: {},
     });
     expect(trigRes.status).toBe(200);
-    expect((trigRes.json.childTasks as unknown[]).length).toBe(projectIds.length);
+    // Framework creates 1 root Bot task and 0 auto-split child tasks; reference hints stay linked.
+    expect((trigRes.json.childTasks as unknown[]).length).toBe(0);
+    expect((trigRes.json.rootTask as { scope: string } | null)?.scope).toBe("bot");
 
     const occRes = await api(`${BOTVIS_HTTP_BASE_PATH}/schedules/${scheduleId}/occurrences`);
     expect(occRes.status).toBe(200);
@@ -889,6 +963,7 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
           yield* Effect.gen(function* () {
             const cp = yield* Effect.serviceOption(BotvisControlPlaneService);
             expect(cp._tag).toBe("Some");
+            expect(isBotvisTurnContextRegistered()).toBe(true);
             if (cp._tag === "Some") {
               handleRef = cp.value;
               expect(cp.value.dbPath).toBe(NodePath.join(tempDir, "state", "botvis.db"));
@@ -902,6 +977,7 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
               ),
             ),
           );
+          expect(isBotvisTurnContextRegistered()).toBe(false);
           expect(handleRef).not.toBeNull();
           expect(handleRef!.store.database.isOpen()).toBe(false);
           expect(NodeFS.existsSync(NodePath.join(tempDir, "state", "botvis.db"))).toBe(true);
@@ -910,4 +986,236 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
         }
       }),
   );
+
+  it("handles thread context, dispatch-mention, project-action, and ensure-thread HTTP routes including URL-encoded botvis:conv:* thread IDs", async () => {
+    const botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
+    const bot = (botsRes.json.bots as Array<{ id: string }>)[0]!;
+
+    const convRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+      method: "POST",
+      body: { title: "Thread Route Test", botId: bot.id, scope: "bot" },
+    });
+    expect(convRes.status).toBe(201);
+    const convId = (convRes.json.conversation as { id: string }).id;
+    const encodedThreadId = encodeURIComponent(`botvis:conv:${convId}`);
+
+    // Ensure project list has an active project from workspace sync
+    const syncRes = await api(BOTVIS_HTTP_ROUTES.projectsSync, {
+      method: "POST",
+      body: {
+        projects: [{ name: "route-alpha", path: NodePath.join(workspace.rootDir, "web-alpha") }],
+      },
+    });
+    expect(syncRes.status).toBe(200);
+    const projectsRes = await api(BOTVIS_HTTP_ROUTES.projectsSearch);
+    const alpha = (projectsRes.json.projects as Array<{ id: string; name: string }>).find(
+      (p) => p.name === "web-alpha" || p.name === "route-alpha",
+    )!;
+
+    // 1. POST threadDispatchMention on Bot thread (URL-encoded threadId)
+    const dispatchRes = await api(
+      BOTVIS_HTTP_ROUTES.threadDispatchMention.replace(":threadId", encodedThreadId),
+      {
+        method: "POST",
+        body: {
+          title: "Inspect alpha route",
+          prompt: "Check alpha health",
+          projectIds: [alpha.id],
+          requireConfirmation: false,
+        },
+      },
+    );
+    expect(dispatchRes.status).toBe(201);
+    expect(dispatchRes.json.kind).toBe("project");
+    const dispatchedTaskId = dispatchRes.json.taskId as string;
+
+    // 2. GET threads.context with URL-encoded botvis%3Aconv%3A<convId>
+    const ctxRes = await api(
+      BOTVIS_HTTP_ROUTES.threadContext.replace(":threadId", encodedThreadId),
+    );
+    expect(ctxRes.status).toBe(200);
+    expect(ctxRes.json.mode).toBe("bot");
+    expect(ctxRes.json.conversationId).toBe(convId);
+    expect((ctxRes.json.tasks as Array<{ id: string }>).map((t) => t.id)).toContain(
+      dispatchedTaskId,
+    );
+
+    // 3. Project View thread confirmation flow via dispatchMention (requireConfirmation: true) + projectAction
+    const projThreadId = "proj-thread-http-1";
+    const proposeRes = await api(
+      BOTVIS_HTTP_ROUTES.threadDispatchMention.replace(":threadId", projThreadId),
+      {
+        method: "POST",
+        body: {
+          title: "Confirm cross-project check",
+          prompt: "Run checks in alpha",
+          projectIds: [alpha.id],
+          requireConfirmation: true,
+        },
+      },
+    );
+    expect(proposeRes.status).toBe(201);
+    const propMessageId = proposeRes.json.messageId as string;
+
+    const confirmRes = await api(
+      BOTVIS_HTTP_ROUTES.threadProjectAction.replace(":threadId", projThreadId),
+      {
+        method: "POST",
+        body: {
+          messageId: propMessageId,
+          decision: "confirm",
+          projectIds: [alpha.id],
+        },
+      },
+    );
+    expect(confirmRes.status).toBe(200);
+    expect(
+      (confirmRes.json.enrichment as { projectAction?: { status?: string } }).projectAction?.status,
+    ).toBe("confirmed");
+    expect((confirmRes.json.task as { id?: string } | null)?.id).toBeTruthy();
+
+    // 4. POST conversations.ensureThread with runtime layers & unknown 404 check
+    const missingEnsure = await api(
+      BOTVIS_HTTP_ROUTES.conversationEnsureThread.replace(":conversationId", "missing-conv-id"),
+      { method: "POST" },
+    );
+    expect(missingEnsure.status).toBe(404);
+
+    // Mounted runtime test for ensureThread
+    const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
+    const isolatedDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-ensure-http-"));
+    const isoCpLayer = makeBotvisControlPlaneLayer({
+      dbPath: NodePath.join(isolatedDir, "botvis.db"),
+      artifactsDir: NodePath.join(isolatedDir, "artifacts"),
+    });
+    const fakeThreads = Layer.mock(ThreadManagementService)({
+      hasReceipt: () => Effect.succeed(false),
+      getThreadShell: () => Effect.succeed(null),
+      dispatch: () => Effect.succeed({ sequence: 1 } as never),
+    });
+    const fakeProjectSvc = Layer.mock(ProjectService)({
+      bootstrap: (input) =>
+        Effect.succeed({
+          project: {
+            id: input.projectId,
+            title: input.title,
+            workspaceRoot: input.workspaceRoot,
+          },
+          created: true,
+        } as never),
+    });
+    const fakeProjectStore = Layer.mock(ProjectStoreV2)({
+      get: () => Effect.succeed({ _tag: "None" } as never),
+    });
+    const isoAppLayer = productHttpRoutesLayer.pipe(
+      Layer.provideMerge(isoCpLayer),
+      Layer.provideMerge(Layer.mergeAll(fakeThreads, fakeProjectSvc, fakeProjectStore)),
+      Layer.provide(Layer.succeed(ServerProduct, composed)),
+    ) as unknown as Layer.Layer<never, never, HttpRouter.HttpRouter>;
+    const isoHandler = HttpRouter.toWebHandler(isoAppLayer);
+    try {
+      const isoConvRes = await isoHandler.handler(
+        new Request(`http://127.0.0.1${BOTVIS_HTTP_ROUTES.conversations}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Ensure HTTP Conv", botId: "bot-default", scope: "bot" }),
+        }),
+      );
+      expect(isoConvRes.status).toBe(201);
+      const isoConvJson = (await isoConvRes.json()) as { conversation: { id: string } };
+      const ensureRes = await isoHandler.handler(
+        new Request(
+          `http://127.0.0.1${BOTVIS_HTTP_ROUTES.conversationEnsureThread.replace(":conversationId", isoConvJson.conversation.id)}`,
+          { method: "POST" },
+        ),
+      );
+      expect(ensureRes.status).toBe(200);
+      const ensureJson = (await ensureRes.json()) as {
+        projectId: string;
+        threadId: string;
+        created: boolean;
+      };
+      expect(ensureJson).toEqual({
+        projectId: "botvis-chat-project",
+        threadId: `botvis:conv:${isoConvJson.conversation.id}`,
+        created: true,
+      });
+    } finally {
+      await isoHandler.dispose();
+      NodeFS.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
+
+  it("marks a Bot completion read and unread via POST /bots/:botId/read and rejects missing bots", async () => {
+    const createBotRes = await api(BOTVIS_HTTP_ROUTES.bots, {
+      method: "POST",
+      body: {
+        id: "bot-read-route",
+        name: "Read Route Bot",
+        instructions: "Track completion read state cleanly.",
+      },
+    });
+    expect(createBotRes.status).toBe(201);
+
+    const convRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
+      method: "POST",
+      body: { title: "Read Check Conv", botId: "bot-read-route", scope: "bot" },
+    });
+    expect(convRes.status).toBe(201);
+    const convId = (convRes.json.conversation as { id: string }).id;
+
+    // Sending a message produces a deterministic completed reply over HTTP.
+    const msgRes = await api(
+      BOTVIS_HTTP_ROUTES.conversationMessages.replace(":conversationId", convId),
+      {
+        method: "POST",
+        body: { content: "请输出状态汇总" },
+      },
+    );
+    expect(msgRes.status).toBe(201);
+    const completedAt = (msgRes.json.reply as { createdAt: string }).createdAt;
+    expect(completedAt).toBeTruthy();
+
+    let botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
+    let target = (botsRes.json.bots as Array<Record<string, unknown>>).find(
+      (b) => b.id === "bot-read-route",
+    );
+    expect(target?.lastCompletedAt).toBeTruthy();
+    expect(target?.hasUnreadCompletion).toBe(true);
+
+    const markReadRes = await api(BOTVIS_HTTP_ROUTES.botRead.replace(":botId", "bot-read-route"), {
+      method: "POST",
+      body: { readAt: completedAt },
+    });
+    expect(markReadRes.status).toBe(200);
+    expect(markReadRes.json).toMatchObject({
+      botId: "bot-read-route",
+      hasUnreadCompletion: false,
+    });
+
+    botsRes = await api(BOTVIS_HTTP_ROUTES.bots);
+    target = (botsRes.json.bots as Array<Record<string, unknown>>).find(
+      (b) => b.id === "bot-read-route",
+    );
+    expect(target?.hasUnreadCompletion).toBe(false);
+
+    const markUnreadRes = await api(
+      BOTVIS_HTTP_ROUTES.botRead.replace(":botId", "bot-read-route"),
+      {
+        method: "POST",
+        body: { unread: true },
+      },
+    );
+    expect(markUnreadRes.status).toBe(200);
+    expect(markUnreadRes.json).toMatchObject({
+      botId: "bot-read-route",
+      hasUnreadCompletion: true,
+    });
+
+    const missingRes = await api(BOTVIS_HTTP_ROUTES.botRead.replace(":botId", "non-existent-bot"), {
+      method: "POST",
+      body: {},
+    });
+    expect(missingRes.status).toBe(404);
+  });
 });

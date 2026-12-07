@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,6 +74,7 @@ var configFileWhitelist = map[string]struct{}{
 	"expo.json":             {},
 	"pyproject.toml":        {},
 	"requirements.txt":      {},
+	"Pipfile":               {},
 	"Cargo.toml":            {},
 	"go.mod":                {},
 	"pubspec.yaml":          {},
@@ -81,6 +83,25 @@ var configFileWhitelist = map[string]struct{}{
 	"build.gradle.kts":      {},
 	"settings.gradle":       {},
 	"settings.gradle.kts":   {},
+	"composer.json":         {},
+	"Gemfile":               {},
+	"mix.exs":               {},
+	"wails.json":            {},
+	"tauri.conf.json":       {},
+	"angular.json":          {},
+	"nest-cli.json":         {},
+	"wrangler.toml":         {},
+	"wrangler.json":         {},
+	"wrangler.jsonc":        {},
+	"deno.json":             {},
+	"deno.jsonc":            {},
+	"bunfig.toml":           {},
+	"capacitor.config.json": {},
+	"capacitor.config.ts":   {},
+	"ionic.config.json":     {},
+	"project.config.json":   {},
+	"CMakeLists.txt":        {},
+	"tsconfig.json":         {},
 	"Dockerfile":            {},
 	"Package.swift":         {},
 	"Podfile":               {},
@@ -115,11 +136,50 @@ var imageExtensions = map[string]struct{}{
 }
 
 var (
-	logoBasenameRe = regexp.MustCompile(`(?i)^(logo|icon|favicon|app-?icon|apple-touch-icon)(\.[^.]+)?$`)
-	plistIconRe    = regexp.MustCompile(`(?i)<key>CFBundleIconFile</key>\s*<string>([^<]+)</string>`)
-	mdImageRe      = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
-	htmlImageRe    = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
+	logoBasenameRe      = regexp.MustCompile(`(?i)^(logo|icon|favicon|app-?icon|apple-touch-icon)(\.[^.]+)?$`)
+	webFaviconRe        = regexp.MustCompile(`(?i)^(favicon|apple-touch-icon(?:-precomposed)?)\.(svg|png|ico|webp)$`)
+	webAssetIconRe      = regexp.MustCompile(`(?i)^(logo|icon|app-?icon)\.(svg|png|ico|webp|jpg|jpeg)$`)
+	playstoreIconRe     = regexp.MustCompile(`(?i)^ic_launcher-playstore\.(png|webp)$`)
+	androidMainIconRe   = regexp.MustCompile(`(?i)^ic_launcher\.(png|webp|svg)$`)
+	androidRoundIconRe  = regexp.MustCompile(`(?i)^ic_launcher_round\.(png|webp|svg)$`)
+	androidNamedIconRe  = regexp.MustCompile(`(?i)^(app_icon|icon|logo)\.(png|webp|svg)$`)
+	androidFgIconRe     = regexp.MustCompile(`(?i)^ic_launcher_foreground\.(png|webp|svg)$`)
+	appleDimPairRe      = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{2,4})x(\d{2,4})(?:[^0-9]|$)`)
+	appleDimSingleRe    = regexp.MustCompile(`(?i)[-_](\d{2,4})(?:@|\.)`)
+	flutterIconPathRe   = regexp.MustCompile(`(?m)image_path\s*:\s*["']?([^\s"']+)`)
+	pyFastAPIRe         = regexp.MustCompile(`(?i)\bfastapi\b`)
+	pyFlaskRe           = regexp.MustCompile(`(?i)\bflask\b`)
+	pyDjangoRe          = regexp.MustCompile(`(?i)\bdjango\b`)
+	pyStreamlitRe       = regexp.MustCompile(`(?i)\bstreamlit\b`)
+	pyGradioRe          = regexp.MustCompile(`(?i)\bgradio\b`)
+	pyPytorchRe         = regexp.MustCompile(`(?i)\b(?:pytorch|torch)\b`)
+	jvmSpringBootRe     = regexp.MustCompile(`(?i)spring-boot|org\.springframework\.boot`)
+	jvmQuarkusRe        = regexp.MustCompile(`(?i)io\.quarkus`)
+	jvmMicronautRe      = regexp.MustCompile(`(?i)io\.micronaut`)
+	jvmKotlinRe         = regexp.MustCompile(`(?i)org\.jetbrains\.kotlin|\bkotlin\b`)
+	jvmAndroidPluginRe  = regexp.MustCompile(`(?i)com\.android\.(?:application|library)`)
+	rustTauriRe         = regexp.MustCompile(`(?i)\btauri\b`)
+	rustAxumRe          = regexp.MustCompile(`(?i)\baxum\b`)
+	rustActixRe         = regexp.MustCompile(`(?i)\bactix-web\b`)
+	rustRocketRe        = regexp.MustCompile(`(?i)\brocket\b`)
+	rubyRailsRe         = regexp.MustCompile(`(?i)\brails\b`)
+	elixirPhoenixRe     = regexp.MustCompile(`(?i):phoenix\b`)
+	plistIconRe         = regexp.MustCompile(`(?i)<key>CFBundleIconFile</key>\s*<string>([^<]+)</string>`)
+	mdImageRe           = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
+	htmlImageRe         = regexp.MustCompile(`(?i)<img[^>]+src=["']([^"']+)["']`)
 )
+
+var androidDensityDirs = []string{
+	"mipmap-xxxhdpi",
+	"mipmap-xxhdpi",
+	"mipmap-xhdpi",
+	"mipmap-hdpi",
+	"mipmap-mdpi",
+	"drawable-xxxhdpi",
+	"drawable-xxhdpi",
+	"drawable-xhdpi",
+	"drawable",
+}
 
 // ScanOptions customizes a directory scan (primarily used internally and by tests).
 type ScanOptions struct {
@@ -641,6 +701,28 @@ var staticSignals = []signalSpec{
 	{"vite.config", "vite.config.*", 0.75, "Vite configuration"},
 	{"nuxt.config", "nuxt.config.*", 0.85, "Nuxt configuration"},
 	{"svelte.config", "svelte.config.*", 0.8, "Svelte configuration"},
+	{"vue.config", "vue.config.*", 0.8, "Vue CLI configuration"},
+	{"angular.json", "angular.json", 0.85, "Angular workspace configuration"},
+	{"remix.config", "remix.config.*", 0.85, "Remix configuration"},
+	{"remix.config", "react-router.config.*", 0.85, "React Router framework configuration"},
+	{"gatsby.config", "gatsby-config.*", 0.85, "Gatsby configuration"},
+	{"docusaurus.config", "docusaurus.config.*", 0.85, "Docusaurus configuration"},
+	{"nest-cli.json", "nest-cli.json", 0.85, "NestJS CLI configuration"},
+	{"wrangler", "wrangler.toml", 0.8, "Cloudflare Wrangler configuration"},
+	{"wrangler", "wrangler.json", 0.8, "Cloudflare Wrangler configuration"},
+	{"wrangler", "wrangler.jsonc", 0.8, "Cloudflare Wrangler configuration"},
+	{"deno", "deno.json", 0.85, "Deno configuration"},
+	{"deno", "deno.jsonc", 0.85, "Deno configuration"},
+	{"bun", "bunfig.toml", 0.45, "Bun configuration"},
+	{"bun", "bun.lock", 0.3, "Bun lockfile"},
+	{"bun", "bun.lockb", 0.3, "Bun binary lockfile"},
+	{"tsconfig", "tsconfig.json", 0.25, "TypeScript configuration"},
+	{"wails", "wails.json", 0.9, "Wails desktop configuration"},
+	{"tauri", "tauri.conf.json", 0.9, "Tauri desktop configuration"},
+	{"tauri", "src-tauri", 0.9, "Tauri Rust source directory"},
+	{"capacitor", "capacitor.config.*", 0.85, "Capacitor mobile configuration"},
+	{"ionic", "ionic.config.json", 0.85, "Ionic configuration"},
+	{"miniprogram", "app.wxss", 0.85, "WeChat Mini Program stylesheet"},
 	{"electron-builder", "electron-builder.*", 0.9, "Electron Builder configuration"},
 	{"xcodeproj", "*.xcodeproj", 0.95, "Xcode project"},
 	{"xcworkspace", "*.xcworkspace", 0.95, "Xcode workspace"},
@@ -654,10 +736,19 @@ var staticSignals = []signalSpec{
 	{"pom.xml", "pom.xml", 0.9, "Maven project object model"},
 	{"pyproject.toml", "pyproject.toml", 0.9, "Python project manifest"},
 	{"requirements.txt", "requirements.txt", 0.65, "Python requirements"},
+	{"Pipfile", "Pipfile", 0.8, "Python Pipenv manifest"},
 	{"manage.py", "manage.py", 0.8, "Django project entry point"},
 	{"go.mod", "go.mod", 0.95, "Go module"},
 	{"Cargo.toml", "Cargo.toml", 0.95, "Rust package manifest"},
 	{"pubspec.yaml", "pubspec.yaml", 0.95, "Flutter/Dart package manifest"},
+	{"composer.json", "composer.json", 0.85, "PHP Composer manifest"},
+	{"artisan", "artisan", 0.8, "Laravel Artisan CLI"},
+	{"wordpress", "wp-config.php", 0.85, "WordPress configuration"},
+	{"Gemfile", "Gemfile", 0.85, "Ruby Bundler manifest"},
+	{"dotnet", "*.csproj", 0.85, ".NET C# project"},
+	{"dotnet", "*.sln", 0.85, ".NET solution"},
+	{"CMakeLists.txt", "CMakeLists.txt", 0.8, "CMake C/C++ build file"},
+	{"mix.exs", "mix.exs", 0.85, "Elixir Mix project"},
 	{"Dockerfile", "Dockerfile", 0.65, "Docker image definition"},
 	{"docker-compose.yml", "docker-compose.yml", 0.7, "Docker Compose definition"},
 	{"docker-compose.yml", "docker-compose.yaml", 0.7, "Docker Compose definition"},
@@ -755,6 +846,26 @@ func detectDirectory(
 		if (mainErr == nil && mainInfo.IsDir()) || (testErr == nil && testInfo.IsDir()) {
 			addEv("java-src", filepath.Join(dirPath, "src", "main", "java"), 0.7, "Java standard source tree")
 		}
+		if kotlinInfo, kotlinErr := os.Stat(filepath.Join(dirPath, "src", "main", "kotlin")); kotlinErr == nil && kotlinInfo.IsDir() {
+			addEv("kotlin-src", filepath.Join(dirPath, "src", "main", "kotlin"), 0.7, "Kotlin standard source tree")
+		}
+	}
+
+	if _, hasApp := meta.directories["app"]; hasApp {
+		if manifestInfo, err := os.Stat(filepath.Join(dirPath, "app", "src", "main", "AndroidManifest.xml")); err == nil && !manifestInfo.IsDir() {
+			addEv("AndroidManifest.xml", filepath.Join(dirPath, "app", "src", "main", "AndroidManifest.xml"), 0.9, "Android application manifest")
+		}
+	}
+
+	_, hasAssetsDir := meta.directories["Assets"]
+	_, hasProjSettingsDir := meta.directories["ProjectSettings"]
+	_, hasPackagesDir := meta.directories["Packages"]
+	if hasAssetsDir && hasProjSettingsDir && hasPackagesDir {
+		addEv("unity", filepath.Join(dirPath, "ProjectSettings"), 0.9, "Unity project directories")
+	}
+
+	if _, hasKts := meta.files["build.gradle.kts"]; hasKts {
+		addEv("kotlin", filepath.Join(dirPath, "build.gradle.kts"), 0.15, "Kotlin Gradle build script")
 	}
 
 	if _, hasSources := meta.directories["Sources"]; hasSources {
@@ -813,13 +924,93 @@ func detectDirectory(
 				if _, ok := allDeps["nuxt"]; ok {
 					addEv("nuxt", filepath.Join(dirPath, "package.json"), 0.35, "Nuxt dependency")
 				}
-				if _, ok := allDeps["svelte"]; ok {
+				_, hasSvelte := allDeps["svelte"]
+				_, hasSvelteKit := allDeps["@sveltejs/kit"]
+				if hasSvelte || hasSvelteKit {
 					addEv("svelte", filepath.Join(dirPath, "package.json"), 0.3, "Svelte dependency")
+				}
+				_, hasVue := allDeps["vue"]
+				_, hasVueCli := allDeps["@vue/cli-service"]
+				if hasVue || hasVueCli {
+					addEv("vue", filepath.Join(dirPath, "package.json"), 0.3, "Vue dependency")
+				}
+				if _, ok := allDeps["@angular/core"]; ok {
+					addEv("angular", filepath.Join(dirPath, "package.json"), 0.35, "Angular dependency")
+				}
+				_, hasRemixReact := allDeps["@remix-run/react"]
+				_, hasRemixNode := allDeps["@remix-run/node"]
+				_, hasReactRouterDev := allDeps["@react-router/dev"]
+				if hasRemixReact || hasRemixNode || hasReactRouterDev {
+					addEv("remix", filepath.Join(dirPath, "package.json"), 0.35, "Remix dependency")
+				}
+				if _, ok := allDeps["gatsby"]; ok {
+					addEv("gatsby", filepath.Join(dirPath, "package.json"), 0.35, "Gatsby dependency")
+				}
+				if _, ok := allDeps["solid-js"]; ok {
+					addEv("solid", filepath.Join(dirPath, "package.json"), 0.3, "SolidJS dependency")
+				}
+				if _, ok := allDeps["@builder.io/qwik"]; ok {
+					addEv("qwik", filepath.Join(dirPath, "package.json"), 0.3, "Qwik dependency")
+				}
+				if _, ok := allDeps["@docusaurus/core"]; ok {
+					addEv("docusaurus", filepath.Join(dirPath, "package.json"), 0.35, "Docusaurus dependency")
+				}
+				if _, ok := allDeps["vitepress"]; ok {
+					addEv("vitepress", filepath.Join(dirPath, "package.json"), 0.3, "VitePress dependency")
+				}
+				_, hasReact := allDeps["react"]
+				_, hasReactDom := allDeps["react-dom"]
+				if hasReact || hasReactDom {
+					addEv("react", filepath.Join(dirPath, "package.json"), 0.15, "React dependency")
+				}
+				if _, ok := allDeps["typescript"]; ok {
+					addEv("typescript", filepath.Join(dirPath, "package.json"), 0.15, "TypeScript dependency")
+				}
+				if _, ok := allDeps["@nestjs/core"]; ok {
+					addEv("nestjs", filepath.Join(dirPath, "package.json"), 0.35, "NestJS dependency")
+				}
+				if _, ok := allDeps["hono"]; ok {
+					addEv("hono", filepath.Join(dirPath, "package.json"), 0.2, "Hono dependency")
+				}
+				if _, ok := allDeps["fastify"]; ok {
+					addEv("fastify", filepath.Join(dirPath, "package.json"), 0.2, "Fastify dependency")
+				}
+				if _, ok := allDeps["express"]; ok {
+					addEv("express", filepath.Join(dirPath, "package.json"), 0.2, "Express dependency")
+				}
+				if _, ok := allDeps["koa"]; ok {
+					addEv("koa", filepath.Join(dirPath, "package.json"), 0.2, "Koa dependency")
+				}
+				if _, ok := allDeps["@trpc/server"]; ok {
+					addEv("trpc", filepath.Join(dirPath, "package.json"), 0.15, "tRPC dependency")
+				}
+				if _, ok := allDeps["wrangler"]; ok {
+					addEv("wrangler", filepath.Join(dirPath, "package.json"), 0.25, "Wrangler dependency")
 				}
 				_, hasElectron := allDeps["electron"]
 				_, hasElectronBuilder := allDeps["electron-builder"]
 				if hasElectron || hasElectronBuilder {
 					addEv("electron", filepath.Join(dirPath, "package.json"), 0.9, "Electron dependency")
+				}
+				_, hasTauriCli := allDeps["@tauri-apps/cli"]
+				_, hasTauriApi := allDeps["@tauri-apps/api"]
+				if hasTauriCli || hasTauriApi {
+					addEv("tauri", filepath.Join(dirPath, "package.json"), 0.85, "Tauri dependency")
+				}
+				if _, ok := allDeps["@capacitor/core"]; ok {
+					addEv("capacitor", filepath.Join(dirPath, "package.json"), 0.8, "Capacitor dependency")
+				}
+				_, hasIonAng := allDeps["@ionic/angular"]
+				_, hasIonReact := allDeps["@ionic/react"]
+				_, hasIonVue := allDeps["@ionic/vue"]
+				if hasIonAng || hasIonReact || hasIonVue {
+					addEv("ionic", filepath.Join(dirPath, "package.json"), 0.8, "Ionic dependency")
+				}
+				if _, ok := allDeps["@dcloudio/uni-app"]; ok {
+					addEv("uniapp", filepath.Join(dirPath, "package.json"), 0.8, "uni-app dependency")
+				}
+				if _, ok := allDeps["@tarojs/taro"]; ok {
+					addEv("taro", filepath.Join(dirPath, "package.json"), 0.8, "Taro dependency")
 				}
 				if _, ok := allDeps["expo"]; ok {
 					addEv("expo", filepath.Join(dirPath, "package.json"), 0.85, "Expo dependency")
@@ -864,10 +1055,312 @@ func detectDirectory(
 		}
 	}
 
-	// Bounded inspect other whitelisted configs (respecting 64 KiB cap) for framework enrichment.
-	for _, f := range []string{"Cargo.toml", "go.mod", "pyproject.toml", "pubspec.yaml", "pom.xml", "build.gradle", "build.gradle.kts", "Dockerfile", "docker-compose.yml", "Package.swift"} {
+	if _, hasProjCfg := meta.files["project.config.json"]; hasProjCfg {
+		if contents, err := BoundedReadConfig(dirPath, "project.config.json", maxBytes); err == nil {
+			low := strings.ToLower(string(contents))
+			if strings.Contains(low, `"miniprogramroot"`) || strings.Contains(low, `"appid"`) {
+				addEv("miniprogram", filepath.Join(dirPath, "project.config.json"), 0.85, "Mini Program config")
+			}
+		}
+	}
+
+	for _, pyFile := range []string{"pyproject.toml", "requirements.txt", "Pipfile"} {
+		if _, ok := meta.files[pyFile]; !ok {
+			continue
+		}
+		if contents, err := BoundedReadConfig(dirPath, pyFile, maxBytes); err == nil {
+			if pyFastAPIRe.Match(contents) {
+				addEv("fastapi", filepath.Join(dirPath, pyFile), 0.15, "FastAPI Python dependency")
+			}
+			if pyFlaskRe.Match(contents) {
+				addEv("flask", filepath.Join(dirPath, pyFile), 0.15, "Flask Python dependency")
+			}
+			if pyDjangoRe.Match(contents) {
+				addEv("django", filepath.Join(dirPath, pyFile), 0.15, "Django Python dependency")
+			}
+			if pyStreamlitRe.Match(contents) {
+				addEv("streamlit", filepath.Join(dirPath, pyFile), 0.15, "Streamlit Python dependency")
+			}
+			if pyGradioRe.Match(contents) {
+				addEv("gradio", filepath.Join(dirPath, pyFile), 0.15, "Gradio Python dependency")
+			}
+			if pyPytorchRe.Match(contents) {
+				addEv("pytorch", filepath.Join(dirPath, pyFile), 0.15, "PyTorch Python dependency")
+			}
+		}
+	}
+
+	for _, jvmFile := range []string{"pom.xml", "build.gradle", "build.gradle.kts"} {
+		if _, ok := meta.files[jvmFile]; !ok {
+			continue
+		}
+		if contents, err := BoundedReadConfig(dirPath, jvmFile, maxBytes); err == nil {
+			if jvmSpringBootRe.Match(contents) {
+				addEv("spring-boot", filepath.Join(dirPath, jvmFile), 0.15, "Spring Boot dependency")
+			}
+			if jvmQuarkusRe.Match(contents) {
+				addEv("quarkus", filepath.Join(dirPath, jvmFile), 0.15, "Quarkus dependency")
+			}
+			if jvmMicronautRe.Match(contents) {
+				addEv("micronaut", filepath.Join(dirPath, jvmFile), 0.15, "Micronaut dependency")
+			}
+			if jvmKotlinRe.Match(contents) {
+				addEv("kotlin", filepath.Join(dirPath, jvmFile), 0.15, "Kotlin JVM configuration")
+			}
+			if jvmAndroidPluginRe.Match(contents) {
+				addEv("android", filepath.Join(dirPath, jvmFile), 0.15, "Android Gradle plugin")
+			}
+		}
+	}
+
+	if _, ok := meta.files["go.mod"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "go.mod", maxBytes); err == nil {
+			s := string(contents)
+			if strings.Contains(s, "github.com/wailsapp/wails") {
+				addEv("wails", filepath.Join(dirPath, "go.mod"), 0.15, "Wails Go dependency")
+			}
+			if strings.Contains(s, "github.com/gin-gonic/gin") {
+				addEv("gin", filepath.Join(dirPath, "go.mod"), 0.15, "Gin Go dependency")
+			}
+			if strings.Contains(s, "github.com/gofiber/fiber") {
+				addEv("fiber", filepath.Join(dirPath, "go.mod"), 0.15, "Fiber Go dependency")
+			}
+			if strings.Contains(s, "github.com/labstack/echo") {
+				addEv("echo", filepath.Join(dirPath, "go.mod"), 0.15, "Echo Go dependency")
+			}
+			if strings.Contains(s, "google.golang.org/grpc") {
+				addEv("grpc", filepath.Join(dirPath, "go.mod"), 0.15, "gRPC Go dependency")
+			}
+		}
+	}
+
+	if _, ok := meta.files["Cargo.toml"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "Cargo.toml", maxBytes); err == nil {
+			if rustTauriRe.Match(contents) {
+				addEv("tauri", filepath.Join(dirPath, "Cargo.toml"), 0.15, "Tauri Rust dependency")
+			}
+			if rustAxumRe.Match(contents) {
+				addEv("axum", filepath.Join(dirPath, "Cargo.toml"), 0.15, "Axum Rust dependency")
+			}
+			if rustActixRe.Match(contents) {
+				addEv("actix", filepath.Join(dirPath, "Cargo.toml"), 0.15, "Actix Web Rust dependency")
+			}
+			if rustRocketRe.Match(contents) {
+				addEv("rocket", filepath.Join(dirPath, "Cargo.toml"), 0.15, "Rocket Rust dependency")
+			}
+		}
+	}
+
+	if _, ok := meta.files["composer.json"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "composer.json", maxBytes); err == nil {
+			s := string(contents)
+			if strings.Contains(s, "laravel/framework") {
+				addEv("laravel", filepath.Join(dirPath, "composer.json"), 0.15, "Laravel dependency")
+			}
+			if strings.Contains(s, "symfony/framework-bundle") {
+				addEv("symfony", filepath.Join(dirPath, "composer.json"), 0.15, "Symfony dependency")
+			}
+		}
+	}
+
+	if _, ok := meta.files["Gemfile"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "Gemfile", maxBytes); err == nil {
+			if rubyRailsRe.Match(contents) {
+				addEv("rails", filepath.Join(dirPath, "Gemfile"), 0.15, "Ruby on Rails dependency")
+			}
+		}
+	}
+
+	if _, ok := meta.files["mix.exs"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "mix.exs", maxBytes); err == nil {
+			if elixirPhoenixRe.Match(contents) {
+				addEv("phoenix", filepath.Join(dirPath, "mix.exs"), 0.15, "Phoenix Elixir dependency")
+			}
+		}
+	}
+
+	if _, ok := meta.files["pubspec.yaml"]; ok {
+		if contents, err := BoundedReadConfig(dirPath, "pubspec.yaml", maxBytes); err == nil {
+			if m := flutterIconPathRe.FindSubmatch(contents); len(m) > 1 {
+				configIconCandidates = append(configIconCandidates, string(m[1]))
+			}
+		}
+	}
+
+	for _, tauriRel := range []string{"tauri.conf.json", filepath.Join("src-tauri", "tauri.conf.json")} {
+		full := filepath.Join(dirPath, tauriRel)
+		if st, err := os.Stat(full); err == nil && !st.IsDir() {
+			targetDir := dirPath
+			fileName := tauriRel
+			if strings.Contains(tauriRel, "src-tauri") {
+				targetDir = filepath.Join(dirPath, "src-tauri")
+				fileName = "tauri.conf.json"
+			}
+			if contents, err := BoundedReadConfig(targetDir, fileName, maxBytes); err == nil {
+				addEv("tauri", full, 0, "Tauri configuration")
+				var tauriCfg struct {
+					Bundle struct {
+						Icon []string `json:"icon"`
+					} `json:"bundle"`
+				}
+				if json.Unmarshal(contents, &tauriCfg) == nil {
+					for _, ic := range tauriCfg.Bundle.Icon {
+						ic = strings.TrimSpace(ic)
+						if ic == "" {
+							continue
+						}
+						if targetDir != dirPath {
+							configIconCandidates = append(configIconCandidates, filepath.Join("src-tauri", ic))
+						} else {
+							configIconCandidates = append(configIconCandidates, ic)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Bounded inspect other whitelisted configs (respecting 64 KiB cap) for fingerprint/consistency.
+	for _, f := range []string{"Dockerfile", "docker-compose.yml", "Package.swift", "wails.json"} {
 		if _, ok := meta.files[f]; ok {
 			_, _ = BoundedReadConfig(dirPath, f, maxBytes)
+		}
+	}
+
+	// Lightweight submodule framework peek (weight 0 so root confidence/reviewState remain unchanged)
+	var peekSubdirs []string
+	for _, sub := range []string{"frontend", "backend", "server", "client", "web", "mobile", "ios", "android", "desktop", "src-tauri", "composeApp"} {
+		if _, ok := meta.directories[sub]; ok {
+			peekSubdirs = append(peekSubdirs, filepath.Join(dirPath, sub))
+		}
+	}
+	containerChildrenAdded := 0
+	for _, container := range []string{"apps", "packages", "services", "modules"} {
+		if containerChildrenAdded >= 8 {
+			break
+		}
+		if _, ok := meta.directories[container]; !ok {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(dirPath, container))
+		if err != nil {
+			continue
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir() && e.Type()&os.ModeSymlink == 0 && !strings.HasPrefix(e.Name(), ".") {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if containerChildrenAdded >= 8 {
+				break
+			}
+			peekSubdirs = append(peekSubdirs, filepath.Join(dirPath, container, name))
+			containerChildrenAdded++
+		}
+	}
+	if len(peekSubdirs) > 12 {
+		peekSubdirs = peekSubdirs[:12]
+	}
+	for _, subDir := range peekSubdirs {
+		subMeta, err := readDirectoryMetadata(subDir)
+		if err != nil {
+			continue
+		}
+		subBase := filepath.Base(subDir)
+		if subBase == "ios" && (len(subMeta.files) > 0 || len(subMeta.directories) > 0) {
+			addEv("ios-dir", subDir, 0, "iOS module directory")
+		}
+		if subBase == "android" && (len(subMeta.files) > 0 || len(subMeta.directories) > 0) {
+			addEv("android", subDir, 0, "Android module directory")
+		}
+		for f := range subMeta.files {
+			switch {
+			case strings.HasPrefix(f, "next.config."):
+				addEv("next", subDir, 0, "Submodule Next.js")
+			case strings.HasPrefix(f, "astro.config."):
+				addEv("astro", subDir, 0, "Submodule Astro")
+			case strings.HasPrefix(f, "nuxt.config."):
+				addEv("nuxt", subDir, 0, "Submodule Nuxt")
+			case strings.HasPrefix(f, "svelte.config."):
+				addEv("svelte", subDir, 0, "Submodule Svelte")
+			}
+		}
+		for fileKey, sig := range map[string]string{
+			"angular.json":        "angular",
+			"wails.json":          "wails",
+			"tauri.conf.json":     "tauri",
+			"go.mod":              "go.mod",
+			"Cargo.toml":          "Cargo.toml",
+			"pyproject.toml":      "pyproject.toml",
+			"requirements.txt":    "requirements.txt",
+			"pubspec.yaml":        "pubspec.yaml",
+			"pom.xml":             "pom.xml",
+			"AndroidManifest.xml": "AndroidManifest.xml",
+			"Podfile":             "Podfile",
+		} {
+			if _, ok := subMeta.files[fileKey]; ok {
+				addEv(sig, filepath.Join(subDir, fileKey), 0, "Submodule "+sig)
+			}
+		}
+		if hasSuffixEntry(subMeta.directories, ".xcodeproj") {
+			addEv("xcodeproj", subDir, 0, "Submodule Xcode")
+		}
+		if _, ok := subMeta.files["package.json"]; ok {
+			if contents, err := BoundedReadConfig(subDir, "package.json", maxBytes); err == nil {
+				var subPkg struct {
+					Dependencies    map[string]string `json:"dependencies"`
+					DevDependencies map[string]string `json:"devDependencies"`
+				}
+				if json.Unmarshal(contents, &subPkg) == nil {
+					hasDep := func(k string) bool {
+						_, a := subPkg.Dependencies[k]
+						_, b := subPkg.DevDependencies[k]
+						return a || b
+					}
+					for dep, sig := range map[string]string{
+						"next":            "next",
+						"astro":           "astro",
+						"nuxt":            "nuxt",
+						"vue":             "vue",
+						"@angular/core":   "angular",
+						"svelte":          "svelte",
+						"@nestjs/core":    "nestjs",
+						"vite":            "vite",
+						"expo":            "expo",
+						"react-native":    "react-native",
+						"electron":        "electron",
+						"@tauri-apps/cli": "tauri",
+					} {
+						if hasDep(dep) {
+							addEv(sig, filepath.Join(subDir, "package.json"), 0, "Submodule "+sig)
+						}
+					}
+				}
+			}
+		}
+		if _, ok := subMeta.files["pom.xml"]; ok {
+			if contents, err := BoundedReadConfig(subDir, "pom.xml", maxBytes); err == nil && jvmSpringBootRe.Match(contents) {
+				addEv("spring-boot", filepath.Join(subDir, "pom.xml"), 0, "Submodule Spring Boot")
+			}
+		}
+		for _, pyName := range []string{"pyproject.toml", "requirements.txt"} {
+			if _, ok := subMeta.files[pyName]; !ok {
+				continue
+			}
+			if contents, err := BoundedReadConfig(subDir, pyName, maxBytes); err == nil {
+				if pyFastAPIRe.Match(contents) {
+					addEv("fastapi", filepath.Join(subDir, pyName), 0, "Submodule FastAPI")
+				}
+				if pyDjangoRe.Match(contents) {
+					addEv("django", filepath.Join(subDir, pyName), 0, "Submodule Django")
+				}
+				if pyFlaskRe.Match(contents) {
+					addEv("flask", filepath.Join(subDir, pyName), 0, "Submodule Flask")
+				}
+			}
 		}
 	}
 
@@ -967,7 +1460,32 @@ func tagsAndKind(evidence []domain.DetectionEvidence) (string, []string, bool) {
 		tagSet[t] = struct{}{}
 	}
 
-	if hasAny("package.json", "next.config", "vite.config", "astro.config", "nuxt.config", "svelte.config", "web-framework") {
+	if hasAny(
+		"package.json",
+		"next.config",
+		"vite.config",
+		"astro.config",
+		"nuxt.config",
+		"svelte.config",
+		"vue.config",
+		"angular.json",
+		"remix.config",
+		"gatsby.config",
+		"docusaurus.config",
+		"web-framework",
+		"next",
+		"astro",
+		"nuxt",
+		"svelte",
+		"vue",
+		"angular",
+		"remix",
+		"gatsby",
+		"solid",
+		"qwik",
+		"docusaurus",
+		"vitepress",
+	) {
 		addTag("web")
 	}
 	if hasAny("next.config", "next") {
@@ -985,11 +1503,82 @@ func tagsAndKind(evidence []domain.DetectionEvidence) (string, []string, bool) {
 	if hasAny("svelte.config", "svelte") {
 		addTag("svelte")
 	}
+	if hasAny("vue.config", "vue") {
+		addTag("vue")
+	}
+	if hasAny("angular.json", "angular") {
+		addTag("angular")
+	}
+	if hasAny("remix.config", "remix") {
+		addTag("remix")
+	}
+	if hasAny("gatsby.config", "gatsby") {
+		addTag("gatsby")
+	}
+	if has("solid") {
+		addTag("solid")
+	}
+	if has("qwik") {
+		addTag("qwik")
+	}
+	if hasAny("docusaurus.config", "docusaurus") {
+		addTag("docusaurus")
+	}
+	if has("vitepress") {
+		addTag("vitepress")
+	}
+	if has("react") {
+		addTag("react")
+	}
+	if hasAny("tsconfig", "typescript") {
+		addTag("typescript")
+	}
+	if has("deno") {
+		addTag("deno")
+	}
+	if has("bun") {
+		addTag("bun")
+	}
+	if has("wrangler") {
+		addTag("cloudflare-workers")
+	}
+	if hasAny("nest-cli.json", "nestjs") {
+		addTag("nestjs")
+	}
+	if has("hono") {
+		addTag("hono")
+	}
+	if has("fastify") {
+		addTag("fastify")
+	}
+	if has("express") {
+		addTag("express")
+	}
+	if has("koa") {
+		addTag("koa")
+	}
+	if has("trpc") {
+		addTag("trpc")
+	}
 	if hasAny("electron", "electron-builder") {
 		addTag("electron")
 		addTag("desktop")
 	}
-	if hasAny("expo", "react-native", "mobile-js") {
+	if has("tauri") {
+		addTag("tauri")
+		addTag("desktop")
+		addTag("rust")
+	}
+	if has("wails") {
+		addTag("wails")
+		addTag("desktop")
+		addTag("go")
+	}
+	if has("unity") {
+		addTag("unity")
+		addTag("csharp")
+	}
+	if hasAny("expo", "react-native", "mobile-js", "capacitor", "ionic", "uniapp", "taro", "miniprogram") {
 		addTag("mobile")
 		if has("expo") {
 			addTag("expo")
@@ -997,35 +1586,134 @@ func tagsAndKind(evidence []domain.DetectionEvidence) (string, []string, bool) {
 		if has("react-native") {
 			addTag("react-native")
 		}
+		if has("capacitor") {
+			addTag("capacitor")
+		}
+		if has("ionic") {
+			addTag("ionic")
+		}
+		if has("uniapp") {
+			addTag("uniapp")
+		}
+		if has("taro") {
+			addTag("taro")
+		}
+		if has("miniprogram") {
+			addTag("miniprogram")
+		}
 	}
-	if hasAny("xcodeproj", "xcworkspace", "Package.swift", "Podfile", "Info.plist") {
+	if hasAny("xcodeproj", "xcworkspace", "Package.swift", "Podfile", "Info.plist", "ios-dir") {
 		addTag("apple")
 		if has("Package.swift") {
 			addTag("swift")
 		}
+		if hasAny("Podfile", "Info.plist", "ios-dir") {
+			addTag("ios")
+		}
 	}
-	if hasAny("settings.gradle", "build.gradle", "AndroidManifest.xml", "gradlew", "pom.xml", "java-src") {
-		if hasAny("AndroidManifest.xml", "settings.gradle", "gradlew") {
+	if hasAny("settings.gradle", "build.gradle", "AndroidManifest.xml", "gradlew", "pom.xml", "java-src", "kotlin-src", "kotlin", "android", "spring-boot", "quarkus", "micronaut") {
+		if hasAny("AndroidManifest.xml", "settings.gradle", "gradlew", "android") {
 			addTag("android")
 		}
 		if hasAny("pom.xml", "java-src", "build.gradle") {
 			addTag("java")
 		}
-	}
-	if hasAny("pyproject.toml", "requirements.txt", "manage.py") {
-		addTag("python")
-		if has("manage.py") {
-			addTag("django")
+		if hasAny("kotlin-src", "kotlin") {
+			addTag("kotlin")
+		}
+		if has("spring-boot") {
+			addTag("spring-boot")
+		}
+		if has("quarkus") {
+			addTag("quarkus")
+		}
+		if has("micronaut") {
+			addTag("micronaut")
 		}
 	}
-	if has("go.mod") {
-		addTag("go")
+	if hasAny("pyproject.toml", "requirements.txt", "Pipfile", "manage.py", "fastapi", "flask") {
+		addTag("python")
+		if hasAny("manage.py", "django") {
+			addTag("django")
+		}
+		if has("fastapi") {
+			addTag("fastapi")
+		}
+		if has("flask") {
+			addTag("flask")
+		}
+		if has("streamlit") {
+			addTag("streamlit")
+		}
+		if has("gradio") {
+			addTag("gradio")
+		}
+		if has("pytorch") {
+			addTag("pytorch")
+		}
 	}
-	if has("Cargo.toml") {
+	if hasAny("go.mod", "gin", "fiber", "echo") {
+		addTag("go")
+		if has("gin") {
+			addTag("gin")
+		}
+		if has("fiber") {
+			addTag("fiber")
+		}
+		if has("echo") {
+			addTag("echo")
+		}
+	}
+	if has("grpc") {
+		addTag("grpc")
+	}
+	if hasAny("Cargo.toml", "axum", "actix", "rocket") {
 		addTag("rust")
+		if has("axum") {
+			addTag("axum")
+		}
+		if has("actix") {
+			addTag("actix")
+		}
+		if has("rocket") {
+			addTag("rocket")
+		}
 	}
 	if has("pubspec.yaml") {
 		addTag("flutter")
+		addTag("dart")
+	}
+	if hasAny("composer.json", "artisan", "wordpress", "laravel", "symfony") {
+		addTag("php")
+		if hasAny("artisan", "laravel") {
+			addTag("laravel")
+		}
+		if has("symfony") {
+			addTag("symfony")
+		}
+		if has("wordpress") {
+			addTag("wordpress")
+		}
+	}
+	if hasAny("Gemfile", "rails") {
+		addTag("ruby")
+		if has("rails") {
+			addTag("rails")
+		}
+	}
+	if has("dotnet") {
+		addTag("dotnet")
+		addTag("csharp")
+	}
+	if hasAny("mix.exs", "phoenix") {
+		addTag("elixir")
+		if has("phoenix") {
+			addTag("phoenix")
+		}
+	}
+	if has("CMakeLists.txt") {
+		addTag("cpp")
+		addTag("cmake")
 	}
 	if hasAny("Dockerfile", "docker-compose.yml") {
 		addTag("docker")
@@ -1057,15 +1745,17 @@ func tagsAndKind(evidence []domain.DetectionEvidence) (string, []string, bool) {
 	switch {
 	case isMonorepo:
 		kind = "container"
-	case hasTag(tagSet, "infra") || (hasTag(tagSet, "container") && !hasTag(tagSet, "web") && !hasTag(tagSet, "backend") && !hasTag(tagSet, "go") && !hasTag(tagSet, "python") && !hasTag(tagSet, "rust")):
+	case hasTag(tagSet, "infra") || (hasTag(tagSet, "container") && !hasTag(tagSet, "web") && !hasTag(tagSet, "backend") && !hasTag(tagSet, "go") && !hasTag(tagSet, "python") && !hasTag(tagSet, "rust") && !hasTag(tagSet, "java") && !hasTag(tagSet, "php") && !hasTag(tagSet, "ruby") && !hasTag(tagSet, "dotnet") && !hasTag(tagSet, "elixir")):
 		kind = "infra"
 	case hasTag(tagSet, "desktop") || (hasTag(tagSet, "apple") && has("xcodeproj")):
 		kind = "desktop"
-	case hasTag(tagSet, "mobile") || hasTag(tagSet, "flutter") || hasTag(tagSet, "android") || hasTag(tagSet, "apple"):
+	case hasTag(tagSet, "mobile") || hasTag(tagSet, "flutter") || hasTag(tagSet, "android") || hasTag(tagSet, "apple") || hasTag(tagSet, "unity"):
 		kind = "app"
+	case hasTag(tagSet, "nestjs") || hasTag(tagSet, "spring-boot") || hasTag(tagSet, "quarkus") || hasTag(tagSet, "micronaut") || hasTag(tagSet, "fastapi") || hasTag(tagSet, "flask") || hasTag(tagSet, "django") || hasTag(tagSet, "laravel") || hasTag(tagSet, "symfony") || hasTag(tagSet, "rails") || hasTag(tagSet, "phoenix") || hasTag(tagSet, "gin") || hasTag(tagSet, "fiber") || hasTag(tagSet, "echo") || hasTag(tagSet, "axum") || hasTag(tagSet, "actix") || hasTag(tagSet, "rocket") || hasTag(tagSet, "hono") || hasTag(tagSet, "fastify") || hasTag(tagSet, "express") || hasTag(tagSet, "koa"):
+		kind = "backend"
 	case hasTag(tagSet, "web"):
 		kind = "web"
-	case hasTag(tagSet, "python") || hasTag(tagSet, "go") || hasTag(tagSet, "rust") || hasTag(tagSet, "java"):
+	case hasTag(tagSet, "python") || hasTag(tagSet, "go") || hasTag(tagSet, "rust") || hasTag(tagSet, "java") || hasTag(tagSet, "kotlin") || hasTag(tagSet, "php") || hasTag(tagSet, "ruby") || hasTag(tagSet, "dotnet") || hasTag(tagSet, "elixir") || hasTag(tagSet, "cpp"):
 		kind = "backend"
 	case hasAny("git", "git-worktree") || len(tagSet) > 0:
 		kind = "library"
@@ -1226,53 +1916,277 @@ func discoverLogos(
 		}
 	}
 
-	// Priority 4: public/, assets/, static/
-	for _, sub := range []string{"public", "assets", "static"} {
-		if _, ok := meta.directories[sub]; !ok {
+	// Priority 4 & 5: Unified bounded BFS across web favicons, multi-module assets, and iOS/Android app icons
+	rankWebAssetFile := func(name string) int {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "favicon.") {
+			switch {
+			case strings.HasSuffix(lower, ".svg"):
+				return 0
+			case strings.HasSuffix(lower, ".png"):
+				return 1
+			case strings.HasSuffix(lower, ".ico"):
+				return 2
+			case strings.HasSuffix(lower, ".webp"):
+				return 3
+			default:
+				return 4
+			}
+		}
+		if strings.HasPrefix(lower, "apple-touch-icon") {
+			return 5
+		}
+		if strings.HasPrefix(lower, "icon.") || strings.HasPrefix(lower, "app-icon.") || strings.HasPrefix(lower, "appicon.") {
+			return 6
+		}
+		return 7
+	}
+
+	scoreAppleIconFile := func(dir, name string) int {
+		lower := strings.ToLower(name)
+		ext := strings.ToLower(filepath.Ext(lower))
+		score := 100
+		if ext == ".icns" {
+			score = -500
+		}
+		if strings.Contains(lower, "1024") {
+			score += 1000
+		}
+		if strings.Contains(lower, "@3x") {
+			score += 500
+		} else if strings.Contains(lower, "@2x") {
+			score += 300
+		}
+		dim := 0
+		if m := appleDimPairRe.FindStringSubmatch(lower); len(m) > 1 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				dim = v
+			}
+		} else if m := appleDimSingleRe.FindStringSubmatch(lower); len(m) > 1 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				dim = v
+			}
+		}
+		if dim > 0 {
+			score += dim
+		}
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			sz := int(st.Size() / 1024)
+			if sz > 200 {
+				sz = 200
+			}
+			score += sz
+		}
+		return score
+	}
+
+	rankAndroidIconFile := func(name string) int {
+		lower := strings.ToLower(name)
+		if strings.Contains(lower, "_background.") {
+			return 999
+		}
+		if androidMainIconRe.MatchString(lower) {
+			return 0
+		}
+		if androidRoundIconRe.MatchString(lower) {
+			return 1
+		}
+		if androidNamedIconRe.MatchString(lower) {
+			return 2
+		}
+		if androidFgIconRe.MatchString(lower) {
+			return 3
+		}
+		return 10
+	}
+
+	webAssetDirNames := map[string]bool{"public": true, "static": true, "assets": true, "resources": true}
+	excludedLogoDirs := make(map[string]bool, len(DefaultExcludedDirectories))
+	for _, dir := range DefaultExcludedDirectories {
+		excludedLogoDirs[dir] = true
+	}
+
+	type logoQueueItem struct {
+		dir           string
+		name          string
+		relPath       string
+		depth         int
+		inWebAssetDir bool
+		inXcassets    bool
+	}
+	var logoQueue []logoQueueItem
+	rootDirs := make([]string, 0, len(meta.directories))
+	for d := range meta.directories {
+		rootDirs = append(rootDirs, d)
+	}
+	sort.Strings(rootDirs)
+	for _, dirName := range rootDirs {
+		if strings.HasPrefix(dirName, ".") || excludedLogoDirs[dirName] {
 			continue
 		}
-		subDir := filepath.Join(projectDir, sub)
-		entries, err := os.ReadDir(subDir)
+		logoQueue = append(logoQueue, logoQueueItem{
+			dir:           filepath.Join(projectDir, dirName),
+			name:          dirName,
+			relPath:       dirName,
+			depth:         1,
+			inWebAssetDir: webAssetDirNames[dirName],
+			inXcassets:    strings.HasSuffix(strings.ToLower(dirName), ".xcassets"),
+		})
+	}
+
+	visitedLogoDirs := make(map[string]bool)
+	var playstoreIcons []string
+	var mobileIconResults []string
+	visitedLogoCount := 0
+	const maxLogoScanDirs = 400
+	const maxLogoScanDepth = 7
+
+	for len(logoQueue) > 0 && visitedLogoCount < maxLogoScanDirs {
+		current := logoQueue[0]
+		logoQueue = logoQueue[1:]
+		if visitedLogoDirs[current.dir] {
+			continue
+		}
+		visitedLogoDirs[current.dir] = true
+		visitedLogoCount++
+
+		// 1. iOS / Apple *.appiconset
+		if strings.HasSuffix(strings.ToLower(current.name), ".appiconset") {
+			entries, err := os.ReadDir(current.dir)
+			if err == nil {
+				var imgFiles []string
+				for _, entry := range entries {
+					if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+						continue
+					}
+					ext := strings.ToLower(filepath.Ext(entry.Name()))
+					if _, ok := imageExtensions[ext]; ok {
+						imgFiles = append(imgFiles, entry.Name())
+					}
+				}
+				sort.Strings(imgFiles)
+				if len(imgFiles) > 0 {
+					bestName := imgFiles[0]
+					bestScore := scoreAppleIconFile(current.dir, bestName)
+					for _, candidateName := range imgFiles[1:] {
+						s := scoreAppleIconFile(current.dir, candidateName)
+						if s > bestScore {
+							bestScore = s
+							bestName = candidateName
+						}
+					}
+					mobileIconResults = append(mobileIconResults, filepath.Join(current.dir, bestName))
+				}
+			}
+			continue
+		}
+
+		// 2. Android res directory
+		if current.name == "res" {
+			foundInRes := false
+			for _, densityDir := range androidDensityDirs {
+				targetDir := filepath.Join(current.dir, densityDir)
+				entries, err := os.ReadDir(targetDir)
+				if err != nil {
+					continue
+				}
+				var imgs []string
+				for _, entry := range entries {
+					if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+						continue
+					}
+					lower := strings.ToLower(entry.Name())
+					if strings.Contains(lower, "_background.") {
+						continue
+					}
+					ext := strings.ToLower(filepath.Ext(lower))
+					if ext == ".png" || ext == ".webp" || ext == ".svg" || ext == ".jpg" || ext == ".jpeg" {
+						imgs = append(imgs, entry.Name())
+					}
+				}
+				if len(imgs) > 0 {
+					sort.Slice(imgs, func(i, j int) bool {
+						ri, rj := rankAndroidIconFile(imgs[i]), rankAndroidIconFile(imgs[j])
+						if ri != rj {
+							return ri < rj
+						}
+						return imgs[i] < imgs[j]
+					})
+					mobileIconResults = append(mobileIconResults, filepath.Join(targetDir, imgs[0]))
+					foundInRes = true
+					break
+				}
+			}
+			if foundInRes {
+				continue
+			}
+		}
+
+		entries, err := os.ReadDir(current.dir)
 		if err != nil {
 			continue
 		}
+		var matchedWebFiles []string
+		var subDirs []string
+		lowerRel := strings.ToLower(filepath.ToSlash(current.relPath))
+		isNextAppDir := (current.name == "app" ||
+			lowerRel == "src/app" ||
+			strings.HasSuffix(lowerRel, "/src/app") ||
+			strings.HasSuffix(lowerRel, "/app")) &&
+			!strings.Contains(lowerRel, "android")
+
 		for _, entry := range entries {
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			if entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			ext := strings.ToLower(filepath.Ext(entry.Name()))
-			if _, ok := imageExtensions[ext]; ok && logoBasenameRe.MatchString(entry.Name()) {
-				pushCandidate(4, "public_assets", filepath.Join(subDir, entry.Name()))
+			name := entry.Name()
+			if !entry.IsDir() {
+				if current.inXcassets {
+					continue
+				}
+				if playstoreIconRe.MatchString(name) {
+					playstoreIcons = append(playstoreIcons, filepath.Join(current.dir, name))
+					continue
+				}
+				isTargetFavicon := webFaviconRe.MatchString(name)
+				isWebAsset := (current.inWebAssetDir || isNextAppDir) && webAssetIconRe.MatchString(name)
+				if isTargetFavicon || isWebAsset {
+					matchedWebFiles = append(matchedWebFiles, name)
+				}
+			} else if current.depth < maxLogoScanDepth {
+				if strings.HasPrefix(name, ".") || excludedLogoDirs[name] {
+					continue
+				}
+				subDirs = append(subDirs, name)
 			}
+		}
+
+		sort.Slice(matchedWebFiles, func(i, j int) bool {
+			ri, rj := rankWebAssetFile(matchedWebFiles[i]), rankWebAssetFile(matchedWebFiles[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return matchedWebFiles[i] < matchedWebFiles[j]
+		})
+		for _, fileName := range matchedWebFiles {
+			pushCandidate(4, "public_assets", filepath.Join(current.dir, fileName))
+		}
+
+		sort.Strings(subDirs)
+		for _, subName := range subDirs {
+			logoQueue = append(logoQueue, logoQueueItem{
+				dir:           filepath.Join(current.dir, subName),
+				name:          subName,
+				relPath:       current.relPath + "/" + subName,
+				depth:         current.depth + 1,
+				inWebAssetDir: current.inWebAssetDir || webAssetDirNames[subName],
+				inXcassets:    current.inXcassets || strings.HasSuffix(strings.ToLower(subName), ".xcassets"),
+			})
 		}
 	}
 
-	// Priority 5: iOS and Android App Icon directories
-	mobileIconDirs := []string{
-		filepath.Join(projectDir, "Assets.xcassets", "AppIcon.appiconset"),
-		filepath.Join(projectDir, "ios", "Runner", "Assets.xcassets", "AppIcon.appiconset"),
-		filepath.Join(projectDir, "app", "src", "main", "res", "mipmap-xxxhdpi"),
-		filepath.Join(projectDir, "app", "src", "main", "res", "mipmap-xxhdpi"),
-		filepath.Join(projectDir, "android", "app", "src", "main", "res", "mipmap-xxxhdpi"),
-	}
-	for _, iconDir := range mobileIconDirs {
-		if !PathInside(projectDir, iconDir) {
-			continue
-		}
-		entries, err := os.ReadDir(iconDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			ext := strings.ToLower(filepath.Ext(entry.Name()))
-			if _, ok := imageExtensions[ext]; ok {
-				pushCandidate(5, "mobile_icon", filepath.Join(iconDir, entry.Name()))
-				break
-			}
-		}
+	for _, p := range append(playstoreIcons, mobileIconResults...) {
+		pushCandidate(5, "mobile_icon", p)
 	}
 
 	// Priority 6: README image references (strictly capped at 64 KiB)

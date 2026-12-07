@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -126,25 +127,23 @@ func TestScheduleDedupeConcurrencyAndParentChildLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first TriggerSchedule: %v", err)
 	}
-	if first.Deduplicated || first.Skipped || first.RootTask == nil || len(first.ChildTasks) != 2 {
-		t.Fatalf("unexpected first trigger: %+v", first)
+	if first.Deduplicated || first.Skipped || first.RootTask == nil || len(first.ChildTasks) != 0 {
+		t.Fatalf("unexpected first trigger (expected 1 root task and 0 auto-split child tasks): %+v", first)
+	}
+	if first.RootTask.Scope != "bot" || first.RootTask.PrimaryProjectID != nil {
+		t.Fatalf("expected bot-scoped rootTask with nil primaryProjectId, got scope=%s proj=%v", first.RootTask.Scope, first.RootTask.PrimaryProjectID)
 	}
 	if first.RootTask.ScheduleID == nil || *first.RootTask.ScheduleID != sched.ID {
 		t.Fatalf("expected rootTask scheduleId=%s, got %v", sched.ID, first.RootTask.ScheduleID)
 	}
-	for _, ct := range first.ChildTasks {
-		if ct.ParentTaskID == nil || *ct.ParentTaskID != first.RootTask.ID {
-			t.Fatalf("child task missing parentTaskId: %+v", ct)
-		}
-		if ct.ScheduleID == nil || *ct.ScheduleID != sched.ID {
-			t.Fatalf("child task missing scheduleId: %+v", ct)
-		}
+	if len(first.ResolvedProjectIDs) != 2 {
+		t.Fatalf("expected 2 resolved hint project IDs, got %+v", first.ResolvedProjectIDs)
 	}
 
-	// Verify inbox sees parent + child tasks linked by scheduleId.
+	// Verify inbox sees the single root task linked by scheduleId (no fan-out child tasks).
 	inboxTasks, err := inboxSvc.ListInbox(ctx, domain.InboxFilter{ScheduleID: sched.ID})
-	if err != nil || len(inboxTasks) != 3 {
-		t.Fatalf("expected 3 tasks in inbox for schedule, got %d err=%v", len(inboxTasks), err)
+	if err != nil || len(inboxTasks) != 1 {
+		t.Fatalf("expected 1 task in inbox for schedule, got %d err=%v", len(inboxTasks), err)
 	}
 
 	// Same minute bucket -> deduplicated!
@@ -462,8 +461,8 @@ func TestBotOwnedScheduleInheritScopeAndContextSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second TriggerSchedule: %v", err)
 	}
-	if len(res2.ResolvedProjectIDs) != 2 || len(res2.ChildTasks) != 2 {
-		t.Fatalf("expected 2 dynamically resolved frontend projects & 2 child tasks, got ids=%v children=%d", res2.ResolvedProjectIDs, len(res2.ChildTasks))
+	if len(res2.ResolvedProjectIDs) != 2 || len(res2.ChildTasks) != 0 {
+		t.Fatalf("expected 2 dynamically resolved frontend hint projects & 0 auto-split child tasks, got ids=%v children=%d", res2.ResolvedProjectIDs, len(res2.ChildTasks))
 	}
 
 	// Filter schedule mode narrows within the Bot's managed scope:
@@ -489,6 +488,32 @@ func TestBotOwnedScheduleInheritScopeAndContextSnapshot(t *testing.T) {
 		t.Fatalf("expected [proj_fe_1] for filterTags=[marketing], got %v", res3.ResolvedProjectIDs)
 	}
 
+	// Default schedule (omitting projectScopeMode & targetProjectIds) defaults to "none" / "bot" with no project fan-out.
+	botOnlySched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:           "Daily Account Warmup",
+		PromptTemplate: "Run daily social check",
+		Cron:           "0 16 * * *",
+		BotID:          bot.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule bot-only: %v", err)
+	}
+	if botOnlySched.ProjectScopeMode != "none" || botOnlySched.TargetScope != "bot" {
+		t.Fatalf("expected projectScopeMode=none targetScope=bot, got %s/%s", botOnlySched.ProjectScopeMode, botOnlySched.TargetScope)
+	}
+	resBotOnly, err := svc.TriggerSchedule(ctx, botOnlySched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-05-05T16:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("bot-only TriggerSchedule: %v", err)
+	}
+	if len(resBotOnly.ResolvedProjectIDs) != 0 || len(resBotOnly.ChildTasks) != 0 || resBotOnly.RootTask == nil {
+		t.Fatalf("expected 0 resolved projects & 0 child tasks, got ids=%v children=%d root=%v", resBotOnly.ResolvedProjectIDs, len(resBotOnly.ChildTasks), resBotOnly.RootTask)
+	}
+	if err := svc.DeleteSchedule(ctx, botOnlySched.ID); err != nil {
+		t.Fatalf("DeleteSchedule botOnlySched: %v", err)
+	}
+
 	// DeleteSchedule works and removes it from ListBotSchedules.
 	if err := svc.DeleteSchedule(ctx, filterSched.ID); err != nil {
 		t.Fatalf("DeleteSchedule: %v", err)
@@ -496,5 +521,161 @@ func TestBotOwnedScheduleInheritScopeAndContextSnapshot(t *testing.T) {
 	remaining, err := svc.ListBotSchedules(ctx, bot.ID)
 	if err != nil || len(remaining) != 1 {
 		t.Fatalf("expected 1 remaining schedule after delete, got %d err=%v", len(remaining), err)
+	}
+}
+
+type mockExecutionService struct {
+	domain.ExecutionService
+	mu      sync.Mutex
+	started []domain.StartRunInput
+	runFunc func(context.Context, domain.StartRunInput) (domain.StartRunResult, error)
+}
+
+func (m *mockExecutionService) StartRun(ctx context.Context, input domain.StartRunInput) (domain.StartRunResult, error) {
+	m.mu.Lock()
+	m.started = append(m.started, input)
+	fn := m.runFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, input)
+	}
+	return domain.StartRunResult{
+		Run: domain.Run{
+			ID:     "run_mock_" + input.TaskID,
+			TaskID: input.TaskID,
+			Status: "completed",
+		},
+	}, nil
+}
+
+func (m *mockExecutionService) calls() []domain.StartRunInput {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]domain.StartRunInput, len(m.started))
+	copy(out, m.started)
+	return out
+}
+
+func TestScheduleTriggerDispatchesExecutionAndUpdatesOccurrenceStatus(t *testing.T) {
+	ctx := context.Background()
+	st := openSchedulerTestStore(t)
+	inboxSvc := inbox.NewService(st)
+
+	var mu sync.Mutex
+	currentNow := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return currentNow
+	}
+
+	var execErr error
+	mockExec := &mockExecutionService{
+		runFunc: func(_ context.Context, input domain.StartRunInput) (domain.StartRunResult, error) {
+			mu.Lock()
+			err := execErr
+			mu.Unlock()
+			if err != nil {
+				return domain.StartRunResult{}, err
+			}
+			return domain.StartRunResult{
+				Run: domain.Run{
+					ID:     "run_1",
+					TaskID: input.TaskID,
+					Status: "completed",
+				},
+			}, nil
+		},
+	}
+
+	svc := NewService(st, inboxSvc, WithClock(clock), WithExecution(mockExec))
+
+	sched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:           "Hourly Digest",
+		PromptTemplate: "Summarize latest workspace status",
+		Cron:           "0 * * * *",
+		Timezone:       "UTC",
+		BotID:          "bot-web",
+		ExecutorOverride: &domain.DynamicExecutorSpec{
+			Provider: "codex",
+			Model:    "gpt-5.4",
+		},
+		ConcurrencyPolicy:    "queue",
+		MisfirePolicy:        "run_once",
+		MaxActiveOccurrences: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	// 1. Due evaluation dispatches StartRun asynchronously and marks occurrence completed.
+	mu.Lock()
+	currentNow = time.Date(2026, 5, 1, 11, 1, 0, 0, time.UTC)
+	mu.Unlock()
+
+	dueResults, err := svc.EvaluateDueSchedules(ctx)
+	if err != nil {
+		t.Fatalf("EvaluateDueSchedules: %v", err)
+	}
+	if len(dueResults) != 1 || len(dueResults[0].TriggeredOccurrences) != 1 {
+		t.Fatalf("expected 1 triggered occurrence, got %+v", dueResults)
+	}
+	occ1 := dueResults[0].TriggeredOccurrences[0]
+	svc.Stop() // Wait for background occurrence goroutine to finish.
+
+	calls := mockExec.calls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 StartRun call, got %d", len(calls))
+	}
+	if calls[0].TaskID != occ1.RootTaskID || calls[0].Provider != "codex" || calls[0].Model != "gpt-5.4" {
+		t.Fatalf("unexpected StartRun input: %+v", calls[0])
+	}
+	if !strings.Contains(calls[0].Goal, "Summarize latest workspace status") {
+		t.Fatalf("expected prompt template in Goal, got %q", calls[0].Goal)
+	}
+
+	occs, err := svc.ListScheduleOccurrences(ctx, sched.ID, 10)
+	if err != nil || len(occs) != 1 || occs[0].Status != "completed" {
+		t.Fatalf("expected occurrence status=completed, got %+v err=%v", occs, err)
+	}
+
+	// 2. Deduplicated trigger does not re-dispatch StartRun.
+	if _, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: occ1.ScheduledAt,
+	}); err != nil {
+		t.Fatalf("dedupe TriggerSchedule: %v", err)
+	}
+	svc.Stop()
+	if got := len(mockExec.calls()); got != 1 {
+		t.Fatalf("expected dedupe trigger not to dispatch StartRun, got %d calls", got)
+	}
+
+	// 3. Execution failure marks occurrence failed with error message.
+	mu.Lock()
+	execErr = errors.New("provider unavailable")
+	currentNow = time.Date(2026, 5, 1, 12, 1, 0, 0, time.UTC)
+	mu.Unlock()
+
+	trigFail, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		ScheduledAt: "2026-05-01T12:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule fail case: %v", err)
+	}
+	svc.Stop()
+
+	occs, err = svc.ListScheduleOccurrences(ctx, sched.ID, 10)
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrences: %v", err)
+	}
+	var failedOcc *domain.ScheduleOccurrence
+	for i := range occs {
+		if occs[i].ID == trigFail.Occurrence.ID {
+			failedOcc = &occs[i]
+			break
+		}
+	}
+	if failedOcc == nil || failedOcc.Status != "failed" || failedOcc.Error == nil || !strings.Contains(*failedOcc.Error, "provider unavailable") {
+		t.Fatalf("expected failed occurrence with error, got %+v", failedOcc)
 	}
 }

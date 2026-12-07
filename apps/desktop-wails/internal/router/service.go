@@ -30,7 +30,7 @@ var validScopeModes = map[string]struct{}{
 	"explicit": {},
 }
 
-const botSelectCols = `id, name, role, enabled, avatar, description, instructions, custom_role_label,
+const botSelectCols = `id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
 	project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
 	policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
 	tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at`
@@ -139,6 +139,8 @@ func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (d
 		Avatar:              input.Avatar,
 		Description:         strings.TrimSpace(input.Description),
 		Instructions:        strings.TrimSpace(input.Instructions),
+		ChatIntro:           input.ChatIntro,
+		StarterPrompts:      normalizeStarterPrompts(input.StarterPrompts),
 		CustomRoleLabel:     input.CustomRoleLabel,
 		Role:                strings.TrimSpace(input.Role),
 		ProjectScope:        &scope,
@@ -195,6 +197,17 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 	}
 	if input.Instructions != nil {
 		updated.Instructions = strings.TrimSpace(*input.Instructions)
+	}
+	if input.ChatIntro != nil {
+		trimmedIntro := strings.TrimSpace(*input.ChatIntro)
+		if trimmedIntro == "" {
+			updated.ChatIntro = nil
+		} else {
+			updated.ChatIntro = &trimmedIntro
+		}
+	}
+	if input.StarterPrompts != nil {
+		updated.StarterPrompts = normalizeStarterPrompts(input.StarterPrompts)
 	}
 	if input.CustomRoleLabel != nil {
 		updated.CustomRoleLabel = input.CustomRoleLabel
@@ -305,15 +318,18 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 
 	scopeJSON, _ := json.Marshal(bot.ProjectScope)
 	policyJSON, _ := json.Marshal(bot.MemoryPolicy)
+	starterPrompts := normalizeStarterPrompts(bot.StarterPrompts)
+	bot.StarterPrompts = starterPrompts
+	starterPromptsJSON, _ := json.Marshal(starterPrompts)
 
 	_, err := s.st.DB().ExecContext(
 		ctx,
 		`INSERT INTO bots (
-			id, name, role, enabled, avatar, description, instructions, custom_role_label,
+			id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
 			project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
 			policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
 			tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -321,6 +337,8 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 			avatar = excluded.avatar,
 			description = excluded.description,
 			instructions = excluded.instructions,
+			chat_intro = excluded.chat_intro,
+			starter_prompts = excluded.starter_prompts,
 			custom_role_label = excluded.custom_role_label,
 			project_scope_json = excluded.project_scope_json,
 			skill_ids = excluded.skill_ids,
@@ -347,6 +365,8 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 		nullPtrArg(bot.Avatar),
 		nullStringArg(bot.Description),
 		nullStringArg(bot.Instructions),
+		nullPtrArg(bot.ChatIntro),
+		string(starterPromptsJSON),
 		nullPtrArg(bot.CustomRoleLabel),
 		string(scopeJSON),
 		mustMarshalStrings(bot.SkillIDs),
@@ -1353,13 +1373,29 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+func normalizeStarterPrompts(in []domain.BotStarterPrompt) []domain.BotStarterPrompt {
+	out := []domain.BotStarterPrompt{}
+	for _, item := range in {
+		label := strings.TrimSpace(item.Label)
+		prompt := strings.TrimSpace(item.Prompt)
+		if label == "" || prompt == "" {
+			continue
+		}
+		out = append(out, domain.BotStarterPrompt{Label: label, Prompt: prompt})
+		if len(out) >= 4 {
+			break
+		}
+	}
+	return out
+}
+
 func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	var b domain.BotProfile
 	var enabledInt int
-	var avatar, desc, instructions, customRole, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
-	var scopeRaw, skillIDsRaw, memPolicyRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
+	var avatar, desc, instructions, chatIntro, customRole, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
+	var starterPromptsRaw, scopeRaw, skillIDsRaw, memPolicyRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
 	if err := row.Scan(
-		&b.ID, &b.Name, &b.Role, &enabledInt, &avatar, &desc, &instructions, &customRole,
+		&b.ID, &b.Name, &b.Role, &enabledInt, &avatar, &desc, &instructions, &chatIntro, &starterPromptsRaw, &customRole,
 		&scopeRaw, &skillIDsRaw, &memPolicyRaw, &defProvider, &defModel,
 		&policyRef, &tagsRaw, &capsRaw,
 		&provider, &model, &allowedGroupsRaw, &allowedTagsRaw, &whitelistRaw, &skillsRaw,
@@ -1375,6 +1411,12 @@ func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	if instructions.Valid {
 		b.Instructions = instructions.String
 	}
+	b.ChatIntro = nullStrPtr(chatIntro)
+	var parsedPrompts []domain.BotStarterPrompt
+	if strings.TrimSpace(starterPromptsRaw) != "" {
+		_ = json.Unmarshal([]byte(starterPromptsRaw), &parsedPrompts)
+	}
+	b.StarterPrompts = normalizeStarterPrompts(parsedPrompts)
 	b.CustomRoleLabel = nullStrPtr(customRole)
 	sc := domain.DefaultBotProjectScope()
 	if strings.TrimSpace(scopeRaw) != "" {

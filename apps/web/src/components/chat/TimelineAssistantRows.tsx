@@ -98,6 +98,14 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         {ctx.assistantMessageFooter?.messageId === row.message.id ? (
           <div className="mt-3">{ctx.assistantMessageFooter.content}</div>
         ) : null}
+        {ctx.renderAssistantMessageFooter ? (
+          <div className="mt-2 empty:hidden">
+            {ctx.renderAssistantMessageFooter(
+              row.message.id,
+              row.projectedItem?.item.runId ?? row.message.runId ?? null,
+            )}
+          </div>
+        ) : null}
         {row.showAssistantMeta ? (
           <AssistantMessageMeta
             className="mt-1.5"

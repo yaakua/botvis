@@ -90,6 +90,7 @@ export interface SidebarCompactThreadRowProps {
   readonly jumpLabel: string | null;
   readonly project: EnvironmentProject | null;
   readonly projectDisplayName: string | null;
+  readonly showProjectBadge?: boolean | undefined;
   readonly onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
   readonly onThreadActivate: (threadRef: ScopedThreadRef) => void;
   readonly onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
@@ -269,6 +270,94 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     : {};
   const isSnoozedRow = props.variantAction === "unsnooze" && props.snoozeWakeLabelText !== null;
   const inFolder = props.variant === "folder" || props.variant === "folder-multiline";
+  const showProjectBadge =
+    props.showProjectBadge === true && !inFolder && Boolean(props.projectDisplayName);
+
+  const rowMainContent = (
+    <>
+      {statusLabel ? (
+        <i
+          aria-hidden
+          data-testid="sidebar-row-status-dot"
+          className={cn("block size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASS[statusLabel.kind])}
+        />
+      ) : null}
+      <ThreadStatusLabel status={statusLabel} className="hidden @[230px]:inline" />
+      {isRenaming ? (
+        <input
+          autoFocus
+          value={renamingTitle}
+          aria-label={gt("Thread title")}
+          onChange={(event) => onRenameTitleChange(event.target.value)}
+          onFocus={(event) => event.currentTarget.select()}
+          onKeyDown={handleRenameKeyDown}
+          onBlur={() => {
+            if (!renameCommittedRef.current) {
+              onCommitRename(threadRef, renamingTitle, thread.title);
+            }
+          }}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          className={cn(
+            "min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-card-foreground outline-none focus:border-foreground",
+            inFolder ? "text-xs" : "text-sm",
+          )}
+        />
+      ) : (
+        <span
+          ref={titleRef}
+          aria-hidden
+          className={cn(
+            sidebarListRowTitleClassName(props.isActive),
+            inFolder && "text-xs",
+            thread.titleRegeneration != null && "opacity-55",
+          )}
+        >
+          {thread.title}
+        </span>
+      )}
+      <SidebarListRowEnd
+        pinned={menuOpen}
+        labelClassName={inFolder ? "text-2xs" : undefined}
+        action={
+          <button
+            type="button"
+            data-thread-selection-safe
+            aria-label={gt("Thread actions for {title}", { title: thread.title })}
+            className={sidebarListRowActionClassName(menuOpen)}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={openMenu}
+          >
+            <EllipsisIcon />
+          </button>
+        }
+      >
+        {props.jumpLabel ? (
+          // Held jump keys name the shortcut where the time is, in the time's style.
+          <span data-fading-label className={sidebarListRowFadingLabelClassName(menuOpen)}>
+            {props.jumpLabel}
+          </span>
+        ) : isSnoozedRow ? (
+          <span
+            data-fading-label
+            className={cn("text-info-foreground", sidebarListRowFadingLabelClassName(menuOpen))}
+          >
+            {props.snoozeWakeLabelText}
+          </span>
+        ) : (
+          <ProductThreadRowAccessory
+            environmentId={thread.environmentId}
+            threadId={thread.id}
+            fallback={
+              <span data-fading-label className={sidebarListRowFadingLabelClassName(menuOpen)}>
+                <CompactRelativeTime timestamp={thread.latestUserMessageAt ?? thread.updatedAt} />
+              </span>
+            }
+          />
+        )}
+      </SidebarListRowEnd>
+    </>
+  );
 
   return (
     <li
@@ -278,7 +367,9 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
       {...(fileDropHandlers ?? {})}
       className={cn(
         "list-none [content-visibility:auto]",
-        SIDEBAR_LIST_ROW_INTRINSIC_SIZE,
+        showProjectBadge
+          ? "[contain-intrinsic-size:auto_--spacing(13)]"
+          : SIDEBAR_LIST_ROW_INTRINSIC_SIZE,
         inFolder ? "pb-0.5" : SIDEBAR_LIST_ROW_SPACING,
         sortable?.isDragging && "relative z-20",
       )}
@@ -298,6 +389,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
                 SIDEBAR_LIST_ROW,
                 "@container",
                 inFolder && "h-7.5 ps-6 pe-2 text-xs",
+                showProjectBadge && "h-auto items-start py-1.5",
                 props.isActive
                   ? SIDEBAR_LIST_ROW_ACTIVE
                   : isSelected || props.sweepAction !== null
@@ -336,97 +428,33 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
             />
           }
         >
-          <SidebarThreadProjectIcons
-            thread={thread}
-            project={props.project}
-            iconClassName={inFolder ? "size-3.5" : undefined}
-          />
-          {statusLabel ? (
-            <i
-              aria-hidden
-              data-testid="sidebar-row-status-dot"
-              className={cn(
-                "block size-1.5 shrink-0 rounded-full",
-                STATUS_DOT_CLASS[statusLabel.kind],
-              )}
-            />
-          ) : null}
-          <ThreadStatusLabel status={statusLabel} className="hidden @[230px]:inline" />
-          {isRenaming ? (
-            <input
-              autoFocus
-              value={renamingTitle}
-              aria-label={gt("Thread title")}
-              onChange={(event) => onRenameTitleChange(event.target.value)}
-              onFocus={(event) => event.currentTarget.select()}
-              onKeyDown={handleRenameKeyDown}
-              onBlur={() => {
-                if (!renameCommittedRef.current) {
-                  onCommitRename(threadRef, renamingTitle, thread.title);
-                }
-              }}
-              onClick={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              className={cn(
-                "min-w-0 flex-1 rounded-sm border border-input bg-card px-1 text-card-foreground outline-none focus:border-foreground",
-                inFolder ? "text-xs" : "text-sm",
-              )}
-            />
-          ) : (
-            <span
-              ref={titleRef}
-              aria-hidden
-              className={cn(
-                sidebarListRowTitleClassName(props.isActive),
-                inFolder && "text-xs",
-                thread.titleRegeneration != null && "opacity-55",
-              )}
-            >
-              {thread.title}
-            </span>
-          )}
-          <SidebarListRowEnd
-            pinned={menuOpen}
-            labelClassName={inFolder ? "text-2xs" : undefined}
-            action={
-              <button
-                type="button"
-                data-thread-selection-safe
-                aria-label={gt("Thread actions for {title}", { title: thread.title })}
-                className={sidebarListRowActionClassName(menuOpen)}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={openMenu}
-              >
-                <EllipsisIcon />
-              </button>
-            }
-          >
-            {props.jumpLabel ? (
-              // Held jump keys name the shortcut where the time is, in the time's style.
-              <span data-fading-label className={sidebarListRowFadingLabelClassName(menuOpen)}>
-                {props.jumpLabel}
+          {showProjectBadge ? (
+            <>
+              <span className="mt-0.5 flex shrink-0 items-center">
+                <SidebarThreadProjectIcons thread={thread} project={props.project} />
               </span>
-            ) : isSnoozedRow ? (
-              <span
-                data-fading-label
-                className={cn("text-info-foreground", sidebarListRowFadingLabelClassName(menuOpen))}
-              >
-                {props.snoozeWakeLabelText}
-              </span>
-            ) : (
-              <ProductThreadRowAccessory
-                environmentId={thread.environmentId}
-                threadId={thread.id}
-                fallback={
-                  <span data-fading-label className={sidebarListRowFadingLabelClassName(menuOpen)}>
-                    <CompactRelativeTime
-                      timestamp={thread.latestUserMessageAt ?? thread.updatedAt}
-                    />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-1.5">{rowMainContent}</span>
+                <span className="flex min-w-0 items-center">
+                  <span
+                    data-testid="sidebar-row-project-badge"
+                    className="inline-flex max-w-full items-center truncate rounded border border-sidebar-border/80 bg-sidebar-row-hover/65 px-1.5 py-px text-3xs leading-tight text-sidebar-muted-foreground"
+                  >
+                    {props.projectDisplayName}
                   </span>
-                }
+                </span>
+              </span>
+            </>
+          ) : (
+            <>
+              <SidebarThreadProjectIcons
+                thread={thread}
+                project={props.project}
+                iconClassName={inFolder ? "size-3.5" : undefined}
               />
-            )}
-          </SidebarListRowEnd>
+              {rowMainContent}
+            </>
+          )}
           {thread.titleRegeneration != null ? (
             <span role="status" className="sr-only">
               <T>Regenerating title</T>

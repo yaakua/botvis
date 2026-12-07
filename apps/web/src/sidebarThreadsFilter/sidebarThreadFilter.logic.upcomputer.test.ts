@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   classifySidebarThreadFilterState,
   filterSidebarThreads,
+  sortSidebarProjectFolders,
 } from "./sidebarThreadFilter.logic";
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -89,6 +90,60 @@ describe("sidebarThreadFilter.logic", () => {
       needsAttention: false,
       isUnread: false,
     });
+  });
+
+  it("clears failed and rate-limited attention once the user visits the thread", () => {
+    const failed = makeThread("failed", {
+      lastVisitedAt: null,
+      runtime: {
+        status: "failed",
+        lastErrorClass: null,
+      } as unknown as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "run-fail",
+        status: "failed",
+        completedAt: "2026-12-01T10:02:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+
+    // Unvisited or visited before the failure still needs attention.
+    expect(classifySidebarThreadFilterState(failed, undefined).needsAttention).toBe(true);
+    expect(
+      classifySidebarThreadFilterState(
+        { ...failed, lastVisitedAt: "2026-12-01T10:01:00.000Z" },
+        undefined,
+      ).needsAttention,
+    ).toBe(true);
+
+    // Visited at or after the failure clears the attention badge.
+    expect(
+      classifySidebarThreadFilterState(
+        { ...failed, lastVisitedAt: "2026-12-01T10:02:00.000Z" },
+        undefined,
+      ).needsAttention,
+    ).toBe(false);
+    expect(
+      classifySidebarThreadFilterState(
+        { ...failed, lastVisitedAt: "2026-12-01T10:05:00.000Z" },
+        undefined,
+      ).needsAttention,
+    ).toBe(false);
+
+    // Error without latestRun.completedAt also clears once visited.
+    const failedNoRun = makeThread("failed-no-run", {
+      lastVisitedAt: null,
+      runtime: {
+        status: "failed",
+        lastErrorClass: null,
+      } as unknown as EnvironmentThreadShell["runtime"],
+    });
+    expect(classifySidebarThreadFilterState(failedNoRun, undefined).needsAttention).toBe(true);
+    expect(
+      classifySidebarThreadFilterState(
+        { ...failedNoRun, lastVisitedAt: "2026-12-01T10:05:00.000Z" },
+        undefined,
+      ).needsAttention,
+    ).toBe(false);
   });
 
   it("focus mode keeps running, needs-attention, pinned, recent N, and hides older idle threads", () => {
@@ -223,5 +278,55 @@ describe("sidebarThreadFilter.logic", () => {
       selectedThreadKeys: new Set(),
     });
     expect(byTitle.threads.map((t) => t.id)).toEqual(["attention", "running", "idle-new"]);
+  });
+
+  it("sorts project folders by name, status, and newest thread created time", () => {
+    const folders = [
+      {
+        group: { displayName: "yinziai-v3-web", archived: false },
+        threads: [makeThread("t-idle", { createdAt: "2026-12-01T10:00:00.000Z" })],
+      },
+      {
+        group: { displayName: "getproxy-dev", archived: false },
+        threads: [
+          makeThread("t-attention", {
+            hasPendingApprovals: true,
+            createdAt: "2026-12-01T12:00:00.000Z",
+          }),
+        ],
+      },
+      {
+        group: { displayName: "plausible-analytics", archived: false },
+        threads: [
+          makeThread("t-running", {
+            runtime: {
+              status: "running",
+              lastErrorClass: null,
+            } as EnvironmentThreadShell["runtime"],
+            createdAt: "2026-12-01T11:00:00.000Z",
+          }),
+        ],
+      },
+      {
+        group: { displayName: "alpha-archived", archived: true },
+        threads: [],
+      },
+    ];
+
+    expect(sortSidebarProjectFolders(folders, "title", {}).map((f) => f.group.displayName)).toEqual(
+      ["getproxy-dev", "plausible-analytics", "yinziai-v3-web", "alpha-archived"],
+    );
+
+    expect(
+      sortSidebarProjectFolders(folders, "status", {}).map((f) => f.group.displayName),
+    ).toEqual(["plausible-analytics", "getproxy-dev", "yinziai-v3-web", "alpha-archived"]);
+
+    expect(
+      sortSidebarProjectFolders(folders, "created", {}).map((f) => f.group.displayName),
+    ).toEqual(["getproxy-dev", "plausible-analytics", "yinziai-v3-web", "alpha-archived"]);
+
+    expect(
+      sortSidebarProjectFolders(folders, "recent", {}).map((f) => f.group.displayName),
+    ).toEqual(["yinziai-v3-web", "getproxy-dev", "plausible-analytics", "alpha-archived"]);
   });
 });

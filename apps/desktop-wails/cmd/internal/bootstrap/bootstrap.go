@@ -172,6 +172,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		inboxSvc,
 		scheduler.WithRouter(routerSvc),
 		scheduler.WithGovernance(govSvc),
+		scheduler.WithExecution(execSvc),
 	)
 
 	cp := &controlPlane{

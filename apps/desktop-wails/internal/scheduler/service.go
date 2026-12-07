@@ -68,6 +68,13 @@ func WithGovernance(g domain.GovernanceService) Option {
 	}
 }
 
+// WithExecution injects ExecutionService so triggered schedule occurrences launch real provider runs.
+func WithExecution(e domain.ExecutionService) Option {
+	return func(s *Service) {
+		s.execution = e
+	}
+}
+
 // EvaluateScheduleResult summarizes due triggers and skipped misfires for one schedule.
 type EvaluateScheduleResult struct {
 	ScheduleID           string                      `json:"scheduleId"`
@@ -81,11 +88,13 @@ type Service struct {
 	inbox        domain.InboxService
 	router       domain.RouterService
 	governance   domain.GovernanceService
+	execution    domain.ExecutionService
 	pollInterval time.Duration
 	now          func() time.Time
 	onTriggered  func(context.Context, domain.TriggerScheduleResult)
 
 	mu     sync.Mutex
+	runCtx context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
@@ -115,6 +124,7 @@ func (s *Service) Start(ctx context.Context) {
 		return
 	}
 	loopCtx, cancel := context.WithCancel(ctx)
+	s.runCtx = loopCtx
 	s.cancel = cancel
 	interval := s.pollInterval
 	s.wg.Add(1)
@@ -142,6 +152,7 @@ func (s *Service) Stop() {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.cancel = nil
+	s.runCtx = nil
 	s.mu.Unlock()
 
 	if cancel != nil {
@@ -307,18 +318,6 @@ func (s *Service) CreateSchedule(ctx context.Context, input domain.CreateSchedul
 		return domain.Schedule{}, err
 	}
 
-	targetScope := strings.TrimSpace(input.TargetScope)
-	if targetScope == "" {
-		if len(input.TargetProjectIDs) == 1 && strings.TrimSpace(input.ProjectScopeMode) == "explicit" {
-			targetScope = "project"
-		} else {
-			targetScope = "portfolio"
-		}
-	}
-	if targetScope != "bot" && targetScope != "global" && targetScope != "portfolio" && targetScope != "project" {
-		return domain.Schedule{}, domain.NewValidationError("invalid targetScope %q", targetScope)
-	}
-
 	scopeMode := strings.TrimSpace(input.ProjectScopeMode)
 	if scopeMode == "" {
 		if len(input.TargetProjectIDs) > 0 {
@@ -326,11 +325,25 @@ func (s *Service) CreateSchedule(ctx context.Context, input domain.CreateSchedul
 		} else if len(input.FilterTags) > 0 {
 			scopeMode = "filter"
 		} else {
-			scopeMode = "inherit_bot"
+			scopeMode = "none"
 		}
 	}
-	if scopeMode != "inherit_bot" && scopeMode != "filter" && scopeMode != "explicit" {
+	if scopeMode != "none" && scopeMode != "inherit_bot" && scopeMode != "filter" && scopeMode != "explicit" {
 		return domain.Schedule{}, domain.NewValidationError("invalid projectScopeMode %q", scopeMode)
+	}
+
+	targetScope := strings.TrimSpace(input.TargetScope)
+	if targetScope == "" {
+		if scopeMode == "none" {
+			targetScope = "bot"
+		} else if len(input.TargetProjectIDs) == 1 && scopeMode == "explicit" {
+			targetScope = "project"
+		} else {
+			targetScope = "portfolio"
+		}
+	}
+	if targetScope != "bot" && targetScope != "global" && targetScope != "portfolio" && targetScope != "project" {
+		return domain.Schedule{}, domain.NewValidationError("invalid targetScope %q", targetScope)
 	}
 
 	concPolicy := strings.TrimSpace(input.ConcurrencyPolicy)
@@ -483,7 +496,7 @@ func (s *Service) UpdateSchedule(ctx context.Context, scheduleID string, input d
 		}
 		if input.ProjectScopeMode != nil {
 			v := strings.TrimSpace(*input.ProjectScopeMode)
-			if v != "inherit_bot" && v != "filter" && v != "explicit" {
+			if v != "none" && v != "inherit_bot" && v != "filter" && v != "explicit" {
 				return domain.NewValidationError("invalid projectScopeMode %q", v)
 			}
 			updated.ProjectScopeMode = v
@@ -604,6 +617,7 @@ func (s *Service) triggerScheduleAt(
 	}
 
 	var result domain.TriggerScheduleResult
+	var triggeredSchedule domain.Schedule
 	var pendingEvents []domain.DomainEvent
 
 	err = s.st.InTx(ctx, func(tx *sql.Tx) error {
@@ -614,6 +628,7 @@ func (s *Service) triggerScheduleAt(
 		if sched == nil {
 			return domain.NewNotFoundError("schedule %q not found", scheduleID)
 		}
+		triggeredSchedule = *sched
 
 		// Check occurrence dedupeKey first.
 		existingOcc, err := getOccurrenceByDedupeKeyTx(ctx, tx, dedupeKey)
@@ -644,6 +659,32 @@ func (s *Service) triggerScheduleAt(
 				Skipped:            existingOcc.Status == "skipped",
 			}
 			return nil
+		}
+
+		// Reconcile any active occurrences whose backing root task has already completed, failed, cancelled, or been deleted.
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE schedule_occurrences
+			 SET status = CASE
+				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN 'completed'
+				ELSE 'failed'
+			 END,
+			 completed_at = COALESCE(completed_at, ?),
+			 error = CASE
+				WHEN EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status = 'done') THEN error
+				ELSE COALESCE(error, 'Backing task ended or no longer exists')
+			 END
+			 WHERE schedule_id = ?
+			   AND status IN ('pending', 'running')
+			   AND (
+				 root_task_id = ''
+				 OR NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id)
+				 OR EXISTS (SELECT 1 FROM tasks WHERE tasks.id = schedule_occurrences.root_task_id AND tasks.status IN ('done', 'failed', 'cancelled'))
+			   )`,
+			nowISO,
+			scheduleID,
+		); err != nil {
+			return fmt.Errorf("reconcile terminal schedule occurrences: %w", err)
 		}
 
 		var activeCount int
@@ -710,7 +751,9 @@ func (s *Service) triggerScheduleAt(
 
 		isQueued := activeCount >= sched.MaxActiveOccurrences && sched.ConcurrencyPolicy == "queue"
 
-		// Dynamically resolve target projects according to projectScopeMode ("inherit_bot"|"filter"|"explicit").
+		// Dynamically resolve reference hint projects according to projectScopeMode.
+		// The framework never auto-splits a schedule into per-project child tasks;
+		// AI actively decides on demand via MCP tools whether project-scoped dispatch is needed.
 		projectIDs, err := s.resolveScheduleProjectIDsTx(ctx, tx, *sched)
 		if err != nil {
 			return err
@@ -720,17 +763,13 @@ func (s *Service) triggerScheduleAt(
 		contextSummary, contextMeta := buildBotContextSnapshotTx(ctx, tx, *sched)
 
 		occID := newID("occ")
-		var rootPrimaryProj *string
-		if len(projectIDs) == 1 {
-			p := projectIDs[0]
-			rootPrimaryProj = &p
-		}
 
 		rootMeta := map[string]any{
 			"scheduledAt":        scheduledAt,
 			"dedupeKey":          dedupeKey,
 			"projectScopeMode":   sched.ProjectScopeMode,
 			"resolvedProjectIds": projectIDs,
+			"hintProjectIds":     projectIDs,
 			"inheritBotMemory":   sched.InheritBotMemory,
 			"inheritBotSkills":   sched.InheritBotSkills,
 		}
@@ -747,8 +786,8 @@ func (s *Service) triggerScheduleAt(
 		rootTask, err := insertScheduleTaskTx(ctx, tx, scheduleTaskParams{
 			Title:            fmt.Sprintf("[Schedule] %s", sched.Name),
 			Description:      sched.PromptTemplate,
-			Scope:            sched.TargetScope,
-			PrimaryProjectID: rootPrimaryProj,
+			Scope:            "bot",
+			PrimaryProjectID: nil,
 			ScheduleID:       sched.ID,
 			OccurrenceID:     occID,
 			AssignedBotID:    sched.BotID,
@@ -767,72 +806,25 @@ func (s *Service) triggerScheduleAt(
 		pendingEvents = append(pendingEvents, evRoot)
 
 		childTasks := []domain.Task{}
-		if len(projectIDs) > 1 || (len(projectIDs) == 1 && sched.TargetScope == "portfolio") {
-			for idx, pid := range projectIDs {
-				projName, err := getProjectNameTx(ctx, tx, pid)
-				if err != nil {
-					return err
-				}
-				if projName == "" {
-					projName = pid
-				}
-				pidCopy := pid
-				childMeta := map[string]any{
-					"scheduledAt":      scheduledAt,
-					"dedupeKey":        dedupeKey,
-					"inheritBotMemory": sched.InheritBotMemory,
-					"inheritBotSkills": sched.InheritBotSkills,
-				}
-				if contextSummary != nil {
-					childMeta["contextSummary"] = *contextSummary
-				}
-				if sched.ExecutorOverride != nil {
-					childMeta["executorSpec"] = sched.ExecutorOverride
-				}
-				child, err := insertScheduleTaskTx(ctx, tx, scheduleTaskParams{
-					Title:            fmt.Sprintf("%s - %s", sched.Name, projName),
-					Description:      sched.PromptTemplate,
-					Scope:            "project",
-					PrimaryProjectID: &pidCopy,
-					ParentTaskID:     &rootTask.ID,
-					ScheduleID:       sched.ID,
-					OccurrenceID:     occID,
-					AssignedBotID:    sched.BotID,
-					Metadata:         childMeta,
-					NowISO:           nowISO,
-				})
-				if err != nil {
-					return err
-				}
-				if err := upsertTaskProjectLinkTx(ctx, tx, domain.TaskProjectLink{
-					TaskID:       rootTask.ID,
-					ProjectID:    pid,
-					Relation:     "child",
-					DisplayOrder: idx,
-				}); err != nil {
-					return err
-				}
-				evChild, err := s.st.Events().AppendTx(ctx, tx, "task", child.ID, "task.created", map[string]any{
-					"task":         child,
-					"parentTaskId": rootTask.ID,
-				}, nowTS)
-				if err != nil {
-					return err
-				}
-				pendingEvents = append(pendingEvents, evChild)
-				evLink, err := s.st.Events().AppendTx(ctx, tx, "task", rootTask.ID, "task.project_linked", map[string]any{
-					"taskId":       rootTask.ID,
-					"projectId":    pid,
-					"relation":     "child",
-					"displayOrder": idx,
-					"childTaskId":  child.ID,
-				}, nowTS)
-				if err != nil {
-					return err
-				}
-				pendingEvents = append(pendingEvents, evLink)
-				childTasks = append(childTasks, child)
+		for idx, pid := range projectIDs {
+			if err := upsertTaskProjectLinkTx(ctx, tx, domain.TaskProjectLink{
+				TaskID:       rootTask.ID,
+				ProjectID:    pid,
+				Relation:     "observed",
+				DisplayOrder: idx,
+			}); err != nil {
+				return err
 			}
+			evLink, err := s.st.Events().AppendTx(ctx, tx, "task", rootTask.ID, "task.project_linked", map[string]any{
+				"taskId":       rootTask.ID,
+				"projectId":    pid,
+				"relation":     "observed",
+				"displayOrder": idx,
+			}, nowTS)
+			if err != nil {
+				return err
+			}
+			pendingEvents = append(pendingEvents, evLink)
 		}
 
 		occStatus := "running"
@@ -903,10 +895,134 @@ func (s *Service) triggerScheduleAt(
 	for _, ev := range pendingEvents {
 		s.st.Events().Publish(ev)
 	}
-	if !result.Deduplicated && !result.Skipped && s.onTriggered != nil {
-		s.onTriggered(ctx, result)
+	if !result.Deduplicated && !result.Skipped {
+		if s.onTriggered != nil {
+			s.onTriggered(ctx, result)
+		}
+		if s.execution != nil && result.RootTask != nil && result.Occurrence.Status == "running" {
+			s.launchOccurrenceAsync(ctx, triggeredSchedule, result)
+		}
 	}
 	return result, nil
+}
+
+func (s *Service) launchOccurrenceAsync(
+	ctx context.Context,
+	sched domain.Schedule,
+	result domain.TriggerScheduleResult,
+) {
+	s.mu.Lock()
+	execCtx := s.runCtx
+	if execCtx == nil {
+		execCtx = context.WithoutCancel(ctx)
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		s.executeOccurrence(execCtx, sched, result)
+	}()
+}
+
+func (s *Service) executeOccurrence(
+	ctx context.Context,
+	sched domain.Schedule,
+	result domain.TriggerScheduleResult,
+) {
+	if s.execution == nil || result.RootTask == nil {
+		return
+	}
+
+	provider := ""
+	model := ""
+	if sched.ExecutorOverride != nil {
+		provider = strings.TrimSpace(sched.ExecutorOverride.Provider)
+		model = strings.TrimSpace(sched.ExecutorOverride.Model)
+	}
+	if provider == "" || model == "" {
+		botProvider, botModel := s.lookupBotModel(ctx, sched.BotID)
+		if provider == "" {
+			provider = botProvider
+		}
+		if model == "" {
+			model = botModel
+		}
+	}
+
+	goal := strings.TrimSpace(sched.PromptTemplate)
+	if result.ContextSummary != nil && strings.TrimSpace(*result.ContextSummary) != "" {
+		goal = fmt.Sprintf("%s\n\nContext:\n%s", goal, strings.TrimSpace(*result.ContextSummary))
+	}
+
+	var projectID *string
+	if len(result.ResolvedProjectIDs) == 1 && strings.TrimSpace(result.ResolvedProjectIDs[0]) != "" {
+		pid := strings.TrimSpace(result.ResolvedProjectIDs[0])
+		projectID = &pid
+	}
+
+	autoComplete := true
+	runRes, err := s.execution.StartRun(ctx, domain.StartRunInput{
+		RequestID:      "sched:" + result.Occurrence.ID,
+		TaskID:         result.RootTask.ID,
+		ConversationID: sched.ReportConversationID,
+		ProjectID:      projectID,
+		Provider:       provider,
+		Model:          model,
+		Goal:           goal,
+		AutoComplete:   &autoComplete,
+		ExecutorSpec:   sched.ExecutorOverride,
+	})
+
+	updateCtx := context.WithoutCancel(ctx)
+	if err != nil {
+		errMsg := err.Error()
+		_, _ = s.UpdateOccurrenceStatus(updateCtx, result.Occurrence.ID, "failed", &errMsg)
+		s.updateScheduleTaskStatus(updateCtx, result.RootTask.ID, "failed")
+		return
+	}
+
+	switch runRes.Run.Status {
+	case "failed", "cancelled":
+		errMsg := "schedule run " + runRes.Run.Status
+		if runRes.Run.Error != nil && strings.TrimSpace(*runRes.Run.Error) != "" {
+			errMsg = strings.TrimSpace(*runRes.Run.Error)
+		}
+		_, _ = s.UpdateOccurrenceStatus(updateCtx, result.Occurrence.ID, "failed", &errMsg)
+		s.updateScheduleTaskStatus(updateCtx, result.RootTask.ID, "failed")
+	default:
+		_, _ = s.UpdateOccurrenceStatus(updateCtx, result.Occurrence.ID, "completed", nil)
+		s.updateScheduleTaskStatus(updateCtx, result.RootTask.ID, "done")
+	}
+}
+
+func (s *Service) updateScheduleTaskStatus(ctx context.Context, taskID, status string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	nowISO := s.now().UTC().Format(time.RFC3339Nano)
+	_, _ = s.st.DB().ExecContext(
+		ctx,
+		"UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
+		status,
+		nowISO,
+		taskID,
+	)
+}
+
+func (s *Service) lookupBotModel(ctx context.Context, botID string) (string, string) {
+	if strings.TrimSpace(botID) == "" {
+		return "", ""
+	}
+	var provider, model sql.NullString
+	if err := s.st.DB().QueryRowContext(
+		ctx,
+		"SELECT provider, model FROM bots WHERE id = ?",
+		botID,
+	).Scan(&provider, &model); err != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(provider.String), strings.TrimSpace(model.String)
 }
 
 // EvaluateDueSchedules checks all enabled schedules and applies misfirePolicy
@@ -1128,9 +1244,18 @@ func (s *Service) resolveScheduleProjectIDsTx(ctx context.Context, tx *sql.Tx, s
 	if mode == "" {
 		if len(sched.TargetProjectIDs) > 0 {
 			mode = "explicit"
+		} else if len(sched.FilterTags) > 0 {
+			mode = "filter"
 		} else {
-			mode = "inherit_bot"
+			mode = "none"
 		}
+	}
+
+	if mode == "none" {
+		return []string{}, nil
+	}
+	if (sched.TargetScope == "bot" || sched.TargetScope == "global") && mode != "explicit" && mode != "filter" {
+		return []string{}, nil
 	}
 
 	if mode == "explicit" {
@@ -1149,6 +1274,16 @@ func (s *Service) resolveScheduleProjectIDsTx(ctx context.Context, tx *sql.Tx, s
 	botScope := domain.DefaultBotProjectScope()
 	if scopeRaw.Valid && strings.TrimSpace(scopeRaw.String) != "" {
 		_ = json.Unmarshal([]byte(scopeRaw.String), &botScope)
+	}
+	// Safety guard: an unrestricted Bot (mode == "all") must not fan out a single
+	// inherit_bot schedule across every discovered project on disk.
+	if mode == "inherit_bot" && (botScope.Mode == "" || botScope.Mode == "all") {
+		if len(sched.TargetProjectIDs) > 0 {
+			ids := make([]string, len(sched.TargetProjectIDs))
+			copy(ids, sched.TargetProjectIDs)
+			return ids, nil
+		}
+		return []string{}, nil
 	}
 	managed := router.ResolveProjectScope(&botScope, allProjects)
 
@@ -1527,15 +1662,6 @@ func listActiveProjectIDsTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
-}
-
-func getProjectNameTx(ctx context.Context, tx *sql.Tx, projectID string) (string, error) {
-	var name string
-	err := tx.QueryRowContext(ctx, "SELECT name FROM projects WHERE id = ?", projectID).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return name, err
 }
 
 type rowScanner interface {

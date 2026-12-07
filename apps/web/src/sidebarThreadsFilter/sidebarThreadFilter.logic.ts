@@ -42,6 +42,19 @@ export interface SidebarThreadFilterCounts {
   readonly attention: number;
 }
 
+function isFailureUnseen(
+  completedAt: string | null | undefined,
+  lastVisitedAt: string | undefined,
+): boolean {
+  if (!lastVisitedAt) return true;
+  const visitedMs = Date.parse(lastVisitedAt);
+  if (Number.isNaN(visitedMs)) return true;
+  if (!completedAt) return false;
+  const completedMs = Date.parse(completedAt);
+  if (Number.isNaN(completedMs)) return false;
+  return completedMs > visitedMs;
+}
+
 export function classifySidebarThreadFilterState(
   thread: Pick<
     EnvironmentThreadShell,
@@ -62,12 +75,14 @@ export function classifySidebarThreadFilterState(
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const isRunning = status === "preparing" || status === "working" || status === "waiting";
+  const isFailureNeedingAttention =
+    (status === "failed" || status === "limited") &&
+    isFailureUnseen(thread.latestRun?.completedAt, lastVisitedAt);
   const needsAttention =
     status === "approval" ||
     status === "input" ||
     status === "request" ||
-    status === "failed" ||
-    status === "limited" ||
+    isFailureNeedingAttention ||
     isUnread;
   return { status, isRunning, needsAttention, isUnread };
 }
@@ -103,6 +118,66 @@ export function sortSidebarThreads<T extends EnvironmentThreadShell>(
     }
     return left.title.localeCompare(right.title, undefined, { sensitivity: "base" });
   });
+}
+
+export function sortSidebarProjectFolders<
+  TGroup extends {
+    readonly displayName: string;
+    readonly archived?: boolean;
+  },
+  TThread extends EnvironmentThreadShell,
+  TFolder extends {
+    readonly group: TGroup;
+    readonly threads: ReadonlyArray<TThread>;
+  },
+>(
+  folders: ReadonlyArray<TFolder>,
+  sortMode: SidebarThreadSortMode,
+  localLastVisitedAtById: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<TFolder> {
+  if (sortMode === "recent" || folders.length <= 1) return folders;
+
+  const indexed = folders.map((folder, index) => {
+    let statusRank = folder.threads.length > 0 ? 2 : 3;
+    let newestCreatedMs = 0;
+    for (const thread of folder.threads) {
+      if (sortMode === "status") {
+        const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+        const classified = classifySidebarThreadFilterState(thread, localLastVisitedAtById[key]);
+        const rank = statusSortRank(classified);
+        if (rank < statusRank) statusRank = rank;
+      } else if (sortMode === "created") {
+        const createdMs = parseTimestamp(thread.createdAt);
+        if (createdMs > newestCreatedMs) newestCreatedMs = createdMs;
+      }
+    }
+    return { folder, index, statusRank, newestCreatedMs };
+  });
+
+  indexed.sort((left, right) => {
+    const leftArchived = left.folder.group.archived === true ? 1 : 0;
+    const rightArchived = right.folder.group.archived === true ? 1 : 0;
+    if (leftArchived !== rightArchived) return leftArchived - rightArchived;
+
+    if (sortMode === "title") {
+      const cmp = left.folder.group.displayName.localeCompare(
+        right.folder.group.displayName,
+        undefined,
+        { sensitivity: "base" },
+      );
+      return cmp !== 0 ? cmp : left.index - right.index;
+    }
+    if (sortMode === "status") {
+      if (left.statusRank !== right.statusRank) return left.statusRank - right.statusRank;
+      return left.index - right.index;
+    }
+    if (left.newestCreatedMs !== right.newestCreatedMs) {
+      return right.newestCreatedMs - left.newestCreatedMs;
+    }
+    return left.index - right.index;
+  });
+
+  return indexed.map((entry) => entry.folder);
 }
 
 export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {

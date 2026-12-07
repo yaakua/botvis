@@ -10,12 +10,7 @@ export type BotChatProcessStepType =
   | "notice"
   | "error";
 
-export type BotChatProcessStepStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled";
+export type BotChatProcessStepStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
 export interface BotChatProcessStepView {
   readonly id: string;

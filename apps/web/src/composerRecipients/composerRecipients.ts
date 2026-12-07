@@ -19,6 +19,7 @@ import {
   type ComposerRecipientMessage,
   matchComposerRecipients,
   parseComposerRecipientMessage,
+  rerouteComposerRecipients,
   withoutComposerRecipientChats,
 } from "./composerRecipients.logic";
 
@@ -106,7 +107,7 @@ function composerRecipientItems(
   return matchComposerRecipients(recipients, query).map((recipient) => ({
     id: `recipient:${recipient.id}`,
     type: "recipient",
-    recipientId: recipient.id,
+    recipientId: recipient.behavior === "inline-mention" ? recipient.name : recipient.id,
     name: recipient.name,
     icon: recipient.icon,
     label: recipient.name,
@@ -144,7 +145,8 @@ export function useComposerRecipientBanner(
 ): ReadonlyArray<ComposerBannerStackItem> {
   const gt = useGT();
   const recipients = useProductComposerRecipients(environmentId, threadId);
-  const message = enabled ? parseComposerRecipientMessage(prompt, recipients) : null;
+  const rerouteRecipients = rerouteComposerRecipients(recipients);
+  const message = enabled ? parseComposerRecipientMessage(prompt, rerouteRecipients) : null;
   if (message === null) return NO_BANNER_ITEMS;
   if ("recipients" in message) {
     const names = message.recipients.map((recipient) => `@${recipient.name}`).join(", ");
@@ -295,10 +297,10 @@ export async function trySendComposerRecipient(input: {
   readonly navigate: (options: NavigateOptions) => Promise<void>;
 }): Promise<boolean> {
   if (!input.sendContext || input.blocked) return false;
-  const message = parseComposerRecipientMessage(
-    input.prompt,
+  const rerouteRecipients = rerouteComposerRecipients(
     productComposerRecipients(input.environmentId, input.threadId),
   );
+  const message = parseComposerRecipientMessage(input.prompt, rerouteRecipients);
   if (message === null) return false;
   const sent = await sendComposerRecipientMessage({
     sendKey: `${input.environmentId}:${input.threadId}`,
