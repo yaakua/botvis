@@ -32,6 +32,7 @@ const PreferenceFields = {
   responseStreamingMode: ServerSettings.fields.responseStreamingMode,
   enableProviderUpdateChecks: ServerSettings.fields.enableProviderUpdateChecks,
   continueThreadsAfterServerUpdate: ServerSettings.fields.continueThreadsAfterServerUpdate,
+  promptInterruptedTasksOnRestart: ServerSettings.fields.promptInterruptedTasksOnRestart,
   keepAwakeWhileAgentsWork: ServerSettings.fields.keepAwakeWhileAgentsWork,
   wakeChatOnTaskCompletion: ServerSettings.fields.wakeChatOnTaskCompletion,
   idleCompaction: IdleCompactionMode,
@@ -106,6 +107,7 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
     responseStreamingMode: ServerSettingsPatch.fields.responseStreamingMode,
     enableProviderUpdateChecks: ServerSettingsPatch.fields.enableProviderUpdateChecks,
     continueThreadsAfterServerUpdate: ServerSettingsPatch.fields.continueThreadsAfterServerUpdate,
+    promptInterruptedTasksOnRestart: ServerSettingsPatch.fields.promptInterruptedTasksOnRestart,
     keepAwakeWhileAgentsWork: ServerSettingsPatch.fields.keepAwakeWhileAgentsWork,
     wakeChatOnTaskCompletion: Schema.optionalKey(
       Schema.Boolean.annotate({

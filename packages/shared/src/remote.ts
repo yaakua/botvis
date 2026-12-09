@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { normalizeEnvironmentBasePathname } from "./advertisedEndpoint.ts";
 import { UPCOMPUTER_PROTOCOL_SCHEME } from "./upcomputerIdentity.ts";
 import { parseUrl } from "./url.ts";
 
@@ -103,7 +104,7 @@ const normalizeRemoteBaseUrl = (
       protocol: url.protocol,
     });
   }
-  url.pathname = "/";
+  url.pathname = normalizeEnvironmentBasePathname(url.pathname);
   url.search = "";
   url.hash = "";
   return url;
@@ -116,7 +117,7 @@ const toHttpBaseUrl = (url: URL): string => {
   } else if (next.protocol === "wss:") {
     next.protocol = "https:";
   }
-  next.pathname = "/";
+  next.pathname = normalizeEnvironmentBasePathname(next.pathname);
   next.search = "";
   next.hash = "";
   return next.toString();
@@ -129,7 +130,7 @@ const toWsBaseUrl = (url: URL): string => {
   } else if (next.protocol === "https:") {
     next.protocol = "wss:";
   }
-  next.pathname = "/";
+  next.pathname = normalizeEnvironmentBasePathname(next.pathname);
   next.search = "";
   next.hash = "";
   return next.toString();

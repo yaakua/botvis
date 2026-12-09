@@ -2,15 +2,30 @@ package gateway
 
 import (
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/auth"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/relay"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/upstream"
 )
 
 func (s *Server) registerRemoteRoutes(mux *http.ServeMux) {
+	if s.relay != nil {
+		s.relay.SetLocalTargetURLFunc(func() string {
+			if base := strings.TrimSpace(s.BaseURL()); base != "" {
+				return base
+			}
+			if s.upstream != nil && s.upstream.IsReady() {
+				return strings.TrimSpace(s.upstream.Status().URL)
+			}
+			return ""
+		})
+	}
+
 	mux.HandleFunc("POST /api/botvis/v1/auth/pair/create", s.handlePairCreate)
 	mux.HandleFunc("POST /api/botvis/v1/auth/pair/exchange", s.handlePairExchange)
 	mux.HandleFunc("GET /api/botvis/v1/auth/devices", s.handleListDevices)
@@ -19,6 +34,9 @@ func (s *Server) registerRemoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/botvis/v1/remote/relay", s.handleGetRelay)
 	mux.HandleFunc("PUT /api/botvis/v1/remote/relay", s.handlePutRelay)
 	mux.HandleFunc("GET /api/botvis/v1/remote/status", s.handleGetRelayStatus)
+	mux.HandleFunc("POST /api/botvis/v1/remote/relay/select", s.handleSelectRelay)
+	mux.HandleFunc("POST /api/botvis/v1/remote/relay/probe", s.handleProbeRelay)
+	mux.HandleFunc("POST /api/botvis/v1/remote/pairing/create", s.handleRemotePairingCreate)
 
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 }
@@ -170,17 +188,157 @@ func (s *Server) handlePutRelay(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetRelayStatus(w http.ResponseWriter, r *http.Request) {
 	if s.relay == nil {
-		writeJSON(w, http.StatusOK, domain.RelayStatus{
-			Status: "disabled",
+		writeJSON(w, http.StatusOK, relay.RemoteStatus{
+			Enabled: false,
+			Mode:    relay.ModeAuto,
+			Nodes:   []relay.RelayNode{},
+			Status:  relay.StateDisabled,
 		})
 		return
 	}
-	status, err := s.relay.GetRelayStatus(r.Context())
+	status, err := s.relay.GetRemoteStatus(r.Context())
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleSelectRelay(w http.ResponseWriter, r *http.Request) {
+	if !requireDesktopAdmin(w, r) {
+		return
+	}
+	if s.relay == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "RELAY_UNAVAILABLE", "relay service is not initialized")
+		return
+	}
+	var input relay.SelectRelayInput
+	if !decodeJSONObject(w, r, &input) {
+		return
+	}
+	status, err := s.relay.SelectRelay(r.Context(), input)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
+	if s.relay == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "RELAY_UNAVAILABLE", "relay service is not initialized")
+		return
+	}
+	res, err := s.relay.ProbeNodes(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRemotePairingCreate(w http.ResponseWriter, r *http.Request) {
+	if !requireDesktopAdmin(w, r) {
+		return
+	}
+	if s.auth == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "auth service is not initialized")
+		return
+	}
+	var body struct {
+		Method           string   `json:"method"`
+		Scopes           []string `json:"scopes"`
+		Subject          string   `json:"subject"`
+		Label            *string  `json:"label"`
+		RequiresApproval bool     `json:"requiresApproval"`
+	}
+	if !decodeJSONObject(w, r, &body) {
+		return
+	}
+	if len(body.Scopes) == 0 {
+		body.Scopes = []string{auth.ScopeMobileControl}
+	}
+	if strings.TrimSpace(body.Subject) == "" {
+		body.Subject = "remote-device"
+	}
+
+	var (
+		pairID        string
+		pairCode      string
+		pairExpiresAt string
+	)
+	if s.upstream != nil && s.upstream.IsReady() {
+		cred, err := s.upstream.CreatePairingCredential(r.Context(), body.Label)
+		if err != nil {
+			writeErrorJSON(w, http.StatusBadGateway, "UPSTREAM_PAIRING_FAILED", err.Error())
+			return
+		}
+		pairID = cred.ID
+		pairCode = cred.Credential
+		pairExpiresAt = cred.ExpiresAt
+	} else {
+		pair, err := s.auth.CreatePairingCode(
+			r.Context(),
+			body.Method,
+			body.Scopes,
+			body.Subject,
+			body.Label,
+			body.RequiresApproval,
+		)
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		pairID = pair.ID
+		pairCode = pair.Code
+		pairExpiresAt = pair.ExpiresAt
+	}
+
+	publicURL := ""
+	machineID := ""
+	if s.relay != nil {
+		if st, err := s.relay.GetRemoteStatus(r.Context()); err == nil {
+			machineID = st.MachineID
+			if st.PublicURL != nil && strings.TrimSpace(*st.PublicURL) != "" {
+				publicURL = strings.TrimRight(strings.TrimSpace(*st.PublicURL), "/")
+			}
+		}
+	}
+	if publicURL == "" {
+		if base := strings.TrimSpace(s.BaseURL()); base != "" {
+			publicURL = strings.TrimRight(base, "/")
+		} else if host := strings.TrimSpace(r.Host); host != "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			publicURL = scheme + "://" + host
+		}
+	}
+
+	pairingURL := "#token=" + pairCode
+	if publicURL != "" {
+		pairingURL = publicURL + "#token=" + pairCode
+	}
+	qrPayload := "botvis://pair?pairingUrl=" + url.QueryEscape(pairingURL)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":         pairID,
+		"code":       pairCode,
+		"pairingUrl": pairingURL,
+		"qrPayload":  qrPayload,
+		"expiresAt":  pairExpiresAt,
+		"publicUrl":  publicURL,
+		"machineId":  machineID,
+	})
+}
+
+func requireDesktopAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if p, ok := auth.PrincipalFromContext(r.Context()); ok && !p.IsAdmin() {
+		writeErrorJSON(w, http.StatusForbidden, "FORBIDDEN", "insufficient scope: desktop:admin required")
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -257,5 +415,7 @@ func isUpstreamManagedPath(path string) bool {
 		path == "/ws" ||
 		strings.HasPrefix(path, "/ws/") ||
 		strings.HasPrefix(path, "/api/observability/") ||
-		strings.HasPrefix(path, "/attachments/")
+		strings.HasPrefix(path, "/attachments/") ||
+		strings.HasPrefix(path, "/api/attachments/upload/") ||
+		strings.HasPrefix(path, "/api/assets/")
 }

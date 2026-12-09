@@ -487,7 +487,13 @@ export interface TaskReadReceipt {
   readAt: string;
 }
 
-export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry" | "delete";
+export type BatchTaskAction =
+  | "mark_read"
+  | "dismiss_attention"
+  | "archive"
+  | "cancel"
+  | "retry"
+  | "delete";
 
 export type BatchTaskItemStatus =
   | "succeeded"

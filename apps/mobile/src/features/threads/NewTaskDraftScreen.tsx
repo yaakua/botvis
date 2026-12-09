@@ -3,6 +3,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
 import { DraftThreadHeader } from "./DraftThreadHeader";
+import { DraftProjectQuickSwitchBar } from "../botvis/DraftProjectQuickSwitchBar";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { submittedThreadParams } from "./thread-route-state";
@@ -951,6 +952,14 @@ export function NewTaskDraftScreen(props: {
 
   const draftControls = (viewportHeight: number) => (
     <View className="pb-1">
+      <DraftProjectQuickSwitchBar
+        projects={projects}
+        selectedProject={selectedProject}
+        scratchWorkspaceRoot={selectedEnvironmentServerConfig?.scratchWorkspaceRoot}
+        disabled={isComposerInteractionLocked}
+        onSelectProject={setProject}
+        onOpenFullPicker={chooseProject}
+      />
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
           <ProjectCloneBanner

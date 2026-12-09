@@ -6,7 +6,7 @@ import { memo, use, useState } from "react";
 import { type ChatMessage, type TurnDiffSummary } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { AssistantMessageMarkdown } from "./AssistantMessageMarkdown";
-import { GitForkIcon, ReplyIcon } from "lucide-react";
+import { CheckIcon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -33,6 +33,13 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
+import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
+import {
+  formatAssistantContextUsage,
+  formatAssistantTurnDuration,
+  formatAssistantTurnDurationMs,
+  resolveAssistantTurnHeader,
+} from "./assistantMessageMeta.logic";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { vcsEnvironment } from "../../state/vcs";
@@ -50,12 +57,15 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const text = liveText ?? row.message.text;
   const messageText =
     text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
+  const runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
+  const showTurnHeader = Boolean(row.showAssistantMeta || row.message.streaming);
 
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
         {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name as the author */}
         <MessageAuthorHeading>Botvis</MessageAuthorHeading>
+        {showTurnHeader ? <AssistantTurnHeader runId={runId} /> : null}
         <div data-thread-find-text="true">
           <AssistantCitationSource
             messageId={row.message.id}
@@ -225,6 +235,68 @@ export function AssistantMetaTimelineRow({
   );
 }
 
+function AssistantTurnHeader({ runId }: { readonly runId: RunId | null }) {
+  const ctx = use(TimelineRowCtx);
+  const run = runId ? (ctx.runs.find((candidate) => candidate.id === runId) ?? null) : null;
+  const header = resolveAssistantTurnHeader({
+    run:
+      run && run.providerInstanceId && run.modelSelection
+        ? {
+            providerInstanceId: run.providerInstanceId,
+            modelSelection: run.modelSelection,
+          }
+        : null,
+    providerInstanceEntries: ctx.providerInstanceEntries,
+  });
+  if (!header) return null;
+
+  const modelParts = [header.modelLabel, header.effortLabel].filter(
+    (part): part is string => Boolean(part),
+  );
+  const showProviderName =
+    Boolean(header.providerLabel) &&
+    (!header.modelLabel ||
+      !header.modelLabel.toLowerCase().startsWith(header.providerLabel.toLowerCase()));
+
+  return (
+    <div
+      data-assistant-turn-header="true"
+      className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      {header.providerEntry ? (
+        <ProviderInstanceIcon
+          driverKind={header.providerEntry.driverKind}
+          displayName={header.providerEntry.displayName}
+          accentColor={header.providerEntry.accentColor}
+          acpRegistryAgentId={header.providerEntry.acpRegistryAgentId}
+          acpRegistryIconUrl={header.providerEntry.acpRegistryIconUrl}
+          className="size-3.5 shrink-0"
+          iconClassName={cn("size-3.5", providerTextColor(header.providerEntry.driverKind))}
+        />
+      ) : null}
+      {showProviderName ? (
+        <span className="font-medium text-foreground/85">{header.providerLabel}</span>
+      ) : null}
+      {showProviderName && modelParts.length > 0 ? (
+        <span aria-hidden="true" className="text-muted-foreground/50">
+          ·
+        </span>
+      ) : null}
+      {modelParts.length > 0 ? (
+        <span className="text-muted-foreground">{modelParts.join(" · ")}</span>
+      ) : null}
+      {header.accountLabel ? (
+        <span
+          data-assistant-turn-account="true"
+          className="max-w-44 truncate rounded bg-muted/70 px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground"
+        >
+          {header.accountLabel}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function AssistantMessageMeta({
   className,
   projectedItem,
@@ -242,34 +314,79 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const runId = projectedItem?.item.runId ?? message.runId ?? null;
+  const run = runId ? (ctx.runs.find((candidate) => candidate.id === runId) ?? null) : null;
+  const latestRun = ctx.runs.at(-1) ?? null;
+  const isLatestRun = run !== null && latestRun !== null && run.id === latestRun.id;
+  const finishedElapsedMs = runId ? ctx.finishedRunElapsedMs?.get(runId) : undefined;
+  const durationText = !message.streaming
+    ? (formatAssistantTurnDurationMs(finishedElapsedMs) ??
+      formatAssistantTurnDuration({
+        startedAt: run?.workStartedAt ?? run?.startedAt ?? run?.requestedAt ?? message.createdAt,
+        completedAt: run?.completedAt ?? message.updatedAt,
+      }))
+    : null;
+  const contextUsage =
+    !message.streaming && isLatestRun ? formatAssistantContextUsage(ctx.contextWindow) : null;
+  const isCompleted =
+    !message.streaming && (!projectedItem || projectedItem.item.status === "completed");
+  const showMetaAlways = alwaysVisible || !message.streaming;
 
   return (
     <div
+      data-assistant-turn-footer="true"
       className={cn(
-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible
+        "flex items-center justify-between gap-3 text-xs tabular-nums text-muted-foreground/85 transition-opacity duration-200",
+        showMetaAlways
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,
       )}
     >
-      {projectedItem && projectedItem.item.status !== "completed" ? (
-        <AssistantStatusBadge status={projectedItem.item.status} />
-      ) : null}
-      <AssistantCopyButton
-        message={message}
-        showCopyButton={showCopyButton}
-        streaming={copyStreaming}
-      />
-      {projectedItem?.item.type === "assistant_message" ? (
-        <AssistantForkButton projectedItem={projectedItem} />
-      ) : null}
-      {!message.streaming && projectedItem ? (
-        <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
-      ) : null}
-      {!message.streaming && (
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {projectedItem && projectedItem.item.status !== "completed" ? (
+          <AssistantStatusBadge status={projectedItem.item.status} />
+        ) : isCompleted ? (
+          <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/75" />
+        ) : null}
+        {durationText ? (
+          <span data-assistant-turn-duration="true" className="text-muted-foreground">
+            {durationText}
+          </span>
+        ) : null}
+        {contextUsage ? (
+          <>
+            {durationText ? (
+              <span aria-hidden="true" className="text-muted-foreground/50">
+                ·
+              </span>
+            ) : null}
+            <span data-assistant-turn-context="true" className="text-muted-foreground">
+              {contextUsage.percentageText
+                ? `${contextUsage.percentageText} · ${contextUsage.tokensText}`
+                : contextUsage.tokensText}
+            </span>
+          </>
+        ) : null}
+        <AssistantCopyButton
+          message={message}
+          showCopyButton={showCopyButton}
+          streaming={copyStreaming}
+        />
+        {projectedItem?.item.type === "assistant_message" ? (
+          <AssistantForkButton projectedItem={projectedItem} />
+        ) : null}
+        {!message.streaming && projectedItem ? (
+          <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+        ) : null}
+      </div>
+      {!message.streaming ? (
         <Tooltip>
-          <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>
+          <TooltipTrigger
+            render={
+              <p className="ms-auto shrink-0 text-muted-foreground/85 text-xs tabular-nums" />
+            }
+          >
             {formatDayAwareTimestamp(
               message.updatedAt,
               ctx.timestampFormat,
@@ -282,7 +399,7 @@ function AssistantMessageMeta({
             {formatChatTimestampTooltip(message.updatedAt, ctx.timestampFormat, m)}
           </TooltipPopup>
         </Tooltip>
-      )}
+      ) : null}
     </div>
   );
 }

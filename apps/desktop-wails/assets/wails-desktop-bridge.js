@@ -11,6 +11,7 @@
 
   const listeners = {
     notificationBadgeClear: new Set(),
+    trayUnreadItemClick: new Set(),
     trackpadScrollBegin: new Set(),
     trackpadScrollEnd: new Set(),
     sshPasswordPrompt: new Set(),
@@ -291,7 +292,7 @@
   const noopPromiseVoid = () => Promise.resolve();
   const unavailableSnapShotState = {
     mode: "unavailable",
-    shortcut: "alt+shift+s",
+    shortcut: { kind: "both-shift-keys" },
     shortcutRegistered: false,
     shortcutMessage: null,
     message: "Screen capture shortcut is unavailable in Wails desktop mode.",
@@ -358,6 +359,18 @@
     setNotificationBadge: (badge) =>
       ipcPost("setNotificationBadge", badge || { count: 0, image: null }).then(() => undefined),
     onNotificationBadgeClear: (listener) => subscribe(listeners.notificationBadgeClear, listener),
+    setTrayUnreadState: (state) =>
+      ipcPost("setTrayUnreadState", state || { totalUnreadCount: 0, items: [] }).then(
+        () => undefined,
+      ),
+    onTrayUnreadItemClick: (listener) => subscribe(listeners.trayUnreadItemClick, listener),
+    setRunningTasksState: (state) =>
+      ipcPost(
+        "setRunningTasksState",
+        state || { confirmQuitWithRunningTasks: true, tasks: [] },
+      ).then(() => undefined),
+    getInterruptedTasks: () => ipcPost("getInterruptedTasks"),
+    clearInterruptedTasks: () => ipcPost("clearInterruptedTasks").then(() => undefined),
     onTrackpadScrollBegin: (listener) => subscribe(listeners.trackpadScrollBegin, listener),
     onTrackpadScrollEnd: (listener) => subscribe(listeners.trackpadScrollEnd, listener),
     revealWindow: () => ipcPost("revealWindow").then(() => undefined),
@@ -579,8 +592,9 @@
       listBrowserImportSources: () => Promise.resolve([]),
       importBrowserCookies: () =>
         Promise.resolve({
-          importedCount: 0,
-          skippedCount: 0,
+          imported: 0,
+          skipped: 0,
+          skippedDomains: [],
         }),
       setAnnotationTheme: noopPromiseVoid,
       setAnnotationSendEnabled: noopPromiseVoid,
@@ -592,9 +606,9 @@
       cancelPickElement: noopPromiseVoid,
       captureScreenshot: () =>
         Promise.resolve({
-          ok: false,
-          reason: "unsupported",
-          message: "Preview capture is unavailable in Wails desktop mode.",
+          _tag: "PreviewCaptureFailure",
+          reason: "capture-unavailable",
+          stage: "screenshot",
         }),
       revealArtifact: noopPromiseVoid,
       copyArtifactToClipboard: noopPromiseVoid,
@@ -604,7 +618,12 @@
       },
       recording: {
         onInput: (listener) => subscribe(listeners.previewRecordingInput, listener),
-        startScreencast: noopPromiseVoid,
+        startScreencast: () =>
+          Promise.resolve({
+            _tag: "PreviewCaptureFailure",
+            reason: "capture-unavailable",
+            stage: "recording-start",
+          }),
         stopScreencast: noopPromiseVoid,
         save: (tabId, mimeType) =>
           Promise.resolve({
@@ -783,11 +802,53 @@
     window.EventSource = BotvisEventSource;
   }
 
+  // Handle titlebar double-click to toggle maximize/restore via the desktop IPC bridge.
+  // Wails v3.1.0's built-in handler ignores macOS Sequoia/Tahoe's default
+  // AppleActionOnDoubleClick="Fill" preference and skips Windows/Linux.
+  if (typeof window.addEventListener === "function" && window === window.top) {
+    window.addEventListener(
+      "dblclick",
+      (event) => {
+        if (!event || event.button !== 0) return;
+        const rawTarget = event.target;
+        const target =
+          typeof HTMLElement !== "undefined" && rawTarget instanceof HTMLElement
+            ? rawTarget
+            : rawTarget && rawTarget.parentElement
+              ? rawTarget.parentElement
+              : null;
+        if (!target || typeof window.getComputedStyle !== "function") return;
+        const style = window.getComputedStyle(target);
+        if (style.getPropertyValue("--wails-draggable").trim() !== "drag") return;
+        if (
+          typeof event.offsetX === "number" &&
+          typeof event.offsetY === "number" &&
+          (event.offsetX < 0 ||
+            event.offsetX >= target.clientWidth ||
+            event.offsetY < 0 ||
+            event.offsetY >= target.clientHeight)
+        ) {
+          return;
+        }
+        event.stopImmediatePropagation();
+        event.stopPropagation();
+        event.preventDefault();
+        void ipcPost("toggleWindowMaximise").catch(() => undefined);
+      },
+      { capture: true },
+    );
+  }
+
   // Internal runtime hooks used by Wails native Go menus and window events.
   window.__BOTVIS_WAILS__ = {
     emitMenuAction: (action) => {
       if (typeof action === "string" && action) {
         emit(listeners.menuAction, action);
+      }
+    },
+    openTrayUnreadItem: (item) => {
+      if (item && typeof item === "object") {
+        emit(listeners.trayUnreadItemClick, item);
       }
     },
     navigate: (routePath) => {

@@ -7,6 +7,7 @@ import type {
   BotProfile,
   Conversation,
   ProjectInstance,
+  Schedule,
   ThreadMemoryCitation,
   ThreadProjectHint,
 } from "@botvis/contracts";
@@ -177,9 +178,7 @@ function botMatchesToken(bot: BotProfile, token: string): boolean {
   const nameLower = bot.name.trim().toLocaleLowerCase();
   const idLower = bot.id.trim().toLocaleLowerCase();
   return (
-    nameLower === normalized ||
-    nameLower.replace(/\s+/g, "") === compact ||
-    idLower === normalized
+    nameLower === normalized || nameLower.replace(/\s+/g, "") === compact || idLower === normalized
   );
 }
 
@@ -239,6 +238,63 @@ function formatMentionedBotHintSection(mentionedBots: ReadonlyArray<BotProfile>)
   return `[Mentioned Bot Context] Referenced Bot(s): ${details}. Handle the user's request directly in this conversation first using the full current context. If the user wants to sync information, collaborate, or delegate work to a mentioned Bot, synthesize the relevant self-contained context and call \`botvis_dispatch_bot_task\` with that Bot's id.`;
 }
 
+function scheduleMatchesToken(schedule: Schedule, token: string): boolean {
+  const normalized = token
+    .trim()
+    .normalize("NFC")
+    .replace(/^botvis-schedule:/i, "")
+    .trim()
+    .toLocaleLowerCase();
+  if (!normalized) return false;
+  const compact = normalized.replace(/\s+/g, "");
+  const nameLower = schedule.name.trim().normalize("NFC").toLocaleLowerCase();
+  const idLower = schedule.id.trim().toLocaleLowerCase();
+  return (
+    nameLower === normalized ||
+    nameLower.replace(/\s+/g, "") === compact ||
+    idLower === normalized
+  );
+}
+
+function extractScheduleHintsFromText(
+  text: string,
+  schedules: ReadonlyArray<Schedule>,
+): Schedule[] {
+  if (!text.trim() || schedules.length === 0) return [];
+  const candidateTokens = extractInlineMentionTokens(text);
+  const matched: Schedule[] = [];
+  const seen = new Set<string>();
+  for (const token of candidateTokens) {
+    for (const schedule of schedules) {
+      if (!seen.has(schedule.id) && scheduleMatchesToken(schedule, token)) {
+        seen.add(schedule.id);
+        matched.push(schedule);
+      }
+    }
+  }
+  return matched;
+}
+
+function formatMentionedScheduleHintSection(mentionedSchedules: ReadonlyArray<Schedule>): string {
+  const blocks = mentionedSchedules.slice(0, 5).map((schedule) => {
+    const promptBody =
+      schedule.promptTemplate.length > 4000
+        ? `${schedule.promptTemplate.slice(0, 4000)}\n...(truncated; call botvis_list_schedules for full template)`
+        : schedule.promptTemplate;
+    return [
+      `- ${schedule.name} (id: ${schedule.id})`,
+      `  status: ${schedule.enabled ? "enabled" : "paused"}, cron: ${schedule.cron}, timezone: ${schedule.timezone}, projectScopeMode: ${schedule.projectScopeMode ?? "inherit_bot"}`,
+      `  policy: concurrency=${schedule.concurrencyPolicy}, misfire=${schedule.misfirePolicy}, inheritBotMemory=${schedule.inheritBotMemory !== false}, inheritBotSkills=${schedule.inheritBotSkills !== false}`,
+      `  promptTemplate:\n${promptBody}`,
+    ].join("\n");
+  });
+  return [
+    "[Mentioned Schedule Context] Referenced scheduled task(s) managed by this Bot:",
+    ...blocks,
+    "Decide yourself how to fulfill the user's request: update the schedule configuration or promptTemplate directly via `botvis_update_schedule` (takes effect immediately; report clearly which fields changed), dispatch a project sub-task via `botvis_dispatch_project_task` if referenced repository files/scripts need changes, or do both.",
+  ].join("\n");
+}
+
 function collectCitations(assembled: AssembledBotContext | null): ThreadMemoryCitation[] {
   if (!assembled) return [];
   const entries: BotMemoryEntry[] = [
@@ -291,7 +347,9 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
   const allProjects = cp.store.listProjects();
 
   if (threadId.startsWith("botvis:conv:")) {
-    const convId = threadId.slice("botvis:conv:".length);
+    const rest = threadId.slice("botvis:conv:".length);
+    const colonIdx = rest.indexOf(":");
+    const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
     const conversation = conversations.find((conv) => conv.id === convId) ?? null;
     const bot = conversation?.botId ? cp.store.getBot(conversation.botId) : null;
     const boundProject = conversation?.projectId
@@ -424,6 +482,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_list_bots`: discover enabled Bots you can collaborate with or delegate specialized work to.",
     "- `botvis_dispatch_project_task`: dispatch or propose cross-project work to one or more registered projects.",
     "- `botvis_dispatch_bot_task`: delegate a task directly to an enabled Bot in its own conversation.",
+    "- `botvis_list_schedules` / `botvis_update_schedule`: inspect or directly update Bot scheduled tasks.",
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
   ].join("\n");
 }
@@ -573,6 +632,8 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       activeProjects,
       target.bot?.id ?? null,
     );
+    const botSchedules = target.bot ? cp.store.schedules.listSchedules(target.bot.id) : [];
+    const mentionedSchedules = extractScheduleHintsFromText(input.text, botSchedules);
     const activeProjectId =
       target.project?.id ??
       target.conversation?.projectId ??
@@ -634,6 +695,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     }
     if (mentionedBots.length > 0) {
       dynamicSections.push(formatMentionedBotHintSection(mentionedBots));
+    }
+    if (mentionedSchedules.length > 0) {
+      dynamicSections.push(formatMentionedScheduleHintSection(mentionedSchedules));
     }
 
     const stableText = stableSections.join("\n\n");

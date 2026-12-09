@@ -73,3 +73,16 @@ export function splashCanHide(input: {
   if (!input.preferencesReady) return false;
   return input.waitEnded || (input.shellCachesRead && !input.homeRowsPending);
 }
+
+/**
+ * Whether the animated launch splash overlay can start its exit fade. Fast cold starts
+ * still complete one short blink cycle unless `skipMinWait` is set (e.g. showcase captures).
+ */
+export function shouldDismissLaunchSplash(input: {
+  readonly readyToHide: boolean;
+  readonly minAnimationElapsed: boolean;
+  readonly skipMinWait: boolean;
+}): boolean {
+  if (!input.readyToHide) return false;
+  return input.skipMinWait || input.minAnimationElapsed;
+}

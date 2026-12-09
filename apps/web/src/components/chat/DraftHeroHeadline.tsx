@@ -131,7 +131,8 @@ export function DraftHeroHeadline({
           ),
         ) ?? null);
   const activeProjectKey = activeProjectGroup?.projectKey ?? "";
-  const hasResolvedProject = activeProjectTitle !== null;
+  const activeProjectDisplayName = activeProjectGroup?.displayName ?? activeProjectTitle;
+  const hasResolvedProject = activeProjectDisplayName !== null;
   const canChooseProject = projectPickerEntries.length > 0;
   const shouldShowProjectMenu = canChooseProject;
   const menuEntries = projectPickerEntries.filter(
@@ -345,13 +346,15 @@ export function DraftHeroHeadline({
         >
           <DraftProjectName
             value={
-              isScratchDraft ? gt("No project") : (activeProjectTitle ?? gt("Choose a project"))
+              isScratchDraft
+                ? gt("No project")
+                : (activeProjectDisplayName ?? gt("Choose a project"))
             }
             singleLine
           />
         </TooltipTrigger>
-        {activeProjectTitle && !isScratchDraft ? (
-          <TooltipPopup side="top">{activeProjectTitle}</TooltipPopup>
+        {activeProjectDisplayName && !isScratchDraft ? (
+          <TooltipPopup side="top">{activeProjectDisplayName}</TooltipPopup>
         ) : null}
       </Tooltip>,
     )
@@ -361,7 +364,7 @@ export function DraftHeroHeadline({
       onClick={openAddProject}
       className="pointer-events-auto inline min-w-0 max-w-full cursor-pointer border-muted-foreground/35 border-b border-dotted text-muted-foreground/60 transition-colors hover:border-muted-foreground/60 hover:text-muted-foreground/80 focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
-      <DraftProjectName value={activeProjectTitle ?? gt("Add a project")} singleLine />
+      <DraftProjectName value={activeProjectDisplayName ?? gt("Add a project")} singleLine />
     </button>
   );
 

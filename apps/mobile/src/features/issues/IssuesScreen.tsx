@@ -44,7 +44,6 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
-import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { issueParamsKey } from "./issueParams";
@@ -122,16 +121,9 @@ export function IssuesScreen(
   const bottomSafeArea =
     Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
   const listRef = useRef<LegendListRef>(null);
-  const tab = workspace.state.tabs.issues;
-  const [initialScrollOffset] = useState(() => workspace.getScrollOffset("issues"));
-  useSearchScrollRestoration(tab.searchMode, () => {
-    void listRef.current?.scrollToOffset({
-      offset: tab.scrollOffset - contentTopInset,
-      animated: false,
-    });
-  });
-  const debouncedQuery = useDebouncedValue(tab.query.trim(), 300);
-  const query = tab.searchMode === "resting" ? "" : debouncedQuery;
+  const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(searchQuery.trim(), 300);
+  const query = debouncedQuery;
   const [state, setState] = useState<IssueListState>("open");
   const [involvement, setInvolvement] = useState<IssueInvolvement>("all");
   const navigation = useNavigation();
@@ -321,17 +313,8 @@ export function IssuesScreen(
         renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         contentInsetAdjustmentBehavior="never"
         contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
-        initialScrollOffset={
-          initialScrollOffset > 0 ? initialScrollOffset - contentTopInset : undefined
-        }
         contentContainerStyle={{
           paddingBottom: Math.max(bottomSafeArea, workspace.bottomClearance),
-        }}
-        onScroll={(event) => {
-          workspace.recordScrollOffset(
-            "issues",
-            Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
-          );
         }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -364,7 +347,7 @@ export function IssuesScreen(
                 suggestedName={involvement === "assigned" ? gt("Issues Assigned to Me") : ""}
                 matches={issueViewMatches}
                 scope={{
-                  query: tab.searchMode === "resting" ? "" : tab.query,
+                  query: searchQuery,
                   state,
                   involvement,
                   sort,
@@ -376,13 +359,7 @@ export function IssuesScreen(
                   setInvolvement(view.involvement);
                   setSort(view.sort);
                   setFilters({ labels: view.labels, assignee: view.assignee });
-                  const viewQuery = view.query.trim();
-                  workspace.dispatch(
-                    viewQuery
-                      ? { type: "search", tab: "issues" }
-                      : { type: "cancel", tab: "issues", scrollToTop: true },
-                  );
-                  workspace.dispatch({ type: "query", tab: "issues", query: viewQuery });
+                  setSearchQuery(view.query.trim());
                   scrollToTop();
                 }}
               />
@@ -511,7 +488,7 @@ export function IssuesScreen(
                     : capable.length > 0
                       ? gt("Reconnect to load issues.")
                       : environments.length > 0
-                        ? gt("Update the environment's T3 Code server to browse issues.")
+                        ? gt("Update the environment's Botvis server to browse issues.")
                         : gt("Add an environment in Settings to browse its issues."))
                 }
                 variant="plain"

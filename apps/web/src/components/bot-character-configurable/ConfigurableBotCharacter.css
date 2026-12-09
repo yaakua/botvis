@@ -4,8 +4,10 @@
   display: inline-block;
   flex: none;
   vertical-align: middle;
-  overflow: hidden;
+  overflow: visible;
   isolation: isolate;
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  will-change: transform;
 }
 .dark .cbc,
 [data-theme="dark"] .cbc {
@@ -27,8 +29,11 @@
 }
 .cbc-body {
   stroke: #fff;
-  stroke-opacity: 0.12;
-  stroke-width: 0.7px;
+  stroke-opacity: 0.14;
+  stroke-width: 0.75px;
+}
+.cbc-body-sheen {
+  pointer-events: none;
 }
 .cbc-pose {
   transform-origin: 64px 106px;
@@ -75,6 +80,21 @@
   transform: none;
   transition-delay: 520ms;
 }
+.cbc-gaze {
+  transform-origin: 64px 73px;
+}
+.cbc-eye-left {
+  transform-origin: 52.75px 73px;
+}
+.cbc-eye-right {
+  transform-origin: 75.25px 73px;
+}
+.cbc-brand .cbc-eye-left {
+  transform-origin: 52px 71px;
+}
+.cbc-brand .cbc-eye-right {
+  transform-origin: 76px 71px;
+}
 .cbc-blink {
   transform-origin: 64px 73px;
   animation: cbc-blink 9s steps(1, end) infinite;
@@ -96,6 +116,326 @@
     transform: scaleY(0.12);
   }
 }
+
+/*
+ * Expressive live eye motion: three co-prime periods (gaze, blink, per-eye expression)
+ * combine so the eyes glance around irregularly and shift expressions without a noticeable loop.
+ */
+.cbc[data-live="active"] .cbc-gaze {
+  animation: cbc-gaze-active 11.3s cubic-bezier(0.22, 1, 0.36, 1) var(--cbc-delay-gaze, 0s) infinite;
+}
+.cbc[data-live="active"] .cbc-blink {
+  animation: cbc-blink-live 7.1s ease-in-out var(--cbc-delay-blink, 0s) infinite;
+}
+.cbc[data-live="active"] .cbc-eye-left {
+  animation: cbc-expr-left-active 13.7s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+.cbc[data-live="active"] .cbc-eye-right {
+  animation: cbc-expr-right-active 13.7s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+
+.cbc[data-live="working"] .cbc-gaze {
+  animation: cbc-gaze-working 5.3s cubic-bezier(0.25, 0.9, 0.35, 1) var(--cbc-delay-gaze, 0s)
+    infinite;
+}
+.cbc[data-live="working"] .cbc-blink {
+  animation: cbc-blink-working 4.3s ease-in-out var(--cbc-delay-blink, 0s) infinite;
+}
+.cbc[data-live="working"] .cbc-eye-left {
+  animation: cbc-expr-left-working 6.1s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+.cbc[data-live="working"] .cbc-eye-right {
+  animation: cbc-expr-right-working 6.1s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+
+/* Brand mark keeps a tighter travel range so dot and pill stay comfortably inside the visor. */
+.cbc-brand[data-live="active"] .cbc-gaze {
+  animation: cbc-brand-gaze-active 11.3s cubic-bezier(0.22, 1, 0.36, 1) var(--cbc-delay-gaze, 0s)
+    infinite;
+}
+.cbc-brand[data-live="working"] .cbc-gaze {
+  animation: cbc-brand-gaze-working 5.3s cubic-bezier(0.25, 0.9, 0.35, 1) var(--cbc-delay-gaze, 0s)
+    infinite;
+}
+
+@keyframes cbc-gaze-active {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  4%,
+  13% {
+    transform: translate(6.5px, -2.5px);
+  }
+  17%,
+  24% {
+    transform: translate(7px, 2px);
+  }
+  28%,
+  39% {
+    transform: translate(-6.5px, -1px);
+  }
+  42%,
+  47% {
+    transform: translate(-2px, -4.5px);
+  }
+  51%,
+  62% {
+    transform: translate(0.5px, 0.5px);
+  }
+  66%,
+  74% {
+    transform: translate(-7px, 3px);
+  }
+  78%,
+  86% {
+    transform: translate(5px, -3.8px);
+  }
+  90%,
+  96% {
+    transform: translate(-3px, 1.5px);
+  }
+}
+
+@keyframes cbc-gaze-working {
+  0%,
+  100% {
+    transform: translate(-6px, -0.5px);
+  }
+  11%,
+  16% {
+    transform: translate(6.5px, 0.5px);
+  }
+  23%,
+  29% {
+    transform: translate(-5.5px, 1px);
+  }
+  37%,
+  43% {
+    transform: translate(5.5px, 0.5px);
+  }
+  50%,
+  60% {
+    transform: translate(2.5px, -5px);
+  }
+  67%,
+  73% {
+    transform: translate(-7px, -1px);
+  }
+  81%,
+  87% {
+    transform: translate(7px, -1.5px);
+  }
+  93% {
+    transform: translate(-1px, 0.5px);
+  }
+}
+
+@keyframes cbc-brand-gaze-active {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  4%,
+  13% {
+    transform: translate(5px, -1.5px);
+  }
+  17%,
+  24% {
+    transform: translate(5.5px, 1.5px);
+  }
+  28%,
+  39% {
+    transform: translate(-5px, -0.5px);
+  }
+  42%,
+  47% {
+    transform: translate(-1.5px, -2.5px);
+  }
+  51%,
+  62% {
+    transform: translate(0.5px, 0.5px);
+  }
+  66%,
+  74% {
+    transform: translate(-5.5px, 2px);
+  }
+  78%,
+  86% {
+    transform: translate(4px, -2px);
+  }
+  90%,
+  96% {
+    transform: translate(-2.5px, 1px);
+  }
+}
+
+@keyframes cbc-brand-gaze-working {
+  0%,
+  100% {
+    transform: translate(-5px, -0.5px);
+  }
+  11%,
+  16% {
+    transform: translate(5.5px, 0.5px);
+  }
+  23%,
+  29% {
+    transform: translate(-4.5px, 1px);
+  }
+  37%,
+  43% {
+    transform: translate(4.5px, 0.5px);
+  }
+  50%,
+  60% {
+    transform: translate(2px, -2.5px);
+  }
+  67%,
+  73% {
+    transform: translate(-5.5px, -0.5px);
+  }
+  81%,
+  87% {
+    transform: translate(5.5px, -1px);
+  }
+  93% {
+    transform: translate(-1px, 0.5px);
+  }
+}
+
+@keyframes cbc-blink-live {
+  0%,
+  24%,
+  28%,
+  68%,
+  72%,
+  76%,
+  100% {
+    transform: scaleY(1);
+  }
+  26% {
+    transform: scaleY(0.1);
+  }
+  70% {
+    transform: scaleY(0.1);
+  }
+  74% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes cbc-blink-working {
+  0%,
+  36%,
+  41%,
+  82%,
+  87%,
+  100% {
+    transform: scaleY(1);
+  }
+  38.5% {
+    transform: scaleY(0.14);
+  }
+  84.5% {
+    transform: scaleY(0.14);
+  }
+}
+
+@keyframes cbc-expr-left-active {
+  0%,
+  16%,
+  100% {
+    transform: scale(1, 1);
+  }
+  20%,
+  29% {
+    transform: scale(0.96, 1.09);
+  }
+  34%,
+  46% {
+    transform: scale(1, 1);
+  }
+  52%,
+  61% {
+    transform: scale(1.1, 0.78);
+  }
+  67%,
+  81% {
+    transform: scale(1, 1);
+  }
+  85%,
+  93% {
+    transform: scale(1.06, 0.88) rotate(-3deg);
+  }
+}
+
+@keyframes cbc-expr-right-active {
+  0%,
+  16%,
+  100% {
+    transform: scale(1, 1);
+  }
+  20%,
+  29% {
+    transform: scale(1.06, 0.86);
+  }
+  34%,
+  46% {
+    transform: scale(1, 1);
+  }
+  52%,
+  61% {
+    transform: scale(1.1, 0.78);
+  }
+  67%,
+  81% {
+    transform: scale(1, 1);
+  }
+  85%,
+  93% {
+    transform: scale(0.96, 1.08) rotate(3deg);
+  }
+}
+
+@keyframes cbc-expr-left-working {
+  0%,
+  100% {
+    transform: scale(1.06, 0.86);
+  }
+  22%,
+  36% {
+    transform: scale(1.08, 0.8);
+  }
+  48%,
+  60% {
+    transform: scale(0.96, 1.08);
+  }
+  72%,
+  86% {
+    transform: scale(1.06, 0.84);
+  }
+}
+
+@keyframes cbc-expr-right-working {
+  0%,
+  100% {
+    transform: scale(1.06, 0.86);
+  }
+  22%,
+  36% {
+    transform: scale(1.05, 0.88);
+  }
+  48%,
+  60% {
+    transform: scale(0.96, 1.08);
+  }
+  72%,
+  86% {
+    transform: scale(1.08, 0.8);
+  }
+}
+
 /* An alpha color, not stroke-opacity: opacity would also fade the strokes
    the artwork draws itself, such as the headphone band and white hat rims. */
 .cbc-headwear {
@@ -103,17 +443,90 @@
   stroke: #dfebfa38;
   stroke-width: 0.8px;
 }
-.cbc[data-detail="compact"] .cbc-eye {
-  width: 11px;
-}
 .cbc[data-detail="compact"] .cbc-body {
   stroke-width: 0;
+}
+.cbc[data-detail="compact"] .cbc-body-sheen,
+.cbc[data-detail="compact"] .cbc-eye-glint,
+.cbc[data-detail="compact"] .cbc-brand-badge {
+  display: none;
 }
 .cbc[data-detail="compact"] .cbc-shadow {
   display: none;
 }
-.cbc[data-detail="compact"] .cbc-blink {
+.cbc[data-detail="compact"]:not([data-live]) .cbc-blink {
   animation: none;
+}
+
+/* Interactive Grok-Bot-inspired tactile spring physics on hover, press, and selection */
+[data-bot-interactive]:hover .cbc {
+  transform: translateY(-2px) scale(1.075) rotate(-2deg);
+}
+[data-bot-interactive]:hover .cbc .cbc-gaze {
+  transform: translate(2.5px, -2px);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-bot-interactive]:active .cbc {
+  transform: translateY(1px) scale(0.95, 0.91);
+  transition-duration: 90ms;
+}
+[data-bot-interactive][data-active="true"] .cbc {
+  animation: cbc-select-pop 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+[data-bot-interactive][data-active="true"]:hover .cbc {
+  transform: translateY(-1.5px) scale(1.055);
+}
+
+/* Gentle breathing float for idle-selected or working bots (preserves stepped-aside poses for signs/clocks) */
+.cbc[data-state="idle"][data-live="active"] .cbc-pose {
+  animation: cbc-breathe-active 4.6s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+.cbc[data-state="working"][data-live="working"] .cbc-pose {
+  animation: cbc-breathe-working 2.2s ease-in-out var(--cbc-delay-expr, 0s) infinite;
+}
+
+@keyframes cbc-select-pop {
+  0% {
+    transform: scale(0.9);
+  }
+  55% {
+    transform: translateY(-2px) scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes cbc-breathe-active {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-1.6px) scale(1.012, 0.99);
+  }
+}
+
+@keyframes cbc-breathe-working {
+  0%,
+  100% {
+    transform: translateY(-2px) rotate(-2deg) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-1deg) scale(1.018, 0.985);
+  }
+}
+
+/* Pop animation when swapping shape/color in the Bot creator & settings preview */
+.cbc-preview-pop {
+  animation: cbc-select-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cbc,
+  .cbc-preview-pop {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 /* Ink-colored accessories would vanish into a black or navy body. */
 .cbc:is([data-color="black"], [data-color="navy"]):is(

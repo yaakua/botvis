@@ -494,6 +494,17 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
+  const applyDiscoveredModels = Effect.fn("AntigravityProvider.applyDiscoveredModels")(function* (
+    models: ServerProvider["models"],
+  ) {
+    if (models.length === 0) return;
+    yield* SubscriptionRef.update(metadata, (state) => {
+      if (state.draft.auth.status !== "authenticated") return state;
+      const { modelsPending: _previousModelsPending, ...draft } = state.draft;
+      return { ...state, draft: { ...draft, models } };
+    });
+  });
+
   const onAvailableCommands = Effect.fn("AntigravityProvider.onAvailableCommands")(function* (
     commands: ReadonlyArray<EffectAcpSchema.AvailableCommand>,
     cwd?: string,
@@ -619,6 +630,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     snapshot: { ...managed, getSnapshot },
     onSessionStarted,
     onConfigOptionsUpdated,
+    applyDiscoveredModels,
     onAvailableCommands,
     onAccountMetadataDiscovered,
     // The new sign-in may be another account. Clear and republish its limits so a failed read

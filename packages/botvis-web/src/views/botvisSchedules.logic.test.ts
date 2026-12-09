@@ -4,8 +4,10 @@ import type { Schedule } from "@botvis/contracts";
 import {
   applyAiPatchToScheduleDraft,
   createScheduleEditDraft,
+  filterSchedulesByBot,
   hasAiRefinePatchChanges,
   matchesScheduleFilter,
+  parseSchedulesBotFilterFromSearch,
   partitionBatchScheduleKeys,
   toggleCheckAllVisibleKeys,
   toggleCheckedKey,
@@ -78,5 +80,88 @@ describe("botvisSchedules.logic", () => {
     expect(next.timezone).toBe("Asia/Shanghai");
     expect(next.promptTemplate).toBe("执行 21:30 晚间轮汇报。");
     expect(next.enabled).toBe(true);
+  });
+
+  it("parses botId filter from URL search string and scopes Botvis + host schedules to that Bot", () => {
+    expect(parseSchedulesBotFilterFromSearch("")).toBeNull();
+    expect(parseSchedulesBotFilterFromSearch("?foo=bar")).toBeNull();
+    expect(parseSchedulesBotFilterFromSearch("?botId=  ")).toBeNull();
+    expect(parseSchedulesBotFilterFromSearch("?botId=bot-reddit&tab=all")).toBe("bot-reddit");
+
+    const otherSchedule: Schedule = { ...sampleSchedule, id: "sched-2", botId: "bot-seo" };
+    const hostTasks = [
+      {
+        id: "host-1",
+        projectId: "proj-1",
+        threadId: "botvis:conv:conv-reddit",
+        title: "Reddit Host Task",
+        prompt: "run",
+        enabled: true,
+        schedule: { type: "fixed_time" as const, timeOfDay: "09:00" },
+        createdAt: "2026-12-06T00:00:00.000Z",
+        updatedAt: "2026-12-06T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: "never" as const,
+        lastRunError: null,
+        runCount: 0,
+      },
+      {
+        id: "host-2",
+        projectId: "proj-2",
+        threadId: "botvis:conv:conv-seo",
+        title: "SEO Host Task",
+        prompt: "run",
+        enabled: true,
+        schedule: { type: "fixed_time" as const, timeOfDay: "09:00" },
+        createdAt: "2026-12-06T00:00:00.000Z",
+        updatedAt: "2026-12-06T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: "never" as const,
+        lastRunError: null,
+        runCount: 0,
+      },
+    ];
+    const context = {
+      bots: [
+        {
+          id: "bot-reddit",
+          name: "reddit养号",
+          projectScopeMode: "explicit" as const,
+          explicitProjectIds: [],
+          projectFilterTags: [],
+        },
+        {
+          id: "bot-seo",
+          name: "SEO",
+          projectScopeMode: "explicit" as const,
+          explicitProjectIds: [],
+          projectFilterTags: [],
+        },
+      ] as never,
+      conversations: [
+        { id: "conv-reddit", botId: "bot-reddit" },
+        { id: "conv-seo", botId: "bot-seo" },
+      ] as never,
+    };
+
+    const unfiltered = filterSchedulesByBot(
+      [sampleSchedule, otherSchedule],
+      hostTasks,
+      null,
+      context,
+    );
+    expect(unfiltered.schedules.map((s) => s.id)).toEqual(["sched-1", "sched-2"]);
+    expect(unfiltered.hostTasks.map((t) => t.id)).toEqual(["host-1", "host-2"]);
+
+    const scoped = filterSchedulesByBot(
+      [sampleSchedule, otherSchedule],
+      hostTasks,
+      "bot-reddit",
+      context,
+    );
+    expect(scoped.schedules.map((s) => s.id)).toEqual(["sched-1"]);
+    expect(scoped.hostTasks.map((t) => t.id)).toEqual(["host-1"]);
   });
 });

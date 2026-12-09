@@ -329,10 +329,10 @@ async function click(label: string) {
   await act(async () => target.click());
 }
 
-async function mountWelcome() {
+async function mountWelcome(props: { readonly onBack?: () => void } = {}) {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <WelcomePage environmentId={primaryId} onDone={state.onDone} />
+      <WelcomePage environmentId={primaryId} onDone={state.onDone} {...props} />
     </RegistryContext.Provider>,
   );
 }
@@ -843,4 +843,15 @@ it("says the phone is set up only once this computer is shared with the signed-i
   await share({ status: "reachable", checkedAt, readyConnections: 4, protocol: "quic" });
   await vi.waitFor(() => expect(pageText()).toContain("Your phone can reach this computer."));
   expect(pageText()).not.toContain("Check UpComputer Connect");
+});
+
+it("shows Back to Settings when onBack is provided and calls it without completing setup", async () => {
+  using _now = setup();
+  const onBack = vi.fn();
+  await using screen = await mountWelcome({ onBack });
+  await expect.element(screen.getByRole("button", { name: "Back to Settings" })).toBeVisible();
+  await click("Back to Settings");
+  expect(onBack).toHaveBeenCalledTimes(1);
+  expect(state.completeOnboarding).not.toHaveBeenCalled();
+  expect(state.onDone).not.toHaveBeenCalled();
 });

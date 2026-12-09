@@ -1,6 +1,9 @@
 import { useMessages } from "gt-react";
 
-import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
+import {
+  orderProjectsByManualPreference,
+  sortSidebarV2ProjectGroups,
+} from "../components/Sidebar.logic";
 import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
@@ -25,7 +28,7 @@ export function useSidebarProjectGroups(computerScoped = false) {
   const environments = useEnvironmentIdentities();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const resolve = useMessages();
-  const orderedProjects = orderItemsByPreferredIds({
+  const orderedProjects = orderProjectsByManualPreference({
     items: projects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,

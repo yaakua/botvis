@@ -1,11 +1,15 @@
 // @effect-diagnostics globalDate:off
+import * as NodeCrypto from "node:crypto";
 import { BOTVIS_EXTENSION_OWNER_ID } from "@botvis/contracts";
+import { CommandId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
   defineHttpRouteContribution,
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
+import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { ValidationError, mapErrorToHttp } from "./errors.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 
@@ -72,6 +76,13 @@ export function requireParam(
   return decodeURIComponent(raw);
 }
 
+export interface CoreProjectMetadataSyncInput {
+  readonly workspaceRoot: string;
+  readonly faviconPath?: string | null;
+  readonly clearProjectIcon?: boolean;
+  readonly userTags?: ReadonlyArray<string>;
+}
+
 export interface BotvisRequestContext {
   readonly cp: BotvisControlPlane;
   readonly request: HttpServerRequest.HttpServerRequest;
@@ -80,6 +91,7 @@ export interface BotvisRequestContext {
   readonly requestId: string | null;
   readonly idempotencyKey: string | null;
   readonly readBody: <T extends Record<string, unknown> = Record<string, unknown>>() => T;
+  readonly syncCoreProjectMetadata: (input: CoreProjectMetadataSyncInput) => Promise<void>;
 }
 
 export function defineBotvisRoute(
@@ -93,6 +105,7 @@ export function defineBotvisRoute(
   const shouldReadBody = method !== "GET" && method !== "OPTIONS";
   const effectHandler = Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
+    const projectServiceOpt = yield* Effect.serviceOption(ProjectService);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const params = yield* HttpRouter.params;
     const query = getQueryParams(request);
@@ -101,10 +114,37 @@ export function defineBotvisRoute(
     const rawBody = shouldReadBody ? yield* request.text.pipe(Effect.orElseSucceed(() => "")) : "";
     const readBody = <T extends Record<string, unknown> = Record<string, unknown>>(): T =>
       parseJsonString<T>(rawBody);
+    const runWithServices = Effect.runPromiseWith(yield* Effect.context<never>());
+    const syncCoreProjectMetadata = async (input: CoreProjectMetadataSyncInput): Promise<void> => {
+      if (Option.isNone(projectServiceOpt)) return;
+      const projectService = projectServiceOpt.value;
+      await runWithServices(
+        Effect.gen(function* () {
+          const existing = yield* projectService.getByWorkspaceRoot(input.workspaceRoot);
+          if (Option.isNone(existing)) return;
+          yield* projectService.update({
+            commandId: CommandId.make(`botvis-meta-sync:${NodeCrypto.randomUUID()}`),
+            projectId: existing.value.id,
+            ...(input.faviconPath === undefined ? {} : { faviconPath: input.faviconPath }),
+            ...(input.clearProjectIcon ? { projectIcon: null } : {}),
+            ...(input.userTags === undefined ? {} : { userTags: input.userTags }),
+          });
+        }).pipe(Effect.ignore),
+      );
+    };
 
     const outcome = yield* Effect.tryPromise({
       try: async () =>
-        await handler({ cp, request, params, query, requestId, idempotencyKey, readBody }),
+        await handler({
+          cp,
+          request,
+          params,
+          query,
+          requestId,
+          idempotencyKey,
+          readBody,
+          syncCoreProjectMetadata,
+        }),
       catch: (err) => err,
     }).pipe(
       Effect.catch((err) => {

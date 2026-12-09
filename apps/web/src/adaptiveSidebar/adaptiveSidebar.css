@@ -89,6 +89,12 @@
 [data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-view-switcher] {
   flex: 0 0 auto;
 }
+[data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-host-switcher-full] {
+  display: none;
+}
+[data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar-host-switcher-compact] {
+  display: flex;
+}
 /* The footer's last button sits as far from the bottom as the bots' targets from the sides. */
 [data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar="footer"] {
   padding-bottom: 1rem;
@@ -159,12 +165,48 @@
     to bottom,
     transparent,
     black var(--sidebar-scroll-top),
-    black calc(100% - var(--sidebar-scroll-bottom)),
-    transparent calc(100% - var(--sidebar-scroll-bottom) / 2)
+    black calc(100% - var(--sidebar-scroll-bottom) - 0.5rem),
+    transparent calc(100% - var(--sidebar-scroll-bottom))
+  );
+}
+[data-sidebar-compact="false"]
+  [data-app-sidebar]
+  [data-slot="scroll-area-viewport"]:has(> [data-botvis-bot-list-scroll-content]) {
+  scroll-padding-bottom: var(--sidebar-scroll-bottom);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black min(0.75rem, var(--scroll-area-overflow-y-start, 0px)),
+    black calc(100% - var(--sidebar-scroll-bottom) - 0.5rem),
+    transparent calc(100% - var(--sidebar-scroll-bottom))
   );
 }
 [data-sidebar-compact="false"] [data-app-sidebar] [data-slot="sidebar-content"] {
-  padding-block: var(--sidebar-scroll-top) var(--sidebar-scroll-bottom);
+  padding-block: var(--sidebar-scroll-top) calc(var(--sidebar-scroll-bottom) + 0.5rem);
+}
+[data-sidebar-compact="false"] [data-app-sidebar] [data-sidebar-fixed-header] {
+  padding-top: var(--sidebar-scroll-top);
+}
+[data-sidebar-compact="false"]
+  [data-app-sidebar]
+  [data-slot="sidebar-content"][data-sidebar-fixed-header-scroll] {
+  padding-top: 0;
+  padding-bottom: calc(var(--sidebar-scroll-bottom) + 0.5rem);
+}
+[data-sidebar-compact="false"]
+  [data-app-sidebar]
+  [data-slot="scroll-area-viewport"]:has(
+    > [data-slot="sidebar-content"][data-sidebar-fixed-header-scroll]
+  ) {
+  scroll-padding-top: 0.5rem;
+  scroll-padding-bottom: var(--sidebar-scroll-bottom);
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black min(0.75rem, var(--scroll-area-overflow-y-start, 0px)),
+    black calc(100% - var(--sidebar-scroll-bottom) - 0.5rem),
+    transparent calc(100% - var(--sidebar-scroll-bottom))
+  );
 }
 
 /* Collapse the topbar spacer on desktop web when the sidebar header has no brand or window controls. */
@@ -282,7 +324,7 @@
 [data-sidebar-compact="true"]
   [data-app-sidebar]
   [data-sidebar="footer"]
-  > :not([data-sidebar="menu"]) {
+  > :not([data-sidebar="menu"], [data-sidebar-host-switcher]) {
   display: none;
 }
 /* The column's own undo notice; the full sidebar and the phone sheet keep the pill. */

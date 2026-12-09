@@ -367,7 +367,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
                 search={{ environmentId: ctx.activeThreadEnvironmentId, taskId: scheduledTaskId }}
                 className="rounded-sm text-xs text-muted-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <T>Open scheduled prompt</T>
+                <T>Open scheduled task</T>
               </Link>
             ) : null}
             <TimelineRowTimestamp

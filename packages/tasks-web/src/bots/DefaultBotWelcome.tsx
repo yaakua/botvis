@@ -375,7 +375,7 @@ function ColdStartOnboardingView({
       <div className="rounded-2xl border border-border/70 bg-card/60 p-6 shadow-xs">
         <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
           <div className="flex size-14 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-background">
-            <BotAvatar id={botId} appearance={botAppearance} state={botState} size={44} />
+            <BotAvatar id={botId} appearance={botAppearance} state={botState} active size={44} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -860,7 +860,7 @@ function ReadyWelcomeView({
     <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
       <div className="flex flex-col items-center text-center">
         <div className="flex size-16 items-center justify-center rounded-2xl border border-border/60 bg-card/70 shadow-xs">
-          <BotAvatar id={botId} appearance={botAppearance} state={botState} size={50} />
+          <BotAvatar id={botId} appearance={botAppearance} state={botState} active size={50} />
         </div>
         <div className="mt-4 flex items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">{botName}</h1>

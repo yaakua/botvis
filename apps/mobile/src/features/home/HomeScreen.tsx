@@ -1,5 +1,7 @@
 import { useGT, useMessages } from "gt-react-native";
 
+import { AppText as Text } from "../../components/ui/AppText";
+import { ActionPillButton } from "../botvis/ActionPillButton";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -684,25 +686,54 @@ export function HomeScreen(props: HomeScreenProps) {
     <>
       {listHeader}
       {Platform.OS === "ios" && workspace ? (
-        <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
-          environments={props.environments}
-          projects={pickableProjectGroups(
-            sortHomeProjectScopes({
-              scopes: projectScopes,
-              threads: props.threads,
-              pendingTasks: [],
-              projectSortOrder: "updated_at",
-            }),
-          ).map((scope) => ({
-            key: scope.key,
-            label: scope.title,
-          }))}
-          selectedEnvironmentId={props.selectedEnvironmentId}
-          selectedProjectKey={props.selectedProjectKey}
-          onEnvironmentChange={props.onEnvironmentChange}
-          onProjectChange={props.onProjectChange}
-        />
+        <View
+          className="flex-row items-center gap-2"
+          style={{ marginHorizontal: -(sidebarSurface ? 8 : 0) }}
+        >
+          <View className="min-w-0 flex-1">
+            <ThreadListFilters
+              gutter={0}
+              environments={props.environments}
+              projects={pickableProjectGroups(
+                sortHomeProjectScopes({
+                  scopes: projectScopes,
+                  threads: props.threads,
+                  pendingTasks: [],
+                  projectSortOrder: "updated_at",
+                }),
+              ).map((scope) => ({
+                key: scope.key,
+                label: scope.title,
+              }))}
+              selectedEnvironmentId={props.selectedEnvironmentId}
+              selectedProjectKey={props.selectedProjectKey}
+              onEnvironmentChange={props.onEnvironmentChange}
+              onProjectChange={props.onProjectChange}
+            />
+          </View>
+          {props.catalogState.hasConnections ? (
+            <View className="shrink-0 pr-4 pb-2">
+              <ActionPillButton
+                tone="primary"
+                icon="plus"
+                label={gt("New session", { $context: "button to start a new session" })}
+                onPress={props.onStartNewTask}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : props.catalogState.hasConnections && !sidebarSurface ? (
+        <View className="flex-row items-center justify-between gap-2 px-4 pb-2.5">
+          <Text textRole="caption" className="text-foreground-muted">
+            {gt("{count} sessions", { count: props.threads.length })}
+          </Text>
+          <ActionPillButton
+            tone="primary"
+            icon="plus"
+            label={gt("New session", { $context: "button to start a new session" })}
+            onPress={props.onStartNewTask}
+          />
+        </View>
       ) : null}
     </>
   );

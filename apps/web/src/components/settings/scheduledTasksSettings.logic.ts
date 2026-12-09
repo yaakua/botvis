@@ -477,3 +477,314 @@ export function defaultScheduledTaskProjectId<
     )?.id ?? ""
   );
 }
+
+export type ScheduledTaskTargetKind = "project" | "bot";
+export type BotScheduleMode = "fixed" | "interval" | "cron";
+export type BotScheduleProjectScopeMode = "none" | "inherit_bot" | "filter" | "explicit";
+export type BotScheduleConcurrencyPolicy = "allow" | "queue" | "skip";
+export type BotScheduleMisfirePolicy = "skip" | "run_once" | "catch_up";
+
+export interface BotScheduleExecutorSpecLike {
+  readonly instanceId?: string | undefined;
+  readonly provider?: string | undefined;
+  readonly model?: string | undefined;
+  readonly roleHint?: string | undefined;
+  readonly instructionsOverride?: string | undefined;
+  readonly runtimeMode?: string | undefined;
+  readonly permissionMode?: string | undefined;
+  readonly skillIds?: ReadonlyArray<string> | undefined;
+  readonly modelOptions?:
+    | ReadonlyArray<{
+        readonly id: string;
+        readonly value: string | boolean;
+      }>
+    | undefined;
+}
+
+export interface BotScheduleLike {
+  readonly id: string;
+  readonly name: string;
+  readonly promptTemplate: string;
+  readonly cron: string;
+  readonly timezone: string;
+  readonly enabled: boolean;
+  readonly botId: string;
+  readonly projectScopeMode?: BotScheduleProjectScopeMode | undefined;
+  readonly filterTags?: ReadonlyArray<string> | undefined;
+  readonly targetProjectIds: ReadonlyArray<string>;
+  readonly inheritBotMemory?: boolean | undefined;
+  readonly inheritBotSkills?: boolean | undefined;
+  readonly executorOverride?: BotScheduleExecutorSpecLike | null | undefined;
+  readonly concurrencyPolicy: BotScheduleConcurrencyPolicy;
+  readonly misfirePolicy: BotScheduleMisfirePolicy;
+  readonly maxActiveOccurrences: number;
+  readonly nextRunAt: string | null;
+  readonly lastRunAt: string | null;
+}
+
+export interface BotScheduleDraft {
+  readonly editingId: string | null;
+  readonly name: string;
+  readonly botId: string;
+  readonly promptTemplate: string;
+  readonly enabled: boolean;
+  readonly scheduleMode: BotScheduleMode;
+  readonly timeOfDay: string;
+  readonly weekdays: ReadonlySet<number>;
+  readonly intervalMinutes: string;
+  readonly cron: string;
+  readonly timezone: string;
+  readonly projectScopeMode: BotScheduleProjectScopeMode;
+  readonly filterTagsText: string;
+  readonly targetProjectIds: ReadonlyArray<string>;
+  readonly inheritBotMemory: boolean;
+  readonly inheritBotSkills: boolean;
+  readonly modelKey: string;
+  readonly concurrencyPolicy: BotScheduleConcurrencyPolicy;
+  readonly misfirePolicy: BotScheduleMisfirePolicy;
+  readonly maxActiveOccurrences: string;
+  readonly baseExecutorOverride: BotScheduleExecutorSpecLike | null;
+}
+
+const BOT_CRON_MACROS: Readonly<Record<string, string>> = {
+  "@hourly": "0 * * * *",
+  "@daily": "0 0 * * *",
+  "@midnight": "0 0 * * *",
+  "@weekly": "0 0 * * 0",
+  "@monthly": "0 0 1 * *",
+};
+
+function parseCronWeekdays(field: string): Set<number> | null {
+  if (field === "*") return new Set([0, 1, 2, 3, 4, 5, 6]);
+  const days = new Set<number>();
+  for (const rawPart of field.split(",")) {
+    const part = rawPart.trim();
+    if (!part) return null;
+    if (part.includes("/")) return null;
+    if (part.includes("-")) {
+      const bounds = part.split("-");
+      if (bounds.length !== 2) return null;
+      const start = Number(bounds[0]);
+      const end = Number(bounds[1]);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 7 || start > end)
+        return null;
+      for (let d = start; d <= end; d += 1) {
+        days.add(d === 7 ? 0 : d);
+      }
+    } else {
+      const value = Number(part);
+      if (!Number.isInteger(value) || value < 0 || value > 7) return null;
+      days.add(value === 7 ? 0 : value);
+    }
+  }
+  return days.size > 0 ? days : null;
+}
+
+export function parseBotScheduleCron(
+  rawCron: string,
+): Pick<BotScheduleDraft, "scheduleMode" | "timeOfDay" | "weekdays" | "intervalMinutes" | "cron"> {
+  const trimmed = rawCron.trim();
+  const expanded = BOT_CRON_MACROS[trimmed.toLowerCase()] ?? trimmed;
+  const fields = expanded.split(/\s+/);
+  const fallback = {
+    scheduleMode: "cron" as const,
+    timeOfDay: "09:00",
+    weekdays: new Set([1, 2, 3, 4, 5]),
+    intervalMinutes: "15",
+    cron: trimmed || "0 9 * * 1-5",
+  };
+  if (fields.length !== 5) return fallback;
+  const [minField = "", hourField = "", domField = "", monthField = "", dowField = ""] = fields;
+
+  if (domField === "*" && monthField === "*" && dowField === "*") {
+    if (minField === "*" && hourField === "*") {
+      return { ...fallback, scheduleMode: "interval", intervalMinutes: "1", cron: expanded };
+    }
+    const minStep = /^\*\/(\d+)$/.exec(minField);
+    if (minStep && hourField === "*") {
+      const step = Number(minStep[1]);
+      if (Number.isInteger(step) && step >= 1 && step <= 59) {
+        return {
+          ...fallback,
+          scheduleMode: "interval",
+          intervalMinutes: String(step),
+          cron: expanded,
+        };
+      }
+    }
+    if (minField === "0" && hourField === "*") {
+      return { ...fallback, scheduleMode: "interval", intervalMinutes: "60", cron: expanded };
+    }
+    const hourStep = /^\*\/(\d+)$/.exec(hourField);
+    if (minField === "0" && hourStep) {
+      const step = Number(hourStep[1]);
+      if (Number.isInteger(step) && step >= 2 && step <= 23) {
+        return {
+          ...fallback,
+          scheduleMode: "interval",
+          intervalMinutes: String(step * 60),
+          cron: expanded,
+        };
+      }
+    }
+  }
+
+  if (domField === "*" && monthField === "*" && /^\d+$/.test(minField) && /^\d+$/.test(hourField)) {
+    const minute = Number(minField);
+    const hour = Number(hourField);
+    const weekdays = parseCronWeekdays(dowField);
+    if (minute >= 0 && minute <= 59 && hour >= 0 && hour <= 23 && weekdays !== null) {
+      return {
+        ...fallback,
+        scheduleMode: "fixed",
+        timeOfDay: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+        weekdays,
+        cron: expanded,
+      };
+    }
+  }
+
+  return fallback;
+}
+
+export function botScheduleCronFromDraft(
+  draft: Pick<
+    BotScheduleDraft,
+    "scheduleMode" | "timeOfDay" | "weekdays" | "intervalMinutes" | "cron"
+  >,
+): string | null {
+  if (draft.scheduleMode === "cron") {
+    const trimmed = draft.cron.trim();
+    if (!trimmed) return null;
+    if (trimmed.toLowerCase() in BOT_CRON_MACROS) return trimmed;
+    const fields = trimmed.split(/\s+/);
+    return fields.length === 5 ? trimmed : null;
+  }
+  if (draft.scheduleMode === "interval") {
+    const minutes = Number(draft.intervalMinutes);
+    if (!Number.isInteger(minutes) || minutes < 1) return null;
+    if (minutes === 1) return "* * * * *";
+    if (minutes <= 59) return `*/${minutes} * * * *`;
+    if (minutes % 60 === 0) {
+      const hours = minutes / 60;
+      if (hours === 1) return "0 * * * *";
+      if (hours <= 23) return `0 */${hours} * * *`;
+      if (hours === 24) return "0 0 * * *";
+    }
+    return null;
+  }
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(draft.timeOfDay.trim());
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const selectedEveryDay = draft.weekdays.size === 0 || draft.weekdays.size === 7;
+  if (selectedEveryDay) {
+    return `${minute} ${hour} * * *`;
+  }
+  const sorted = [...draft.weekdays].toSorted((a, b) => a - b);
+  const isWeekdays =
+    sorted.length === 5 &&
+    sorted[0] === 1 &&
+    sorted[1] === 2 &&
+    sorted[2] === 3 &&
+    sorted[3] === 4 &&
+    sorted[4] === 5;
+  return `${minute} ${hour} * * ${isWeekdays ? "1-5" : sorted.join(",")}`;
+}
+
+export function botScheduleTargetScope(
+  projectScopeMode: BotScheduleProjectScopeMode,
+  targetProjectIds: ReadonlyArray<string>,
+): "bot" | "project" | "portfolio" {
+  if (projectScopeMode === "none") return "bot";
+  if (projectScopeMode === "explicit" && targetProjectIds.length === 1) return "project";
+  return "portfolio";
+}
+
+export function resolveBotScheduleModelKey(
+  spec: BotScheduleExecutorSpecLike | null | undefined,
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+): string {
+  const model = spec?.model?.trim();
+  if (!model) return "";
+  if (spec?.instanceId?.trim()) {
+    return `${spec.instanceId.trim()}:${model}`;
+  }
+  const provider = spec?.provider?.trim().toLowerCase();
+  if (provider) {
+    const matched = entries.find((entry) => {
+      const driver =
+        String(entry.driverKind) === "claudeAgent" ? "claude" : String(entry.driverKind);
+      return (
+        driver.toLowerCase() === provider || String(entry.instanceId).toLowerCase() === provider
+      );
+    });
+    if (matched) return `${matched.instanceId}:${model}`;
+  }
+  return "";
+}
+
+export function botScheduleToDraft(
+  schedule: BotScheduleLike,
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+): BotScheduleDraft {
+  const parsed = parseBotScheduleCron(schedule.cron);
+  return {
+    editingId: schedule.id,
+    name: schedule.name,
+    botId: schedule.botId,
+    promptTemplate: schedule.promptTemplate,
+    enabled: schedule.enabled,
+    scheduleMode: parsed.scheduleMode,
+    timeOfDay: parsed.timeOfDay,
+    weekdays: parsed.weekdays,
+    intervalMinutes: parsed.intervalMinutes,
+    cron: schedule.cron,
+    timezone: schedule.timezone || "UTC",
+    projectScopeMode: schedule.projectScopeMode ?? "none",
+    filterTagsText: (schedule.filterTags ?? []).join(", "),
+    targetProjectIds: [...schedule.targetProjectIds],
+    inheritBotMemory: schedule.inheritBotMemory ?? true,
+    inheritBotSkills: schedule.inheritBotSkills ?? true,
+    modelKey: resolveBotScheduleModelKey(schedule.executorOverride, entries),
+    concurrencyPolicy: schedule.concurrencyPolicy,
+    misfirePolicy: schedule.misfirePolicy,
+    maxActiveOccurrences: String(Math.max(1, schedule.maxActiveOccurrences || 1)),
+    baseExecutorOverride: schedule.executorOverride ?? null,
+  };
+}
+
+export function botScheduleSummaryLabel(
+  cron: string,
+  timeZone?: string,
+  nextRunAt?: string | null,
+  resolve: MessageResolver = m,
+  locale: string = getActiveLocale(),
+): string {
+  const parsed = parseBotScheduleCron(cron);
+  if (parsed.scheduleMode === "fixed") {
+    const selectedEveryDay = parsed.weekdays.size === 0 || parsed.weekdays.size === 7;
+    return scheduleLabel(
+      {
+        type: "fixed_time",
+        timeOfDay: parsed.timeOfDay,
+        ...(selectedEveryDay ? {} : { weekdays: [...parsed.weekdays].toSorted((a, b) => a - b) }),
+      },
+      timeZone,
+      nextRunAt,
+      resolve,
+      locale,
+    );
+  }
+  if (parsed.scheduleMode === "interval") {
+    return scheduleLabel(
+      { type: "interval", everyMs: Number(parsed.intervalMinutes) * 60_000 },
+      timeZone,
+      nextRunAt,
+      resolve,
+      locale,
+    );
+  }
+  const zone = scheduleTimeZoneLabel(timeZone, nextRunAt);
+  return zone ? `${cron} · ${zone}` : cron;
+}

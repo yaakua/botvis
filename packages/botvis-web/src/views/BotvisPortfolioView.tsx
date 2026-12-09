@@ -25,6 +25,8 @@ import type {
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { useProjects } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { refreshProjectFaviconUrl } from "~/state/assets";
 import {
   Select,
   SelectItem,
@@ -36,6 +38,7 @@ import {
 import type { ProjectDetailResponse } from "../api.ts";
 import { BotvisProjectIcon, BotvisProjectTags } from "../components/BotvisProjectIdentity.tsx";
 import {
+  isInternalBotvisChatProject,
   normalizeProjectRootPath,
   selectCoreProjectTags,
   selectWorkspaceProjectsNeedingSync,
@@ -112,14 +115,22 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
   const api = useBotvisApi();
   const t = useBotvisText();
   const workspaceProjects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
 
   const workspaceSyncCandidates = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ readonly name: string; readonly path: string }> = [];
     for (const project of workspaceProjects) {
       if (project.isScratch) continue;
+      if (primaryEnvironmentId && project.environmentId !== primaryEnvironmentId) continue;
       const trimmedPath = project.workspaceRoot.trim();
-      if (!trimmedPath || seen.has(trimmedPath)) continue;
+      if (
+        !trimmedPath ||
+        seen.has(trimmedPath) ||
+        isInternalBotvisChatProject({ id: project.id, name: project.title, path: trimmedPath })
+      ) {
+        continue;
+      }
       seen.add(trimmedPath);
       list.push({
         name: project.title,
@@ -127,7 +138,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
       });
     }
     return list;
-  }, [workspaceProjects]);
+  }, [primaryEnvironmentId, workspaceProjects]);
 
   const attemptedWorkspaceSyncRef = useRef<Set<string>>(new Set());
 
@@ -375,13 +386,23 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
     setBusyKey(resetAutoDetection ? "reset-project" : "save-project");
     setError(null);
     try {
-      await api.updateProject(selectedProjectId, {
+      const updated = await api.updateProject(selectedProjectId, {
         name: editName.trim() || undefined,
         userTags: parseCsvTokens(editUserTags),
         aliases: parseCsvTokens(editAliases),
         userLogoRef: editUserLogoRef.trim() || null,
         ...(resetAutoDetection ? { resetAutoDetection: true } : {}),
       });
+      const updatedPath = normalizeProjectRootPath(updated.workspaceRoot || updated.realPath);
+      for (const envProject of workspaceProjects) {
+        if (normalizeProjectRootPath(envProject.workspaceRoot) === updatedPath) {
+          refreshProjectFaviconUrl({
+            environmentId: envProject.environmentId,
+            cwd: envProject.workspaceRoot,
+            faviconPath: resetAutoDetection ? null : (updated.userLogoRef ?? null),
+          });
+        }
+      }
       bumpBotvisEventVersion();
       await loadPortfolio();
       await loadProjectDetail();

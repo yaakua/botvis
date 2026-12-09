@@ -40,6 +40,35 @@ export function sortInboxTasks<
   });
 }
 
+/**
+ * Default Bot ordering: newest created first (`createdAt` DESC),
+ * with deterministic tie-breaking by name then id.
+ */
+export function sortBotsByCreatedAt<
+  T extends { readonly id: string; readonly name: string; readonly createdAt?: string | undefined },
+>(bots: ReadonlyArray<T>): T[] {
+  return [...bots].sort((a, b) => {
+    const aMs = a.createdAt ? Date.parse(a.createdAt) : Number.NaN;
+    const bMs = b.createdAt ? Date.parse(b.createdAt) : Number.NaN;
+    const aValid = !Number.isNaN(aMs);
+    const bValid = !Number.isNaN(bMs);
+    if (aValid && bValid && aMs !== bMs) {
+      return bMs - aMs;
+    }
+    if (aValid !== bValid) {
+      return aValid ? -1 : 1;
+    }
+    const aRaw = a.createdAt ?? "";
+    const bRaw = b.createdAt ?? "";
+    if (aRaw !== bRaw) {
+      return bRaw.localeCompare(aRaw);
+    }
+    const nameDiff = a.name.localeCompare(b.name);
+    if (nameDiff !== 0) return nameDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export function formatRelativeTime(iso: string | null | undefined): string {
   if (!iso) return "Never";
   const ms = Date.parse(iso);

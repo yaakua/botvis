@@ -3,7 +3,6 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   ArrowLeftIcon,
-  ArrowLeftRightIcon,
   CheckCheckIcon,
   ExternalLinkIcon,
   PlusIcon,
@@ -39,7 +38,6 @@ import { TaskStatusBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
   consumeBotvisChatReturnTarget,
-  openBotvisHandoffModal,
   openBotvisTaskDrawer,
   setBotvisWorkspaceMode,
   useBotvisApi,
@@ -48,6 +46,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, INBOX_STATUS_ORDER, sortInboxTasks } from "../sorting.ts";
+import { canRetryTask, retryTask } from "../taskActions.ts";
 
 const ALL_SENTINEL = "__all__";
 
@@ -194,6 +193,22 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
       setSelectedIds(new Set());
     } else {
       setSelectedIds(new Set(visibleTasks.map((task) => task.id)));
+    }
+  };
+
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+
+  const handleRetryTask = async (taskId: string) => {
+    setRetryingTaskId(taskId);
+    setError(null);
+    try {
+      await retryTask(api, taskId);
+      bumpBotvisEventVersion();
+      await loadInbox();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to retry task", "重试任务失败"));
+    } finally {
+      setRetryingTaskId((current) => (current === taskId ? null : current));
     }
   };
 
@@ -723,20 +738,21 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                         <ExternalLinkIcon className="size-3" />
                         <span className="hidden sm:inline">{t("Open", "打开")}</span>
                       </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() =>
-                          openBotvisHandoffModal({
-                            taskId: task.id,
-                            conversationId: task.sourceConversationId,
-                            defaultGoal: task.title,
-                          })
-                        }
-                      >
-                        <ArrowLeftRightIcon className="size-3" />
-                        <span className="hidden sm:inline">{t("Hand off", "交接")}</span>
-                      </Button>
+                      {canRetryTask(task) ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={retryingTaskId === task.id}
+                          onClick={() => void handleRetryTask(task.id)}
+                        >
+                          <RotateCcwIcon className="size-3" />
+                          <span className="hidden sm:inline">
+                            {retryingTaskId === task.id
+                              ? t("Retrying...", "重试中...")
+                              : t("Retry", "重试")}
+                          </span>
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </div>

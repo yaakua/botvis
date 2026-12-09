@@ -693,7 +693,7 @@ func (s *Service) IgnoreCandidate(ctx context.Context, candidateID string) (doma
 	return *cand, nil
 }
 
-// SearchProjects returns registered projects matching filter criteria, ordered by name.
+// SearchProjects returns registered projects matching filter criteria, ordered newest first.
 func (s *Service) SearchProjects(ctx context.Context, filter domain.ProjectSearchFilter) ([]domain.ProjectInstance, error) {
 	rows, err := s.st.DB().QueryContext(
 		ctx,
@@ -702,7 +702,7 @@ func (s *Service) SearchProjects(ctx context.Context, filter domain.ProjectSearc
 		        logo_ref, user_logo_ref, logo_artifact_id, status, health_status, health_source,
 		        health_summary, health_observed_at, last_seen_at, created_at, updated_at
 		 FROM projects
-		 ORDER BY name ASC`,
+		 ORDER BY created_at DESC, rowid DESC, name ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)

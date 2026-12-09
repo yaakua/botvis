@@ -714,7 +714,7 @@ async function discoverLogos(
     return 10;
   };
 
-  const webAssetDirNames = new Set(["public", "static", "assets", "resources"]);
+  const webAssetDirNames = new Set(["public", "static", "assets", "resources", "icons"]);
   const excludedSet = new Set(DEFAULT_EXCLUDED_DIRECTORIES);
   const visitedDirs = new Set<string>();
   const playstoreIcons: string[] = [];
@@ -911,7 +911,11 @@ async function discoverLogos(
 async function detect(
   path: string,
   metadata: DirectoryMetadata,
-  options: { userLogoRef?: string | null | undefined; maxMetadataBytes?: number | undefined } = {},
+  options: {
+    userLogoRef?: string | null | undefined;
+    maxMetadataBytes?: number | undefined;
+    forceLogoDiscovery?: boolean | undefined;
+  } = {},
 ): Promise<{
   evidence: DetectionEvidence[];
   kind: ProjectKind;
@@ -1579,8 +1583,9 @@ async function detect(
   const fingerprint = sha256Hex(fingerprintInput);
 
   const hasSignals = evidence.some((item) => item.signal !== "invalid-package");
-  const logos = hasSignals
-    ? await discoverLogos(path, metadata, {
+  const logos =
+    hasSignals || options.forceLogoDiscovery
+      ? await discoverLogos(path, metadata, {
         userLogoRef: options.userLogoRef,
         configIconCandidates,
         maxMetadataBytes: maxBytes,
@@ -1942,7 +1947,7 @@ export class ProjectDiscovery {
   }> {
     const resolvedDir = normalizePath(projectDir);
     const metadata = await readDirectory(resolvedDir);
-    const detected = await detect(resolvedDir, metadata);
+    const detected = await detect(resolvedDir, metadata, { forceLogoDiscovery: true });
     return {
       kind: detected.kind,
       derivedTags: detected.tags,

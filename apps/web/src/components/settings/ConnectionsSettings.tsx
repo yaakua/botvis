@@ -146,6 +146,7 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { RemoteRelayCard } from "./RemoteRelayCard";
 import { isProductFeatureShown } from "../../product/productFlags";
 import { useIsServerStillUpToDate } from "../../serverUpToDate/serverUpToDate";
 import {
@@ -1396,6 +1397,8 @@ function ConnectionsSettingsContent({
             ) : null}
           </SettingsSection>
 
+          {isPrimaryAccess ? <RemoteRelayCard /> : null}
+
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
               id="authorized-clients"
@@ -1818,6 +1821,7 @@ function ConnectionsSettingsContent({
           savedEnvironments={savedEnvironments}
         />
       </SettingsSection>
+      <RemoteRelayCard />
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog
           environmentLabel={pendingT3ConnectRemoval?.label ?? null}

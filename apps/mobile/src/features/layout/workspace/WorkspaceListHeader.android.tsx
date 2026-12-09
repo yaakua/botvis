@@ -19,8 +19,9 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const workspace = useWorkspaceTabs();
   const isTabActive = workspace?.isTabActive;
   const homeFocused = useNavigationState((state) => state.routes[state.index]?.name === "Home");
+  const activeTab = props.tab ?? "threads";
   const listFocused =
-    homeFocused && (workspace === null || workspace.state.selectedTab === "threads");
+    homeFocused && (workspace === null || workspace.state.selectedTab === activeTab);
   const connectionState = useWorkspaceConnectionState();
   const { search, sidebar } = props;
   const onSearchQueryChange = search.onChangeText;
@@ -48,7 +49,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       if (
         !state ||
         state.routes[state.index]?.name !== "Home" ||
-        isTabActive?.("threads") === false
+        isTabActive?.(activeTab) === false
       )
         return false;
       if (Keyboard.isVisible()) Keyboard.dismiss();
@@ -56,11 +57,11 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       return true;
     });
     return () => subscription.remove();
-  }, [closeSearch, searching, listFocused, navigation, isTabActive]);
+  }, [activeTab, closeSearch, searching, listFocused, navigation, isTabActive]);
 
   return (
     <AppBar
-      title="T3 Code"
+      title={props.accessibilityLabel}
       titleContent={
         <WorkspaceBrandTitle
           accessibilityLabel={props.accessibilityLabel}

@@ -13,6 +13,7 @@ import {
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
   orderItemsByPreferredIds,
+  orderProjectsByManualPreference,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
   resolveSidebarRowStatus,
@@ -174,6 +175,43 @@ describe("orderItemsByPreferredIds", () => {
       "physical-a",
       "physical-b",
     ]);
+  });
+});
+
+describe("orderProjectsByManualPreference", () => {
+  it("places newly added unordered projects at the front newest-first while preserving manual order", () => {
+    const ordered = orderProjectsByManualPreference({
+      items: [
+        { id: "p-a", cwd: "/work/a", createdAt: "2026-03-01T10:00:00.000Z" },
+        { id: "p-b", cwd: "/work/b", createdAt: "2026-03-02T10:00:00.000Z" },
+        { id: "p-new-older", cwd: "/work/new-1", createdAt: "2026-03-03T10:00:00.000Z" },
+        { id: "p-new-latest", cwd: "/work/new-2", createdAt: "2026-03-04T10:00:00.000Z" },
+      ],
+      preferredIds: ["legacy:/work/b", "legacy:/work/a"],
+      getId: (project) => project.id,
+      getPreferenceIds: (project) => [project.id, `legacy:${project.cwd}`],
+    });
+
+    expect(ordered.map((project) => project.id)).toEqual([
+      "p-new-latest",
+      "p-new-older",
+      "p-b",
+      "p-a",
+    ]);
+  });
+
+  it("sorts by createdAt descending when no manual order is saved and preserves input order on ties", () => {
+    const ordered = orderProjectsByManualPreference({
+      items: [
+        { id: "p-1", createdAt: "2026-03-01T10:00:00.000Z" },
+        { id: "p-2", createdAt: "2026-03-03T10:00:00.000Z" },
+        { id: "p-3", createdAt: "2026-03-03T10:00:00.000Z" },
+      ],
+      preferredIds: [],
+      getId: (project) => project.id,
+    });
+
+    expect(ordered.map((project) => project.id)).toEqual(["p-2", "p-3", "p-1"]);
   });
 });
 

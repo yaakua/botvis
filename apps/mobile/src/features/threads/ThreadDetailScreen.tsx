@@ -221,6 +221,8 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { MultiProjectComposerBar } from "../botvis/MultiProjectComposerBar";
+import { isBotConversationThreadId } from "../botvis/projectIdentity";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
@@ -307,6 +309,8 @@ export interface ThreadDetailScreenProps {
   /** Present while the thread's queue is held. */
   readonly onResumeQueue: (() => Promise<void>) | null;
   readonly offersSideChat: boolean;
+  readonly botPreselectProjects?: string | undefined;
+  readonly botMentionPicker?: string | undefined;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -1896,6 +1900,25 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {isBotConversationThreadId(props.selectedThread.id) &&
+                      !props.draftMode &&
+                      !isProviderSubagent &&
+                      props.composerDraftKey !== null ? (
+                        <View
+                          className="self-center pb-1"
+                          style={{ width: "100%", maxWidth: contentMaxWidth }}
+                        >
+                          <MultiProjectComposerBar
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            hasMessages={props.selectedThreadFeed.length > 0}
+                            disabled={!props.canOperateThread || props.isSavingQueuedEdit}
+                            preselectProjects={props.botPreselectProjects}
+                            mentionPicker={props.botMentionPicker}
+                            onInsertPrompt={props.onChangeDraftMessage}
+                          />
+                        </View>
+                      ) : null}
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}

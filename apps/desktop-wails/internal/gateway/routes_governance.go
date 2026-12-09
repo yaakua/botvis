@@ -90,6 +90,8 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.streamCtx.Done():
+			return
 		case ev, ok := <-ch:
 			if !ok {
 				return

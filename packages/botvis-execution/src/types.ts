@@ -1219,7 +1219,13 @@ export interface IdempotencyRecord {
   expiresAt: string | null;
 }
 
-export type BatchTaskAction = "mark_read" | "archive" | "cancel" | "retry" | "delete";
+export type BatchTaskAction =
+  | "mark_read"
+  | "dismiss_attention"
+  | "archive"
+  | "cancel"
+  | "retry"
+  | "delete";
 
 export type BatchTaskItemStatus =
   | "succeeded"

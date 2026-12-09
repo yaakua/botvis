@@ -1,6 +1,10 @@
 import { expect, it, vi } from "vite-plus/test";
 
-import { createLaunchSplashHomeRows, splashCanHide } from "./home-launch-splash";
+import {
+  createLaunchSplashHomeRows,
+  shouldDismissLaunchSplash,
+  splashCanHide,
+} from "./home-launch-splash";
 
 const launched = {
   preferencesReady: true,
@@ -67,4 +71,29 @@ it("the launch splash is held only while a Home list has rows to lay out", () =>
   releaseOther();
   rows.hold();
   expect(rows.pending(), "a list that mounts after the launch holds nothing").toBe(false);
+});
+
+it.each([
+  {
+    name: "stays visible until launch readiness is reached",
+    input: { readyToHide: false, minAnimationElapsed: true, skipMinWait: false },
+    dismisses: false,
+  },
+  {
+    name: "waits for the minimum blink cycle even when ready immediately",
+    input: { readyToHide: true, minAnimationElapsed: false, skipMinWait: false },
+    dismisses: false,
+  },
+  {
+    name: "dismisses once ready and the minimum animation elapsed",
+    input: { readyToHide: true, minAnimationElapsed: true, skipMinWait: false },
+    dismisses: true,
+  },
+  {
+    name: "dismisses immediately when showcase skips the minimum wait",
+    input: { readyToHide: true, minAnimationElapsed: false, skipMinWait: true },
+    dismisses: true,
+  },
+])("the animated launch splash overlay $name", ({ input, dismisses }) => {
+  expect(shouldDismissLaunchSplash(input)).toBe(dismisses);
 });

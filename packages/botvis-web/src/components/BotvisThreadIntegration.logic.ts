@@ -6,6 +6,7 @@ import type {
   MemoryProposal,
   ProjectInstance,
   QuickCommandProposal,
+  Schedule,
   Task,
   ThreadBotvisContextResponse,
   ThreadTurnEnrichment,
@@ -27,6 +28,7 @@ import {
   rankProjectCandidates,
   type MentionRankingContext,
 } from "./mentionRanking.logic.ts";
+import { isInternalBotvisChatProject } from "./projectIdentity.logic.ts";
 
 const BOTVIS_MESSAGE_ID_PREFIX = "botvis:msg:";
 const BOTVIS_ATTEMPT_SUFFIX_RE = /:a\d+$/;
@@ -451,9 +453,11 @@ export interface BuildBotvisComposerRecipientsInput {
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly managedProjectIds?: ReadonlySet<string> | null | undefined;
+  readonly schedules?: ReadonlyArray<Schedule> | undefined;
   readonly locale: BotvisLocale;
   readonly botIcon: ExperimentalWebComposerRecipient["icon"];
   readonly projectIcon: ExperimentalWebComposerRecipient["icon"];
+  readonly scheduleIcon?: ExperimentalWebComposerRecipient["icon"];
   readonly sendToBot: (
     bot: BotRosterItem,
     text: string,
@@ -464,6 +468,10 @@ export interface BuildBotvisComposerRecipientsInput {
     text: string,
   ) => Promise<{ readonly repliesHere: boolean }>;
   readonly openProject: (project: ProjectInstance, ctx: ExperimentalWebThreadActionContext) => void;
+  readonly openSchedule?: (
+    schedule: Schedule,
+    ctx: ExperimentalWebThreadActionContext,
+  ) => void;
 }
 
 function isSameProject(
@@ -522,7 +530,13 @@ export function buildBotvisComposerRecipients(
   const uniqueActiveProjects: ProjectInstance[] = [];
   const seenProjectIds = new Set<string>();
   for (const project of input.projects) {
-    if (project.status !== "active" || seenProjectIds.has(project.id)) continue;
+    if (
+      project.status !== "active" ||
+      seenProjectIds.has(project.id) ||
+      isInternalBotvisChatProject(project)
+    ) {
+      continue;
+    }
     seenProjectIds.add(project.id);
     uniqueActiveProjects.push(project);
   }
@@ -539,19 +553,28 @@ export function buildBotvisComposerRecipients(
   };
 
   if (isBotMode) {
-    const managedSet =
-      input.managedProjectIds && input.managedProjectIds.size > 0 ? input.managedProjectIds : null;
+    const managedSet = input.managedProjectIds ?? null;
     const managedProjects = managedSet
       ? uniqueActiveProjects.filter((project) => managedSet.has(project.id))
-      : [];
+      : uniqueActiveProjects;
     const otherProjects = managedSet
       ? uniqueActiveProjects.filter((project) => !managedSet.has(project.id))
-      : uniqueActiveProjects;
-    const rankedProjects = [
-      ...rankProjectCandidates(managedProjects, rankingContext, emptyActivity),
-      ...rankProjectCandidates(otherProjects, rankingContext, emptyActivity),
-    ];
-    for (const { project } of rankedProjects) {
+      : [];
+    const unmanagedProjectReason =
+      input.locale === "zh"
+        ? "当前项目不属于当前 Bot 管辖"
+        : "This project is not managed by the current Bot";
+    const rankedManagedProjects = rankProjectCandidates(
+      managedProjects,
+      rankingContext,
+      emptyActivity,
+    );
+    const rankedOtherProjects = rankProjectCandidates(
+      otherProjects,
+      rankingContext,
+      emptyActivity,
+    );
+    for (const { project } of rankedManagedProjects) {
       recipients.push({
         id: `botvis-project:${project.id}`,
         name: project.name,
@@ -564,6 +587,88 @@ export function buildBotvisComposerRecipients(
         open: (ctx) => input.openProject(project, ctx),
       });
     }
+    for (const { project } of rankedOtherProjects) {
+      recipients.push({
+        id: `botvis-project:${project.id}`,
+        name: project.name,
+        description: project.workspaceRoot || project.realPath,
+        group: "project",
+        searchTerms: buildProjectSearchTerms(project),
+        ...(input.projectIcon ? { icon: input.projectIcon } : {}),
+        behavior: "inline-mention",
+        disabled: true,
+        disabledReason: unmanagedProjectReason,
+        send: async () => ({ repliesHere: true }),
+        open: (ctx) => input.openProject(project, ctx),
+      });
+    }
+
+    const uniqueSchedules: Schedule[] = [];
+    const seenScheduleIds = new Set<string>();
+    for (const schedule of input.schedules ?? []) {
+      if (!schedule.id || !schedule.name.trim() || seenScheduleIds.has(schedule.id)) continue;
+      seenScheduleIds.add(schedule.id);
+      uniqueSchedules.push(schedule);
+    }
+    const sortSchedules = (list: Schedule[]) =>
+      list.sort(
+        (left, right) =>
+          Number(right.enabled) - Number(left.enabled) ||
+          right.updatedAt.localeCompare(left.updatedAt),
+      );
+    const ownedSchedules = sortSchedules(
+      uniqueSchedules.filter(
+        (schedule) => !input.currentBotId || schedule.botId === input.currentBotId,
+      ),
+    );
+    const unmanagedSchedules = sortSchedules(
+      uniqueSchedules.filter(
+        (schedule) => Boolean(input.currentBotId) && schedule.botId !== input.currentBotId,
+      ),
+    );
+    const unmanagedScheduleReason =
+      input.locale === "zh"
+        ? "当前定时任务不属于当前 Bot 管辖"
+        : "This schedule is not managed by the current Bot";
+    const pushScheduleRecipient = (schedule: Schedule, disabled: boolean) => {
+      const statusLabel =
+        input.locale === "zh"
+          ? schedule.enabled
+            ? "定时任务 · 已启用"
+            : "定时任务 · 已暂停"
+          : schedule.enabled
+            ? "Schedule · Enabled"
+            : "Schedule · Paused";
+      const description = schedule.cron ? `${statusLabel} (${schedule.cron})` : statusLabel;
+      recipients.push({
+        id: `botvis-schedule:${schedule.id}`,
+        name: schedule.name,
+        description,
+        group: "schedule",
+        searchTerms: [
+          schedule.id,
+          schedule.cron,
+          ...(schedule.timezone ? [schedule.timezone] : []),
+          "schedule",
+          "cron",
+          "定时任务",
+        ],
+        ...(input.scheduleIcon ? { icon: input.scheduleIcon } : {}),
+        behavior: "inline-mention",
+        ...(disabled
+          ? { disabled: true, disabledReason: unmanagedScheduleReason }
+          : {}),
+        send: async () => ({ repliesHere: true }),
+        open: (ctx) => input.openSchedule?.(schedule, ctx),
+      });
+    };
+    for (const schedule of ownedSchedules) {
+      pushScheduleRecipient(schedule, false);
+    }
+    for (const schedule of unmanagedSchedules) {
+      pushScheduleRecipient(schedule, true);
+    }
+
     return recipients;
   }
 

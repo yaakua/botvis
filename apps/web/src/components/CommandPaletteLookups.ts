@@ -12,7 +12,10 @@ import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
-import { orderItemsByPreferredIds, sortLogicalProjectsForSidebar } from "./Sidebar.logic";
+import {
+  orderProjectsByManualPreference,
+  sortLogicalProjectsForSidebar,
+} from "./Sidebar.logic";
 
 // Each helper reads its own source hook so the compiler caches the derived value on that
 // source. Taking the source as an argument instead leaves the helper hook-free, and the
@@ -59,8 +62,10 @@ export const selectCommandPaletteClientSettings = (settings: ClientSettings) => 
   sidebarThreadSortOrder: settings.sidebarThreadSortOrder,
 });
 
+const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
+
 export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<EnvironmentId, string>) {
-  const projects = useProjects();
+  const projects = useProjects().filter((project) => project.id !== BOTVIS_CHAT_PROJECT_ID);
   const threads = useVisibleThreadShells();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
@@ -69,7 +74,7 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
     sidebarProjectGroupingMode: clientSettings.sidebarProjectGroupingMode,
     sidebarProjectGroupingOverrides: clientSettings.sidebarProjectGroupingOverrides,
   };
-  const orderedProjects = orderItemsByPreferredIds({
+  const orderedProjects = orderProjectsByManualPreference({
     items: projects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,

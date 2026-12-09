@@ -105,7 +105,7 @@ const asError = (cause: unknown) =>
     ? cause
     : Schema.isSchemaError(cause)
       ? new TaskError({ message: "Some of the bot's settings aren't valid.", cause })
-      : new TaskError({ message: "Up.computer couldn't read or save the bot's data.", cause });
+      : new TaskError({ message: "Botvis couldn't read or save the bot's data.", cause });
 /** The error and the causes under it, for a Details disclosure. */
 const rawText = (cause: unknown) => {
   const lines: Array<string> = [];
@@ -1057,7 +1057,7 @@ const make = Effect.gen(function* () {
     // The agent keeps its own memory: nothing is captured, sent or offered. The changed
     // fingerprint resends the block once after a switch, which voids earlier snapshots.
     if (bot.memoryMode === "agent") {
-      const header = `${identity}Up.computer keeps no memory for this bot: you manage your own memory. Disregard any Up.computer memory snapshot or update earlier in this conversation. Do not rewrite your instructions or settings automatically.`;
+      const header = `${identity}Botvis keeps no memory for this bot: you manage your own memory. Disregard any Botvis memory snapshot or update earlier in this conversation. Do not rewrite your instructions or settings automatically.`;
       const fingerprint = shortHash(header);
       const marker = encodeMarker({ fingerprint, at: yield* now, seen: [] });
       const text = `<upcomputer_bot>\n${header}\n</upcomputer_bot>`;
@@ -1256,7 +1256,7 @@ const make = Effect.gen(function* () {
                       restoreNotice(row.agentId),
                       Schema.isSchemaError(cause)
                         ? "its saved settings are damaged"
-                        : "Up.computer couldn't create it",
+                        : "Botvis couldn't create it",
                       cause,
                     ),
                   ),
@@ -1447,7 +1447,7 @@ const make = Effect.gen(function* () {
         const bot = yield* get(agentId);
         if (bot.memoryMode === "agent")
           return yield* fail(
-            `${bot.agent.name} manages its own memory. Switch its memory to Up.computer memory first.`,
+            `${bot.agent.name} manages its own memory. Switch its memory to Botvis memory first.`,
           );
         yield* threads.sendToThread({
           projectId: (yield* threads.getThreadRecords(bot.threadId, [])).thread.projectId,

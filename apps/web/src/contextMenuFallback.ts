@@ -175,6 +175,36 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "line", attrs: { x1: "10", x2: "10", y1: "11", y2: "17" } },
     { tag: "line", attrs: { x1: "14", x2: "14", y1: "11", y2: "17" } },
   ],
+  brain: [
+    {
+      tag: "path",
+      attrs: {
+        d: "M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z",
+      },
+    },
+    {
+      tag: "path",
+      attrs: {
+        d: "M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z",
+      },
+    },
+    { tag: "path", attrs: { d: "M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" } },
+  ],
+  "list-todo": [
+    { tag: "rect", attrs: { x: "3", y: "5", width: "6", height: "6", rx: "1" } },
+    { tag: "path", attrs: { d: "m3 17 2 2 4-4" } },
+    { tag: "path", attrs: { d: "M13 6h8" } },
+    { tag: "path", attrs: { d: "M13 12h8" } },
+    { tag: "path", attrs: { d: "M13 18h8" } },
+  ],
+  wrench: [
+    {
+      tag: "path",
+      attrs: {
+        d: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+      },
+    },
+  ],
 };
 
 function createIconElement(name: string, tone: "neutral" | "destructive"): SVGSVGElement | null {

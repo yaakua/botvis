@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import type { DomainEvent } from "@botvis/contracts";
+import type { Conversation, DomainEvent } from "@botvis/contracts";
 
 import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
 
@@ -10,8 +10,17 @@ import {
   type BotvisSseStatus,
 } from "../api.ts";
 import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundTasks.logic.ts";
+import { sortBotsByCreatedAt } from "../sorting.ts";
 
 export type BotvisWorkspaceMode = "bot" | "tasks" | "projects";
+
+export type BotvisBotSettingsSection =
+  | "tasks"
+  | "projects"
+  | "memories"
+  | "skills"
+  | "schedules"
+  | "defaults";
 
 export type BotLocalReadOverride =
   | { readonly mode: "read"; readonly readAt: string }
@@ -141,9 +150,13 @@ interface BotvisUiStoreState {
   readonly lastEvent: DomainEvent | null;
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly botsLoaded: boolean;
+  readonly conversations: ReadonlyArray<Conversation>;
   readonly localBotReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly selectedBotId: string | null;
   readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
+  readonly draftConversationByBot: Readonly<Record<string, boolean>>;
+  readonly botSettingsOpen: boolean;
+  readonly botSettingsSection: BotvisBotSettingsSection;
   readonly chatReturnTarget: BotvisChatReturnTarget | null;
   readonly workspaceMode: BotvisWorkspaceMode;
   readonly attentionDrawerOpen: boolean;
@@ -164,9 +177,13 @@ let storeState: BotvisUiStoreState = {
   lastEvent: null,
   bots: [],
   botsLoaded: false,
+  conversations: [],
   localBotReadState: {},
   selectedBotId: null,
   selectedConversationByBot: loadSelectedConversationsFromSession(),
+  draftConversationByBot: {},
+  botSettingsOpen: false,
+  botSettingsSection: "tasks",
   chatReturnTarget: loadChatReturnTargetFromSession(),
   workspaceMode: "bot",
   attentionDrawerOpen: false,
@@ -206,6 +223,14 @@ function subscribeStore(listener: () => void) {
   return () => {
     listeners.delete(listener);
   };
+}
+
+export function subscribeBotvisStore(listener: () => void): () => void {
+  return subscribeStore(listener);
+}
+
+export function getBotvisStoreSnapshot(): BotvisUiStoreState {
+  return getStoreSnapshot();
 }
 
 export function subscribeBotvisRefresh(listener: () => void): () => void {
@@ -396,6 +421,68 @@ export function consumeBotvisChatReturnTarget(): BotvisChatReturnTarget | null {
   return target;
 }
 
+export function setBotvisDraftConversation(botId: string, isDraft: boolean) {
+  setStoreState((prev) => {
+    if (Boolean(prev.draftConversationByBot[botId]) === isDraft) {
+      return prev;
+    }
+    return {
+      ...prev,
+      draftConversationByBot: {
+        ...prev.draftConversationByBot,
+        [botId]: isDraft,
+      },
+    };
+  });
+}
+
+export function setBotvisSettingsOpen(open: boolean) {
+  setStoreState((prev) =>
+    prev.botSettingsOpen === open ? prev : { ...prev, botSettingsOpen: open },
+  );
+}
+
+export function setBotvisSettingsSection(section: BotvisBotSettingsSection) {
+  setStoreState((prev) =>
+    prev.botSettingsSection === section ? prev : { ...prev, botSettingsSection: section },
+  );
+}
+
+export function openBotvisBotSettings(botId: string, section: BotvisBotSettingsSection) {
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => ({
+    ...prev,
+    selectedBotId: botId,
+    chatReturnTarget: null,
+    workspaceMode: "bot",
+    botSettingsOpen: true,
+    botSettingsSection: section,
+  }));
+}
+
+export function startBotvisNewChat(botId: string) {
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => {
+    let nextLocalReadState = prev.localBotReadState;
+    if (prev.localBotReadState[botId]?.mode === "unread") {
+      const { [botId]: _omitted, ...rest } = prev.localBotReadState;
+      nextLocalReadState = rest;
+    }
+    return {
+      ...prev,
+      selectedBotId: botId,
+      localBotReadState: nextLocalReadState,
+      chatReturnTarget: null,
+      workspaceMode: "bot",
+      botSettingsOpen: false,
+      draftConversationByBot: {
+        ...prev.draftConversationByBot,
+        [botId]: true,
+      },
+    };
+  });
+}
+
 export function resetBotvisNavigationStateForTest() {
   saveSelectedConversationsToSession({});
   saveChatReturnTargetToSession(null);
@@ -403,6 +490,9 @@ export function resetBotvisNavigationStateForTest() {
     ...prev,
     selectedBotId: null,
     selectedConversationByBot: {},
+    draftConversationByBot: {},
+    botSettingsOpen: false,
+    botSettingsSection: "tasks",
     localBotReadState: {},
     chatReturnTarget: null,
     workspaceMode: "bot",
@@ -462,7 +552,7 @@ export function closeBotvisCreateDialog() {
 }
 
 export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {
-  const sorted = [...bots].sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = sortBotsByCreatedAt(bots);
   setStoreState((prev) => {
     const keepCurrent =
       prev.selectedBotId !== null && sorted.some((bot) => bot.id === prev.selectedBotId);
@@ -504,6 +594,31 @@ export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {
       botsLoaded: true,
       selectedBotId: nextSelected,
       ...(nextLocalReadState ? { localBotReadState: nextLocalReadState } : {}),
+    };
+  });
+}
+
+export function syncBotvisConversations(conversations: ReadonlyArray<Conversation>) {
+  setStoreState((prev) => ({
+    ...prev,
+    conversations: [...conversations],
+  }));
+}
+
+export function upsertBotvisConversation(conversation: Conversation) {
+  setStoreState((prev) => {
+    const index = prev.conversations.findIndex((entry) => entry.id === conversation.id);
+    if (index === -1) {
+      return {
+        ...prev,
+        conversations: [conversation, ...prev.conversations],
+      };
+    }
+    const next = [...prev.conversations];
+    next[index] = conversation;
+    return {
+      ...prev,
+      conversations: next,
     };
   });
 }
@@ -578,11 +693,12 @@ export function useBotvisLiveSync() {
 
   const refreshBadges = useCallback(async () => {
     try {
-      const [inbox, approvals, rootGroups, bots] = await Promise.all([
+      const [inbox, approvals, rootGroups, bots, conversations] = await Promise.all([
         api.listInboxTasks().catch(() => null),
         api.listApprovals("pending").catch(() => null),
         api.listRootGroups().catch(() => null),
         api.listBots().catch(() => null),
+        api.listConversations().catch(() => null),
       ]);
       let pendingCandidates = 0;
       if (rootGroups && rootGroups.length > 0) {
@@ -602,6 +718,9 @@ export function useBotvisLiveSync() {
       const hasRunningSource = inbox !== null || bots !== null;
       if (bots !== null) {
         syncBotvisBots(bots);
+      }
+      if (conversations !== null) {
+        syncBotvisConversations(conversations);
       }
       updateBotvisBadges({
         ...(inbox

@@ -164,13 +164,6 @@ export function workspaceSelectionsIn(
   return next;
 }
 
-function identityOf<Selection extends { readonly key?: string }>({
-  key: _key,
-  ...identity
-}: Selection) {
-  return identity;
-}
-
 let routeKeys = 0;
 
 /** New routes get their key here, so the caller knows which route it is about to show. */
@@ -189,10 +182,10 @@ function keyedPage<Route extends RouteLike>(route: Route): Route & { readonly ke
 
 function detailRoute(
   state: { readonly routes: readonly RouteLike[] },
-  tab: "threads" | "pullRequests" | "issues",
+  tab: WorkspaceTab,
   selections: WorkspaceSelections,
   check: WorkspaceSelectionCheck,
-  seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object,
+  _seedPullRequest?: (identity: Omit<PullRequestSelection, "key">) => object,
 ): RouteLike | undefined {
   if (tab === "threads") {
     const draft = selections.threadsDraft;
@@ -220,29 +213,10 @@ function detailRoute(
       }
     );
   }
-  if (tab === "issues") {
-    const issue = selections.issues;
-    if (!issue || !check.issue(issue)) return undefined;
-    return (
-      state.routes.find((route) => {
-        const shown = route.name === "Issue" ? issueSelection(route.params) : undefined;
-        return shown !== undefined && sameIssue(issue, shown);
-      }) ?? { key: issue.key, name: "Issue", params: identityOf(issue) }
-    );
+  if (tab === "bots" || tab === "projects" || tab === "schedules") {
+    return undefined;
   }
-  const pullRequest = selections.pullRequests;
-  if (!pullRequest || !check.pullRequest(pullRequest)) return undefined;
-  return (
-    state.routes.find(
-      (route) =>
-        route.name === "PullRequest" &&
-        samePullRequest(pullRequestSelection(route.params), pullRequest),
-    ) ?? {
-      key: pullRequest.key,
-      name: "PullRequest",
-      params: seedPullRequest?.(identityOf(pullRequest)) ?? identityOf(pullRequest),
-    }
-  );
+  return undefined;
 }
 
 /**
@@ -282,10 +256,9 @@ export function workspaceTabNavigationState<
     return { ...settings, index: routes.length - 1, routes };
   }
   const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
-  const detail =
-    options.columns && tab !== "usage"
-      ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
-      : undefined;
+  const detail = options.columns
+    ? detailRoute(state, tab, selections, options.check, options.seedPullRequest)
+    : undefined;
   const routes = [keyed(home), ...(detail ? [keyedPage(detail)] : []), ...overlays];
   return { ...state, index: routes.length - 1, routes };
 }

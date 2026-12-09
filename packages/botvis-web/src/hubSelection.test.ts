@@ -3,6 +3,7 @@ import type { Conversation } from "@botvis/contracts";
 
 import type { BotRosterItem } from "./api.ts";
 import {
+  buildBotEditorSyncKey,
   DEFAULT_BOT_ID,
   DEFAULT_CONVERSATION_ID,
   getVisibleBotConversations,
@@ -185,5 +186,25 @@ describe("resolveHubSelection", () => {
         openedChildConversationIds: opened,
       }),
     ).toBe("conv_sched_task-1");
+  });
+
+  it("updates BotEditorForm sync key when persisted Bot fields change or manual refresh increments, while ignoring unrelated runtime counters", () => {
+    const base: BotRosterItem = {
+      ...makeBot("bot-srv", "服务器监控"),
+      description: "Linux 服务器与 CDN/SSL 巡检",
+      instructions: "旧职责说明",
+      defaultProvider: "codex",
+      defaultModel: "gpt-6.2-sol",
+    };
+
+    const initialKey = buildBotEditorSyncKey(base, 0);
+    // Unrelated runtime counters (unread/running) should not reset unsaved edits.
+    const withCounters: BotRosterItem = { ...base, unread: 3, running: 1 };
+    expect(buildBotEditorSyncKey(withCounters, 0)).toBe(initialKey);
+    // Persisted field changes (even without an updatedAt bump) immediately invalidate the key.
+    const withNewInstructions: BotRosterItem = { ...base, instructions: "新职责说明" };
+    expect(buildBotEditorSyncKey(withNewInstructions, 0)).not.toBe(initialKey);
+    // Explicit manual refresh forces a fresh key.
+    expect(buildBotEditorSyncKey(base, 1)).not.toBe(initialKey);
   });
 });

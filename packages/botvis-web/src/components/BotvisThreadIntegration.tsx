@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  ArrowLeftRightIcon,
   BotIcon,
   BrainIcon,
+  CalendarClockIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FolderGit2Icon,
   NetworkIcon,
+  RotateCcwIcon,
   SendIcon,
   SparklesIcon,
   XIcon,
@@ -54,7 +55,6 @@ import {
 } from "../api.ts";
 import {
   bumpBotvisEventVersion,
-  openBotvisHandoffModal,
   openBotvisHostScheduleDrawer,
   openBotvisQuickCommandLogDrawer,
   openBotvisScheduleDrawer,
@@ -78,7 +78,7 @@ import {
   type BotvisLocale,
 } from "../i18n.ts";
 import { filterHostScheduledTasksForBot } from "../scheduledTasksAdapter.ts";
-import { abandonTask } from "../taskActions.ts";
+import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
 import {
   BotProjectActionDialog,
@@ -86,6 +86,12 @@ import {
   extractMessageProjectAction,
 } from "./BotProjectActionDialog.tsx";
 import { BotTaskStatusBar, extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
+import {
+  clearBotRightPanelBridgeState,
+  makeBotRightPanelThreadKey,
+  setBotRightPanelBridgeState,
+  type BotRightPanelBridgeState,
+} from "./botRightPanelBridge.ts";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
 import { extractMessageQuickCommandProposal } from "./quickCommands.logic.ts";
 import {
@@ -94,6 +100,7 @@ import {
   type SessionBackgroundTaskItem,
 } from "./sessionBackgroundTasks.logic.ts";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
+import { canRetryTask, retryTask } from "../taskActions.ts";
 import {
   buildBotvisComposerRecipients,
   convertTasksToInboxTasks,
@@ -118,14 +125,18 @@ function getProposalScopeLabel(
 interface BotvisSharedSnapshot {
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly projects: ReadonlyArray<ProjectInstance>;
+  readonly schedules: ReadonlyArray<Schedule>;
   readonly managedProjectIdsByBot: Readonly<Record<string, ReadonlySet<string>>>;
+  readonly schedulesByBot: Readonly<Record<string, ReadonlyArray<Schedule>>>;
   readonly loaded: boolean;
 }
 
 const EMPTY_SNAPSHOT: BotvisSharedSnapshot = {
   bots: [],
   projects: [],
+  schedules: [],
   managedProjectIdsByBot: {},
+  schedulesByBot: {},
   loaded: false,
 };
 
@@ -133,6 +144,7 @@ let sharedSnapshot: BotvisSharedSnapshot = EMPTY_SNAPSHOT;
 const snapshotListeners = new Set<() => void>();
 let inFlightSnapshotSync: Promise<void> | null = null;
 const inFlightManagedBotProjects = new Map<string, Promise<void>>();
+const inFlightBotSchedules = new Map<string, Promise<void>>();
 const baseUrlByEnvironmentId = new Map<string, string>();
 let cachedRecipientLocale: BotvisLocale = normalizeBotvisLocale(
   typeof navigator !== "undefined" ? navigator.language : undefined,
@@ -170,15 +182,17 @@ export async function ensureBotvisSnapshotSynced(
   }
   const run = (async () => {
     try {
-      const [bots, projects] = await Promise.all([
+      const [bots, projects, schedules] = await Promise.all([
         api.listBots().catch(() => null),
         api.searchProjects().catch(() => null),
+        api.listSchedules().catch(() => null),
       ]);
-      if (bots === null && projects === null) return;
+      if (bots === null && projects === null && schedules === null) return;
       sharedSnapshot = {
         ...sharedSnapshot,
         bots: bots ?? sharedSnapshot.bots,
         projects: projects ?? sharedSnapshot.projects,
+        schedules: schedules ?? sharedSnapshot.schedules,
         loaded: true,
       };
       if (bots !== null) {
@@ -197,8 +211,13 @@ export async function ensureBotvisSnapshotSynced(
   await run;
 }
 
-function ensureManagedProjectsForBot(api: BotvisApiClient, botId: string): void {
-  if (!botId || sharedSnapshot.managedProjectIdsByBot[botId]) return;
+function ensureManagedProjectsForBot(
+  api: BotvisApiClient,
+  botId: string,
+  options?: { readonly force?: boolean | undefined },
+): void {
+  if (!botId) return;
+  if (!options?.force && sharedSnapshot.managedProjectIdsByBot[botId]) return;
   if (inFlightManagedBotProjects.has(botId)) return;
   const run = api
     .getBotProjects(botId)
@@ -219,6 +238,35 @@ function ensureManagedProjectsForBot(api: BotvisApiClient, botId: string): void 
       inFlightManagedBotProjects.delete(botId);
     });
   inFlightManagedBotProjects.set(botId, run);
+}
+
+function ensureSchedulesForBot(
+  api: BotvisApiClient,
+  botId: string,
+  options?: { readonly force?: boolean | undefined },
+): void {
+  if (!botId) return;
+  if (!options?.force && sharedSnapshot.schedulesByBot[botId]) return;
+  if (inFlightBotSchedules.has(botId)) return;
+  const run = api
+    .listBotSchedules(botId)
+    .then((schedules) => {
+      sharedSnapshot = {
+        ...sharedSnapshot,
+        schedulesByBot: {
+          ...sharedSnapshot.schedulesByBot,
+          [botId]: schedules,
+        },
+      };
+      notifySnapshotListeners();
+    })
+    .catch(() => {
+      // Keep existing cached schedules on transient errors.
+    })
+    .finally(() => {
+      inFlightBotSchedules.delete(botId);
+    });
+  inFlightBotSchedules.set(botId, run);
 }
 
 interface ThreadContextCacheState {
@@ -364,6 +412,12 @@ export function subscribeBotvisComposerRecipients(
   const stopContext = subscribeThreadContextStore(onChange);
   const stopRefresh = subscribeBotvisRefresh(() => {
     void ensureBotvisSnapshotSynced(api, { force: true });
+    for (const botId of Object.keys(sharedSnapshot.managedProjectIdsByBot)) {
+      ensureManagedProjectsForBot(api, botId, { force: true });
+    }
+    for (const botId of Object.keys(sharedSnapshot.schedulesByBot)) {
+      ensureSchedulesForBot(api, botId, { force: true });
+    }
     onChange();
   });
 
@@ -384,7 +438,9 @@ export function botvisComposerRecipients(
 
   const rawThreadId = context.threadId ? String(context.threadId) : null;
   const threadCtx = rawThreadId ? (threadContextCache.latestByThreadId[rawThreadId] ?? null) : null;
-  const currentBotId = threadCtx?.bot?.id ?? null;
+  const currentBotId =
+    threadCtx?.bot?.id ??
+    (rawThreadId?.startsWith("botvis:draft:") ? rawThreadId.slice("botvis:draft:".length) : null);
   const currentProjectId =
     threadCtx?.project?.id ??
     (rawThreadId ? (threadContextCache.projectHintByThreadId[rawThreadId] ?? null) : null);
@@ -393,11 +449,19 @@ export function botvisComposerRecipients(
   if (currentBotId && !sharedSnapshot.managedProjectIdsByBot[currentBotId]) {
     ensureManagedProjectsForBot(api, currentBotId);
   }
+  if (currentBotId && !sharedSnapshot.schedulesByBot[currentBotId]) {
+    ensureSchedulesForBot(api, currentBotId);
+  }
 
   const uiStoreBots = sharedSnapshot.bots;
   const managedProjectIds = currentBotId
     ? (sharedSnapshot.managedProjectIdsByBot[currentBotId] ?? null)
     : null;
+  const botSchedules = currentBotId ? (sharedSnapshot.schedulesByBot[currentBotId] ?? []) : [];
+  const allSchedules =
+    sharedSnapshot.schedules.length > 0
+      ? [...botSchedules, ...sharedSnapshot.schedules]
+      : botSchedules;
 
   return buildBotvisComposerRecipients({
     threadId: rawThreadId,
@@ -407,9 +471,11 @@ export function botvisComposerRecipients(
     bots: uiStoreBots,
     projects: sharedSnapshot.projects,
     managedProjectIds,
+    schedules: allSchedules,
     locale: cachedRecipientLocale,
     botIcon: BotIcon,
     projectIcon: FolderGit2Icon,
+    scheduleIcon: CalendarClockIcon,
     sendToBot: async (bot, text) => {
       const targetThreadId =
         rawThreadId && !rawThreadId.startsWith("botvis:draft:") ? rawThreadId : "botvis:global";
@@ -476,6 +542,9 @@ export function botvisComposerRecipients(
       }
       void actionCtx.navigate({ to: "/$", params: { _splat: "botvis" } });
     },
+    openSchedule: (schedule) => {
+      openBotvisScheduleDrawer(schedule.id);
+    },
   });
 }
 
@@ -490,6 +559,7 @@ function useSyncBotvisComposerMetadata(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps non-hook recipient provider synced with mounted environment HTTP base URL, locale, and project hint
   useEffect(() => {
+    const localeChanged = cachedRecipientLocale !== locale;
     cachedRecipientLocale = locale;
     baseUrlByEnvironmentId.set(String(environmentId), baseUrl ?? "");
     if (threadId && projectId) {
@@ -500,6 +570,9 @@ function useSyncBotvisComposerMetadata(
           [threadId]: projectId,
         },
       };
+    }
+    if (localeChanged) {
+      notifySnapshotListeners();
     }
     void ensureBotvisSnapshotSynced(api);
   }, [api, baseUrl, environmentId, locale, projectId, threadId]);
@@ -544,6 +617,7 @@ export function BotModeSidebarStatusPanel(props: {
   >([]);
   const [busyBackgroundTaskId, setBusyBackgroundTaskId] = useState<string | null>(null);
   const [abandoningTaskId, setAbandoningTaskId] = useState<string | null>(null);
+  const [dismissingAttention, setDismissingAttention] = useState(false);
 
   const threadProjection =
     useQuietThreadProjection({
@@ -687,64 +761,291 @@ export function BotModeSidebarStatusPanel(props: {
     return Array.from(byId.values());
   }, [pendingQuickCommandProposals, props.context?.quickCommandProposals]);
 
-  const handleOpenQuickCommandLogs = (commandId: string, runId?: string | null) => {
-    openBotvisQuickCommandLogDrawer({
-      commandId,
-      runId,
-      onSendToAi: onInsertPrompt,
+  const bridgeOwnerRef = useRef<symbol | null>(null);
+  if (bridgeOwnerRef.current === null) {
+    bridgeOwnerRef.current = Symbol("bot-right-panel-bridge");
+  }
+  const bridgeThreadKey = useMemo(
+    () => makeBotRightPanelThreadKey(props.environmentId, props.threadId),
+    [props.environmentId, props.threadId],
+  );
+
+  const onOpenSession = useCallback(
+    (target: Parameters<BotRightPanelBridgeState["onOpenSession"]>[0]) => {
+      if (target.kind === "conversation") {
+        selectBotvisConversation(props.botId, target.conversationId);
+        return;
+      }
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: props.environmentId, threadId: ThreadId.make(target.threadId) },
+      });
+    },
+    [navigate, props.botId, props.environmentId],
+  );
+
+  const onOpenTaskDetail = useCallback((taskId: string) => openBotvisTaskDrawer(taskId), []);
+  const onOpenScheduleDetail = useCallback(
+    (scheduleId: string) => openBotvisScheduleDrawer(scheduleId),
+    [],
+  );
+  const onEditSchedule = useCallback(
+    (scheduleId: string) => openBotvisScheduleDrawer(scheduleId, { mode: "edit" }),
+    [],
+  );
+  const onOpenHostScheduleDetail = useCallback(
+    (taskId: string) => {
+      openBotvisHostScheduleDrawer(taskId, props.environmentId);
+    },
+    [props.environmentId],
+  );
+  const onEditHostSchedule = useCallback(
+    (taskId: string) => {
+      void navigate({
+        to: "/settings/scheduled-tasks",
+        search: {
+          environmentId: props.environmentId as never,
+          taskId: taskId as never,
+        },
+      });
+    },
+    [navigate, props.environmentId],
+  );
+  const activeBotName = activeBotProfile?.name;
+
+  const onOpenAllSchedules = useCallback(() => {
+    setBotvisChatReturnTarget({
+      kind: "bot",
+      botId: props.botId,
+      conversationId: props.conversationId,
+      ...(activeBotName ? { botName: activeBotName } : {}),
     });
-  };
+    void navigate({ to: "/$", params: { _splat: "schedules" }, search: {} as never });
+  }, [activeBotName, navigate, props.botId, props.conversationId]);
 
-  const handleStopBackgroundTask = async (task: SessionBackgroundTaskItem) => {
-    setBusyBackgroundTaskId(task.id);
-    try {
-      if (task.kind === "managed") {
-        await api.stopBackgroundRun(task.runId);
-      } else if (readEnvironmentScope(task.environmentId, AuthOrchestrationOperateScope)) {
-        await interruptThreadTurn({
-          environmentId: task.environmentId,
-          input: { threadId: task.sourceThreadId },
+  const onOpenBotSchedules = useCallback(() => {
+    setBotvisChatReturnTarget({
+      kind: "bot",
+      botId: props.botId,
+      conversationId: props.conversationId,
+      ...(activeBotName ? { botName: activeBotName } : {}),
+    });
+    void navigate({
+      to: "/$",
+      params: { _splat: "schedules" },
+      search: { botId: props.botId } as never,
+    });
+  }, [activeBotName, navigate, props.botId, props.conversationId]);
+
+  const onOpenAllTasks = useCallback(() => {
+    setBotvisChatReturnTarget({
+      kind: "bot",
+      botId: props.botId,
+      conversationId: props.conversationId,
+      ...(activeBotName ? { botName: activeBotName } : {}),
+    });
+    setBotvisWorkspaceMode("tasks");
+  }, [activeBotName, props.botId, props.conversationId]);
+
+  const handleOpenQuickCommandLogsCb = useCallback(
+    (commandId: string, runId?: string | null) => {
+      openBotvisQuickCommandLogDrawer({
+        commandId,
+        runId,
+        onSendToAi: onInsertPrompt,
+      });
+    },
+    [onInsertPrompt],
+  );
+
+  const handleStopBackgroundTaskCb = useCallback(
+    async (task: SessionBackgroundTaskItem) => {
+      setBusyBackgroundTaskId(task.id);
+      try {
+        if (task.kind === "managed") {
+          await api.stopBackgroundRun(task.runId);
+        } else if (readEnvironmentScope(task.environmentId, AuthOrchestrationOperateScope)) {
+          await interruptThreadTurn({
+            environmentId: task.environmentId,
+            input: { threadId: task.sourceThreadId },
+          });
+        }
+        bumpBotvisEventVersion();
+        await loadBotPanelData();
+      } catch {
+        // Ignore transient stop failure; live SSE state preserves actual run status.
+      } finally {
+        setBusyBackgroundTaskId(null);
+      }
+    },
+    [api, interruptThreadTurn, loadBotPanelData],
+  );
+
+  const handleRestartBackgroundTaskCb = useCallback(
+    async (task: SessionBackgroundTaskItem) => {
+      setBusyBackgroundTaskId(task.id);
+      try {
+        if (task.kind === "managed") {
+          await api.restartBackgroundRun(task.runId, "bot_ui");
+        } else {
+          onInsertPrompt(t(`Re-run command: ${task.command}`, `重新执行命令：${task.command}`));
+        }
+        bumpBotvisEventVersion();
+        await loadBotPanelData();
+      } catch {
+        // Ignore transient failure.
+      } finally {
+        setBusyBackgroundTaskId(null);
+      }
+    },
+    [api, loadBotPanelData, onInsertPrompt, t],
+  );
+
+  const handleAbandonCb = useCallback(
+    (taskId: string) => {
+      setAbandoningTaskId(taskId);
+      void abandonTask(api, taskId)
+        .then(async () => {
+          bumpBotvisEventVersion();
+          await Promise.all([loadBotPanelData(), onRefreshContext()]);
+        })
+        .finally(() => {
+          setAbandoningTaskId(null);
         });
-      }
-      bumpBotvisEventVersion();
-      await loadBotPanelData();
-    } catch {
-      // Ignore transient stop failure; live SSE state preserves actual run status.
-    } finally {
-      setBusyBackgroundTaskId(null);
-    }
-  };
+    },
+    [api, loadBotPanelData, onRefreshContext],
+  );
 
-  const handleRestartBackgroundTask = async (task: SessionBackgroundTaskItem) => {
-    setBusyBackgroundTaskId(task.id);
-    try {
-      if (task.kind === "managed") {
-        await api.restartBackgroundRun(task.runId, "bot_ui");
-      } else {
-        onInsertPrompt(t(`Re-run command: ${task.command}`, `重新执行命令：${task.command}`));
-      }
-      bumpBotvisEventVersion();
-      await loadBotPanelData();
-    } catch {
-      // Ignore transient failure.
-    } finally {
-      setBusyBackgroundTaskId(null);
-    }
-  };
+  const handleDismissAttentionCb = useCallback(
+    (taskIds: ReadonlyArray<string>) => {
+      if (taskIds.length === 0) return;
+      setDismissingAttention(true);
+      void dismissTasksAttention(api, taskIds)
+        .then(async () => {
+          bumpBotvisEventVersion();
+          await Promise.all([loadBotPanelData(), onRefreshContext()]);
+        })
+        .finally(() => {
+          setDismissingAttention(false);
+        });
+    },
+    [api, loadBotPanelData, onRefreshContext],
+  );
 
-  const handleAbandon = async (taskId: string) => {
-    setAbandoningTaskId(taskId);
-    try {
-      await abandonTask(api, taskId);
-      bumpBotvisEventVersion();
-      await Promise.all([loadBotPanelData(), onRefreshContext()]);
-    } finally {
-      setAbandoningTaskId(null);
-    }
-  };
+  const onOpenSessionBackgroundLogs = useCallback(
+    (task: SessionBackgroundTaskItem) => {
+      openBotvisSessionBackgroundLogDrawer({
+        task,
+        onStop: handleStopBackgroundTaskCb,
+        onRestart: async (bgTask) => {
+          await handleRestartBackgroundTaskCb(bgTask);
+          return null;
+        },
+        onSendToAi: onInsertPrompt,
+        onBackgroundChanged: loadBotPanelData,
+      });
+    },
+    [handleRestartBackgroundTaskCb, handleStopBackgroundTaskCb, loadBotPanelData, onInsertPrompt],
+  );
+
+  const effectiveManagedProjects = useMemo(
+    () => (managedProjects.length > 0 ? managedProjects : props.projects),
+    [managedProjects, props.projects],
+  );
+
+  const bridgeState = useMemo<BotRightPanelBridgeState>(
+    () => ({
+      botId: props.botId,
+      botTasks: mergedBotTasks,
+      botSchedules,
+      hostScheduledTasks: botHostScheduledTasks,
+      scheduleOccurrencesById,
+      projectsById: props.projectsById,
+      pendingProposalCount: props.pendingProposalCount,
+      pendingApprovalCount: props.pendingApprovalCount,
+      currentConversationId: props.conversationId,
+      onOpenSession,
+      onOpenTaskDetail,
+      onOpenScheduleDetail,
+      onEditSchedule,
+      onOpenHostScheduleDetail,
+      onEditHostSchedule,
+      onOpenAllSchedules,
+      onOpenBotSchedules,
+      onAbandonTask: handleAbandonCb,
+      abandoningTaskId,
+      onDismissAttention: handleDismissAttentionCb,
+      dismissingAttention,
+      onOpenAllTasks,
+      quickCommands,
+      activeQuickCommandRuns,
+      pendingQuickCommandProposals: effectiveQuickCommandProposals,
+      managedProjects: effectiveManagedProjects,
+      allProjects: props.projects,
+      onOpenQuickCommandLogs: handleOpenQuickCommandLogsCb,
+      onQuickCommandsChanged: loadBotPanelData,
+      sessionBackgroundTasks,
+      busyBackgroundTaskId,
+      onStopSessionBackgroundTask: handleStopBackgroundTaskCb,
+      onRestartSessionBackgroundTask: handleRestartBackgroundTaskCb,
+      onOpenSessionBackgroundLogs,
+    }),
+    [
+      abandoningTaskId,
+      dismissingAttention,
+      activeQuickCommandRuns,
+      botHostScheduledTasks,
+      botSchedules,
+      busyBackgroundTaskId,
+      effectiveManagedProjects,
+      effectiveQuickCommandProposals,
+      handleAbandonCb,
+      handleDismissAttentionCb,
+      handleOpenQuickCommandLogsCb,
+      handleRestartBackgroundTaskCb,
+      handleStopBackgroundTaskCb,
+      loadBotPanelData,
+      mergedBotTasks,
+      onEditHostSchedule,
+      onEditSchedule,
+      onOpenAllSchedules,
+      onOpenAllTasks,
+      onOpenBotSchedules,
+      onOpenHostScheduleDetail,
+      onOpenScheduleDetail,
+      onOpenSession,
+      onOpenSessionBackgroundLogs,
+      onOpenTaskDetail,
+      props.botId,
+      props.conversationId,
+      props.pendingApprovalCount,
+      props.pendingProposalCount,
+      props.projects,
+      props.projectsById,
+      quickCommands,
+      scheduleOccurrencesById,
+      sessionBackgroundTasks,
+    ],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs live Bot panel data and callbacks into the thread-keyed right panel surface bridge
+  useEffect(() => {
+    const owner = bridgeOwnerRef.current!;
+    setBotRightPanelBridgeState(bridgeThreadKey, owner, bridgeState);
+  }, [bridgeState, bridgeThreadKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the thread-keyed right panel bridge entry when switching threads or unmounting
+  useEffect(() => {
+    const owner = bridgeOwnerRef.current!;
+    return () => {
+      clearBotRightPanelBridgeState(bridgeThreadKey, owner);
+    };
+  }, [bridgeThreadKey]);
 
   return (
     <BotTaskStatusBar
+      environmentId={props.environmentId}
+      threadId={props.threadId}
       layout="sidebar"
       botTasks={mergedBotTasks}
       botSchedules={botSchedules}
@@ -754,75 +1055,32 @@ export function BotModeSidebarStatusPanel(props: {
       pendingProposalCount={props.pendingProposalCount}
       pendingApprovalCount={props.pendingApprovalCount}
       currentConversationId={props.conversationId}
-      onOpenSession={(target) => {
-        if (target.kind === "conversation") {
-          selectBotvisConversation(props.botId, target.conversationId);
-          return;
-        }
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId: props.environmentId, threadId: ThreadId.make(target.threadId) },
-        });
-      }}
-      onOpenTaskDetail={(taskId) => openBotvisTaskDrawer(taskId)}
-      onOpenScheduleDetail={(scheduleId) => openBotvisScheduleDrawer(scheduleId)}
-      onEditSchedule={(scheduleId) => openBotvisScheduleDrawer(scheduleId, { mode: "edit" })}
-      onOpenHostScheduleDetail={(taskId) => {
-        openBotvisHostScheduleDrawer(taskId, props.environmentId);
-      }}
-      onEditHostSchedule={(taskId) => {
-        void navigate({
-          to: "/settings/scheduled-tasks",
-          search: {
-            environmentId: props.environmentId as never,
-            taskId: taskId as never,
-          },
-        });
-      }}
-      onOpenAllSchedules={() => {
-        setBotvisChatReturnTarget({
-          kind: "bot",
-          botId: props.botId,
-          conversationId: props.conversationId,
-          ...(activeBotProfile?.name ? { botName: activeBotProfile.name } : {}),
-        });
-        void navigate({ to: "/$", params: { _splat: "schedules" } });
-      }}
-      onAbandonTask={(taskId) => void handleAbandon(taskId)}
+      onOpenSession={onOpenSession}
+      onOpenTaskDetail={onOpenTaskDetail}
+      onOpenScheduleDetail={onOpenScheduleDetail}
+      onEditSchedule={onEditSchedule}
+      onOpenHostScheduleDetail={onOpenHostScheduleDetail}
+      onEditHostSchedule={onEditHostSchedule}
+      onOpenAllSchedules={onOpenAllSchedules}
+      onOpenBotSchedules={onOpenBotSchedules}
+      onAbandonTask={handleAbandonCb}
       abandoningTaskId={abandoningTaskId}
-      onOpenAllTasks={() => {
-        setBotvisChatReturnTarget({
-          kind: "bot",
-          botId: props.botId,
-          conversationId: props.conversationId,
-          ...(activeBotProfile?.name ? { botName: activeBotProfile.name } : {}),
-        });
-        setBotvisWorkspaceMode("tasks");
-      }}
+      onDismissAttention={handleDismissAttentionCb}
+      dismissingAttention={dismissingAttention}
+      onOpenAllTasks={onOpenAllTasks}
       botId={props.botId}
       quickCommands={quickCommands}
       activeQuickCommandRuns={activeQuickCommandRuns}
       pendingQuickCommandProposals={effectiveQuickCommandProposals}
-      managedProjects={managedProjects.length > 0 ? managedProjects : props.projects}
+      managedProjects={effectiveManagedProjects}
       allProjects={props.projects}
-      onOpenQuickCommandLogs={handleOpenQuickCommandLogs}
+      onOpenQuickCommandLogs={handleOpenQuickCommandLogsCb}
       onQuickCommandsChanged={loadBotPanelData}
       sessionBackgroundTasks={sessionBackgroundTasks}
       busyBackgroundTaskId={busyBackgroundTaskId}
-      onStopSessionBackgroundTask={handleStopBackgroundTask}
-      onRestartSessionBackgroundTask={handleRestartBackgroundTask}
-      onOpenSessionBackgroundLogs={(task) => {
-        openBotvisSessionBackgroundLogDrawer({
-          task,
-          onStop: handleStopBackgroundTask,
-          onRestart: async (bgTask) => {
-            await handleRestartBackgroundTask(bgTask);
-            return null;
-          },
-          onSendToAi: props.onInsertPrompt,
-          onBackgroundChanged: loadBotPanelData,
-        });
-      }}
+      onStopSessionBackgroundTask={handleStopBackgroundTaskCb}
+      onRestartSessionBackgroundTask={handleRestartBackgroundTaskCb}
+      onOpenSessionBackgroundLogs={onOpenSessionBackgroundLogs}
       onOpenChangedFiles={props.onOpenChangedFiles}
     />
   );
@@ -888,6 +1146,7 @@ function MemoryProposalsInlineBar(props: {
 
 export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAccessoryProps) {
   const t = useBotvisText();
+  const navigate = useNavigate();
   const api = useBotvisApi();
   const snapshot = useBotvisSharedSnapshot();
   const rawThreadId = String(props.threadId);
@@ -966,6 +1225,45 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     }
   };
 
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+
+  const handleRetryTask = async (taskId: string) => {
+    setRetryingTaskId(taskId);
+    try {
+      await retryTask(api, taskId);
+      bumpBotvisEventVersion();
+      await refresh();
+    } finally {
+      setRetryingTaskId((current) => (current === taskId ? null : current));
+    }
+  };
+
+  const openTaskConversation = (task: NonNullable<typeof context>["tasks"][number]) => {
+    const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+    if (task.assignedBotId) {
+      selectBotvisBot(task.assignedBotId);
+      if (sessionTarget?.kind === "conversation") {
+        selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
+      } else if (task.sourceConversationId) {
+        selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+      }
+      setBotvisWorkspaceMode("bot");
+      void navigate({ to: "/$", params: { _splat: "botvis" } });
+      return;
+    }
+    if (sessionTarget?.kind === "thread") {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId: props.environmentId,
+          threadId: ThreadId.make(sessionTarget.threadId),
+        },
+      });
+      return;
+    }
+    openBotvisTaskDrawer(task.id);
+  };
+
   const effectiveBotId = props.botId ?? context?.bot?.id ?? null;
   const effectiveBotName =
     context?.bot?.name ??
@@ -1001,9 +1299,13 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                   className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-2 py-0.5"
                 >
                   <TaskStatusBadge status={task.status} />
-                  <span className="max-w-44 truncate font-medium text-foreground">
+                  <button
+                    type="button"
+                    onClick={() => openTaskConversation(task)}
+                    className="max-w-44 truncate text-left font-medium text-foreground hover:text-primary hover:underline"
+                  >
                     {task.title}
-                  </span>
+                  </button>
                   {targetBot || targetProject ? (
                     <span className="text-[11px] text-muted-foreground">
                       {targetBot ? `@${targetBot.name}` : targetProject?.name}
@@ -1011,23 +1313,23 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => openBotvisTaskDrawer(task.id)}
+                    onClick={() => openTaskConversation(task)}
                     className="text-[11px] text-primary hover:underline"
                   >
                     {t("Details", "详情")}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openBotvisHandoffModal({
-                        taskId: task.id,
-                        conversationId: task.sourceConversationId ?? null,
-                      })
-                    }
-                    className="text-[11px] text-muted-foreground hover:text-foreground"
-                  >
-                    {t("Handoff", "交接")}
-                  </button>
+                  {canRetryTask(task) ? (
+                    <button
+                      type="button"
+                      disabled={retryingTaskId === task.id}
+                      onClick={() => void handleRetryTask(task.id)}
+                      className="text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    >
+                      {retryingTaskId === task.id
+                        ? t("Retrying...", "重试中...")
+                        : t("Retry", "重试")}
+                    </button>
+                  ) : null}
                 </div>
               );
             })}
@@ -1157,6 +1459,7 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
   const [citationsExpanded, setCitationsExpanded] = useState(false);
   const [projectActionDialogOpen, setProjectActionDialogOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
 
   const projectsById = useMemo(
     () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
@@ -1234,6 +1537,17 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
 
   const targetActionMessageId = enrichment?.messageId ?? rawMessageId;
   const effectiveBotName = context?.bot?.name ?? t("Bot", "Bot");
+
+  const handleRetryTask = async (taskId: string) => {
+    setRetryingTaskId(taskId);
+    try {
+      await retryTask(api, taskId);
+      bumpBotvisEventVersion();
+      await refresh();
+    } finally {
+      setRetryingTaskId((current) => (current === taskId ? null : current));
+    }
+  };
 
   const handleResolveProjectAction = async (
     decision: "confirm" | "cancel",
@@ -1359,7 +1673,30 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
         <div className="space-y-1.5" data-botvis-linked-tasks="">
           {linkedTasks.map(({ task, childTasks, targetKind, targetLabel }) => {
             const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
-            const canJump = Boolean(task.assignedBotId || sessionTarget);
+            const openTaskConversation = () => {
+              if (task.assignedBotId) {
+                selectBotvisBot(task.assignedBotId);
+                if (sessionTarget?.kind === "conversation") {
+                  selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
+                } else if (task.sourceConversationId) {
+                  selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+                }
+                setBotvisWorkspaceMode("bot");
+                void navigate({ to: "/$", params: { _splat: "botvis" } });
+                return;
+              }
+              if (sessionTarget?.kind === "thread") {
+                void navigate({
+                  to: "/$environmentId/$threadId",
+                  params: {
+                    environmentId: props.environmentId,
+                    threadId: ThreadId.make(sessionTarget.threadId),
+                  },
+                });
+                return;
+              }
+              openBotvisTaskDrawer(task.id);
+            };
             return (
               <div
                 key={task.id}
@@ -1368,7 +1705,13 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <TaskStatusBadge status={task.status} />
-                    <span className="truncate font-medium text-foreground">{task.title}</span>
+                    <button
+                      type="button"
+                      onClick={openTaskConversation}
+                      className="truncate text-left font-medium text-foreground hover:text-primary hover:underline"
+                    >
+                      {task.title}
+                    </button>
                     <Badge variant="secondary" size="sm">
                       {targetKind === "bot" ? (
                         <BotIcon className="size-3" />
@@ -1386,67 +1729,24 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => openBotvisTaskDrawer(task.id)}
-                  >
-                    {t("View Details", "查看详情")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      openBotvisHandoffModal({
-                        taskId: task.id,
-                        conversationId: task.sourceConversationId ?? null,
-                      })
-                    }
-                  >
-                    <ArrowLeftRightIcon className="size-3" />
-                    {t("Handoff", "交接")}
-                  </Button>
-                  {canJump ? (
+                  {canRetryTask(task) ? (
                     <Button
                       type="button"
                       size="xs"
-                      variant="ghost"
-                      onClick={() => {
-                        if (task.assignedBotId) {
-                          selectBotvisBot(task.assignedBotId);
-                          if (sessionTarget?.kind === "conversation") {
-                            selectBotvisConversation(
-                              task.assignedBotId,
-                              sessionTarget.conversationId,
-                            );
-                          } else if (task.sourceConversationId) {
-                            selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
-                          }
-                          setBotvisWorkspaceMode("bot");
-                          void navigate({ to: "/$", params: { _splat: "botvis" } });
-                          return;
-                        }
-                        if (sessionTarget?.kind === "thread") {
-                          void navigate({
-                            to: "/$environmentId/$threadId",
-                            params: {
-                              environmentId: props.environmentId,
-                              threadId: ThreadId.make(sessionTarget.threadId),
-                            },
-                          });
-                          return;
-                        }
-                        openBotvisTaskDrawer(task.id);
-                      }}
+                      variant="outline"
+                      disabled={retryingTaskId === task.id}
+                      onClick={() => void handleRetryTask(task.id)}
                     >
-                      <SendIcon className="size-3" />
-                      {task.assignedBotId
-                        ? t("Open Bot", "进入 Bot")
-                        : t("Open Thread", "进入会话")}
+                      <RotateCcwIcon className="size-3" />
+                      {retryingTaskId === task.id
+                        ? t("Retrying...", "重试中...")
+                        : t("Retry", "重试")}
                     </Button>
                   ) : null}
+                  <Button type="button" size="xs" variant="outline" onClick={openTaskConversation}>
+                    <SendIcon className="size-3" />
+                    {t("View Details", "查看详情")}
+                  </Button>
                 </div>
               </div>
             );

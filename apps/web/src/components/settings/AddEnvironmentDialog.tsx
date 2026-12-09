@@ -67,6 +67,15 @@ import {
   parseRemotePairingFields,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
+import {
+  DEFAULT_CLIENT_RELAY_NODES,
+  applyRelayNodeToHost,
+  detectSelectedRelayRegion,
+  formatClientRelayLatency,
+  pickFastestRelayNode,
+  probeClientRelayNodes,
+  type ClientRelayNodeProbeResult,
+} from "./clientRelayNodes";
 
 const SSH_PROTOCOL_NAME = "SSH";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
@@ -82,6 +91,7 @@ export function AddEnvironmentDialog({
   savedEnvironments,
   onOpenChange,
   onErrorChange,
+  showTrigger = true,
 }: {
   readonly open: boolean;
   readonly routeTarget: EnvironmentPresentation | null;
@@ -89,6 +99,7 @@ export function AddEnvironmentDialog({
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly onOpenChange: (open: boolean) => void;
   readonly onErrorChange: (error: string | null) => void;
+  readonly showTrigger?: boolean;
 }) {
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
@@ -127,6 +138,37 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [relayProbes, setRelayProbes] = useState<ReadonlyArray<ClientRelayNodeProbeResult>>(() =>
+    DEFAULT_CLIENT_RELAY_NODES.map((node) => ({
+      ...node,
+      status: "probing" as const,
+      latencyMs: null,
+    })),
+  );
+  const [isProbingRelays, setIsProbingRelays] = useState(false);
+
+  const runRelayProbe = async () => {
+    setIsProbingRelays(true);
+    setRelayProbes((prev) =>
+      prev.map((node) => ({ ...node, status: "probing" as const, latencyMs: null })),
+    );
+    const results = await probeClientRelayNodes(DEFAULT_CLIENT_RELAY_NODES);
+    setRelayProbes(results);
+    setIsProbingRelays(false);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes regional relay endpoints when the remote connection dialog opens
+  useEffect(() => {
+    if (open && savedBackendMode === "remote") {
+      void runRelayProbe();
+    }
+  }, [open, savedBackendMode]);
+
+  const selectedRelayRegion = detectSelectedRelayRegion(
+    savedBackendHost,
+    DEFAULT_CLIENT_RELAY_NODES,
+  );
+  const fastestRelayNode = pickFastestRelayNode(relayProbes);
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
@@ -439,6 +481,63 @@ export function AddEnvironmentDialog({
           <T>Paste a full pairing URL here to fill both fields automatically.</T>
         </span>
       </div>
+      <div className="rounded-lg border border-border/80 bg-muted/20 p-2.5">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">中继线路与响应时间</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={isProbingRelays || isAddingSavedBackend}
+            onClick={() => void runRelayProbe()}
+          >
+            {isProbingRelays ? "测速中…" : "重新测速"}
+          </Button>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {relayProbes.map((node) => {
+            const isSelected = selectedRelayRegion === node.region;
+            const isFastest = fastestRelayNode?.region === node.region;
+            return (
+              <button
+                key={node.id}
+                type="button"
+                disabled={isAddingSavedBackend}
+                onClick={() =>
+                  setSavedBackendHost((prev) => applyRelayNodeToHost(prev, node.url))
+                }
+                className={cn(
+                  "flex flex-col items-start rounded-md border px-2.5 py-2 text-left transition-colors",
+                  isSelected
+                    ? "border-primary bg-primary/10 text-foreground"
+                    : "border-border bg-background/80 text-foreground hover:bg-muted/60",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-1">
+                  <span className="text-xs font-medium">{node.label}</span>
+                  {isFastest ? (
+                    <span className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium text-primary">
+                      最快
+                    </span>
+                  ) : null}
+                </div>
+                <span
+                  className={cn(
+                    "mt-1 text-xs tabular-nums",
+                    node.status === "online"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : node.status === "probing"
+                        ? "text-muted-foreground"
+                        : "text-destructive",
+                  )}
+                >
+                  {formatClientRelayLatency(node)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
   const relayRouteOffer =
@@ -653,25 +752,27 @@ export function AddEnvironmentDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DialogTrigger
-              render={
-                <Button size="xs" variant="ghost-muted" aria-label={gt("Add environment")}>
-                  <PlusIcon className="size-3" />
-                  <span>
-                    <T>Add environment</T>
-                  </span>
-                </Button>
-              }
-            />
-          }
-        />
-        <TooltipPopup side="top">
-          <T>Add environment</T>
-        </TooltipPopup>
-      </Tooltip>
+      {showTrigger ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DialogTrigger
+                render={
+                  <Button size="xs" variant="ghost-muted" aria-label={gt("Add environment")}>
+                    <PlusIcon className="size-3" />
+                    <span>
+                      <T>Add environment</T>
+                    </span>
+                  </Button>
+                }
+              />
+            }
+          />
+          <TooltipPopup side="top">
+            <T>Add environment</T>
+          </TooltipPopup>
+        </Tooltip>
+      ) : null}
       <DialogPopup className="max-h-[80dvh] sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>

@@ -39,7 +39,7 @@
 
 Botvis 是一个开源、本地优先的多 Agent 项目控制平面与原生桌面应用，用于在几十甚至上百个代码仓库之间统一调度与管理 Claude Code、Codex、Antigravity、Cursor、OpenCode、Grok Build、Pi、Kiro、Muse Code、fx 以及 ACP 协议智能体。
 
-Botvis 基于开源项目 [T3 Code](https://github.com/pingdotgg/t3code) 与 [Up.computer](https://github.com/krl-gr/upcomputer) 的基础源码开发，并围绕**规模化多项目协作**进行了核心架构重构：开发者不再需要在不同仓库与聊天窗口之间来回切换，而是从**可成长、独立于具体仓库的个人 Bot** 出发，通过分层记忆、知识本体图谱、动态执行者派发、跨 Provider 会话交接与本地安全审批治理来统一管理全部项目。
+Botvis 基于开源项目 [T3 Code](https://github.com/pingdotgg/t3code) 的基础源码开发，并围绕**规模化多项目协作**进行了核心架构重构：开发者不再需要在不同仓库与聊天窗口之间来回切换，而是从**可成长、独立于具体仓库的个人 Bot** 出发，通过分层记忆、知识本体图谱、动态执行者派发、跨 Provider 会话交接与本地安全审批治理来统一管理全部项目。
 
 ## 核心设计理念：Botvis 与 T3 Code 的本质区别
 
@@ -161,21 +161,21 @@ pnpm run test:desktop:wails
 node scripts/check-branding.ts
 ```
 
-本地状态数据默认保存在 `~/.botvis`（可通过 `BOTVIS_HOME` 覆盖，并兼容 `UPCOMPUTER_*` 与 `T3CODE_*` 环境变量别名）。更多开发说明请参阅 [开发运行手册](../operations/development.md) 与 [Wails 桌面架构文档](../WAILS_DESKTOP_ARCHITECTURE.md)。
+本地状态数据默认保存在 `~/.botvis`（可通过 `BOTVIS_HOME` 覆盖，并兼容 `T3CODE_*` 环境变量别名）。更多开发说明请参阅 [开发运行手册](../operations/development.md) 与 [Wails 桌面架构文档](../WAILS_DESKTOP_ARCHITECTURE.md)。
 
 ## 上游源码声明与致谢
 
-Botvis 基于开源项目 **[T3 Code](https://github.com/pingdotgg/t3code)**（由 [T3 Tools Inc.](https://github.com/pingdotgg) 开发）以及 **[Up.computer](https://github.com/krl-gr/upcomputer)**（由 [Kirill Gurianov](https://github.com/krl-gr) 开发）的源码构建与演进。
+Botvis 基于开源项目 **[T3 Code](https://github.com/pingdotgg/t3code)**（由 [T3 Tools Inc.](https://github.com/pingdotgg) 开发）的源码构建与演进。
 
-在此向 **T3 Code** 原作者团队以及 **Up.computer** 维护者与贡献者致以诚挚感谢，感谢他们开源了基于 Effect 的事件溯源编排引擎、多 Provider 协议适配层、隐藏 Git Ref 检查点机制以及高扩展性插件架构，为 Botvis 的诞生奠定了坚实基石。
+在此向 **T3 Code** 原作者团队及开源贡献者致以诚挚感谢，感谢他们开源了基于 Effect 的事件溯源编排引擎、多 Provider 协议适配层、隐藏 Git Ref 检查点机制以及高扩展性插件架构，为 Botvis 的诞生奠定了坚实基石。
 
 为保持清晰的边界与兼容能力，部分内部包命名空间（`@t3tools/*`）、底层兼容环境变量前缀（`T3CODE_*`）及核心通信协议与上游保持兼容；而面向用户的品牌标识、原生 Go + Wails v3 桌面运行时以及 Botvis 多项目控制平面能力（`packages/botvis-*`、`apps/desktop-wails`）则由 Botvis 独立设计与维护。详见 [品牌说明](../branding.md)。
 
 ## 开源协议与商标声明
 
-Botvis 遵循与上游 T3 Code 及 Up.computer 一致的 **MIT License** 开源协议。详见根目录 [LICENSE](../../LICENSE)（完整保留 **T3 Tools Inc.** 与 **Kirill Gurianov** 的原始版权声明，并附加 **yaakua / Botvis Contributors** 版权声明）以及 [third-party-licenses/](../../third-party-licenses/)。
+Botvis 遵循与上游 T3 Code 一致的 **MIT License** 开源协议。详见根目录 [LICENSE](../../LICENSE)（完整保留全部上游版权声明，并附加 **yaakua / Botvis Contributors** 版权声明）以及 [third-party-licenses/](../../third-party-licenses/)。
 
-MIT 协议仅授予源代码的使用与分发许可，不授予对 T3 Code、Up.computer 或 Botvis 名称、Logo 及视觉标识的商标使用权。Botvis 为独立开源项目，与 T3 Tools Inc. 及 Up.computer 无隶属或背书关系。
+MIT 协议仅授予源代码的使用与分发许可，不授予对 T3 Code 或 Botvis 名称、Logo 及视觉标识的商标使用权。Botvis 为独立开源项目，与 T3 Tools Inc. 无隶属或背书关系。
 
 ## 参与贡献与反馈
 

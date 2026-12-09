@@ -36,6 +36,7 @@ export interface ProjectMetaUpdateCommand {
   readonly autoPull?: boolean;
   readonly faviconPath?: string | null;
   readonly projectIcon?: ProjectIconOverride | null;
+  readonly userTags?: ReadonlyArray<string>;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly linkedProjectIds?: ReadonlyArray<ProjectId>;
   readonly pinned?: boolean;
@@ -208,6 +209,14 @@ export function planProjectCommand(input: {
           `Linked projects ${missingLinks.join(", ")} do not exist or were deleted.`,
         );
       }
+      const userTags =
+        command.userTags === undefined
+          ? undefined
+          : [
+              ...new Set(
+                command.userTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0),
+              ),
+            ];
       return Result.succeed({
         ...base,
         type: "project.meta-updated",
@@ -224,6 +233,7 @@ export function planProjectCommand(input: {
           ...(command.autoPull === undefined ? {} : { autoPull: command.autoPull }),
           ...(command.faviconPath === undefined ? {} : { faviconPath: command.faviconPath }),
           ...(command.projectIcon === undefined ? {} : { projectIcon: command.projectIcon }),
+          ...(userTags === undefined ? {} : { userTags }),
           ...(command.scripts === undefined ? {} : { scripts: command.scripts }),
           ...(linkedProjectIds === undefined ? {} : { linkedProjectIds }),
           // Repeating a pin or archive keeps the original time.

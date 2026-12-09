@@ -15,6 +15,7 @@ import {
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -205,8 +206,17 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const serverConfigs = useServerConfigs();
   const listScopes = pickableProjectGroups(projectScopes).filter(
     (scope) =>
-      !scope.projects.every((project) =>
-        isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
+      !scope.projects.every(
+        (project) =>
+          isScratchProject(
+            project,
+            serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+          ) ||
+          isInternalBotvisChatProject({
+            id: project.id,
+            title: project.title,
+            workspaceRoot: project.workspaceRoot,
+          }),
       ),
   );
   const visibleScopes = filterProjectScopes(listScopes, searchText);

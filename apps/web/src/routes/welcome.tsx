@@ -9,12 +9,17 @@ import { NoProjectsHero } from "../components/NoProjectsHero";
 import { WelcomePage } from "../components/onboarding/WelcomePage";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useClientSettings } from "../hooks/useSettings";
+import { parseWelcomeReturnTo, resolveWelcomeBackTarget } from "../onboarding/welcomePage.logic";
 import { newThreadStartsWithoutProject } from "../sidebarProjects/SidebarThreadsSection";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 
 const decodeEnvironmentId = Schema.decodeOption(EnvironmentId);
 
 export const Route = createFileRoute("/welcome")({
+  validateSearch: (raw: Record<string, unknown>): { returnTo?: string } => {
+    const returnTo = parseWelcomeReturnTo(raw.returnTo);
+    return returnTo ? { returnTo } : {};
+  },
   beforeLoad: ({ context }) => {
     const { authGateState } = context;
     if (authGateState.status !== "authenticated" && authGateState.status !== "hosted-static") {
@@ -26,6 +31,7 @@ export const Route = createFileRoute("/welcome")({
 
 function WelcomeRouteView() {
   const navigate = useNavigate();
+  const { returnTo } = Route.useSearch();
   const hash = useLocation({ select: (location) => location.hash });
   // A ChatGPT sign-in returns here with the computer it set up.
   const resumeEnvironmentId = hash.startsWith("agents:")
@@ -49,6 +55,10 @@ function WelcomeRouteView() {
   const startsWithoutProject = newThreadStartsWithoutProject(
     useClientSettings((settings) => settings.boringSidebarEnabled),
   );
+  const onboardingCompleted = useClientSettings(
+    (settings) => settings.onboardingCompletedAt !== null,
+  );
+  const backTarget = resolveWelcomeBackTarget({ returnTo, onboardingCompleted });
   const background = startsWithoutProject ? <BlankWorkspacePage /> : <NoProjectsHero />;
   if (waitingForCatalog) return null;
   if (environmentId === null || !isWelcomeRoute || dismissed) return background;
@@ -56,6 +66,13 @@ function WelcomeRouteView() {
     <WelcomePage
       key={environmentId}
       environmentId={environmentId}
+      {...(backTarget !== undefined
+        ? {
+            onBack: () => {
+              void navigate({ href: backTarget });
+            },
+          }
+        : {})}
       onDone={async (projectRef) => {
         setDismissed(true);
         if (projectRef !== undefined) {

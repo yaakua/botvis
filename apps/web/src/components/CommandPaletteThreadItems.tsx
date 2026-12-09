@@ -15,6 +15,8 @@ import {
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
+import { hasBotvisFeature } from "../product/ProductSlots";
+import { setSidebarViewMode } from "../sidebarViewMode/sidebarViewMode";
 import { MessageSquareIcon } from "lucide-react";
 import { useState } from "react";
 import { useGT, useMessages } from "gt-react";
@@ -190,6 +192,9 @@ export function useCommandPaletteThreadItems(input: {
               searchQuery: pickedQuery(threadSearchQuery),
             },
           });
+        }
+        if (hasBotvisFeature) {
+          setSidebarViewMode("projects");
         }
         await navigate({
           to: "/$environmentId/$threadId",

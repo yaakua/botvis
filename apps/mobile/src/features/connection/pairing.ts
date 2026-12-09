@@ -5,6 +5,7 @@ import { msg } from "gt-react-native";
 import { m } from "../../i18n/messages";
 
 const MOBILE_PAIRING_URL_PARAM = "pairingUrl";
+const MOBILE_PAIRING_PROTOCOL_PATTERN = /^(?:botvis|t3code)(?:-[a-z]+)?:$/i;
 
 function isIpLiteral(host: string): boolean {
   try {
@@ -54,7 +55,7 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
     const hostedPairingRequest = readHostedPairingRequest(parsed);
     if (hostedPairingRequest) {
       return {
-        host: hostedPairingRequest.host.replace(/\/$/, ""),
+        host: hostedPairingRequest.host.replace(/\/+$/, ""),
         code: hostedPairingRequest.token,
       };
     }
@@ -66,7 +67,8 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
 
     parsed.hash = "";
     parsed.search = "";
-    parsed.pathname = "/";
+    // Strip a trailing `/pair` route suffix while preserving path-routed relay prefixes such as `/m/<machineId>`.
+    parsed.pathname = parsed.pathname.replace(/\/pair\/?$/, "") || "/";
     return { host: parsed.toString().replace(/\/$/, ""), code };
   } catch {
     return { host: trimmed, code: "" };
@@ -81,7 +83,7 @@ export function extractPairingUrlFromQrPayload(payload: string): string {
 
   try {
     const url = new URL(trimmed);
-    if (url.protocol === "t3code:") {
+    if (MOBILE_PAIRING_PROTOCOL_PATTERN.test(url.protocol)) {
       const pairingUrl = url.searchParams.get(MOBILE_PAIRING_URL_PARAM)?.trim() ?? "";
       if (pairingUrl.length > 0) {
         return pairingUrl;

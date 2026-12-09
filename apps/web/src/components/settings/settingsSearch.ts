@@ -111,7 +111,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
-  "/settings/scheduled-tasks": msg("Scheduled prompts"),
+  "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -140,31 +140,30 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   readonly paths: ReadonlyArray<SettingsPath>;
 }> = [
   {
-    heading: msg("Preferences"),
-    headingHidden: true,
-    paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/voice",
-      "/settings/snap-shot",
-    ],
+    heading: msg("Code"),
+    paths: ["/settings/projects", "/settings/worktrees", "/settings/source-control"],
   },
   {
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/scheduled-tasks",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
-      "/settings/scheduled-tasks",
     ],
   },
   {
-    heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
+    heading: msg("Preferences"),
+    paths: [
+      "/settings/general",
+      "/settings/chat",
+      "/settings/appearance",
+      "/settings/diffs",
+      "/settings/keybindings",
+      "/settings/voice",
+      "/settings/snap-shot",
+    ],
   },
   {
     heading: msg("Connections"),
@@ -177,7 +176,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    paths: ["/settings/archived", "/settings/maintenance", "/settings/labs", "/settings/about"],
   },
 ];
 
@@ -940,6 +939,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "prompt-interrupted-tasks-on-restart",
+    title: msg("Confirm quit and restore interrupted tasks"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "quit confirm force exit running tasks interrupted restart launch modal prompt recover resume",
+      ),
+    ],
+  },
+  {
     id: "keep-awake-while-agents-work",
     title: msg("Keep awake while agents work"),
     to: "/settings/maintenance",
@@ -1165,6 +1175,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "snap-shot-enabled",
   },
   {
+    id: "default-agent",
+    title: msg("Default agent"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg(
+        "default agent provider new thread session codex claude cursor grok kiro opencode antigravity",
+      ),
+    ],
+  },
+  {
     id: "providers",
     title: msg("Providers"),
     to: "/settings/providers",
@@ -1208,10 +1228,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "scheduled-tasks",
-    title: msg("Scheduled prompts"),
+    title: msg("Scheduled tasks"),
     to: "/settings/scheduled-tasks",
-    // Upstream's name for the page.
-    searchTerms: ["scheduled tasks"],
+    searchTerms: ["scheduled prompts", "cron", "bot schedules"],
   },
   {
     id: "agent-browser-access",

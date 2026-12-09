@@ -553,12 +553,13 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
         return "command";
       case "monitor":
         return "eye";
+      case "bot_mention":
+        return "agent";
       case "background_task":
       case "system":
       case "memory":
         return "zap";
       default:
-        source satisfies never;
         return "zap";
     }
   }

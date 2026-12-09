@@ -23,6 +23,8 @@ import {
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
   isManagedDriverAllowed,
+  isProviderDriverKind,
+  type ModelSelection,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ProjectId,
@@ -33,18 +35,30 @@ import {
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
-import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
+import {
+  isAutoSwitchableDriver,
+  summarizeProviderAccountQuota,
+} from "@t3tools/shared/providerAccountSwitch";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { productSurface } from "../../product/productFlags";
-import { ArrowLeftIcon, BotIcon, ChevronRightIcon, FolderSearchIcon, PlusIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  FolderSearchIcon,
+  PlusIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
@@ -68,7 +82,11 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
-import { resolveAppModelSelectionState } from "../../modelSelection";
+import {
+  getCustomModelOptionsByInstance,
+  resolveAppModelSelectionState,
+} from "../../modelSelection";
+import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -105,6 +123,7 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -132,6 +151,7 @@ import {
 } from "./SettingsPanels.logic";
 import {
   PolicyTooltip,
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
   SettingResetButton,
   SettingsPageContainer,
   SettingsRow,
@@ -139,16 +159,21 @@ import {
   useSettingsSearchTargetId,
 } from "./settingsLayout";
 import {
+  buildDefaultAgentModelSelectionForDriver,
+  buildDefaultAgentModelSelectionForInstance,
+  buildDefaultModelSelectionOverridePatch,
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
   classifyProviderEnvironmentAccess,
   isProviderSettingsEnvironmentAvailable,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
+  resolveEffectiveDefaultAgentDriver,
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { TraitsPicker } from "../chat/TraitsPicker";
 import {
   groupProviderAccountEntries,
   isProviderInstanceDeletable,
@@ -627,6 +652,7 @@ function AccessGatedProviderSettings({
 
 const NO_PROJECT_IDS: readonly ProjectId[] = [];
 const NO_FAVORITES: UnifiedSettings["favorites"] = [];
+const AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE = "__auto_switch__";
 
 export function EnvironmentProviderSettings({
   environmentId,
@@ -649,6 +675,8 @@ export function EnvironmentProviderSettings({
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
+  const currentHref = useLocation({ select: (location) => location.href });
+  const welcomeSearch = currentHref.startsWith("/settings") ? { returnTo: currentHref } : {};
   const settings = useEnvironmentSettings(environmentId);
   const managedPolicy = useManagedPolicy(environmentId);
   // A policy that allows no provider leaves nothing to add.
@@ -977,6 +1005,102 @@ export function EnvironmentProviderSettings({
     }),
   );
   const groupedRows = groupProviderAccountEntries(rows);
+  const groupedDrivers = groupedRows.map((group) => group.driver);
+  const defaultAgent = resolveEffectiveDefaultAgentDriver({
+    settings,
+    serverProviders,
+    projectId: representativeProjectId ?? null,
+    candidateDrivers: groupedDrivers,
+  });
+  const isProjectScoped = projectIds.length > 0;
+  const canEditDefaultAgent = !readOnly && canWriteSettings;
+  const saveDefaultModelSelection = useStableCallback((nextSelection: ModelSelection | null) => {
+    if (isProjectScoped) {
+      updateSettings({
+        projectSettingsOverrides: buildDefaultModelSelectionOverridePatch(
+          settings,
+          projectIds,
+          nextSelection ?? undefined,
+        ),
+      });
+      return;
+    }
+    updateSettings({ defaultModelSelection: nextSelection });
+  });
+  const selectDefaultAgent = useStableCallback((driver: ProviderDriverKind) => {
+    saveDefaultModelSelection(
+      buildDefaultAgentModelSelectionForDriver({
+        driver,
+        settings,
+        serverProviders,
+        projectId: representativeProjectId ?? null,
+      }),
+    );
+  });
+  const defaultAgentAccountRows =
+    defaultAgent.driver !== null ? rows.filter((row) => row.driver === defaultAgent.driver) : [];
+  const activeDefaultInstanceId = defaultAgent.selection?.instanceId ?? null;
+  const supportsDefaultAccountAutoSwitch =
+    !isProjectScoped &&
+    defaultAgent.driver !== null &&
+    isAutoSwitchableDriver(defaultAgent.driver) &&
+    defaultAgentAccountRows.length > 1;
+  const defaultAccountSelectValue =
+    supportsDefaultAccountAutoSwitch && settings.autoSwitchProviderAccounts
+      ? AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE
+      : activeDefaultInstanceId;
+  const selectAutoDefaultAccount = useStableCallback(() => {
+    if (!settings.autoSwitchProviderAccounts) {
+      updateSettings({ autoSwitchProviderAccounts: true });
+    }
+  });
+  const selectDefaultAccount = useStableCallback(
+    (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
+      const nextSelection = buildDefaultAgentModelSelectionForInstance({
+        instanceId,
+        driver,
+        settings,
+        serverProviders,
+        projectId: representativeProjectId ?? null,
+      });
+      if (
+        !isProjectScoped &&
+        supportsDefaultAccountAutoSwitch &&
+        settings.autoSwitchProviderAccounts
+      ) {
+        updateSettings({
+          defaultModelSelection: nextSelection,
+          autoSwitchProviderAccounts: false,
+        });
+        return;
+      }
+      saveDefaultModelSelection(nextSelection);
+    },
+  );
+  const selectDefaultModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
+    saveDefaultModelSelection(pickModelSelection(defaultAgent.selection, instanceId, model));
+  });
+  const resetDefaultAgent = useStableCallback(() => {
+    saveDefaultModelSelection(null);
+  });
+  const activeDefaultModel = defaultAgent.selection?.model ?? "";
+  const defaultProviderEntries = providerInstanceEntriesFor(
+    serverProviders,
+    settings,
+    representativeProjectId ?? null,
+  );
+  const activeDefaultEntry = activeDefaultInstanceId
+    ? defaultProviderEntries.find((entry) => entry.instanceId === activeDefaultInstanceId)
+    : undefined;
+  const defaultModelOptions =
+    activeDefaultInstanceId !== null
+      ? (getCustomModelOptionsByInstance(
+          settings,
+          serverProviders,
+          activeDefaultInstanceId,
+          activeDefaultModel,
+        ).get(activeDefaultInstanceId) ?? [])
+      : [];
   const selectedRow =
     currentView.kind === "instance"
       ? (rows.find((row) => row.instanceId === currentView.instanceId) ?? null)
@@ -1596,6 +1720,268 @@ export function EnvironmentProviderSettings({
 
   return (
     <>
+      {renderDeviceTabsBar()}
+      {renderReadOnlyBanner()}
+      <SettingsSection title={gt("New threads")}>
+        <SettingsRow
+          {...searchableSetting("default-agent")}
+          description={
+            isProjectScoped
+              ? gt("Default agent used for new threads in this project.")
+              : gt("Default agent used for new threads.")
+          }
+          resetAction={
+            defaultAgent.isExplicit && canEditDefaultAgent ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset default agent to default")}
+                onClick={resetDefaultAgent}
+              />
+            ) : null
+          }
+          control={
+            groupedRows.length > 0 ? (
+              <Select
+                disabled={!canEditDefaultAgent}
+                value={defaultAgent.driver}
+                onValueChange={(value) => {
+                  if (value && isProviderDriverKind(value)) {
+                    selectDefaultAgent(value);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default agent")}>
+                  {defaultAgent.driver !== null ? (
+                    <ProviderInstanceIcon
+                      driverKind={defaultAgent.driver}
+                      displayName={
+                        providerClients.get(defaultAgent.driver)?.label ??
+                        String(defaultAgent.driver)
+                      }
+                      className="size-4 shrink-0"
+                      iconClassName="size-3.5"
+                    />
+                  ) : null}
+                  <SelectValue>
+                    {(value: string | null) =>
+                      value !== null && isProviderDriverKind(value)
+                        ? (providerClients.get(value)?.label ?? String(value))
+                        : gt("Automatic")
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {groupedRows.map((group) => {
+                    const groupLabel =
+                      providerClients.get(group.driver)?.label ?? String(group.driver);
+                    const driverCounts = accountsSummary.byDriver.find(
+                      (entry) => entry.driver === group.driver,
+                    );
+                    const enabledCount = driverCounts?.enabledCount ?? 0;
+                    const disabled =
+                      enabledCount === 0 || !isManagedDriverAllowed(managedPolicy, group.driver);
+                    return (
+                      <SelectItem key={group.driver} value={group.driver} disabled={disabled}>
+                        <span className="inline-flex items-center gap-2">
+                          <ProviderInstanceIcon
+                            driverKind={group.driver}
+                            displayName={groupLabel}
+                            className="size-4 shrink-0"
+                            iconClassName="size-3.5"
+                          />
+                          <span>{groupLabel}</span>
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            ) : (
+              <span className="text-sm text-muted-foreground">
+                <T>No providers available</T>
+              </span>
+            )
+          }
+        />
+        {defaultAgent.driver !== null && defaultAgentAccountRows.length > 0 ? (
+          <SettingsRow
+            id="default-agent-account"
+            title={gt("Default account")}
+            description={
+              isProjectScoped
+                ? gt("Account used for new threads in this project.")
+                : gt("Account used for new threads.")
+            }
+            control={
+              <Select
+                disabled={!canEditDefaultAgent}
+                value={defaultAccountSelectValue}
+                onValueChange={(value) => {
+                  if (value === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE) {
+                    selectAutoDefaultAccount();
+                    return;
+                  }
+                  if (value && defaultAgent.driver !== null) {
+                    selectDefaultAccount(value as ProviderInstanceId, defaultAgent.driver);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default account")}>
+                  {defaultAccountSelectValue === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE ? (
+                    <RefreshCwIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                  <SelectValue>
+                    {(value: string | null) => {
+                      if (value === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE) {
+                        return gt("Auto-switch account");
+                      }
+                      const matched = defaultAgentAccountRows.find(
+                        (row) => String(row.instanceId) === value,
+                      );
+                      if (!matched) return gt("Automatic");
+                      const instance = matched.explicitInstance ?? { driver: matched.driver };
+                      const name = providerInstanceName(instance);
+                      const descriptor = resolveProviderAccountDescriptor({
+                        instance,
+                        liveProvider: liveProviderByInstanceId.get(matched.instanceId),
+                      });
+                      return descriptor ? `${name} · ${descriptor.value}` : name;
+                    }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {supportsDefaultAccountAutoSwitch ? (
+                    <>
+                      <SelectItem value={AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE}>
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-col">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <RefreshCwIcon
+                                aria-hidden="true"
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                              />
+                              <span className="truncate">{gt("Auto-switch account")}</span>
+                            </span>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {gt("Switch to another account when limited")}
+                            </span>
+                          </div>
+                          {defaultAccountSelectValue === AUTO_SWITCH_DEFAULT_ACCOUNT_VALUE ? (
+                            <CheckIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-foreground"
+                            />
+                          ) : null}
+                        </div>
+                      </SelectItem>
+                      <div aria-hidden="true" className="my-1 border-t border-border/60" />
+                    </>
+                  ) : null}
+                  {defaultAgentAccountRows.map((row) => {
+                    const instance = row.explicitInstance ?? { driver: row.driver };
+                    const name = providerInstanceName(instance);
+                    const descriptor = resolveProviderAccountDescriptor({
+                      instance,
+                      liveProvider: liveProviderByInstanceId.get(row.instanceId),
+                    });
+                    const enabled = showProjectOverride
+                      ? resolveProjectProviderInstanceEnabled(
+                          settings,
+                          representativeProjectId,
+                          row.instanceId,
+                        )
+                      : resolveProviderInstanceEnabled(instance);
+                    const isSelected = defaultAccountSelectValue === row.instanceId;
+                    return (
+                      <SelectItem key={row.instanceId} value={row.instanceId} disabled={!enabled}>
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-col">
+                            <span className="truncate font-medium">{name}</span>
+                            {descriptor ? (
+                              <span className="truncate text-xs text-muted-foreground">
+                                {descriptor.value}
+                              </span>
+                            ) : null}
+                          </div>
+                          {isSelected ? (
+                            <CheckIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-foreground"
+                            />
+                          ) : null}
+                        </div>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
+        {activeDefaultInstanceId !== null && defaultModelOptions.length > 0 ? (
+          <SettingsRow
+            id="default-agent-model"
+            title={gt("Default model")}
+            description={
+              isProjectScoped
+                ? gt("Model used for new threads in this project.")
+                : gt("Model used for new threads.")
+            }
+            control={
+              <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                <Select
+                  disabled={!canEditDefaultAgent}
+                  value={activeDefaultModel || null}
+                  onValueChange={(value) => {
+                    if (value) {
+                      selectDefaultModel(activeDefaultInstanceId, value);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default model")}>
+                    <SelectValue>
+                      {(value: string | null) => {
+                        const matched = defaultModelOptions.find((option) => option.slug === value);
+                        return matched?.name ?? value ?? gt("Automatic");
+                      }}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {defaultModelOptions.map((option) => (
+                      <SelectItem
+                        key={option.slug}
+                        value={option.slug}
+                        disabled={option.isUnavailable === true}
+                      >
+                        {option.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                {activeDefaultEntry && activeDefaultModel && canEditDefaultAgent ? (
+                  <TraitsPicker
+                    provider={activeDefaultEntry.driverKind}
+                    instanceId={activeDefaultInstanceId}
+                    models={activeDefaultEntry.models}
+                    model={activeDefaultModel}
+                    modelOptions={defaultAgent.selection?.options ?? []}
+                    allowPromptInjectedEffort={false}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    onModelOptionsChange={(options) =>
+                      saveDefaultModelSelection(
+                        createModelSelection(activeDefaultInstanceId, activeDefaultModel, options),
+                      )
+                    }
+                  />
+                ) : null}
+              </div>
+            }
+          />
+        ) : null}
+      </SettingsSection>
+
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
@@ -1626,8 +2012,6 @@ export function EnvironmentProviderSettings({
         }
         headerAction={refreshAndUpdatesAction}
       >
-        {renderDeviceTabsBar()}
-        {renderReadOnlyBanner()}
         {canAddProvider && !localScanDismissed ? (
           <DiscoveredLocalAccountsSection
             variant="banner"
@@ -1722,6 +2106,11 @@ export function EnvironmentProviderSettings({
                         <span className="truncate text-sm font-medium text-foreground">
                           {groupLabel}
                         </span>
+                        {defaultAgent.driver === group.driver ? (
+                          <Badge variant="info" size="sm" className="shrink-0">
+                            {gt("Default")}
+                          </Badge>
+                        ) : null}
                         <Badge variant="secondary" size="sm" className="shrink-0">
                           {group.items.length}
                         </Badge>
@@ -1814,6 +2203,7 @@ export function EnvironmentProviderSettings({
             {connectAgentsAvailable ? (
               <Link
                 to="/welcome"
+                search={welcomeSearch}
                 className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
               >
                 <BotIcon className="size-4 shrink-0" />

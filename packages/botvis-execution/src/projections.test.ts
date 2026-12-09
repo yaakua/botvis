@@ -102,6 +102,18 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     });
     expect(batchReplay).toEqual(batchArchive);
 
+    const batchDismiss = store.inbox.batchTaskAction({
+      action: "dismiss_attention",
+      taskIds: [failedId, approvalId, blockedId],
+      userId: "user-1",
+    });
+    expect(batchDismiss.succeeded).toBe(1);
+    expect(batchDismiss.failed).toBe(2);
+    expect(store.inbox.getTask(failedId)?.status).toBe("failed");
+    expect(store.inbox.getTask(failedId)?.needsAction).toBe(false);
+    expect(batchDismiss.items.find((i) => i.taskId === approvalId)?.status).toBe("invalid_state");
+    expect(batchDismiss.items.find((i) => i.taskId === blockedId)?.status).toBe("invalid_state");
+
     const batchRetry = store.inbox.batchTaskAction({
       action: "retry",
       taskIds: [failedId, approvalId],
@@ -120,6 +132,17 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     );
 
     const cancelledId = byStatus.get("queued")!;
+    const batchRetryCancelled = store.inbox.batchTaskAction({
+      action: "retry",
+      taskIds: [cancelledId],
+    });
+    expect(batchRetryCancelled.succeeded).toBe(1);
+    expect(store.inbox.getTask(cancelledId)?.status).toBe("queued");
+
+    store.inbox.batchTaskAction({
+      action: "cancel",
+      taskIds: [cancelledId],
+    });
     const batchDelete = store.inbox.batchTaskAction({
       action: "delete",
       taskIds: [cancelledId, doneId, "missing_id"],
@@ -653,6 +676,26 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
 
     const listed = store.inbox.listTasksForThread("thread-1", "conv-1", "proj-a");
     expect(listed.map((t) => t.id)).toEqual([tNewThread.id, tConv.id, tOldThread.id]);
+
+    store.close();
+  });
+
+  it("lists bots ordered by createdAt descending so newly added bots appear first", () => {
+    let clockMs = Date.parse("2026-05-01T10:00:00.000Z");
+    const store = new BotvisProjectionsStore({ now: () => new Date(clockMs) });
+
+    store.saveBot({ id: "bot-alpha", name: "Alpha", enabled: true });
+    clockMs += 1_000;
+    store.saveBot({ id: "bot-zeta", name: "Zeta", enabled: true });
+    clockMs += 1_000;
+    store.saveBot({ id: "bot-beta", name: "Beta", enabled: true });
+
+    expect(store.listBots().map((b) => b.id)).toEqual(["bot-beta", "bot-zeta", "bot-alpha"]);
+
+    // Updating an older bot must preserve its createdAt and not move it ahead of newer bots.
+    clockMs += 5_000;
+    store.updateBot("bot-alpha", { description: "Updated" });
+    expect(store.listBots().map((b) => b.id)).toEqual(["bot-beta", "bot-zeta", "bot-alpha"]);
 
     store.close();
   });

@@ -76,7 +76,7 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 // Middleware enforces authentication and scope-based route authorization.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isPublicRoute(r.Method, r.URL.Path) || isUpstreamTicketRoute(r) {
+		if isPublicRoute(r.Method, r.URL.Path) || isUpstreamTicketRoute(r) || isUpstreamSignedRoute(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -245,6 +245,23 @@ func isUpstreamTicketRoute(r *http.Request) bool {
 		strings.HasPrefix(p, "/api/preview-stream/") ||
 		strings.HasPrefix(p, "/attachments/") ||
 		strings.HasPrefix(p, "/api/device/")
+}
+
+// isUpstreamSignedRoute reports whether the request targets an upstream-owned route
+// whose URL path carries a self-authenticating HMAC-signed token verified by the upstream
+// Node server (signed attachment uploads and signed asset reads).
+func isUpstreamSignedRoute(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	p := r.URL.Path
+	if r.Method == http.MethodPost && strings.HasPrefix(p, "/api/attachments/upload/") {
+		return strings.TrimSpace(strings.TrimPrefix(p, "/api/attachments/upload/")) != ""
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(p, "/api/assets/") {
+		return strings.TrimSpace(strings.TrimPrefix(p, "/api/assets/")) != ""
+	}
+	return false
 }
 
 func isDesktopAdminOnlyRoute(method string, path string) bool {

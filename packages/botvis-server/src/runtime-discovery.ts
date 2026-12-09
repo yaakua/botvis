@@ -224,6 +224,15 @@ export interface WorkspaceProjectSyncInput {
   readonly defaultBranch?: string | null | undefined;
 }
 
+function isInternalBotvisChatSyncItem(item: WorkspaceProjectSyncInput, normalizedPath: string): boolean {
+  const segments = normalizedPath.split(/[\\/]+/).filter(Boolean);
+  const basename = segments.at(-1)?.toLowerCase();
+  if (basename !== "botvis-chat") return false;
+  const parent = segments.at(-2)?.toLowerCase() ?? "";
+  const name = (item.name ?? "").trim().toLowerCase();
+  return name === "botvis" || parent.includes("botvis");
+}
+
 export function syncWorkspaceProjectRecords(
   ctx: Pick<DiscoveryScanContext, "store" | "saveProjectFull" | "publishDomainEvent">,
   items: ReadonlyArray<WorkspaceProjectSyncInput>,
@@ -238,6 +247,7 @@ export function syncWorkspaceProjectRecords(
     const trimmedPath = item.path.trim();
     if (!trimmedPath) continue;
     const normalizedPath = NodePath.resolve(trimmedPath);
+    if (isInternalBotvisChatSyncItem(item, normalizedPath)) continue;
     const stableKey = stableProjectKey("local", normalizedPath, null);
     if (existingPaths.has(normalizedPath) || existingKeys.has(stableKey)) continue;
 

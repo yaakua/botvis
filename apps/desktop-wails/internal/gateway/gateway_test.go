@@ -236,6 +236,18 @@ func (m *mockControlPlane) ListBotRoster(ctx context.Context) ([]domain.BotRoste
 	return []domain.BotRosterItem{}, nil
 }
 
+func (m *mockControlPlane) MarkBotRead(ctx context.Context, botID string, input domain.MarkBotReadInput) (domain.MarkBotReadResult, error) {
+	readAt := "2026-12-09T02:45:00.000Z"
+	if input.ReadAt != nil && *input.ReadAt != "" {
+		readAt = *input.ReadAt
+	}
+	return domain.MarkBotReadResult{
+		BotID:               botID,
+		LastReadAt:          &readAt,
+		HasUnreadCompletion: input.Unread,
+	}, nil
+}
+
 func (m *mockControlPlane) GetBotActivity(ctx context.Context, botID string) (domain.BotActivity, error) {
 	return domain.BotActivity{
 		Bot: domain.BotRosterItem{BotProfile: domain.BotProfile{
@@ -791,6 +803,7 @@ func TestGatewayBotvisRoutesIdempotencyAndErrors(t *testing.T) {
 		{"POST", botvisBasePath + "/bots", map[string]any{"name": "My Dev Bot", "instructions": "Help with Go"}, 201},
 		{"PATCH", botvisBasePath + "/bots/bot-1", map[string]any{"name": "Renamed Bot"}, 200},
 		{"DELETE", botvisBasePath + "/bots/bot-1", nil, 200},
+		{"POST", botvisBasePath + "/bots/bot-1/read", map[string]any{"readAt": "2026-12-09T02:45:00.000Z"}, 200},
 		{"GET", botvisBasePath + "/bots/bot-1/activity", nil, 200},
 		{"GET", botvisBasePath + "/bots/bot-1/projects", nil, 200},
 		{"GET", botvisBasePath + "/bots/bot-1/memories", nil, 200},
@@ -940,6 +953,37 @@ func TestGatewaySSEReplayLiveAndHeartbeat(t *testing.T) {
 	// Ensure ev1 (globalSeq=1) was NOT replayed because Last-Event-ID was 1.
 	if strings.Contains(collected.String(), ev1.ID) {
 		t.Fatalf("did not expect ev1 (%s) when Last-Event-ID=1", ev1.ID)
+	}
+}
+
+// Shutdown waits for active connections, and the event stream stays open for the client's
+// lifetime, so stopping it has to end that stream rather than wait out the deadline.
+func TestGatewayShutdownClosesEventStreamWithoutWaitingForDeadline(t *testing.T) {
+	srv, _, authSvc, _, _ := newTestGateway(t, nil)
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.BaseURL()+botvisBasePath+"/events/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+authSvc.CurrentBootstrapToken())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started := time.Now()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown returned %v; the open event stream held the connection", err)
+	}
+	// A passing run takes milliseconds; the broken path spends the whole 3s deadline.
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Shutdown took %s with an open event stream, want under 1s", elapsed)
 	}
 }
 
@@ -1245,6 +1289,20 @@ func TestGatewayProxiedUpstreamCORSHeadersNoDuplicate(t *testing.T) {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"authenticated":false}`))
+		case "/api/attachments/upload/payload.sig":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != "png-bytes" {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/assets/payload.sig/image.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("png-bytes"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -1290,5 +1348,24 @@ func TestGatewayProxiedUpstreamCORSHeadersNoDuplicate(t *testing.T) {
 	acaoValues := getRR.Header().Values("Access-Control-Allow-Origin")
 	if len(acaoValues) != 1 || acaoValues[0] != "wails://localhost" {
 		t.Fatalf("expected single Access-Control-Allow-Origin=wails://localhost, got %v", acaoValues)
+	}
+
+	// 3. Unauthenticated signed attachment upload (POST /api/attachments/upload/<token>)
+	// and signed asset download (GET /api/assets/<token>/<name>) proxy through to upstream.
+	uploadReq := httptest.NewRequest(http.MethodPost, "/api/attachments/upload/payload.sig", strings.NewReader("png-bytes"))
+	uploadReq.Header.Set("Origin", "wails://localhost")
+	uploadReq.Header.Set("Content-Type", "image/png")
+	uploadRR := httptest.NewRecorder()
+	h.ServeHTTP(uploadRR, uploadReq)
+	if uploadRR.Code != http.StatusNoContent {
+		t.Fatalf("POST /api/attachments/upload/payload.sig expected 204, got %d: %s", uploadRR.Code, uploadRR.Body.String())
+	}
+
+	assetReq := httptest.NewRequest(http.MethodGet, "/api/assets/payload.sig/image.png", nil)
+	assetReq.Header.Set("Origin", "wails://localhost")
+	assetRR := httptest.NewRecorder()
+	h.ServeHTTP(assetRR, assetReq)
+	if assetRR.Code != http.StatusOK || assetRR.Body.String() != "png-bytes" {
+		t.Fatalf("GET /api/assets/payload.sig/image.png expected 200 png-bytes, got %d %q", assetRR.Code, assetRR.Body.String())
 	}
 }

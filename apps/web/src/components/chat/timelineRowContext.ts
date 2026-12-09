@@ -17,6 +17,7 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import type { AsyncResult, Atom } from "effect/reactivity";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { ProviderFailureAction } from "@t3tools/client-runtime/state/turn-item-presentation";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -29,7 +30,9 @@ import { type ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePre
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { TurnItemDetailSource } from "../../state/queries";
+import type { AssistantMetaRun } from "./assistantMessageMeta.logic";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 
 /**
@@ -62,7 +65,10 @@ export interface TimelineRowSharedState {
   resolvedTheme: "light" | "dark";
   workspaceRoot: string | undefined;
   skills: ReadonlyArray<ServerProviderSkill>;
-  runs: ReadonlyArray<HandoffTimelineRun>;
+  runs: ReadonlyArray<HandoffTimelineRun & Partial<AssistantMetaRun>>;
+  finishedRunElapsedMs?: ReadonlyMap<RunId, number> | undefined;
+  providerInstanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
+  contextWindow?: ContextWindowSnapshot | null | undefined;
   activeThreadEnvironmentId: EnvironmentId;
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate: (template: CodexArtifactTemplate) => void;

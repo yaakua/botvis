@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { ListRow } from "../../components/ui/ListRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -14,7 +14,7 @@ import {
 } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
 import Svg, { Defs, RadialGradient, Rect, Stop } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -25,6 +25,17 @@ import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
+import {
+  DEFAULT_CLIENT_RELAY_NODES,
+  applyRelayNodeToHost,
+  detectSelectedRelayRegion,
+  formatRelayLatency,
+  getRelayProbesSnapshot,
+  pickFastestRelayNode,
+  refreshRelayProbes,
+  subscribeRelayProbes,
+  type ClientRelayNodeProbeResult,
+} from "./relayNodes";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
@@ -66,6 +77,7 @@ function PairingForm({
   readonly routeFor: EnvironmentId | undefined;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const { connectionPairingUrl, onChangeConnectionPairingUrl, onConnectPress } =
     useRemoteConnections();
   const navigation = useNavigation();
@@ -89,6 +101,18 @@ function PairingForm({
   const [scannerLocked, setScannerLocked] = useState(false);
   // A good scan parks the camera so it can't re-read the code over later edits.
   const [scanComplete, setScanComplete] = useState(false);
+  const { nodes: relayProbes, isProbing: isProbingRelays } = useSyncExternalStore(
+    subscribeRelayProbes,
+    getRelayProbesSnapshot,
+  );
+
+  const selectedRelayRegion = detectSelectedRelayRegion(hostInput, DEFAULT_CLIENT_RELAY_NODES);
+  const fastestRelayNode = pickFastestRelayNode(relayProbes);
+
+  const handleSelectRelayNode = (node: ClientRelayNodeProbeResult) => {
+    setHostInput((prev) => applyRelayNodeToHost(prev, node.url));
+    clearError();
+  };
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
 
@@ -269,6 +293,78 @@ function PairingForm({
             </Text>
           </View>
 
+          <View collapsable={false} className="gap-2">
+            <View className="flex-row items-center justify-between px-4">
+              <Text className="text-sm font-t3-medium text-foreground-muted">
+                <T>Relay routes (shows latency)</T>
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isProbingRelays}
+                onPress={() => {
+                  void refreshRelayProbes();
+                }}
+                className="active:opacity-60"
+              >
+                <Text className="text-sm font-t3-medium text-accent">
+                  {isProbingRelays ? gt("Testing...") : gt("Retest")}
+                </Text>
+              </Pressable>
+            </View>
+            <View
+              collapsable={false}
+              className="overflow-hidden rounded-[26px] border-continuous border border-transparent bg-grouped-card"
+            >
+              {relayProbes.map((node, index) => {
+                const isSelected = selectedRelayRegion === node.region;
+                const isFastest = fastestRelayNode?.region === node.region;
+                return (
+                  <View key={node.id}>
+                    {index > 0 ? <View className="ml-4 border-t border-border-subtle" /> : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => handleSelectRelayNode(node)}
+                      className="flex-row items-center justify-between px-4 py-3.5 active:opacity-70"
+                    >
+                      <View className="flex-1 pr-3">
+                        <View className="flex-row items-center gap-2">
+                          <Text className="text-base font-t3-medium text-foreground">
+                            {resolveMessage(node.label)}
+                          </Text>
+                          {isFastest ? (
+                            <Text className="text-xs font-t3-medium text-accent">
+                              <T>Fastest</T>
+                            </Text>
+                          ) : null}
+                          {isSelected ? (
+                            <Text className="text-xs font-t3-medium text-foreground-muted">
+                              <T>Selected</T>
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text className="mt-0.5 text-xs text-foreground-muted" numberOfLines={1}>
+                          {node.url}
+                        </Text>
+                      </View>
+                      <Text
+                        className={cn(
+                          "text-sm font-t3-medium tabular-nums",
+                          node.status === "online"
+                            ? "text-foreground"
+                            : node.status === "probing"
+                              ? "text-foreground-muted"
+                              : "text-danger-foreground",
+                        )}
+                      >
+                        {formatRelayLatency(node, resolveMessage)}
+                      </Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+
           {hasCloudPublicConfig() ? <T3ConnectSection /> : null}
         </View>
       </ScrollView>
@@ -363,7 +459,7 @@ function PairingScanCard(props: {
         </View>
         <Text className={cn("text-center text-sm", light ? "text-black/70" : "text-white/80")}>
           {gt("Scan the code from {command} or desktop Connections settings", {
-            command: "t3 pair",
+            command: "botvis pair",
           })}
         </Text>
       </View>
@@ -396,7 +492,7 @@ function T3ConnectSection() {
         />
       ) : (
         <ListRow
-          label={gt("Sign in to {product}", { product: "T3 Connect" })}
+          label={gt("Sign in to {product}", { product: "Botvis Connect" })}
           description={gt("Reach your machines from anywhere, no network setup.")}
           disabled={!isLoaded}
           onPress={() => navigation.navigate("SettingsAuth")}
@@ -426,7 +522,8 @@ function PairingInputRow({
         accessibilityLabel={label}
         autoCapitalize="none"
         autoCorrect={false}
-        className="min-h-0 flex-1 rounded-none border-0 bg-transparent p-0 text-base leading-[23px]"
+        numberOfLines={1}
+        className="min-h-0 flex-1 rounded-none border-0 bg-transparent p-0 text-base"
       />
     </View>
   );

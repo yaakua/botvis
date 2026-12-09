@@ -14,6 +14,7 @@ import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
 import { BotModeSidebarStatusPanel, useBotvisThreadContext } from "./BotvisThreadIntegration.tsx";
 import {
   convertLegacyMessagesToTimelineEntries,
@@ -35,6 +36,7 @@ export interface BotvisBotChatViewProps {
   readonly onRefreshHub: () => void | Promise<void>;
   readonly changedFilesOpen: boolean;
   readonly onChangedFilesOpenChange: (open: boolean) => void;
+  readonly onConversationInteract?: (() => void) | undefined;
 }
 
 export function BotvisBotChatView({
@@ -49,6 +51,7 @@ export function BotvisBotChatView({
   onRefreshHub,
   changedFilesOpen,
   onChangedFilesOpenChange,
+  onConversationInteract,
 }: BotvisBotChatViewProps) {
   const t = useBotvisText();
   const locale = useBotvisLocale();
@@ -102,6 +105,9 @@ export function BotvisBotChatView({
         );
       })
       .catch(() => {
+        // ChatView stays interactive via botMode fallback and retries on first send.
+      })
+      .finally(() => {
         ensuringConvsRef.current.delete(effectiveConversationId);
       });
     return () => {
@@ -109,7 +115,36 @@ export function BotvisBotChatView({
     };
   }, [api, effectiveConversationId, ensuredThreadByConv]);
 
-  const localChatProfile = generatedChatProfileByBot[activeBot.id];
+  const botProfileCacheKey = useMemo(() => {
+    const visibleTags = (activeBot.tags ?? [])
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0 && !tag.startsWith("host-thread:"));
+    return JSON.stringify([
+      activeBot.id,
+      activeBot.name.trim(),
+      (activeBot.description ?? "").trim(),
+      (activeBot.instructions ?? "").trim(),
+      (activeBot.customRoleLabel ?? "").trim(),
+      (activeBot.role ?? "").trim(),
+      activeBot.capabilities ?? [],
+      visibleTags,
+      activeBot.skillIds ?? [],
+      activeBot.projectScope ?? null,
+    ]);
+  }, [
+    activeBot.capabilities,
+    activeBot.customRoleLabel,
+    activeBot.description,
+    activeBot.id,
+    activeBot.instructions,
+    activeBot.name,
+    activeBot.projectScope,
+    activeBot.role,
+    activeBot.skillIds,
+    activeBot.tags,
+  ]);
+
+  const localChatProfile = generatedChatProfileByBot[botProfileCacheKey];
   const effectiveChatIntro =
     (typeof activeBot.chatIntro === "string" && activeBot.chatIntro.trim()
       ? activeBot.chatIntro.trim()
@@ -134,8 +169,8 @@ export function BotvisBotChatView({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily fetches intro and starter prompts for Bots without a complete chat profile
   useEffect(() => {
     if (hasCompleteChatProfile) return;
-    if (requestedChatProfileBotsRef.current.has(activeBot.id)) return;
-    requestedChatProfileBotsRef.current.add(activeBot.id);
+    if (requestedChatProfileBotsRef.current.has(botProfileCacheKey)) return;
+    requestedChatProfileBotsRef.current.add(botProfileCacheKey);
     let cancelled = false;
     void api
       .ensureBotChatProfile(activeBot.id, { locale })
@@ -143,7 +178,7 @@ export function BotvisBotChatView({
         if (cancelled) return;
         setGeneratedChatProfileByBot((prev) => ({
           ...prev,
-          [activeBot.id]: {
+          [botProfileCacheKey]: {
             chatIntro: res.bot.chatIntro ?? null,
             starterPrompts: res.bot.starterPrompts ?? [],
           },
@@ -158,7 +193,7 @@ export function BotvisBotChatView({
     return () => {
       cancelled = true;
     };
-  }, [activeBot.id, api, hasCompleteChatProfile, locale, onRefreshHub]);
+  }, [activeBot.id, api, botProfileCacheKey, hasCompleteChatProfile, locale, onRefreshHub]);
 
   const draftId = useMemo(() => DraftId.make(`botvis:draft:${activeBot.id}`), [activeBot.id]);
   const draftThreadId = useMemo(
@@ -236,6 +271,17 @@ export function BotvisBotChatView({
 
   const handleEnsureBotThreadForFirstSend = useCallback(
     async (firstMessageText: string) => {
+      if (effectiveConversationId) {
+        const ensured = await api.ensureConversationThread(effectiveConversationId);
+        setEnsuredThreadByConv((prev) => ({
+          ...prev,
+          [effectiveConversationId]: ensured.threadId,
+        }));
+        return {
+          conversationId: effectiveConversationId,
+          threadId: ThreadId.make(ensured.threadId),
+        };
+      }
       const trimmedTitle = firstMessageText.trim().slice(0, 60);
       const conv = await api.createConversation({
         botId: activeBot.id,
@@ -253,7 +299,7 @@ export function BotvisBotChatView({
         threadId: ThreadId.make(ensured.threadId),
       };
     },
-    [activeBot.id, activeBot.name, api],
+    [activeBot.id, activeBot.name, api, effectiveConversationId],
   );
 
   const handleFirstSendCompleted = useCallback(
@@ -269,28 +315,38 @@ export function BotvisBotChatView({
     [conversations, onConversationCreated, onRefreshHub],
   );
 
+  const activeBotCharacterState = resolveBotCharacterState(activeBot);
+
   const customEmptyState = useMemo(
     () => (
-      <div className="flex flex-col items-center justify-center gap-4 px-4 py-10 text-center">
-        <BotvisBotAvatar avatar={activeBot.avatar} botId={activeBot.id} state="idle" size={56} />
-        <div className="max-w-lg space-y-1.5">
-          <h2 className="text-base font-semibold tracking-tight text-foreground">
-            {activeBot.name}
-          </h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {effectiveChatIntro ??
-              activeBot.description ??
-              t(BOTVIS_V02_LABELS.hub.unboundHint[0], BOTVIS_V02_LABELS.hub.unboundHint[1])}
-          </p>
+      <div className="flex min-h-full flex-1 flex-col items-center px-4 text-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-8">
+          <BotvisBotAvatar
+            avatar={activeBot.avatar}
+            botId={activeBot.id}
+            state={activeBotCharacterState}
+            active
+            size={76}
+          />
+          <div className="max-w-xl space-y-1.5">
+            <h2 className="text-base font-semibold tracking-tight text-foreground">
+              {activeBot.name}
+            </h2>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {effectiveChatIntro ??
+                activeBot.description ??
+                t(BOTVIS_V02_LABELS.hub.unboundHint[0], BOTVIS_V02_LABELS.hub.unboundHint[1])}
+            </p>
+          </div>
         </div>
         {effectiveStarterPrompts.length > 0 ? (
-          <div className="flex max-w-xl flex-wrap items-center justify-center gap-2">
+          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-3">
             {effectiveStarterPrompts.map((item) => (
               <button
                 key={item.label}
                 type="button"
                 onClick={() => applyStarterPrompt(item.prompt)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/80 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
               >
                 <SparklesIcon className="size-3.5 text-primary" />
                 <span>{item.label}</span>
@@ -305,6 +361,7 @@ export function BotvisBotChatView({
       activeBot.description,
       activeBot.id,
       activeBot.name,
+      activeBotCharacterState,
       applyStarterPrompt,
       effectiveChatIntro,
       effectiveStarterPrompts,
@@ -362,7 +419,11 @@ export function BotvisBotChatView({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
+    <div
+      className="flex min-h-0 flex-1 overflow-hidden"
+      onPointerDownCapture={onConversationInteract}
+      onKeyDownCapture={onConversationInteract}
+    >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {isDraft ? (
           <ChatView

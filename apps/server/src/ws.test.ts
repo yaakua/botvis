@@ -1963,6 +1963,178 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
   ),
 );
 
+it.effect(
+  "bulk model refresh skips unauthenticated instances and shares discovered models across sibling accounts",
+  () =>
+    Effect.gen(function* () {
+      const unauthId = ProviderInstanceId.make("antigravity");
+      const acct1Id = ProviderInstanceId.make("antigravity-acct-1");
+      const acct2Id = ProviderInstanceId.make("antigravity-acct-2");
+      const discoveredModels: ServerProvider["models"] = [
+        { slug: "gemini-3.5-pro", name: "Gemini 3.5 Pro", isCustom: false, capabilities: null },
+      ];
+      const makeProvider = (
+        instanceId: ProviderInstanceId,
+        authStatus: "authenticated" | "unauthenticated",
+      ): ServerProvider => ({
+        instanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: authStatus === "authenticated" ? "ready" : "warning",
+        auth: { status: authStatus },
+        checkedAt: "2026-10-25T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      });
+
+      const state = new Map<ProviderInstanceId, ServerProvider>([
+        [unauthId, makeProvider(unauthId, "unauthenticated")],
+        [acct1Id, makeProvider(acct1Id, "authenticated")],
+        [acct2Id, makeProvider(acct2Id, "authenticated")],
+      ]);
+      const refreshCalls: Array<ProviderInstanceId> = [];
+      const sharedApplies: Array<ProviderInstanceId> = [];
+
+      const instances = [
+        {
+          instanceId: unauthId,
+          driverKind: "antigravity",
+          modelRefreshGroupKey: "oauth-personal:",
+          refreshModels: () => {
+            refreshCalls.push(unauthId);
+            return Effect.fail({ detail: "Sign in to Antigravity before refreshing models." });
+          },
+        },
+        {
+          instanceId: acct1Id,
+          driverKind: "antigravity",
+          modelRefreshGroupKey: "oauth-personal:",
+          refreshModels: () =>
+            Effect.sync(() => {
+              refreshCalls.push(acct1Id);
+              const current = state.get(acct1Id)!;
+              state.set(acct1Id, { ...current, models: discoveredModels });
+            }),
+          applySharedModels: (models: ServerProvider["models"]) =>
+            Effect.sync(() => {
+              sharedApplies.push(acct1Id);
+              const current = state.get(acct1Id)!;
+              state.set(acct1Id, { ...current, models });
+            }),
+        },
+        {
+          instanceId: acct2Id,
+          driverKind: "antigravity",
+          modelRefreshGroupKey: "oauth-personal:",
+          refreshModels: () =>
+            Effect.sync(() => {
+              refreshCalls.push(acct2Id);
+            }),
+          applySharedModels: (models: ServerProvider["models"]) =>
+            Effect.sync(() => {
+              sharedApplies.push(acct2Id);
+              const current = state.get(acct2Id)!;
+              state.set(acct2Id, { ...current, models });
+            }),
+        },
+      ];
+
+      const responses = yield* Queue.unbounded<unknown>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          invalidateModelCaches: () => Effect.void,
+          refresh: () => Effect.sync(() => Array.from(state.values())),
+          refreshInstance: () => Effect.sync(() => Array.from(state.values())),
+          getProviders: Effect.sync(() => Array.from(state.values())),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed(instances as never),
+        }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          refresh: Effect.void,
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          scratchRoot: Effect.succeedNone,
+          namedProjectsRoot: process.cwd(),
+        }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" && response.exit._tag === "Success"
+              ? Queue.offer(responses, response.exit.value)
+              : response._tag === "Exit"
+                ? Queue.offer(responses, response.exit)
+                : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("bulk-refresh-models-test"),
+              subject: "bulk-refresh-models-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* Ref.make<ReadonlyArray<AppView>>([]),
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("bulk-refresh"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { refreshModels: true },
+        headers: Headers.empty,
+      });
+      const refreshed = (yield* Queue.take(responses)) as {
+        readonly providers: ReadonlyArray<ServerProvider>;
+      };
+
+      assert.deepEqual(refreshCalls, [acct1Id]);
+      assert.deepEqual(sharedApplies, [acct2Id]);
+      assert.deepEqual(
+        refreshed.providers.find((entry) => entry.instanceId === acct1Id)?.models,
+        discoveredModels,
+      );
+      assert.deepEqual(
+        refreshed.providers.find((entry) => entry.instanceId === acct2Id)?.models,
+        discoveredModels,
+      );
+      assert.deepEqual(
+        refreshed.providers.find((entry) => entry.instanceId === unauthId)?.models,
+        [],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
+);
+
 it.effect("a git action that fails partway still refreshes the repository status", () =>
   Effect.gen(function* () {
     const failure = new GitManagerError({ operation: "test", cwd: "/repo", detail: "push failed" });

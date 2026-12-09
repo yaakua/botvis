@@ -2193,6 +2193,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "model" || item.type === "recipient") {
       if (trigger.kind !== "path") return;
+      if (item.type === "recipient" && item.disabled) return;
       const replacement =
         item.type === "recipient"
           ? composerRecipientMention(item.recipientId)
@@ -2240,15 +2241,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const onComposerMenuItemHighlightedStable = useStableCallback(onComposerMenuItemHighlighted);
 
   const nudgeComposerMenuHighlight = (key: "ArrowDown" | "ArrowUp") => {
-    if (composerMenuItems.length === 0) return;
-    const highlightedIndex = composerMenuItems.findIndex(
+    const selectableItems = composerMenuItems.filter(
+      (item) => !(item.type === "recipient" && item.disabled),
+    );
+    if (selectableItems.length === 0) return;
+    const highlightedIndex = selectableItems.findIndex(
       (item) => item.id === composerHighlightedItemId,
     );
     const normalizedIndex = highlightedIndex >= 0 ? highlightedIndex : key === "ArrowDown" ? -1 : 0;
     const offset = key === "ArrowDown" ? 1 : -1;
     const nextIndex =
-      (normalizedIndex + offset + composerMenuItems.length) % composerMenuItems.length;
-    const nextItem = composerMenuItems[nextIndex];
+      (normalizedIndex + offset + selectableItems.length) % selectableItems.length;
+    const nextItem = selectableItems[nextIndex];
     setComposerHighlightedItemId(nextItem?.id ?? null);
   };
 

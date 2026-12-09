@@ -1,10 +1,6 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
-import { isSharedSlotTab } from "./navigation-tab-order";
-import { SharedSlotTitle } from "./SharedSlotTitle";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
-import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { WorkspaceSettingsList } from "../../settings/SettingsRouteScreen";
-import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
@@ -29,14 +25,17 @@ import {
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
-import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
-import { IssuesScreen } from "../../issues/IssuesScreen";
+import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
+import { BotsTabScreen } from "../../botvis/BotsTabScreen";
+import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
+import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import {
   WorkspaceTabsContext,
   WorkspaceTabsProvider,
   useWorkspaceTabs,
 } from "./WorkspaceTabsContext";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
+import { useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
 import { WORKSPACE_DOCK, workspaceDockBottomClearance } from "./workspace-tabs-state";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import {
@@ -55,25 +54,30 @@ function WorkspaceRootTitle(props: {
   const gt = useGT();
   const m = useMessages();
   const { state, settingsOpen } = useWorkspaceTabs()!;
-  const maxWidth = Math.max(0, props.columnWidth - (use(HeaderItemsWidthContext) ?? 160));
+  const headerItemsWidth = use(HeaderItemsWidthContext);
   const enabled = useEnabledNavigationTabs();
+  const isBotsHeader = state.selectedTab === "bots" && !settingsOpen && enabled.length > 0;
+  const maxWidth = Math.max(0, props.columnWidth - (headerItemsWidth ?? (isBotsHeader ? 96 : 160)));
   const tabTitle = settingsOpen
     ? gt("Settings")
     : enabled.length
       ? m(TAB_TITLES[state.selectedTab])
       : gt("Navigation", { $context: "screen title when every navigation tab is hidden" });
+  if (isBotsHeader) {
+    return (
+      <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
+        <BotsHeaderControls maxWidth={maxWidth} onOpenEnvironments={props.onOpenEnvironments} />
+      </View>
+    );
+  }
   return (
     <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
       <WorkspaceConnectionTitle
         brand={
-          !settingsOpen && isSharedSlotTab(state.selectedTab) ? (
-            <SharedSlotTitle tab={state.selectedTab} />
-          ) : (
-            <CompactBrandTitle
-              accessibilityLabel={gt("{product}, {title}", { product: "T3 Code", title: tabTitle })}
-              fit
-            />
-          )
+          <CompactBrandTitle
+            accessibilityLabel={gt("{product}, {title}", { product: "Botvis", title: tabTitle })}
+            fit
+          />
         }
         maxWidth={maxWidth}
         onPress={props.onOpenEnvironments}
@@ -93,6 +97,7 @@ function WorkspaceRootContent() {
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
   const systemTabBar = useSystemWorkspaceTabBar();
+  useWorkspaceTabDeepLink(!systemTabBar);
   const compactTabs = useCompactWorkspaceTabs();
   const enabled = useEnabledNavigationTabs();
   const sidebarTabs = useSidebarWorkspaceTabs();
@@ -117,20 +122,17 @@ function WorkspaceRootContent() {
     />
   );
   const tab = state.tabs[settingsOpen ? "settings" : state.selectedTab];
-  const bottomClearance =
-    layout.variant === "medium" && state.selectedTab === "usage"
+  const bottomClearance = isDuoDevice(deviceType)
+    ? // The column's safe area holds the Duo's search toolbar, but not the sidebar's own tab bar.
+      Math.max(insets.bottom + (sidebarPicker ? 64 : 0), keyboardHeight) + 16
+    : compactTabs || deviceType === "pad"
       ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
-      : isDuoDevice(deviceType)
-        ? // The column's safe area holds the Duo's search toolbar, but not the sidebar's own tab bar.
-          Math.max(insets.bottom + (sidebarPicker ? 64 : 0), keyboardHeight) + 16
-        : compactTabs || deviceType === "pad"
-          ? workspaceDockBottomClearance({ bottomInset: insets.bottom, keyboardHeight })
-          : Math.max(insets.bottom, keyboardHeight) +
-            (systemTabBar || sidebarTabs || tab.searchMode !== "resting"
-              ? sidebarPicker
-                ? 80
-                : 16
-              : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
+      : Math.max(insets.bottom, keyboardHeight) +
+        (systemTabBar || sidebarTabs || tab.searchMode !== "resting"
+          ? sidebarPicker
+            ? 80
+            : 16
+          : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
   const context = { ...workspace, bottomClearance };
 
   return (
@@ -164,36 +166,29 @@ function WorkspaceRootContent() {
             unstable_headerLeftItems: () => [],
             // Beside a detail column the tab bar names the tab and the detail header the page,
             // so the sidebar keeps the brand.
-            headerTitle:
-              sidebarNavigation || (!settingsOpen && state.selectedTab !== "usage")
-                ? renderHeaderTitle
-                : undefined,
+            headerTitle: sidebarNavigation || !settingsOpen ? renderHeaderTitle : undefined,
           }}
         />
         <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
-          {/* Usage draws its own header, and skips its body itself. */}
-          {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
+          {headerOnly ? null : settingsOpen ? (
             <WorkspaceSettingsList />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
-          ) : state.selectedTab === "threads" ? (
-            <HomeRouteScreen />
-          ) : state.selectedTab === "pullRequests" ? (
-            <PullRequestsScreen />
-          ) : state.selectedTab === "issues" ? (
-            <IssuesScreen />
+          ) : state.selectedTab === "bots" ? (
+            <BotsTabScreen />
+          ) : state.selectedTab === "projects" ? (
+            <ProjectsTabScreen />
+          ) : state.selectedTab === "schedules" ? (
+            <SchedulesTabScreen />
           ) : (
-            <WorkspaceExtraTab tab={state.selectedTab} />
+            <HomeRouteScreen />
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
           <WorkspaceSidebarTabs />
         ) : null}
-        {enabled.length === 0 && !settingsOpen ? null : settingsOpen ||
-          state.selectedTab !== "usage" ? (
+        {enabled.length === 0 && !settingsOpen ? null : (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
-        ) : (
-          <WorkspaceSectionToolbar onNewTask={startNewTask} showCompose={false} />
         )}
       </View>
     </WorkspaceTabsContext>

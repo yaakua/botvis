@@ -1151,6 +1151,7 @@ export const make = Effect.gen(function* () {
           );
           const enabled =
             continueAfterRestart !== null &&
+            !continueAfterRestart.promptInterruptedTasksOnRestart &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
           const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
@@ -1204,7 +1205,7 @@ export const make = Effect.gen(function* () {
 
   const prepareForShutdown = Effect.gen(function* () {
     const enabled = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (!enabled) return;
+    if (!enabled || enabled.promptInterruptedTasksOnRestart) return;
     const enabledProjects = Object.entries(enabled.projectSettingsOverrides)
       .filter(([, overrides]) => overrides.continueThreadsAfterServerUpdate === true)
       .map(([id]) => id);

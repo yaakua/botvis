@@ -221,14 +221,30 @@ type BotTemplate struct {
 	SuggestedTags   []string        `json:"suggestedTags,omitempty"`
 }
 
-// BotRosterItem extends BotProfile with live inbox/run/approval counts for the UI roster.
+// BotRosterItem extends BotProfile with live inbox/run/approval counts and read watermarks for the UI roster.
 type BotRosterItem struct {
 	BotProfile
-	Unread        int     `json:"unread"`
-	NeedsAction   int     `json:"needsAction"`
-	Approvals     int     `json:"approvals"`
-	Running       int     `json:"running"`
-	LastRunStatus *string `json:"lastRunStatus"`
+	Unread              int     `json:"unread"`
+	NeedsAction         int     `json:"needsAction"`
+	Approvals           int     `json:"approvals"`
+	Running             int     `json:"running"`
+	LastRunStatus       *string `json:"lastRunStatus"`
+	LastCompletedAt     *string `json:"lastCompletedAt"`
+	LastReadAt          *string `json:"lastReadAt"`
+	HasUnreadCompletion bool    `json:"hasUnreadCompletion"`
+}
+
+// MarkBotReadInput requests updating a bot's completion read watermark.
+type MarkBotReadInput struct {
+	ReadAt *string `json:"readAt,omitempty"`
+	Unread bool    `json:"unread,omitempty"`
+}
+
+// MarkBotReadResult returns the persisted read watermark state for a bot.
+type MarkBotReadResult struct {
+	BotID               string  `json:"botId"`
+	LastReadAt          *string `json:"lastReadAt"`
+	HasUnreadCompletion bool    `json:"hasUnreadCompletion"`
 }
 
 // Conversation represents a chat thread scoped globally, to a portfolio, or to a project.

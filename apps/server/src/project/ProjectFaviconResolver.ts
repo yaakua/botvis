@@ -1,3 +1,5 @@
+import { ProjectDiscovery } from "@botvis/discovery";
+import { isProjectFaviconPath } from "@t3tools/shared/projectFavicon";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -44,6 +46,9 @@ const FAVICON_CANDIDATES = [
   "public/favicon.svg",
   "public/favicon.ico",
   "public/favicon.png",
+  "public/icon.svg",
+  "public/icon.png",
+  "public/apple-touch-icon.png",
   "app/favicon.ico",
   "app/favicon.png",
   "app/icon.svg",
@@ -58,6 +63,8 @@ const FAVICON_CANDIDATES = [
   "assets/icon.png",
   "assets/logo.svg",
   "assets/logo.png",
+  "src-tauri/icons/icon.png",
+  "src-tauri/icons/icon.ico",
   ".idea/icon.svg",
   "Resources/AppIcon.icns",
   "AppIcon.icns",
@@ -315,9 +322,54 @@ export const make = Effect.gen(function* () {
       return wellKnown;
     }
 
-    return yield* firstInOrder(ICON_SOURCE_FILES, (sourceFile) =>
+    const fromSource = yield* firstInOrder(ICON_SOURCE_FILES, (sourceFile) =>
       findIconFromSource(projectCwd, sourceFile),
     );
+    if (fromSource) {
+      return fromSource;
+    }
+
+    // Fallback to Botvis deep logo discovery (monorepos, Tauri, iOS/Android, nested assets, config icons).
+    const inspected = yield* Effect.tryPromise({
+      try: () => ProjectDiscovery.inspectDirectory(projectCwd),
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (!inspected || inspected.logoCandidates.length === 0) {
+      return null;
+    }
+    const canonicalRoot = yield* fileSystem
+      .realPath(projectCwd)
+      .pipe(Effect.orElseSucceed(() => projectCwd));
+    const localCandidates: string[] = [];
+    for (const candidate of inspected.logoCandidates) {
+      const candidatePath = candidate.path.trim();
+      if (
+        !candidatePath ||
+        candidatePath.startsWith("http://") ||
+        candidatePath.startsWith("https://") ||
+        !isProjectFaviconPath(candidatePath)
+      ) {
+        continue;
+      }
+      let relative: string;
+      if (path.isAbsolute(candidatePath)) {
+        const relFromCanonical = path.relative(canonicalRoot, candidatePath);
+        relative =
+          relFromCanonical && !relFromCanonical.startsWith("..")
+            ? relFromCanonical
+            : path.relative(projectCwd, candidatePath);
+      } else {
+        relative = candidatePath;
+      }
+      if (!relative || relative.startsWith("..")) {
+        continue;
+      }
+      localCandidates.push(relative);
+    }
+    if (localCandidates.length === 0) {
+      return null;
+    }
+    return yield* findExistingFile(projectCwd, localCandidates, "workspace");
   });
 
   const faviconCache = yield* Cache.makeWith<string, string | null, ProjectFaviconResolutionError>(

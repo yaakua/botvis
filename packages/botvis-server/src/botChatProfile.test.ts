@@ -3,6 +3,8 @@ import {
   buildBotChatProfileAiPrompt,
   buildFallbackBotChatProfile,
   hasBotChatProfile,
+  hasBotResponsibilityChanged,
+  hasBotResponsibilityPatchChanged,
   parseBotChatProfileResponse,
 } from "./botChatProfile.ts";
 
@@ -27,6 +29,7 @@ describe("botChatProfile", () => {
     expect(prompt).toContain("DNS Audit (Check A/CNAME records)");
     expect(prompt).toContain("Managed Projects: dns-ops");
     expect(prompt).not.toContain("host-thread:hidden-1");
+    expect(prompt).toContain("2-3 句");
     expect(prompt).toContain("starterPrompts");
   });
 
@@ -74,19 +77,73 @@ describe("botChatProfile", () => {
     expect(parseBotChatProfileResponse("not json at all")).toBeNull();
   });
 
-  it("builds a bot-specific fallback profile and detects completeness", () => {
-    const fallback = buildFallbackBotChatProfile(
+  it("builds a detailed multi-sentence fallback profile with scope details and detects completeness", () => {
+    const briefFallback = buildFallbackBotChatProfile(
       {
-        name: "我的域名",
-        description: "负责域名资产盘点、DNS 解析排查与证书到期提醒。",
+        name: "服务器监控",
+        description: "Linux 服务器与 CDN/SSL 巡检",
       },
       "zh",
     );
 
-    expect(fallback.chatIntro).toBe("负责域名资产盘点、DNS 解析排查与证书到期提醒。");
-    expect(fallback.starterPrompts).toHaveLength(2);
-    expect(fallback.starterPrompts[0]?.label).toContain("我的域名");
-    expect(hasBotChatProfile(fallback)).toBe(true);
+    expect(briefFallback.chatIntro).toContain("Linux 服务器与 CDN/SSL 巡检。");
+    expect(briefFallback.chatIntro.length).toBeGreaterThan(30);
+    expect(briefFallback.starterPrompts).toHaveLength(2);
+    expect(briefFallback.starterPrompts[0]?.label).toContain("服务器监控");
+    expect(hasBotChatProfile(briefFallback)).toBe(true);
     expect(hasBotChatProfile({ chatIntro: null, starterPrompts: [] })).toBe(false);
+
+    const richFallback = buildFallbackBotChatProfile(
+      {
+        name: "我的域名",
+        description: "负责域名资产盘点、DNS 解析排查与证书到期提醒",
+        instructions: "优先核对 Cloudflare DNS 记录并提前 30 天预警 SSL 续期",
+        capabilities: ["dns", "ssl"],
+      },
+      "zh",
+      {
+        skills: [{ name: "DNS Audit" }],
+        managedProjects: [{ name: "dns-ops", kind: "infra" }],
+      },
+    );
+
+    expect(richFallback.chatIntro).toContain("负责域名资产盘点、DNS 解析排查与证书到期提醒。");
+    expect(richFallback.chatIntro).toContain("重点覆盖：优先核对 Cloudflare DNS 记录");
+    expect(richFallback.chatIntro).toContain("DNS Audit");
+    expect(richFallback.chatIntro).toContain("dns-ops");
+  });
+
+  it("detects responsibility changes while ignoring non-responsibility fields", () => {
+    const base = {
+      name: "服务器监控",
+      description: "Linux 服务器与 CDN/SSL 巡检",
+      instructions: "检查 CPU 与磁盘占用",
+      customRoleLabel: "SRE",
+      role: "worker" as const,
+      capabilities: ["linux", "ssl"],
+      tags: ["ops", "host-thread:t1"],
+      skillIds: ["skill-1"],
+      projectScope: { mode: "all" as const },
+    };
+
+    expect(
+      hasBotResponsibilityChanged(base, {
+        ...base,
+        tags: ["ops", "host-thread:t2"],
+      }),
+    ).toBe(false);
+    expect(hasBotResponsibilityPatchChanged(base, { description: "  Linux 服务器与 CDN/SSL 巡检  " })).toBe(
+      false,
+    );
+    expect(
+      hasBotResponsibilityPatchChanged(base, {
+        instructions: "新增数据库慢查询与告警巡检",
+      }),
+    ).toBe(true);
+    expect(
+      hasBotResponsibilityPatchChanged(base, {
+        projectScope: { mode: "explicit", projectIds: ["proj-1"] },
+      }),
+    ).toBe(true);
   });
 });

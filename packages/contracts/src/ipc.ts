@@ -1095,6 +1095,73 @@ export const SystemSettingsPaneSchema = Schema.Literals([
 ]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export interface DesktopTrayUnreadItem {
+  readonly id: string;
+  readonly kind: "bot" | "thread";
+  readonly title: string;
+  readonly preview: string;
+  readonly iconDataUrl?: string;
+  readonly botId?: string;
+  readonly conversationId?: string;
+  readonly environmentId?: string;
+  readonly threadId?: string;
+}
+
+export interface DesktopTrayUnreadLabels {
+  readonly showApp?: string;
+  readonly quitApp?: string;
+  readonly badgeLabel?: string;
+  readonly runningHeader?: string;
+  readonly moreRunning?: string;
+  readonly unreadHeader?: string;
+  readonly noUnread?: string;
+  readonly moreUnread?: string;
+  readonly recentHeader?: string;
+  readonly tooltip?: string;
+}
+
+export type DesktopTrayStatus = "idle" | "running" | "failed" | "completed";
+
+export interface DesktopTrayUnreadState {
+  readonly totalUnreadCount: number;
+  readonly runningCount?: number;
+  readonly failedCount?: number;
+  readonly status?: DesktopTrayStatus;
+  readonly items: readonly DesktopTrayUnreadItem[];
+  readonly runningItems?: readonly DesktopTrayUnreadItem[];
+  readonly recentItems?: readonly DesktopTrayUnreadItem[];
+  readonly labels?: DesktopTrayUnreadLabels;
+}
+
+export interface DesktopRunningTaskItem {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly runId?: string | null;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly kind: "bot" | "thread";
+  readonly botId?: string;
+  readonly startedAt?: string;
+}
+
+export interface DesktopQuitPromptLabels {
+  readonly title?: string;
+  readonly message?: string;
+  readonly cancel?: string;
+  readonly quit?: string;
+}
+
+export interface DesktopRunningTasksState {
+  readonly confirmQuitWithRunningTasks: boolean;
+  readonly tasks: readonly DesktopRunningTaskItem[];
+  readonly labels?: DesktopQuitPromptLabels;
+}
+
+export interface DesktopInterruptedTasksSnapshot {
+  readonly interruptedAt: string;
+  readonly tasks: readonly DesktopRunningTaskItem[];
+}
+
 export interface DesktopBridge {
   getAppBranding: () => DesktopAppBranding | null;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */
@@ -1104,6 +1171,11 @@ export interface DesktopBridge {
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  setTrayUnreadState?: (state: DesktopTrayUnreadState) => Promise<void>;
+  onTrayUnreadItemClick?: (listener: (item: DesktopTrayUnreadItem) => void) => () => void;
+  setRunningTasksState?: (state: DesktopRunningTasksState) => Promise<void>;
+  getInterruptedTasks?: () => Promise<DesktopInterruptedTasksSnapshot | null>;
+  clearInterruptedTasks?: () => Promise<void>;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /**

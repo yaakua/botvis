@@ -106,6 +106,7 @@ export function AutoSettleSettingsRows(props: {
 
   const writeToAll = (
     patch: Partial<AutoSettleSettings> & {
+      autoSwitchProviderAccounts?: boolean;
       autoResumeLimitedThreads?: boolean;
       snoozeLimitedThreads?: boolean;
     },
@@ -134,6 +135,16 @@ export function AutoSettleSettingsRows(props: {
     <View className="gap-6">
       {!projectSelected ? (
         <SettingsSection title={gt("Usage limits")}>
+          <SettingsSwitchRow
+            icon="arrow.clockwise"
+            label={gt("Auto-switch accounts on limit")}
+            subtitle={gt(
+              "Automatically switch to another available account of the same provider when a turn hits its usage limit.",
+            )}
+            value={uniformMobileSetting(displayTargets, "autoSwitchProviderAccounts")}
+            disabled={disabledFor("autoSwitchProviderAccounts")}
+            onValueChange={(value) => writeToAll({ autoSwitchProviderAccounts: value })}
+          />
           <SettingsSwitchRow
             icon="clock"
             label={gt("Resume after usage limits")}

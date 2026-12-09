@@ -4,6 +4,7 @@ import {
   applyWslEnableSelection,
   isServerNetworkAccessible,
   parseManualDesktopSshTarget,
+  parsePairingUrlFields,
   resolveAccessEnvironmentId,
   resolveCurrentOriginPairingUrl,
   resolveTailscaleServeBaseUrl,
@@ -235,5 +236,30 @@ describe("isServerNetworkAccessible", () => {
     { authPolicy: null, directEndpoints: served, expected: false },
   ] as const)("$authPolicy with $directEndpoints.length endpoints", (row) => {
     expect(isServerNetworkAccessible(row)).toBe(row.expected);
+  });
+});
+
+describe("parsePairingUrlFields", () => {
+  it("preserves path-based public relay prefixes and unwraps botvis deep links", () => {
+    expect(
+      parsePairingUrlFields("https://hk.relay.botvis.dev/m/machine-42#token=ABCD1234EFGH5678"),
+    ).toEqual({
+      host: "https://hk.relay.botvis.dev/m/machine-42",
+      pairingCode: "ABCD1234EFGH5678",
+    });
+
+    expect(
+      parsePairingUrlFields(
+        "botvis://pair?pairingUrl=https%3A%2F%2Fcn.relay.botvis.dev%2Fm%2Fhost-9%23token%3DZXCV1234",
+      ),
+    ).toEqual({
+      host: "https://cn.relay.botvis.dev/m/host-9",
+      pairingCode: "ZXCV1234",
+    });
+
+    expect(parsePairingUrlFields("https://host.example.ts.net/pair#token=abc")).toEqual({
+      host: "https://host.example.ts.net",
+      pairingCode: "abc",
+    });
   });
 });

@@ -1,0 +1,77 @@
+import { Pressable, type GestureResponderEvent } from "react-native";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
+
+export interface ActionPillButtonProps {
+  readonly label: string;
+  readonly accessibilityLabel?: string;
+  readonly icon?: AppSymbolName;
+  readonly tone?: "primary" | "secondary";
+  readonly size?: "sm" | "md";
+  readonly loading?: boolean;
+  readonly disabled?: boolean;
+  readonly onPress: (event: GestureResponderEvent) => void;
+}
+
+/** Shared compact pill CTA used consistently across Bots, Projects, Sessions, Schedules, and sheets. */
+export function ActionPillButton(props: ActionPillButtonProps) {
+  const tone = props.tone ?? "secondary";
+  const size = props.size ?? "sm";
+  const isDisabled = Boolean(props.disabled || props.loading);
+  const iconSize = size === "md" ? 14 : 13;
+
+  const containerClass =
+    tone === "primary"
+      ? isDisabled
+        ? "bg-subtle-strong"
+        : "bg-primary"
+      : isDisabled
+        ? "border border-border bg-grouped-card opacity-50"
+        : "border border-border bg-grouped-card";
+
+  const textClass =
+    tone === "primary"
+      ? isDisabled
+        ? "font-t3-bold text-foreground-muted"
+        : "font-t3-bold text-primary-foreground"
+      : isDisabled
+        ? "font-t3-medium text-foreground-muted"
+        : "font-t3-medium text-foreground";
+
+  const iconTintClass =
+    tone === "primary"
+      ? isDisabled
+        ? "accent-foreground-muted"
+        : "accent-primary-foreground"
+      : isDisabled
+        ? "accent-foreground-muted"
+        : "accent-icon-muted";
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ disabled: isDisabled, busy: Boolean(props.loading) }}
+      disabled={isDisabled}
+      hitSlop={4}
+      onPress={props.onPress}
+      className={cn(
+        "shrink-0 flex-row items-center justify-center gap-1.5 rounded-full active:opacity-75",
+        size === "md" ? "min-h-[38px] px-4 py-2" : "min-h-[34px] px-3.5 py-1.5",
+        containerClass,
+      )}
+    >
+      {props.loading ? (
+        <AppActivityIndicator colorClassName={iconTintClass} />
+      ) : props.icon ? (
+        <SymbolView name={props.icon} size={iconSize} tintColorClassName={iconTintClass} />
+      ) : null}
+      <Text textRole="caption" numberOfLines={1} className={textClass}>
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}

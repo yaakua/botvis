@@ -1,41 +1,147 @@
-import { useMemo, useRef, useState } from "react";
+import {
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
+  useMemo,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleDotIcon,
+  FolderIcon,
+  FolderOpenIcon,
   Loader2Icon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
   SearchIcon,
-  XIcon,
 } from "lucide-react";
 
 import { SidebarCompactTooltip, useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
+import { openCommandPalette } from "~/commandPaletteBus";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "~/components/ui/alert-dialog";
+import { Button } from "~/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
+import { Input } from "~/components/ui/input";
+import { ScrollArea } from "~/components/ui/scroll-area";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { isElectron } from "~/env";
+import { readLocalApi } from "~/localApi";
 
 import type { BotRosterItem } from "../api.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import {
+  type BotSidebarGroup,
+  type BotSidebarLayout,
+  buildBotContextMenuItems,
+  buildBotGroupContextMenuItems,
+  buildSidebarPanelContextMenuItems,
+  createBotGroup,
+  deleteBotGroup,
+  EMPTY_BOT_SIDEBAR_LAYOUT,
+  formatSidebarPreviewText,
+  getBotGroupDepth,
   isBotCompletionUnread,
+  moveBotToGroup,
+  normalizeBotSidebarLayout,
+  orderBotsStably,
+  renameBotGroup,
+  reorderBotGroup,
+  reorderBotInLayout,
+  reorderPinnedBotIds,
   resolveBotCharacterState,
   resolveBotSidebarPreview,
   resolveBotSidebarStatus,
   resolveMarkReadTimestamp,
-  sortBotsByRecentActivity,
+  toggleBotGroupCollapsed,
 } from "./BotvisSidebarSection.logic.ts";
 import {
+  type BotvisBotSettingsSection,
+  bumpBotvisEventVersion,
   markBotvisBotReadOptimistic,
   markBotvisBotUnreadOptimistic,
+  openBotvisAttentionDrawer,
+  openBotvisBotSettings,
   openBotvisCreateDialog,
   selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisDraftConversation,
+  setBotvisSettingsOpen,
+  startBotvisNewChat,
+  syncBotvisBots,
   useBotvisApi,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
 const PINNED_BOTS_STORAGE_KEY = "botvis:pinned-bots";
+const SIDEBAR_LAYOUT_STORAGE_KEY = "botvis:sidebar-layout.v1";
+
+function readStoredSidebarLayout(): BotSidebarLayout {
+  if (typeof window === "undefined") return EMPTY_BOT_SIDEBAR_LAYOUT;
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_LAYOUT_STORAGE_KEY);
+    if (!raw) return EMPTY_BOT_SIDEBAR_LAYOUT;
+    return normalizeBotSidebarLayout(JSON.parse(raw));
+  } catch {
+    return EMPTY_BOT_SIDEBAR_LAYOUT;
+  }
+}
+
+function writeStoredSidebarLayout(layout: BotSidebarLayout): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SIDEBAR_LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+  } catch {
+    // Ignore storage write failures.
+  }
+}
+
+function createGroupId(): string {
+  return `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+type DragPayload =
+  | { readonly kind: "bot"; readonly botId: string }
+  | { readonly kind: "pinned-bot"; readonly botId: string }
+  | { readonly kind: "group"; readonly groupId: string; readonly parentId: string | null };
+
+type DropIndicator =
+  | { readonly kind: "bot"; readonly botId: string; readonly position: "before" | "after" }
+  | { readonly kind: "pinned-bot"; readonly botId: string; readonly position: "before" | "after" }
+  | { readonly kind: "group-into"; readonly groupId: string }
+  | {
+      readonly kind: "group-order";
+      readonly groupId: string;
+      readonly position: "before" | "after";
+    }
+  | { readonly kind: "root-ungrouped" };
+
+type GroupDialogState =
+  | { readonly mode: "create"; readonly parentId: string | null; readonly parentName?: string }
+  | { readonly mode: "rename"; readonly groupId: string; readonly initialName: string };
 
 function normalizePinnedBotIds(ids: ReadonlyArray<string>): string[] {
   const seen = new Set<string>([DEFAULT_BOT_ID]);
@@ -106,13 +212,123 @@ export function BotvisSidebarSection() {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
-  const { bots, localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
+  const { localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
+  const { bots, conversations, threads } = useLiveBotRoster();
   const t = useBotvisText();
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readStoredPinnedBotIds());
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [layout, setLayout] = useState<BotSidebarLayout>(() => readStoredSidebarLayout());
+  const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
+  const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
+  const [groupNameInput, setGroupNameInput] = useState("");
+  const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
+  const [confirmDeleteBot, setConfirmDeleteBot] = useState<BotRosterItem | null>(null);
+  const [deletingBot, setDeletingBot] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const updateLayout = (updater: (prev: BotSidebarLayout) => BotSidebarLayout) => {
+    setLayout((prev) => {
+      const next = updater(prev);
+      if (next !== prev) {
+        writeStoredSidebarLayout(next);
+      }
+      return next;
+    });
+  };
+
+  const clearDragState = () => {
+    setDragPayload(null);
+    setDropIndicator(null);
+  };
+
+  const openCreateGroupDialog = (parentId: string | null) => {
+    const parentName = parentId
+      ? layout.groups.find((group) => group.id === parentId)?.name
+      : undefined;
+    setGroupNameInput("");
+    setGroupDialog({
+      mode: "create",
+      parentId,
+      ...(parentName ? { parentName } : {}),
+    });
+  };
+
+  const openRenameGroupDialog = (group: BotSidebarGroup) => {
+    setGroupNameInput(group.name);
+    setGroupDialog({
+      mode: "rename",
+      groupId: group.id,
+      initialName: group.name,
+    });
+  };
+
+  const handleSubmitGroupDialog = () => {
+    if (!groupDialog) return;
+    const trimmed = groupNameInput.trim();
+    if (!trimmed) return;
+    if (groupDialog.mode === "create") {
+      updateLayout((prev) =>
+        createBotGroup(prev, {
+          id: createGroupId(),
+          name: trimmed,
+          parentId: groupDialog.parentId,
+        }),
+      );
+    } else {
+      updateLayout((prev) => renameBotGroup(prev, groupDialog.groupId, trimmed));
+    }
+    setGroupDialog(null);
+    setGroupNameInput("");
+  };
+
+  const handleSidebarPanelContextMenu = async (event: ReactMouseEvent) => {
+    event.preventDefault();
+    const localApi = readLocalApi();
+    if (!localApi) return;
+    const selected = await localApi.contextMenu.show(
+      buildSidebarPanelContextMenuItems(t),
+      { x: event.clientX, y: event.clientY },
+      "mouse",
+    );
+    if (!selected) return;
+    if (selected === "new-group") {
+      openCreateGroupDialog(null);
+    } else if (selected === "new-bot") {
+      createBot();
+    }
+  };
+
+  const handleGroupContextMenu = async (event: ReactMouseEvent, group: BotSidebarGroup) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const localApi = readLocalApi();
+    if (!localApi) return;
+    const depth = getBotGroupDepth(layout.groups, group.id);
+    if (!depth) return;
+    const selected = await localApi.contextMenu.show(
+      buildBotGroupContextMenuItems({ depth, collapsed: group.collapsed, t }),
+      { x: event.clientX, y: event.clientY },
+      "mouse",
+    );
+    if (!selected) return;
+    switch (selected) {
+      case "new-subgroup":
+        if (depth === 1) {
+          openCreateGroupDialog(group.id);
+        }
+        break;
+      case "rename-group":
+        openRenameGroupDialog(group);
+        break;
+      case "toggle-collapse":
+        updateLayout((prev) => toggleBotGroupCollapsed(prev, group.id));
+        break;
+      case "delete-group":
+        updateLayout((prev) => deleteBotGroup(prev, group.id));
+        break;
+    }
+  };
 
   const markReadNow = (bot: BotRosterItem | undefined) => {
     if (!bot) return;
@@ -139,6 +355,38 @@ export function BotvisSidebarSection() {
     }
   };
 
+  const openBotAttention = (bot: BotRosterItem) => {
+    selectBotvisBot(bot.id);
+    if (pathname !== "/botvis") {
+      void navigate({ to: "/$", params: { _splat: "botvis" } });
+    }
+    if (bot.approvals > 0) {
+      const botConvIds = new Set(
+        conversations.filter((conv) => conv.botId === bot.id).map((conv) => conv.id),
+      );
+      const pendingThread = threads.find((thread) => {
+        if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+        if (!thread.hasPendingApprovals && !thread.hasPendingUserInput) return false;
+        const convId = extractConversationIdFromHostThreadId(thread.id);
+        return convId !== null && botConvIds.has(convId);
+      });
+      if (pendingThread) {
+        const convId = extractConversationIdFromHostThreadId(pendingThread.id);
+        if (convId) {
+          setBotvisDraftConversation(bot.id, false);
+          selectBotvisConversation(bot.id, convId);
+          setBotvisSettingsOpen(false);
+          return;
+        }
+      }
+      openBotvisAttentionDrawer();
+      return;
+    }
+    if (bot.needsAction > 0) {
+      openBotvisBotSettings(bot.id, "tasks");
+    }
+  };
+
   const createBot = () => {
     openBotvisCreateDialog();
     if (pathname !== "/botvis") {
@@ -157,46 +405,373 @@ export function BotvisSidebarSection() {
     });
   };
 
-  const isOnBotWorkspace = pathname === "/botvis" && workspaceMode === "bot";
+  const openBotSection = (botId: string, section: BotvisBotSettingsSection) => {
+    openBotvisBotSettings(botId, section);
+    if (pathname !== "/botvis") {
+      void navigate({ to: "/$", params: { _splat: "botvis" } });
+    }
+  };
 
-  const filteredBots = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return bots;
-    return bots.filter((bot) => {
-      const haystack = [
-        bot.name,
-        bot.description ?? "",
-        bot.customRoleLabel ?? "",
-        bot.lastMessagePreview ?? "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
+  const startNewChatForBot = (bot: BotRosterItem) => {
+    markReadNow(bot);
+    startBotvisNewChat(bot.id);
+    if (pathname !== "/botvis") {
+      void navigate({ to: "/$", params: { _splat: "botvis" } });
+    }
+  };
+
+  const handleBotContextMenu = async (event: ReactMouseEvent, bot: BotRosterItem) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const localApi = readLocalApi();
+    if (!localApi) return;
+
+    const isDefaultBot = bot.id === DEFAULT_BOT_ID;
+    const isPinned = isDefaultBot || pinnedIds.includes(bot.id);
+    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const canMarkUnread =
+      !isUnread &&
+      status.kind !== "running" &&
+      status.kind !== "waiting" &&
+      Boolean(bot.lastCompletedAt);
+
+    const items = buildBotContextMenuItems({
+      isDefaultBot,
+      isPinned,
+      isUnread,
+      canMarkUnread,
+      hasGroups: layout.groups.length > 0,
+      inGroup: Boolean(layout.botGroupById[bot.id]),
+      t,
     });
-  }, [bots, searchQuery]);
 
-  const { pinnedBots, listBots } = useMemo(() => {
-    const normalizedPinned = normalizePinnedBotIds(pinnedIds);
-    const pinnedSet = new Set(normalizedPinned);
-    const pinned: BotRosterItem[] = [];
-    const rest: BotRosterItem[] = [];
-    for (const bot of filteredBots) {
-      if (pinnedSet.has(bot.id)) {
-        pinned.push(bot);
+    const selected = await localApi.contextMenu.show(
+      items,
+      { x: event.clientX, y: event.clientY },
+      "mouse",
+    );
+    if (!selected) return;
+
+    switch (selected) {
+      case "new-chat":
+        startNewChatForBot(bot);
+        break;
+      case "pin":
+      case "unpin":
+        togglePin(bot.id);
+        break;
+      case "mark-read":
+        markReadNow(bot);
+        break;
+      case "mark-unread":
+        markUnreadNow(bot);
+        break;
+      case "move-to-group":
+        setMoveBotTarget(bot);
+        break;
+      case "remove-from-group":
+        updateLayout((prev) => moveBotToGroup(prev, bot.id, null));
+        break;
+      case "settings":
+        openBotSection(bot.id, "defaults");
+        break;
+      case "schedules":
+        openBotSection(bot.id, "schedules");
+        break;
+      case "tasks":
+        openBotSection(bot.id, "tasks");
+        break;
+      case "projects":
+        openBotSection(bot.id, "projects");
+        break;
+      case "memories":
+        openBotSection(bot.id, "memories");
+        break;
+      case "skills":
+        openBotSection(bot.id, "skills");
+        break;
+      case "delete":
+        if (!isDefaultBot) {
+          setDeleteError(null);
+          setConfirmDeleteBot(bot);
+        }
+        break;
+    }
+  };
+
+  const handleConfirmDeleteBot = async () => {
+    if (!confirmDeleteBot || confirmDeleteBot.id === DEFAULT_BOT_ID || deletingBot) return;
+    const target = confirmDeleteBot;
+    setDeletingBot(true);
+    setDeleteError(null);
+    try {
+      await api.deleteBot(target.id);
+      setPinnedIds((prev) => {
+        if (!prev.includes(target.id)) return prev;
+        const next = normalizePinnedBotIds(prev.filter((id) => id !== target.id));
+        writeStoredPinnedBotIds(next);
+        return next;
+      });
+      updateLayout((prev) => {
+        const nextGroupById = { ...prev.botGroupById };
+        delete nextGroupById[target.id];
+        return {
+          ...prev,
+          botGroupById: nextGroupById,
+          botOrder: prev.botOrder.filter((id) => id !== target.id),
+        };
+      });
+      syncBotvisBots(bots.filter((entry) => entry.id !== target.id));
+      bumpBotvisEventVersion();
+      setConfirmDeleteBot(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : t("Failed to delete Bot", "删除 Bot 失败"),
+      );
+    } finally {
+      setDeletingBot(false);
+    }
+  };
+
+  const deleteBotDialog = (
+    <AlertDialog
+      open={confirmDeleteBot !== null}
+      onOpenChange={(open) => {
+        if (!open && !deletingBot) {
+          setConfirmDeleteBot(null);
+          setDeleteError(null);
+        }
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {t(
+              `Delete Bot "${confirmDeleteBot?.name ?? ""}"?`,
+              `删除 Bot「${confirmDeleteBot?.name ?? ""}」？`,
+            )}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {t(
+              "This permanently removes the Bot configuration and cannot be undone.",
+              "删除后将永久移除该 Bot 的配置，此操作无法撤销。",
+            )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {deleteError ? (
+          <div className="px-6 pb-2 text-xs text-destructive-foreground">{deleteError}</div>
+        ) : null}
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" size="sm" disabled={deletingBot} />}>
+            {t("Cancel", "取消")}
+          </AlertDialogClose>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={deletingBot}
+            onClick={() => void handleConfirmDeleteBot()}
+          >
+            {deletingBot ? t("Deleting...", "删除中...") : t("Delete", "删除")}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+
+  const level1Groups = useMemo(
+    () => layout.groups.filter((group) => group.parentId === null),
+    [layout.groups],
+  );
+
+  const childGroupsByParent = useMemo(() => {
+    const map = new Map<string, BotSidebarGroup[]>();
+    for (const group of layout.groups) {
+      if (group.parentId === null) continue;
+      const list = map.get(group.parentId);
+      if (list) {
+        list.push(group);
       } else {
-        rest.push(bot);
+        map.set(group.parentId, [group]);
       }
     }
-    pinned.sort((a, b) => normalizedPinned.indexOf(a.id) - normalizedPinned.indexOf(b.id));
-    return {
-      pinnedBots: pinned,
-      listBots: sortBotsByRecentActivity(rest, (bot) =>
-        isBotCompletionUnread(bot, localBotReadState[bot.id]),
-      ),
-    };
-  }, [filteredBots, localBotReadState, pinnedIds]);
+    return map;
+  }, [layout.groups]);
 
-  const orderedCompactBots = useMemo(() => {
+  const groupDialogElement = (
+    <Dialog
+      open={groupDialog !== null}
+      onOpenChange={(open) => {
+        if (!open) {
+          setGroupDialog(null);
+          setGroupNameInput("");
+        }
+      }}
+    >
+      <DialogPopup className="max-w-sm">
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSubmitGroupDialog();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {groupDialog?.mode === "rename"
+                ? t("Rename Group", "重命名分组")
+                : groupDialog?.parentId
+                  ? t("New Subgroup", "新建子分组")
+                  : t("New Group", "新建分组")}
+            </DialogTitle>
+            <DialogDescription>
+              {groupDialog?.mode === "rename"
+                ? t("Enter a new name for this group.", "输入该分组的新名称。")
+                : groupDialog?.parentId && groupDialog.parentName
+                  ? t(
+                      `Create a level-2 subgroup inside "${groupDialog.parentName}".`,
+                      `在「${groupDialog.parentName}」下新建二级子分组。`,
+                    )
+                  : t(
+                      "Organize your Bots into groups (up to 2 levels).",
+                      "使用分组管理你的 Bot（最多支持 2 层）。",
+                    )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="px-6 py-2">
+            <Input
+              autoFocus
+              value={groupNameInput}
+              onChange={(event) => setGroupNameInput(event.target.value)}
+              placeholder={t("Group name", "分组名称")}
+              maxLength={40}
+            />
+          </div>
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" size="sm" />}>
+              {t("Cancel", "取消")}
+            </DialogClose>
+            <Button type="submit" size="sm" disabled={groupNameInput.trim().length === 0}>
+              {groupDialog?.mode === "rename" ? t("Save", "保存") : t("Create", "创建")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
+  );
+
+  const moveBotDialogElement = (
+    <Dialog
+      open={moveBotTarget !== null}
+      onOpenChange={(open) => {
+        if (!open) setMoveBotTarget(null);
+      }}
+    >
+      <DialogPopup className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>
+            {t(
+              `Move "${moveBotTarget?.name ?? ""}" to Group`,
+              `将「${moveBotTarget?.name ?? ""}」移至分组`,
+            )}
+          </DialogTitle>
+          <DialogDescription>
+            {t("Choose a destination group for this Bot.", "选择该 Bot 所属的分组。")}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto px-4 pb-3">
+          {(() => {
+            const currentGroupId = moveBotTarget
+              ? (layout.botGroupById[moveBotTarget.id] ?? null)
+              : null;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (moveBotTarget) {
+                      updateLayout((prev) => moveBotToGroup(prev, moveBotTarget.id, null));
+                    }
+                    setMoveBotTarget(null);
+                  }}
+                  className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
+                >
+                  <span className="text-muted-foreground">{t("Ungrouped", "未分组")}</span>
+                  {currentGroupId === null ? <CheckIcon className="size-3.5 text-primary" /> : null}
+                </button>
+                {level1Groups.map((group) => {
+                  const children = childGroupsByParent.get(group.id) ?? [];
+                  return (
+                    <div key={group.id} className="flex flex-col gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (moveBotTarget) {
+                            updateLayout((prev) =>
+                              moveBotToGroup(prev, moveBotTarget.id, group.id),
+                            );
+                          }
+                          setMoveBotTarget(null);
+                        }}
+                        className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate font-medium">{group.name}</span>
+                        </span>
+                        {currentGroupId === group.id ? (
+                          <CheckIcon className="size-3.5 shrink-0 text-primary" />
+                        ) : null}
+                      </button>
+                      {children.map((child) => (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => {
+                            if (moveBotTarget) {
+                              updateLayout((prev) =>
+                                moveBotToGroup(prev, moveBotTarget.id, child.id),
+                              );
+                            }
+                            setMoveBotTarget(null);
+                          }}
+                          className="flex cursor-pointer items-center justify-between rounded-lg py-1.5 pr-2.5 pl-7 text-left text-xs transition-colors hover:bg-accent"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{child.name}</span>
+                          </span>
+                          {currentGroupId === child.id ? (
+                            <CheckIcon className="size-3.5 shrink-0 text-primary" />
+                          ) : null}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
+              </>
+            );
+          })()}
+        </div>
+        <DialogFooter>
+          <DialogClose render={<Button type="button" variant="outline" size="sm" />}>
+            {t("Cancel", "取消")}
+          </DialogClose>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+
+  const allDialogs = (
+    <>
+      {deleteBotDialog}
+      {groupDialogElement}
+      {moveBotDialogElement}
+    </>
+  );
+
+  const isOnBotWorkspace = pathname === "/botvis" && workspaceMode === "bot";
+
+  const { pinnedBots, listBots } = useMemo(() => {
     const normalizedPinned = normalizePinnedBotIds(pinnedIds);
     const pinnedSet = new Set(normalizedPinned);
     const pinned: BotRosterItem[] = [];
@@ -209,18 +784,52 @@ export function BotvisSidebarSection() {
       }
     }
     pinned.sort((a, b) => normalizedPinned.indexOf(a.id) - normalizedPinned.indexOf(b.id));
-    return [
-      ...pinned,
-      ...sortBotsByRecentActivity(rest, (bot) =>
-        isBotCompletionUnread(bot, localBotReadState[bot.id]),
-      ),
-    ];
-  }, [bots, localBotReadState, pinnedIds]);
+    return {
+      pinnedBots: pinned,
+      listBots: orderBotsStably(rest, layout.botOrder),
+    };
+  }, [bots, layout.botOrder, pinnedIds]);
+
+  const { botsByGroupId, ungroupedBots } = useMemo(() => {
+    const validGroupIds = new Set(layout.groups.map((group) => group.id));
+    const grouped = new Map<string, BotRosterItem[]>();
+    const ungrouped: BotRosterItem[] = [];
+    for (const bot of listBots) {
+      const assigned = layout.botGroupById[bot.id];
+      if (assigned && validGroupIds.has(assigned)) {
+        const list = grouped.get(assigned);
+        if (list) {
+          list.push(bot);
+        } else {
+          grouped.set(assigned, [bot]);
+        }
+      } else {
+        ungrouped.push(bot);
+      }
+    }
+    return { botsByGroupId: grouped, ungroupedBots: ungrouped };
+  }, [layout.botGroupById, layout.groups, listBots]);
+
+  const orderedCompactBots = useMemo(() => [...pinnedBots, ...listBots], [listBots, pinnedBots]);
 
   if (compact) {
     return (
       <div className="flex flex-col items-center gap-1 py-1" data-botvis-sidebar-bots="">
         <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarCompactTooltip
+              label={t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
+            >
+              <SidebarMenuButton
+                data-track="sidebar.botvis.search"
+                size="icon"
+                aria-label={t("Search", "搜索")}
+                onClick={() => openCommandPalette()}
+              >
+                <SearchIcon className="size-4 text-sidebar-muted-foreground" />
+              </SidebarMenuButton>
+            </SidebarCompactTooltip>
+          </SidebarMenuItem>
           {orderedCompactBots.map((bot) => {
             const active = isOnBotWorkspace && selectedBotId === bot.id;
             const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
@@ -234,16 +843,25 @@ export function BotvisSidebarSection() {
                   <SidebarMenuButton
                     data-track={`nav.bot.${bot.id}`}
                     data-bot-status={status.kind}
+                    data-bot-interactive=""
+                    data-active={active ? "true" : undefined}
                     isActive={active}
                     size="icon"
+                    className={
+                      active
+                        ? "bg-foreground/[0.1]! text-sidebar-foreground dark:bg-white/[0.12]!"
+                        : undefined
+                    }
                     onClick={() => openBot(bot.id)}
+                    onContextMenu={(event) => void handleBotContextMenu(event, bot)}
                   >
                     <span className="relative inline-flex items-center justify-center">
                       <BotvisBotAvatar
                         avatar={bot.avatar}
                         botId={bot.id}
                         state={resolveBotCharacterState(bot)}
-                        size={24}
+                        active={active}
+                        size={28}
                         decorative
                       />
                       {status.kind === "running" || status.kind === "waiting" ? (
@@ -256,7 +874,17 @@ export function BotvisSidebarSection() {
                           aria-hidden="true"
                           className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
                         />
-                      ) : status.kind === "unread" ? (
+                      ) : status.kind === "attention" ? (
+                      <span
+                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                        />
+                        <span className="truncate">{status.compactLabel}</span>
+                      </span>
+                    ) : status.kind === "unread" ? (
                         <span
                           aria-hidden="true"
                           className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sky-500 ring-2 ring-sidebar"
@@ -276,355 +904,780 @@ export function BotvisSidebarSection() {
             </SidebarCompactTooltip>
           </SidebarMenuItem>
         </SidebarMenu>
+        {allDialogs}
       </div>
     );
   }
 
-  return (
-    <div className="flex flex-1 flex-col gap-3 px-1 pb-2" data-botvis-sidebar-bots="">
-      {/* Top action bar: Search + Create (Grok Bot style) */}
-      <div className="flex items-center justify-end gap-1.5 px-1 pt-0.5">
-        {searchOpen ? (
-          <div className="flex h-8 flex-1 items-center gap-1.5 rounded-full border border-sidebar-border bg-sidebar-row-hover/50 px-2.5">
-            <SearchIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  setSearchQuery("");
-                  setSearchOpen(false);
-                }
-              }}
-              placeholder={t("Search Bots...", "搜索 Bot...")}
-              aria-label={t("Search Bots", "搜索 Bot")}
-              className="min-w-0 flex-1 bg-transparent text-xs text-sidebar-foreground placeholder:text-sidebar-muted-foreground focus:outline-none"
-            />
-            <button
-              type="button"
-              aria-label={t("Close search", "关闭搜索")}
-              onClick={() => {
-                setSearchQuery("");
-                setSearchOpen(false);
-              }}
-              className="inline-flex size-4 cursor-pointer items-center justify-center rounded-full text-sidebar-muted-foreground hover:text-sidebar-foreground"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            aria-label={t("Search Bots", "搜索 Bot")}
-            data-track="sidebar.botvis.search"
-            onClick={() => {
-              setSearchOpen(true);
-              queueMicrotask(() => searchInputRef.current?.focus());
-            }}
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/40 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-          >
-            <SearchIcon className="size-3.5" />
-          </button>
-        )}
+  const allBotIds = bots.map((entry) => entry.id);
 
+  const renderBotRow = (bot: BotRosterItem, groupId: string | null) => {
+    const active = isOnBotWorkspace && selectedBotId === bot.id;
+    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const canMarkUnread =
+      !isUnread &&
+      status.kind !== "running" &&
+      status.kind !== "waiting" &&
+      Boolean(bot.lastCompletedAt);
+    const preview =
+      status.kind === "running"
+        ? (formatSidebarPreviewText(bot.lastMessagePreview) ??
+          status.fullLabel ??
+          resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话...")))
+        : resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."));
+    const accessibleLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
+    const isDragging = dragPayload?.kind === "bot" && dragPayload.botId === bot.id;
+    const dropPosition =
+      dropIndicator?.kind === "bot" && dropIndicator.botId === bot.id
+        ? dropIndicator.position
+        : null;
+
+    const handleDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+      event.stopPropagation();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", `bot:${bot.id}`);
+      setDragPayload({ kind: "bot", botId: bot.id });
+    };
+
+    const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (dragPayload?.kind !== "bot" || dragPayload.botId === bot.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      const rect = event.currentTarget.getBoundingClientRect();
+      const position: "before" | "after" =
+        event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      setDropIndicator((prev) =>
+        prev?.kind === "bot" && prev.botId === bot.id && prev.position === position
+          ? prev
+          : { kind: "bot", botId: bot.id, position },
+      );
+    };
+
+    const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (dragPayload?.kind !== "bot" || dragPayload.botId === bot.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = event.currentTarget.getBoundingClientRect();
+      const position: "before" | "after" =
+        event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+      updateLayout((prev) =>
+        reorderBotInLayout(prev, {
+          allBotIds,
+          draggedBotId: dragPayload.botId,
+          targetBotId: bot.id,
+          position,
+          targetGroupId: groupId,
+        }),
+      );
+      clearDragState();
+    };
+
+    return (
+      <div
+        key={bot.id}
+        draggable
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
+        onDragEnd={clearDragState}
+        onContextMenu={(event) => void handleBotContextMenu(event, bot)}
+        className={`group/bot-row relative flex items-center ${isDragging ? "opacity-45" : ""}`}
+      >
+        {dropPosition === "before" ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 right-2 left-2 z-10 h-0.5 rounded-full bg-primary"
+          />
+        ) : null}
+        {dropPosition === "after" ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 bottom-0 left-2 z-10 h-0.5 rounded-full bg-primary"
+          />
+        ) : null}
         <button
           type="button"
-          aria-label={t("New Bot", "新建 Bot")}
-          data-testid="botvis-sidebar-new-bot"
-          data-track="sidebar.botvis.new_bot"
-          onClick={createBot}
-          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/40 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          aria-label={accessibleLabel}
+          data-track={`nav.bot.${bot.id}`}
+          data-bot-status={status.kind}
+          data-bot-interactive=""
+          data-active={active ? "true" : undefined}
+          onClick={() => openBot(bot.id)}
+          className={`relative flex min-w-0 flex-1 cursor-pointer select-none items-center gap-3 rounded-2xl px-2.5 py-2.5 text-left transition-[background-color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.985] ${
+            active
+              ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
+              : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
+          }`}
         >
-          <PlusIcon className="size-4" />
-        </button>
-      </div>
-
-      {/* Pinned Bots Grid (3 columns, Grok Bot style) */}
-      {pinnedBots.length > 0 ? (
-        <div className="grid grid-cols-3 gap-1.5" data-botvis-pinned-grid="">
-          {pinnedBots.map((bot) => {
-            const active = isOnBotWorkspace && selectedBotId === bot.id;
-            const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-            const status = resolveBotSidebarStatus(bot, t, { isUnread });
-            const isDefaultBot = bot.id === DEFAULT_BOT_ID;
-            const accessibleLabel = status.fullLabel
-              ? `${bot.name} · ${status.fullLabel}`
-              : bot.name;
-
-            return (
-              <div key={bot.id} className="group relative">
-                <button
-                  type="button"
-                  aria-label={accessibleLabel}
-                  data-track={`nav.bot.${bot.id}`}
-                  data-bot-status={status.kind}
-                  data-active={active ? "true" : undefined}
-                  onClick={() => openBot(bot.id)}
-                  className={`flex w-full cursor-pointer flex-col items-center gap-1 rounded-xl px-1.5 py-2 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    active
-                      ? "bg-sidebar-row-active text-sidebar-foreground"
-                      : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          <div className="relative flex size-10 shrink-0 items-center justify-center">
+            <BotvisBotAvatar
+              avatar={bot.avatar}
+              botId={bot.id}
+              state={resolveBotCharacterState(bot)}
+              active={active}
+              size={40}
+              decorative
+            />
+            {status.kind === "running" ? (
+              <BotActivityDot
+                kind="running"
+                label={status.fullLabel}
+                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+              />
+            ) : status.kind === "waiting" ? (
+              <BotActivityDot
+                kind="waiting"
+                label={status.fullLabel}
+                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+              />
+            ) : status.kind === "unread" ? (
+              <span
+                aria-label={status.fullLabel ?? undefined}
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
+              />
+            ) : null}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span
+                className={`truncate text-[14px] leading-snug text-sidebar-foreground ${
+                  active || status.kind === "unread" ? "font-semibold" : "font-medium"
+                }`}
+              >
+                {bot.name}
+              </span>
+              {status.kind === "running" || status.kind === "waiting" ? (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium transition-opacity group-hover/bot-row:opacity-0 ${
+                    status.kind === "running"
+                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                      : "bg-amber-500/12 text-amber-700 dark:text-amber-400"
                   }`}
                 >
-                  <div className="relative flex size-11 items-center justify-center">
-                    <BotvisBotAvatar
-                      avatar={bot.avatar}
-                      botId={bot.id}
-                      state={resolveBotCharacterState(bot)}
-                      size={44}
-                      decorative
-                    />
-                    {status.kind === "running" ? (
-                      <BotActivityDot
-                        kind="running"
-                        label={status.fullLabel}
-                        className="absolute top-0 right-0 rounded-full ring-2 ring-sidebar"
-                      />
-                    ) : status.kind === "waiting" ? (
-                      <BotActivityDot
-                        kind="waiting"
-                        label={status.fullLabel}
-                        className="absolute top-0 right-0 rounded-full ring-2 ring-sidebar"
-                      />
-                    ) : status.kind === "attention" ? (
-                      <span
-                        aria-label={status.fullLabel ?? undefined}
-                        className="absolute top-0 right-0 flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar"
-                      >
-                        {status.count}
-                      </span>
-                    ) : status.kind === "unread" ? (
-                      <span
-                        aria-label={status.fullLabel ?? undefined}
-                        className="absolute top-0 right-0 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
-                      />
-                    ) : null}
-                  </div>
                   <span
-                    className={`w-full truncate text-[11px] leading-tight ${
-                      status.kind === "unread"
-                        ? "font-semibold text-sidebar-foreground"
-                        : "font-medium"
+                    aria-hidden="true"
+                    className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
+                      status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
                     }`}
-                  >
-                    {bot.name}
-                  </span>
-                  {status.kind === "running" || status.kind === "waiting" ? (
-                    <span
-                      className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
-                        status.kind === "running"
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-amber-600 dark:text-amber-400"
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
-                          status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
-                        }`}
-                      />
-                      <span className="truncate">{status.compactLabel}</span>
-                    </span>
-                  ) : status.kind === "unread" ? (
-                    <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-400">
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                      />
-                      <span className="truncate">{status.compactLabel}</span>
-                    </span>
-                  ) : null}
-                </button>
-
-                {!isDefaultBot ? (
-                  <button
-                    type="button"
-                    aria-label={t("Unpin Bot", "取消置顶")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      togglePin(bot.id);
-                    }}
-                    className="absolute top-1 right-1 hidden size-5 cursor-pointer items-center justify-center rounded-full bg-sidebar/90 text-sidebar-muted-foreground transition-colors group-hover:inline-flex hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <PinOffIcon className="size-2.5" />
-                  </button>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-
-      {/* Remaining Bots List (avatar + name + latest message snippet) */}
-      {listBots.length > 0 ? (
-        <div className="flex flex-col gap-0.5" data-botvis-bot-list="">
-          {listBots.map((bot) => {
-            const active = isOnBotWorkspace && selectedBotId === bot.id;
-            const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-            const status = resolveBotSidebarStatus(bot, t, { isUnread });
-            const canMarkUnread =
-              !isUnread &&
-              status.kind !== "running" &&
-              status.kind !== "waiting" &&
-              Boolean(bot.lastCompletedAt);
-            const preview = resolveBotSidebarPreview(
-              bot,
-              t("Ready to chat...", "已就绪，点击开始对话..."),
-            );
-            const accessibleLabel = status.fullLabel
-              ? `${bot.name} · ${status.fullLabel}`
-              : bot.name;
-
-            return (
-              <div key={bot.id} className="group relative flex items-center">
-                <button
-                  type="button"
-                  aria-label={accessibleLabel}
-                  data-track={`nav.bot.${bot.id}`}
-                  data-bot-status={status.kind}
-                  data-active={active ? "true" : undefined}
-                  onClick={() => openBot(bot.id)}
-                  className={`flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-2 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                    active
-                      ? "bg-sidebar-row-active text-sidebar-foreground"
-                      : "text-sidebar-foreground hover:bg-sidebar-row-hover"
-                  }`}
+                  />
+                  <span className="tabular-nums">{status.compactLabel}</span>
+                </span>
+              ) : status.kind === "attention" ? (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-opacity group-hover/bot-row:opacity-0"
                 >
-                  <div className="relative flex size-8 shrink-0 items-center justify-center">
-                    <BotvisBotAvatar
-                      avatar={bot.avatar}
-                      botId={bot.id}
-                      state={resolveBotCharacterState(bot)}
-                      size={32}
-                      decorative
-                    />
-                    {status.kind === "running" ? (
-                      <BotActivityDot
-                        kind="running"
-                        label={status.fullLabel}
-                        className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
-                      />
-                    ) : status.kind === "waiting" ? (
-                      <BotActivityDot
-                        kind="waiting"
-                        label={status.fullLabel}
-                        className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
-                      />
-                    ) : status.kind === "unread" ? (
-                      <span
-                        aria-label={status.fullLabel ?? undefined}
-                        className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
-                      />
-                    ) : null}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span
-                        className={`truncate text-[13px] leading-snug text-sidebar-foreground ${
-                          status.kind === "unread" ? "font-semibold" : "font-medium"
-                        }`}
-                      >
-                        {bot.name}
-                      </span>
-                      {status.kind === "running" || status.kind === "waiting" ? (
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium transition-opacity group-hover:opacity-0 ${
-                            status.kind === "running"
-                              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                              : "bg-amber-500/12 text-amber-700 dark:text-amber-400"
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
-                              status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
-                            }`}
-                          />
-                          <span className="tabular-nums">{status.compactLabel}</span>
-                        </span>
-                      ) : status.kind === "attention" ? (
-                        <span className="shrink-0 font-mono text-[10px] font-medium tabular-nums text-[var(--botvis-signal,#e54826)] transition-opacity group-hover:opacity-0">
-                          {status.count}
-                        </span>
-                      ) : status.kind === "unread" ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-700 transition-opacity group-hover:opacity-0 dark:text-sky-400">
-                          <span
-                            aria-hidden="true"
-                            className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                          />
-                          <span>{status.compactLabel}</span>
-                        </span>
-                      ) : null}
-                    </div>
-                    <p
-                      className={`flex items-center gap-1 truncate text-[11px] leading-snug ${
-                        status.kind === "running"
-                          ? "text-emerald-700/90 dark:text-emerald-400/90"
-                          : status.kind === "unread"
-                            ? "text-sidebar-foreground/85"
-                            : "text-sidebar-muted-foreground"
-                      }`}
-                    >
-                      {status.kind === "running" ? (
-                        <Loader2Icon
-                          aria-hidden="true"
-                          className="size-2.5 shrink-0 motion-safe:animate-spin text-emerald-600 dark:text-emerald-400"
-                        />
-                      ) : null}
-                      <span className="min-w-0 truncate">{preview}</span>
-                    </p>
-                  </div>
-                </button>
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                  />
+                  <span className="tabular-nums">{status.compactLabel}</span>
+                </span>
+              ) : status.kind === "unread" ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-sky-400">
+                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+                  <span>{status.compactLabel}</span>
+                </span>
+              ) : null}
+            </div>
+            <p
+              className={`mt-0.5 flex items-center gap-1 truncate text-[12px] leading-snug ${
+                status.kind === "running"
+                  ? "text-emerald-700/90 dark:text-emerald-400/90"
+                  : active || status.kind === "unread"
+                    ? "text-sidebar-foreground/75"
+                    : "text-sidebar-muted-foreground"
+              }`}
+            >
+              {status.kind === "running" ? (
+                <Loader2Icon
+                  aria-hidden="true"
+                  className="size-2.5 shrink-0 motion-safe:animate-spin text-emerald-600 dark:text-emerald-400"
+                />
+              ) : null}
+              <span className="min-w-0 truncate">{preview}</span>
+            </p>
+          </div>
+        </button>
 
-                <div className="pointer-events-none absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center gap-0.5 group-hover:pointer-events-auto group-hover:flex">
-                  {canMarkUnread ? (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-label={t("Mark as unread", "标为未读")}
-                            data-testid={`botvis-sidebar-mark-unread-${bot.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              markUnreadNow(bot);
-                            }}
-                            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-sidebar/90 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                          >
-                            <CircleDotIcon className="size-3" />
-                          </button>
-                        }
-                      />
-                      <TooltipPopup side="right">{t("Mark as unread", "标为未读")}</TooltipPopup>
-                    </Tooltip>
-                  ) : null}
+        <div className="pointer-events-none absolute top-1/2 right-1.5 hidden -translate-y-1/2 items-center gap-0.5 group-hover/bot-row:pointer-events-auto group-hover/bot-row:flex">
+          {status.kind === "attention" ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
                   <button
                     type="button"
-                    aria-label={t("Pin Bot", "置顶 Bot")}
+                    aria-label={status.fullLabel ?? status.compactLabel ?? undefined}
                     onClick={(e) => {
                       e.stopPropagation();
-                      togglePin(bot.id);
+                      openBotAttention(bot);
+                    }}
+                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/15 px-2 text-[10px] font-medium text-[var(--botvis-signal,#e54826)] transition-colors hover:bg-[var(--botvis-signal,#e54826)]/25"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                    />
+                    <span className="tabular-nums">{status.compactLabel}</span>
+                  </button>
+                }
+              />
+              <TooltipPopup side="right">
+                {status.fullLabel} · {t("Click to resolve", "点击处理")}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {canMarkUnread ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Mark as unread", "标为未读")}
+                    data-testid={`botvis-sidebar-mark-unread-${bot.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      markUnreadNow(bot);
                     }}
                     className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-sidebar/90 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                   >
-                    <PinIcon className="size-3" />
+                    <CircleDotIcon className="size-3" />
                   </button>
-                </div>
-              </div>
-            );
-          })}
+                }
+              />
+              <TooltipPopup side="right">{t("Mark as unread", "标为未读")}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          <button
+            type="button"
+            aria-label={t("Pin Bot", "置顶 Bot")}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePin(bot.id);
+            }}
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md bg-sidebar/90 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          >
+            <PinIcon className="size-3" />
+          </button>
         </div>
-      ) : null}
+      </div>
+    );
+  };
 
-      {filteredBots.length === 0 ? (
-        <div className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-          {searchQuery.trim()
-            ? t("No matching Bots", "没有匹配的 Bot")
-            : t("No Bots yet. Click + to create one.", "还没有 Bot，点击右上角 + 创建一个。")}
+  const renderGroupNode = (group: BotSidebarGroup, depth: 1 | 2) => {
+    const directBots = botsByGroupId.get(group.id) ?? [];
+    const childGroups = depth === 1 ? (childGroupsByParent.get(group.id) ?? []) : [];
+    const subtreeBots =
+      depth === 1
+        ? [...directBots, ...childGroups.flatMap((child) => botsByGroupId.get(child.id) ?? [])]
+        : directBots;
+    const totalCount = subtreeBots.length;
+    const hasRunning = subtreeBots.some((b) => b.running > 0);
+    const hasWaiting = !hasRunning && subtreeBots.some((b) => b.waiting > 0);
+    const hasUnread =
+      !hasRunning &&
+      !hasWaiting &&
+      subtreeBots.some((b) => isBotCompletionUnread(b, localBotReadState[b.id]));
+
+    const isDraggingGroup = dragPayload?.kind === "group" && dragPayload.groupId === group.id;
+    const isBotDropTarget =
+      dropIndicator?.kind === "group-into" && dropIndicator.groupId === group.id;
+    const groupOrderPos =
+      dropIndicator?.kind === "group-order" && dropIndicator.groupId === group.id
+        ? dropIndicator.position
+        : null;
+
+    const handleGroupDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+      event.stopPropagation();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", `group:${group.id}`);
+      setDragPayload({ kind: "group", groupId: group.id, parentId: group.parentId });
+    };
+
+    const handleGroupDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (!dragPayload) return;
+      if (dragPayload.kind === "bot") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        setDropIndicator((prev) =>
+          prev?.kind === "group-into" && prev.groupId === group.id
+            ? prev
+            : { kind: "group-into", groupId: group.id },
+        );
+        return;
+      }
+      if (
+        dragPayload.kind === "group" &&
+        dragPayload.groupId !== group.id &&
+        dragPayload.parentId === group.parentId
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        const rect = event.currentTarget.getBoundingClientRect();
+        const position: "before" | "after" =
+          event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+        setDropIndicator((prev) =>
+          prev?.kind === "group-order" && prev.groupId === group.id && prev.position === position
+            ? prev
+            : { kind: "group-order", groupId: group.id, position },
+        );
+      }
+    };
+
+    const handleGroupDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (!dragPayload) return;
+      if (dragPayload.kind === "bot") {
+        event.preventDefault();
+        event.stopPropagation();
+        updateLayout((prev) => moveBotToGroup(prev, dragPayload.botId, group.id));
+        clearDragState();
+        return;
+      }
+      if (
+        dragPayload.kind === "group" &&
+        dragPayload.groupId !== group.id &&
+        dragPayload.parentId === group.parentId
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        const position: "before" | "after" =
+          event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+        updateLayout((prev) =>
+          reorderBotGroup(prev, {
+            draggedGroupId: dragPayload.groupId,
+            targetGroupId: group.id,
+            position,
+          }),
+        );
+        clearDragState();
+      }
+    };
+
+    return (
+      <div
+        key={group.id}
+        data-botvis-group={group.id}
+        data-botvis-group-depth={depth}
+        className={`relative flex flex-col ${isDraggingGroup ? "opacity-45" : ""}`}
+      >
+        <div
+          draggable
+          onDragStart={handleGroupDragStart}
+          onDragOver={handleGroupDragOver}
+          onDrop={handleGroupDrop}
+          onDragEnd={clearDragState}
+          onContextMenu={(event) => void handleGroupContextMenu(event, group)}
+          className="group/bot-group relative flex items-center"
+        >
+          {groupOrderPos === "before" ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 right-1.5 left-1.5 z-10 h-0.5 rounded-full bg-primary"
+            />
+          ) : null}
+          {groupOrderPos === "after" ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-1.5 bottom-0 left-1.5 z-10 h-0.5 rounded-full bg-primary"
+            />
+          ) : null}
+          <button
+            type="button"
+            onClick={() => updateLayout((prev) => toggleBotGroupCollapsed(prev, group.id))}
+            className={`flex min-w-0 flex-1 cursor-pointer select-none items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              isBotDropTarget
+                ? "bg-primary/12 text-sidebar-foreground ring-1 ring-primary/50"
+                : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            }`}
+          >
+            {group.collapsed ? (
+              <ChevronRightIcon className="size-3.5 shrink-0 opacity-75" />
+            ) : (
+              <ChevronDownIcon className="size-3.5 shrink-0 opacity-75" />
+            )}
+            {group.collapsed ? (
+              <FolderIcon className="size-3.5 shrink-0 opacity-80" />
+            ) : (
+              <FolderOpenIcon className="size-3.5 shrink-0 opacity-80" />
+            )}
+            <span className="min-w-0 flex-1 truncate font-medium">{group.name}</span>
+            {group.collapsed && hasRunning ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-emerald-500 motion-safe:animate-pulse"
+              />
+            ) : group.collapsed && hasWaiting ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-amber-500 motion-safe:animate-pulse"
+              />
+            ) : group.collapsed && hasUnread ? (
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+            ) : null}
+            <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-65">
+              {totalCount}
+            </span>
+          </button>
         </div>
-      ) : null}
+
+        {!group.collapsed ? (
+          <div
+            className={`flex flex-col gap-0.5 ${
+              depth === 1
+                ? "ml-2.5 border-l border-sidebar-border/60 pl-1.5"
+                : "ml-2 border-l border-sidebar-border/40 pl-1.5"
+            }`}
+          >
+            {directBots.map((bot) => renderBotRow(bot, group.id))}
+            {childGroups.map((child) => renderGroupNode(child, 2))}
+            {directBots.length === 0 && childGroups.length === 0 ? (
+              <div
+                onDragOver={handleGroupDragOver}
+                onDrop={handleGroupDrop}
+                className={`rounded-lg px-2 py-1.5 text-[11px] transition-colors ${
+                  isBotDropTarget
+                    ? "bg-primary/10 text-sidebar-foreground"
+                    : "text-sidebar-muted-foreground/70"
+                }`}
+              >
+                {t("Drag Bots here", "拖入 Bot 到此分组")}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      data-botvis-sidebar-bots=""
+      onContextMenu={(event) => void handleSidebarPanelContextMenu(event)}
+    >
+      {/* Fixed header: titlebar action row (aligned after traffic lights) + pinned bots grid */}
+      <div className="flex shrink-0 flex-col" data-botvis-sidebar-fixed="">
+        {/* Top action bar: sits in the titlebar row right after macOS traffic lights */}
+        <div
+          className={`relative z-20 flex h-11 shrink-0 items-center justify-end gap-2 pr-3 md:h-[var(--workspace-topbar-height)] ${
+            isElectron ? "drag-region pl-3 md:pl-[var(--workspace-controls-left)]" : "pl-3"
+          }`}
+          data-botvis-sidebar-header=""
+        >
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t("Search", "搜索")}
+                  data-testid="botvis-sidebar-search"
+                  data-track="sidebar.botvis.search"
+                  onClick={() => openCommandPalette()}
+                  className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+                >
+                  <SearchIcon className="size-4" />
+                </button>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
+            </TooltipPopup>
+          </Tooltip>
+
+          <button
+            type="button"
+            aria-label={t("New Bot", "新建 Bot")}
+            data-testid="botvis-sidebar-new-bot"
+            data-track="sidebar.botvis.new_bot"
+            onClick={createBot}
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+          >
+            <PlusIcon className="size-4" />
+          </button>
+        </div>
+
+        {/* Pinned Bots Grid (3 columns, fixed above the scrollable bot list) */}
+        {pinnedBots.length > 0 ? (
+          <div
+            className="grid grid-cols-3 gap-x-1.5 gap-y-2.5 px-2.5 pt-1 pb-3"
+            data-botvis-pinned-grid=""
+          >
+            {pinnedBots.map((bot) => {
+              const active = isOnBotWorkspace && selectedBotId === bot.id;
+              const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+              const status = resolveBotSidebarStatus(bot, t, { isUnread });
+              const isDefaultBot = bot.id === DEFAULT_BOT_ID;
+              const accessibleLabel = status.fullLabel
+                ? `${bot.name} · ${status.fullLabel}`
+                : bot.name;
+
+              const isDraggingPinned =
+                dragPayload?.kind === "pinned-bot" && dragPayload.botId === bot.id;
+              const pinnedDropPos =
+                dropIndicator?.kind === "pinned-bot" && dropIndicator.botId === bot.id
+                  ? dropIndicator.position
+                  : null;
+
+              return (
+                <div
+                  key={bot.id}
+                  draggable={!isDefaultBot}
+                  onDragStart={(event) => {
+                    if (isDefaultBot) return;
+                    event.stopPropagation();
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", `pinned:${bot.id}`);
+                    setDragPayload({ kind: "pinned-bot", botId: bot.id });
+                  }}
+                  onDragOver={(event) => {
+                    if (dragPayload?.kind !== "pinned-bot" || dragPayload.botId === bot.id) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    event.dataTransfer.dropEffect = "move";
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const position: "before" | "after" =
+                      event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+                    setDropIndicator((prev) =>
+                      prev?.kind === "pinned-bot" &&
+                      prev.botId === bot.id &&
+                      prev.position === position
+                        ? prev
+                        : { kind: "pinned-bot", botId: bot.id, position },
+                    );
+                  }}
+                  onDrop={(event) => {
+                    if (dragPayload?.kind !== "pinned-bot" || dragPayload.botId === bot.id) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const position: "before" | "after" =
+                      event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+                    setPinnedIds((prev) => {
+                      const next = reorderPinnedBotIds(prev, {
+                        defaultBotId: DEFAULT_BOT_ID,
+                        draggedBotId: dragPayload.botId,
+                        targetBotId: bot.id,
+                        position,
+                      });
+                      writeStoredPinnedBotIds(next);
+                      return next;
+                    });
+                    clearDragState();
+                  }}
+                  onDragEnd={clearDragState}
+                  className={`group/pinned-bot relative ${isDraggingPinned ? "opacity-45" : ""}`}
+                  onContextMenu={(event) => void handleBotContextMenu(event, bot)}
+                >
+                  {pinnedDropPos === "before" ? (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1 bottom-1 left-0 z-10 w-0.5 rounded-full bg-primary"
+                    />
+                  ) : null}
+                  {pinnedDropPos === "after" ? (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1 right-0 bottom-1 z-10 w-0.5 rounded-full bg-primary"
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={accessibleLabel}
+                    data-track={`nav.bot.${bot.id}`}
+                    data-bot-status={status.kind}
+                    data-bot-interactive=""
+                    data-active={active ? "true" : undefined}
+                    onClick={() => openBot(bot.id)}
+                    className={`relative flex w-full cursor-pointer select-none flex-col items-center gap-1.5 rounded-2xl px-1.5 py-2 text-center transition-[background-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
+                      active
+                        ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
+                        : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/65 hover:text-sidebar-foreground"
+                    }`}
+                  >
+                    <div className="relative flex size-[60px] items-center justify-center">
+                      <BotvisBotAvatar
+                        avatar={bot.avatar}
+                        botId={bot.id}
+                        state={resolveBotCharacterState(bot)}
+                        active={active}
+                        size={58}
+                        decorative
+                      />
+                      {status.kind === "running" ? (
+                        <BotActivityDot
+                          kind="running"
+                          label={status.fullLabel}
+                          className="absolute top-0.5 right-0.5 rounded-full ring-2 ring-sidebar"
+                        />
+                      ) : status.kind === "waiting" ? (
+                        <BotActivityDot
+                          kind="waiting"
+                          label={status.fullLabel}
+                          className="absolute top-0.5 right-0.5 rounded-full ring-2 ring-sidebar"
+                        />
+                      ) : status.kind === "attention" ? (
+                        <span
+                          aria-label={status.fullLabel ?? undefined}
+                          className="absolute top-0.5 right-0.5 flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar"
+                        >
+                          {status.count}
+                        </span>
+                      ) : status.kind === "attention" ? (
+                      <span
+                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                        />
+                        <span className="truncate">{status.compactLabel}</span>
+                      </span>
+                    ) : status.kind === "unread" ? (
+                        <span
+                          aria-label={status.fullLabel ?? undefined}
+                          className="absolute top-0.5 right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
+                        />
+                      ) : null}
+                    </div>
+                    <span
+                      className={`w-full truncate text-[12px] leading-tight ${
+                        active || status.kind === "unread"
+                          ? "font-semibold text-sidebar-foreground"
+                          : "font-medium"
+                      }`}
+                    >
+                      {bot.name}
+                    </span>
+                    {status.kind === "running" || status.kind === "waiting" ? (
+                      <span
+                        className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
+                          status.kind === "running"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-amber-600 dark:text-amber-400"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
+                            status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
+                        />
+                        <span className="truncate">{status.compactLabel}</span>
+                      </span>
+                    ) : status.kind === "attention" ? (
+                      <span
+                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                        />
+                        <span className="truncate">{status.compactLabel}</span>
+                      </span>
+                    ) : status.kind === "unread" ? (
+                      <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-400">
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-sky-500"
+                        />
+                        <span className="truncate">{status.compactLabel}</span>
+                      </span>
+                    ) : null}
+                  </button>
+
+                  {!isDefaultBot ? (
+                    <button
+                      type="button"
+                      aria-label={t("Unpin Bot", "取消置顶")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePin(bot.id);
+                      }}
+                      className="pointer-events-none absolute top-1 right-1 inline-flex size-5 scale-90 cursor-pointer items-center justify-center rounded-full bg-sidebar/90 text-sidebar-muted-foreground opacity-0 transition-[opacity,transform,background-color,color] duration-150 group-hover/pinned-bot:pointer-events-auto group-hover/pinned-bot:scale-100 group-hover/pinned-bot:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                      <PinOffIcon className="size-2.5" />
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Scrollable Bot List: only this region scrolls */}
+      <ScrollArea
+        hideScrollbars
+        scrollFade
+        scrollFadePadding={false}
+        viewportTabIndex={-1}
+        className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+      >
+        <div
+          className="flex min-h-full flex-col px-2 pt-0.5 pb-[calc(var(--sidebar-scroll-bottom,0px)+0.5rem)]"
+          data-botvis-bot-list-scroll-content=""
+          onDragOver={(event) => {
+            if (dragPayload?.kind !== "bot" || !layout.botGroupById[dragPayload.botId]) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            setDropIndicator((prev) =>
+              prev?.kind === "root-ungrouped" ? prev : { kind: "root-ungrouped" },
+            );
+          }}
+          onDrop={(event) => {
+            if (dragPayload?.kind !== "bot" || !layout.botGroupById[dragPayload.botId]) return;
+            event.preventDefault();
+            updateLayout((prev) => moveBotToGroup(prev, dragPayload.botId, null));
+            clearDragState();
+          }}
+        >
+          {/* Groups (up to 2 levels; empty by default) */}
+          {level1Groups.length > 0 ? (
+            <div className="mb-1.5 flex flex-col gap-1" data-botvis-bot-groups="">
+              {level1Groups.map((group) => renderGroupNode(group, 1))}
+            </div>
+          ) : null}
+
+          {/* Remaining Ungrouped Bots List (avatar + name + latest message snippet) */}
+          {ungroupedBots.length > 0 ? (
+            <div
+              className={`flex flex-col gap-1 ${
+                level1Groups.length > 0 ? "border-t border-sidebar-border/50 pt-1.5" : ""
+              } ${
+                dropIndicator?.kind === "root-ungrouped"
+                  ? "rounded-xl bg-primary/6 ring-1 ring-primary/40"
+                  : ""
+              }`}
+              data-botvis-bot-list=""
+            >
+              {ungroupedBots.map((bot) => renderBotRow(bot, null))}
+            </div>
+          ) : level1Groups.length > 0 &&
+            dragPayload?.kind === "bot" &&
+            layout.botGroupById[dragPayload.botId] ? (
+            <div
+              className={`mt-1 rounded-lg border border-dashed px-2 py-2 text-center text-[11px] transition-colors ${
+                dropIndicator?.kind === "root-ungrouped"
+                  ? "border-primary/60 bg-primary/10 text-sidebar-foreground"
+                  : "border-sidebar-border/70 text-sidebar-muted-foreground"
+              }`}
+            >
+              {t("Drop here to ungroup", "拖到此处移出分组")}
+            </div>
+          ) : null}
+
+          {bots.length === 0 ? (
+            <div className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
+              {t("No Bots yet. Click + to create one.", "还没有 Bot，点击右上角 + 创建一个。")}
+            </div>
+          ) : null}
+        </div>
+      </ScrollArea>
+      {allDialogs}
     </div>
   );
 }

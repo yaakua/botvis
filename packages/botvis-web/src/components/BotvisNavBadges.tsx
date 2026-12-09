@@ -9,11 +9,13 @@ import {
   InboxIcon,
   NetworkIcon,
   PlusIcon,
+  RotateCcwIcon,
   SendIcon,
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
 import type { BotMemoryEntry, MemoryProposal, OntologyContextHighlight } from "@botvis/contracts";
+import { ThreadId } from "@t3tools/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -23,12 +25,18 @@ import {
   bumpBotvisEventVersion,
   openBotvisHandoffModal,
   openBotvisTaskDrawer,
+  selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisLiveSync,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
+import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
+import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
+import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
 import {
   ensureBotvisSnapshotSynced,
   useBotvisSharedSnapshot,
@@ -39,6 +47,8 @@ import { QuickCommandLogDrawer } from "./QuickCommandLogDrawer.tsx";
 import { ScheduleDetailDrawer } from "./ScheduleDetailDrawer.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 import { TaskDetailDrawer } from "./TaskDetailDrawer.tsx";
+import { toInboxTask } from "./BotvisThreadIntegration.logic.ts";
+import { canRetryTask, retryTask } from "../taskActions.ts";
 
 function getProposalScopeLabel(
   scope: MemoryProposal["targetScope"],
@@ -55,6 +65,8 @@ export function BotvisCoordinator() {
   useBotvisLiveSync();
   return (
     <>
+      <BotvisTrayUnreadCoordinator />
+      <InterruptedTasksCoordinator />
       <TaskDetailDrawer />
       <HandoffModal />
       <ScheduleDetailDrawer />
@@ -234,6 +246,19 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
       setDispatchFeedback(err instanceof Error ? err.message : t("Dispatch failed", "派发失败"));
     } finally {
       setDispatching(false);
+    }
+  };
+
+  const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
+
+  const handleRetryTask = async (taskId: string) => {
+    setRetryingTaskId(taskId);
+    try {
+      await retryTask(api, taskId);
+      bumpBotvisEventVersion();
+      await refreshThreadContext();
+    } finally {
+      setRetryingTaskId((current) => (current === taskId ? null : current));
     }
   };
 
@@ -472,15 +497,44 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
               const targetProject = task.primaryProjectId
                 ? projectsById.get(task.primaryProjectId)
                 : undefined;
+              const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+              const openTaskConversation = () => {
+                if (task.assignedBotId) {
+                  selectBotvisBot(task.assignedBotId);
+                  if (sessionTarget?.kind === "conversation") {
+                    selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
+                  } else if (task.sourceConversationId) {
+                    selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+                  }
+                  setBotvisWorkspaceMode("bot");
+                  void navigate({ to: "/$", params: { _splat: "botvis" } });
+                  return;
+                }
+                if (sessionTarget?.kind === "thread") {
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: {
+                      environmentId: props.environmentId,
+                      threadId: ThreadId.make(sessionTarget.threadId),
+                    },
+                  });
+                  return;
+                }
+                openBotvisTaskDrawer(task.id);
+              };
               return (
                 <div
                   key={task.id}
                   className="space-y-1.5 rounded-md border border-border/70 bg-background/80 p-2"
                 >
                   <div className="flex items-start justify-between gap-1.5">
-                    <span className="line-clamp-2 min-w-0 flex-1 font-medium text-foreground">
+                    <button
+                      type="button"
+                      onClick={openTaskConversation}
+                      className="line-clamp-2 min-w-0 flex-1 text-left font-medium text-foreground hover:text-primary hover:underline"
+                    >
                       {task.title}
-                    </span>
+                    </button>
                     <TaskStatusBadge status={task.status} />
                   </div>
                   {targetBot || targetProject ? (
@@ -500,24 +554,25 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                       type="button"
                       size="xs"
                       variant="outline"
-                      onClick={() => openBotvisTaskDrawer(task.id)}
+                      onClick={openTaskConversation}
                     >
+                      <SendIcon className="size-3" />
                       {t("View Details", "查看详情")}
                     </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() =>
-                        openBotvisHandoffModal({
-                          taskId: task.id,
-                          conversationId: task.sourceConversationId ?? null,
-                        })
-                      }
-                    >
-                      <ArrowLeftRightIcon className="size-3" />
-                      {t("Handoff", "交接")}
-                    </Button>
+                    {canRetryTask(task) ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={retryingTaskId === task.id}
+                        onClick={() => void handleRetryTask(task.id)}
+                      >
+                        <RotateCcwIcon className="size-3" />
+                        {retryingTaskId === task.id
+                          ? t("Retrying...", "重试中...")
+                          : t("Retry", "重试")}
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
               );

@@ -20,6 +20,17 @@ export interface CreateAdvertisedEndpointInput {
   readonly description?: string;
 }
 
+const RELAY_MACHINE_BASE_PATH_PATTERN = /^\/m\/([^/]+)(?:\/|$)/;
+
+/**
+ * Preserves Botvis path-routed relay machine prefixes (`/m/<machineId>/`) while normalizing
+ * arbitrary endpoint paths down to `"/"`.
+ */
+export function normalizeEnvironmentBasePathname(pathname: string): string {
+  const match = RELAY_MACHINE_BASE_PATH_PATTERN.exec(pathname);
+  return match ? `/m/${match[1]}/` : "/";
+}
+
 export function normalizeHttpBaseUrl(rawValue: string): string {
   const url = new URL(rawValue);
   if (url.protocol === "ws:") {
@@ -32,7 +43,7 @@ export function normalizeHttpBaseUrl(rawValue: string): string {
     throw new Error(`Endpoint must use HTTP or HTTPS. Received ${url.protocol}`);
   }
 
-  url.pathname = "/";
+  url.pathname = normalizeEnvironmentBasePathname(url.pathname);
   url.search = "";
   url.hash = "";
   return url.toString();

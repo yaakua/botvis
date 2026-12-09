@@ -283,11 +283,27 @@ describe("sidebarThreadFilter.logic", () => {
   it("sorts project folders by name, status, and newest thread created time", () => {
     const folders = [
       {
-        group: { displayName: "yinziai-v3-web", archived: false },
+        group: {
+          displayName: "fresh-empty-project",
+          archived: false,
+          createdAt: "2026-12-01T13:00:00.000Z",
+        },
+        threads: [],
+      },
+      {
+        group: {
+          displayName: "yinziai-v3-web",
+          archived: false,
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
         threads: [makeThread("t-idle", { createdAt: "2026-12-01T10:00:00.000Z" })],
       },
       {
-        group: { displayName: "getproxy-dev", archived: false },
+        group: {
+          displayName: "getproxy-dev",
+          archived: false,
+          createdAt: "2026-12-01T08:00:00.000Z",
+        },
         threads: [
           makeThread("t-attention", {
             hasPendingApprovals: true,
@@ -296,7 +312,11 @@ describe("sidebarThreadFilter.logic", () => {
         ],
       },
       {
-        group: { displayName: "plausible-analytics", archived: false },
+        group: {
+          displayName: "plausible-analytics",
+          archived: false,
+          createdAt: "2026-12-01T07:00:00.000Z",
+        },
         threads: [
           makeThread("t-running", {
             runtime: {
@@ -308,25 +328,53 @@ describe("sidebarThreadFilter.logic", () => {
         ],
       },
       {
-        group: { displayName: "alpha-archived", archived: true },
+        group: {
+          displayName: "alpha-archived",
+          archived: true,
+          createdAt: "2026-12-01T14:00:00.000Z",
+        },
         threads: [],
       },
     ];
 
     expect(sortSidebarProjectFolders(folders, "title", {}).map((f) => f.group.displayName)).toEqual(
-      ["getproxy-dev", "plausible-analytics", "yinziai-v3-web", "alpha-archived"],
+      [
+        "fresh-empty-project",
+        "getproxy-dev",
+        "plausible-analytics",
+        "yinziai-v3-web",
+        "alpha-archived",
+      ],
     );
 
     expect(
       sortSidebarProjectFolders(folders, "status", {}).map((f) => f.group.displayName),
-    ).toEqual(["plausible-analytics", "getproxy-dev", "yinziai-v3-web", "alpha-archived"]);
+    ).toEqual([
+      "plausible-analytics",
+      "getproxy-dev",
+      "fresh-empty-project",
+      "yinziai-v3-web",
+      "alpha-archived",
+    ]);
 
     expect(
       sortSidebarProjectFolders(folders, "created", {}).map((f) => f.group.displayName),
-    ).toEqual(["getproxy-dev", "plausible-analytics", "yinziai-v3-web", "alpha-archived"]);
+    ).toEqual([
+      "fresh-empty-project",
+      "getproxy-dev",
+      "plausible-analytics",
+      "yinziai-v3-web",
+      "alpha-archived",
+    ]);
 
     expect(
       sortSidebarProjectFolders(folders, "recent", {}).map((f) => f.group.displayName),
-    ).toEqual(["yinziai-v3-web", "getproxy-dev", "plausible-analytics", "alpha-archived"]);
+    ).toEqual([
+      "fresh-empty-project",
+      "yinziai-v3-web",
+      "getproxy-dev",
+      "plausible-analytics",
+      "alpha-archived",
+    ]);
   });
 });

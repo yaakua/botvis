@@ -7,30 +7,29 @@ import {
   navigationCustomizationAvailable,
   resolveHiddenNavigationTabs,
   enabledNavigationTabs,
-  sharedSlotAbsentee,
   type NavigationTab,
 } from "./navigation-tab-order";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import { mobilePreferencesAtom } from "../../../state/preferences";
-import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
-import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
 
 export const WORKSPACE_TAB_LABELS = {
   ...NAVIGATION_TAB_LABELS,
   ...(Platform.OS === "ios"
     ? {
-        threads: msg("Chats", { $context: "navigation tab, list of chat threads" }),
-        pullRequests: msg("PRs", { $context: "navigation tab, pull requests" }),
+        bots: msg("Bots", { $context: "navigation tab, list of Bots" }),
+        projects: msg("Projects", { $context: "navigation tab, list of projects" }),
+        threads: msg("Sessions", { $context: "navigation tab, list of chat sessions" }),
+        schedules: msg("Schedules", { $context: "navigation tab, list of scheduled tasks" }),
       }
     : {}),
 };
 
 export const NAVIGATION_TAB_ICONS = {
+  bots: "robot",
+  projects: "folder",
   threads: "text.bubble",
-  pullRequests: PullRequestGlyph.pullRequest,
-  issues: "git.issue",
-  usage: "chart.bar.xaxis",
+  schedules: "calendar.badge.clock",
 } as const satisfies Readonly<Record<NavigationTab, AppSymbolName>>;
 
 export function useNavigationTabOrder() {
@@ -43,14 +42,10 @@ export function useNavigationTabOrder() {
 
 export function useHiddenNavigationTabs() {
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const selected = useWorkspaceTabs()?.state.selectedTab ?? "threads";
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-  return [
-    ...(navigationCustomizationAvailable()
-      ? resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs)
-      : []),
-    sharedSlotAbsentee(selected, saved?.sharedSlotTab),
-  ];
+  return navigationCustomizationAvailable()
+    ? resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs)
+    : [];
 }
 
 export function useEnabledNavigationTabs() {

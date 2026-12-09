@@ -355,6 +355,39 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(withBotMention.text).toContain(seoBot.id);
           expect(withBotMention.text).toContain("botvis_dispatch_bot_task");
 
+          // Mentioning a scheduled task managed by the active Bot injects [Mentioned Schedule Context]
+          const botConv = cp.store.inbox.createConversation({
+            title: "服务器监控对话",
+            botId: seoBot.id,
+            scope: "bot",
+            projectId: null,
+          });
+          const botSchedule = cp.store.schedules.createSchedule({
+            name: "服务器监控 · 每月 CDN/SSL 核对",
+            promptTemplate: "先运行 ./check_certificates.py，然后核对 CDN 与 SSL 证书。",
+            cron: "0 10 1 * *",
+            timezone: "Asia/Shanghai",
+            botId: seoBot.id,
+            enabled: false,
+          });
+          const withScheduleMention = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${botConv.id}`),
+              projectId: ProjectId.make("botvis-chat-project"),
+              messageId: MessageId.make("bot-msg-sched-1"),
+              text: '帮我把 @"服务器监控 · 每月 CDN/SSL 核对" 改成每月 15 号早上 9 点执行并启用',
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(withScheduleMention.text).toContain("[Mentioned Schedule Context]");
+          expect(withScheduleMention.text).toContain(botSchedule.id);
+          expect(withScheduleMention.text).toContain(botSchedule.name);
+          expect(withScheduleMention.text).toContain("0 10 1 * *");
+          expect(withScheduleMention.text).toContain("./check_certificates.py");
+          expect(withScheduleMention.text).toContain("botvis_update_schedule");
+
           // Synthetic bot host project without matching bot/conversation returns empty
           const orphanHost = yield* resolveBotvisTurnContext(
             cp,

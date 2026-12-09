@@ -272,7 +272,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           "Record the user's process preferences in these shared instructions (instructions_update, field per topic), not in AGENTS.md or memory files. Rules for one agent go into that agent's own instructions.";
         // An edited copy of the retired line, as a user may have reworded it.
         const line = custom ? retired.replace("Record", "Always record") : retired;
-        const current = DEFAULT_CUSTOM_INSTRUCTIONS.split("\n")[1] ?? "";
+        const current = DEFAULT_CUSTOM_INSTRUCTIONS.split("\n")[0] ?? "";
         assert.match(
           current,
           /^Change these shared instructions only when the user explicitly asks/,

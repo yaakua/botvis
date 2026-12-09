@@ -49,11 +49,11 @@ func NewService(st *store.Store, disc domain.DiscoveryService) *Service {
 	}
 }
 
-// ListBots returns all configured bot profiles ordered by name.
+// ListBots returns all configured bot profiles ordered by creation time descending (newest first).
 func (s *Service) ListBots(ctx context.Context) ([]domain.BotProfile, error) {
 	rows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT `+botSelectCols+` FROM bots ORDER BY name ASC`,
+		`SELECT `+botSelectCols+` FROM bots ORDER BY created_at DESC, rowid DESC, name ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list bots: %w", err)
@@ -268,6 +268,11 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 		updated.AllowedTags = nonNilSlice(input.AllowedTags)
 	}
 
+	if input.ChatIntro == nil && input.StarterPrompts == nil && botResponsibilityChanged(*existing, updated) {
+		updated.ChatIntro = nil
+		updated.StarterPrompts = []domain.BotStarterPrompt{}
+	}
+
 	saved, err := s.SaveBot(ctx, updated)
 	if err != nil {
 		return domain.BotProfile{}, err
@@ -276,6 +281,97 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 		s.st.Events().Publish(ev)
 	}
 	return saved, nil
+}
+
+func botResponsibilityChanged(prev, next domain.BotProfile) bool {
+	if strings.TrimSpace(prev.Name) != strings.TrimSpace(next.Name) {
+		return true
+	}
+	if strings.TrimSpace(prev.Description) != strings.TrimSpace(next.Description) {
+		return true
+	}
+	if strings.TrimSpace(prev.Instructions) != strings.TrimSpace(next.Instructions) {
+		return true
+	}
+	if strings.TrimSpace(derefStr(prev.CustomRoleLabel)) != strings.TrimSpace(derefStr(next.CustomRoleLabel)) {
+		return true
+	}
+	if strings.TrimSpace(prev.Role) != strings.TrimSpace(next.Role) {
+		return true
+	}
+	if !sameTrimmedStringSlice(prev.Capabilities, next.Capabilities, false) {
+		return true
+	}
+	if !sameTrimmedStringSlice(prev.Tags, next.Tags, true) {
+		return true
+	}
+	if !sameTrimmedStringSlice(prev.SkillIDs, next.SkillIDs, false) {
+		return true
+	}
+	if botProjectScopeKey(prev.ProjectScope) != botProjectScopeKey(next.ProjectScope) {
+		return true
+	}
+	return false
+}
+
+func derefStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func sameTrimmedStringSlice(a, b []string, excludeHostThread bool) bool {
+	na := normalizeStringSliceForCompare(a, excludeHostThread)
+	nb := normalizeStringSliceForCompare(b, excludeHostThread)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeStringSliceForCompare(items []string, excludeHostThread bool) []string {
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if excludeHostThread && strings.HasPrefix(t, "host-thread:") {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func botProjectScopeKey(scope *domain.BotProjectScope) string {
+	if scope == nil {
+		return "mode:all"
+	}
+	mode := strings.TrimSpace(scope.Mode)
+	if mode == "" {
+		mode = "all"
+	}
+	b, _ := json.Marshal(struct {
+		Mode              string   `json:"mode"`
+		ProjectIDs        []string `json:"projectIds"`
+		Tags              []string `json:"tags"`
+		RootGroupIDs      []string `json:"rootGroupIds"`
+		ExcludeProjectIDs []string `json:"excludeProjectIds"`
+	}{
+		Mode:              mode,
+		ProjectIDs:        normalizeStringSliceForCompare(scope.ProjectIDs, false),
+		Tags:              normalizeStringSliceForCompare(scope.Tags, false),
+		RootGroupIDs:      normalizeStringSliceForCompare(scope.RootGroupIDs, false),
+		ExcludeProjectIDs: normalizeStringSliceForCompare(scope.ExcludeProjectIDs, false),
+	})
+	return string(b)
 }
 
 // SaveBot inserts or updates a bot profile in SQLite and mirrors it to assets/bots/.
@@ -537,13 +633,14 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	aRows.Close()
 
 	type runSummary struct {
-		taskID  string
-		status  string
-		sortKey string
+		taskID      string
+		status      string
+		sortKey     string
+		completedAt string
 	}
 	runRows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT task_id, status, COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, ''), created_at)
+		`SELECT task_id, status, COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, ''), created_at), COALESCE(NULLIF(completed_at, ''), NULLIF(updated_at, ''))
 		 FROM runs`,
 	)
 	if err != nil {
@@ -552,7 +649,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	runs := []runSummary{}
 	for runRows.Next() {
 		var r runSummary
-		if err := runRows.Scan(&r.taskID, &r.status, &r.sortKey); err != nil {
+		if err := runRows.Scan(&r.taskID, &r.status, &r.sortKey, &r.completedAt); err != nil {
 			runRows.Close()
 			return nil, err
 		}
@@ -576,6 +673,11 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 			taskSetByBot[t.botID] = make(map[string]struct{})
 		}
 		taskSetByBot[t.botID][t.id] = struct{}{}
+	}
+
+	watermarks, err := s.readOrSeedBotReadWatermarks(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	roster := make([]domain.BotRosterItem, 0, len(bots))
@@ -604,6 +706,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 
 		runningCount := 0
 		var lastRunStatus *string
+		var lastCompletedAt *string
 		for _, r := range runs {
 			if _, ok := botTaskSet[r.taskID]; !ok {
 				continue
@@ -615,19 +718,243 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 			if r.status == "running" || r.status == "checkpointing" || r.status == "handoff" {
 				runningCount++
 			}
+			if (r.status == "completed" || r.status == "failed") && isValidISOTimestamp(r.completedAt) {
+				lastCompletedAt = pickLaterISOTimestamp(lastCompletedAt, &r.completedAt)
+			}
 		}
 
+		effectiveReadAt := effectiveBotReadAt(watermarks, bot.ID)
+		hasUnreadCompletion := runningCount == 0 &&
+			lastCompletedAt != nil &&
+			isISOTimestampAfter(*lastCompletedAt, effectiveReadAt)
+
 		roster = append(roster, domain.BotRosterItem{
-			BotProfile:    bot,
-			Unread:        unread,
-			NeedsAction:   needsAction,
-			Approvals:     approvalsCount,
-			Running:       runningCount,
-			LastRunStatus: lastRunStatus,
+			BotProfile:          bot,
+			Unread:              unread,
+			NeedsAction:         needsAction,
+			Approvals:           approvalsCount,
+			Running:             runningCount,
+			LastRunStatus:       lastRunStatus,
+			LastCompletedAt:     lastCompletedAt,
+			LastReadAt:          effectiveReadAt,
+			HasUnreadCompletion: hasUnreadCompletion,
 		})
 	}
 
 	return roster, nil
+}
+
+const botReadWatermarksMetaKey = "botvis:bot-read-watermarks:v1"
+
+type botReadWatermarks struct {
+	BaselineAt *string           `json:"baselineAt"`
+	ByBotID    map[string]string `json:"byBotId"`
+}
+
+func parseISOTimestamp(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func isValidISOTimestamp(raw string) bool {
+	_, ok := parseISOTimestamp(raw)
+	return ok
+}
+
+func pickLaterISOTimestamp(a, b *string) *string {
+	if a == nil || !isValidISOTimestamp(*a) {
+		if b != nil && isValidISOTimestamp(*b) {
+			v := strings.TrimSpace(*b)
+			return &v
+		}
+		return nil
+	}
+	if b == nil || !isValidISOTimestamp(*b) {
+		v := strings.TrimSpace(*a)
+		return &v
+	}
+	ta, _ := parseISOTimestamp(*a)
+	tb, _ := parseISOTimestamp(*b)
+	if tb.After(ta) {
+		v := strings.TrimSpace(*b)
+		return &v
+	}
+	v := strings.TrimSpace(*a)
+	return &v
+}
+
+func isISOTimestampAfter(candidate string, baseline *string) bool {
+	tc, ok := parseISOTimestamp(candidate)
+	if !ok {
+		return false
+	}
+	if baseline == nil {
+		return true
+	}
+	tb, ok := parseISOTimestamp(*baseline)
+	if !ok {
+		return true
+	}
+	return tc.After(tb)
+}
+
+func effectiveBotReadAt(wm botReadWatermarks, botID string) *string {
+	if ts, ok := wm.ByBotID[botID]; ok && isValidISOTimestamp(ts) {
+		v := strings.TrimSpace(ts)
+		return &v
+	}
+	if wm.BaselineAt != nil && isValidISOTimestamp(*wm.BaselineAt) {
+		v := strings.TrimSpace(*wm.BaselineAt)
+		return &v
+	}
+	return nil
+}
+
+func (s *Service) readOrSeedBotReadWatermarks(ctx context.Context) (botReadWatermarks, error) {
+	raw, found, err := s.st.GetMeta(ctx, botReadWatermarksMetaKey)
+	if err != nil {
+		return botReadWatermarks{}, err
+	}
+	if !found {
+		var hasConv int
+		_ = s.st.DB().QueryRowContext(ctx, `SELECT 1 FROM conversations LIMIT 1`).Scan(&hasConv)
+		initial := botReadWatermarks{
+			ByBotID: map[string]string{},
+		}
+		if hasConv == 1 {
+			nowISO := time.Now().UTC().Format(time.RFC3339Nano)
+			initial.BaselineAt = &nowISO
+		}
+		if encoded, mErr := json.Marshal(initial); mErr == nil {
+			_ = s.st.SetMeta(ctx, botReadWatermarksMetaKey, string(encoded))
+		}
+		return initial, nil
+	}
+
+	wm := botReadWatermarks{
+		ByBotID: map[string]string{},
+	}
+	var parsed struct {
+		BaselineAt *string           `json:"baselineAt"`
+		ByBotID    map[string]string `json:"byBotId"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return wm, nil
+	}
+	if parsed.BaselineAt != nil && isValidISOTimestamp(*parsed.BaselineAt) {
+		v := strings.TrimSpace(*parsed.BaselineAt)
+		wm.BaselineAt = &v
+	}
+	for botID, ts := range parsed.ByBotID {
+		if strings.TrimSpace(botID) != "" && isValidISOTimestamp(ts) {
+			wm.ByBotID[botID] = strings.TrimSpace(ts)
+		}
+	}
+	return wm, nil
+}
+
+// MarkBotRead persists a bot's completion read watermark in app_metadata so read state survives restarts.
+func (s *Service) MarkBotRead(ctx context.Context, botID string, input domain.MarkBotReadInput) (domain.MarkBotReadResult, error) {
+	trimmedID := strings.TrimSpace(botID)
+	if trimmedID == "" {
+		return domain.MarkBotReadResult{}, domain.NewValidationError("botId is required")
+	}
+	bot, err := s.GetBot(ctx, trimmedID)
+	if err != nil {
+		return domain.MarkBotReadResult{}, err
+	}
+	if bot == nil {
+		return domain.MarkBotReadResult{}, domain.NewNotFoundError("bot %q not found", trimmedID)
+	}
+	if input.ReadAt != nil && strings.TrimSpace(*input.ReadAt) != "" && !isValidISOTimestamp(*input.ReadAt) {
+		return domain.MarkBotReadResult{}, domain.NewValidationError("Field 'readAt' must be a valid ISO timestamp")
+	}
+
+	roster, err := s.ListBotRoster(ctx)
+	if err != nil {
+		return domain.MarkBotReadResult{}, err
+	}
+	var lastCompletedAt *string
+	runningCount := 0
+	for i := range roster {
+		if roster[i].ID == trimmedID {
+			lastCompletedAt = roster[i].LastCompletedAt
+			runningCount = roster[i].Running
+			break
+		}
+	}
+
+	wm, err := s.readOrSeedBotReadWatermarks(ctx)
+	if err != nil {
+		return domain.MarkBotReadResult{}, err
+	}
+	if wm.ByBotID == nil {
+		wm.ByBotID = map[string]string{}
+	}
+
+	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
+	if input.Unread {
+		if lastCompletedAt != nil {
+			if completedTime, ok := parseISOTimestamp(*lastCompletedAt); ok {
+				wm.ByBotID[trimmedID] = completedTime.Add(-time.Second).UTC().Format(time.RFC3339Nano)
+			} else {
+				wm.ByBotID[trimmedID] = time.Unix(0, 0).UTC().Format(time.RFC3339Nano)
+			}
+		} else {
+			wm.ByBotID[trimmedID] = time.Unix(0, 0).UTC().Format(time.RFC3339Nano)
+		}
+	} else {
+		requested := nowISO
+		if input.ReadAt != nil && isValidISOTimestamp(*input.ReadAt) {
+			requested = strings.TrimSpace(*input.ReadAt)
+		}
+		next := pickLaterISOTimestamp(&requested, lastCompletedAt)
+		if existing, ok := wm.ByBotID[trimmedID]; ok && isValidISOTimestamp(existing) {
+			next = pickLaterISOTimestamp(next, &existing)
+		}
+		if next != nil {
+			wm.ByBotID[trimmedID] = *next
+		} else {
+			wm.ByBotID[trimmedID] = nowISO
+		}
+	}
+
+	encoded, err := json.Marshal(wm)
+	if err != nil {
+		return domain.MarkBotReadResult{}, fmt.Errorf("marshal bot read watermarks: %w", err)
+	}
+	if err := s.st.SetMeta(ctx, botReadWatermarksMetaKey, string(encoded)); err != nil {
+		return domain.MarkBotReadResult{}, err
+	}
+
+	lastReadAt := effectiveBotReadAt(wm, trimmedID)
+	hasUnreadCompletion := runningCount == 0 &&
+		lastCompletedAt != nil &&
+		isISOTimestampAfter(*lastCompletedAt, lastReadAt)
+
+	if ev, evErr := s.st.Events().Append(ctx, "bot", trimmedID, "bot.read_updated", map[string]any{
+		"botId":               trimmedID,
+		"lastReadAt":          lastReadAt,
+		"unread":              input.Unread,
+		"hasUnreadCompletion": hasUnreadCompletion,
+	}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+
+	return domain.MarkBotReadResult{
+		BotID:               trimmedID,
+		LastReadAt:          lastReadAt,
+		HasUnreadCompletion: hasUnreadCompletion,
+	}, nil
 }
 
 // GetBotActivity returns a bot's roster summary along with its tasks, runs, approvals, conversations, and memories.
@@ -865,7 +1192,7 @@ func (s *Service) loadProjects(ctx context.Context) ([]domain.ProjectInstance, e
 		        remote_url, default_branch, scan_fingerprint, kind, derived_tags, user_tags, aliases,
 		        logo_ref, user_logo_ref, logo_artifact_id, status, health_status, health_source,
 		        health_summary, health_observed_at, last_seen_at, created_at, updated_at
-		 FROM projects ORDER BY name ASC`,
+		 FROM projects ORDER BY created_at DESC, rowid DESC, name ASC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)

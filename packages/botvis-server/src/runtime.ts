@@ -76,6 +76,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import { registerExternalBotSyncListener } from "../../../apps/server/src/extensionApi.ts";
+import { hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
 import { buildBotOnboardingPrompt, resolveOnboardingLocale } from "./botOnboarding.ts";
 import {
   reconcileStaleBotvisChatMessages,
@@ -702,7 +703,14 @@ export class BotvisControlPlane {
   updateBot(botId: string, patch: Partial<Omit<BotProfile, "id" | "createdAt">>): BotProfile {
     const existing = this.store.getBot(botId);
     if (!existing) throw new NotFoundError(`Bot "${botId}" not found`);
-    const updated = this.store.updateBot(botId, patch);
+    const shouldResetChatProfile =
+      patch.chatIntro === undefined &&
+      patch.starterPrompts === undefined &&
+      hasBotResponsibilityPatchChanged(existing, patch);
+    const effectivePatch = shouldResetChatProfile
+      ? { ...patch, chatIntro: null, starterPrompts: [] }
+      : patch;
+    const updated = this.store.updateBot(botId, effectivePatch);
     this.assetMirror.writeBot(updated);
     this.syncBotOntologyEntity(updated);
     this.publishDomainEvent("bot", updated.id, "bot.updated", { bot: updated });

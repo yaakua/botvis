@@ -178,3 +178,34 @@ export function codexCardProvider(input: {
     welcomeAgentState(provider, input.settings) === "checking";
   return open ? provider : null;
 }
+
+export const DEFAULT_WELCOME_SETTINGS_RETURN_PATH = "/settings/general";
+
+/**
+ * Accepts only internal Settings paths so a crafted query string cannot bounce the Back button
+ * outside the app or to an unrelated route.
+ */
+export function parseWelcomeReturnTo(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/settings")) return undefined;
+  if (trimmed.startsWith("//") || trimmed.includes("\\")) return undefined;
+  if (
+    trimmed.length > "/settings".length &&
+    trimmed["/settings".length] !== "/" &&
+    trimmed["/settings".length] !== "?" &&
+    trimmed["/settings".length] !== "#"
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function resolveWelcomeBackTarget(input: {
+  readonly returnTo?: string | undefined;
+  readonly onboardingCompleted: boolean;
+}): string | undefined {
+  const safeReturnTo = parseWelcomeReturnTo(input.returnTo);
+  if (safeReturnTo !== undefined) return safeReturnTo;
+  return input.onboardingCompleted ? DEFAULT_WELCOME_SETTINGS_RETURN_PATH : undefined;
+}

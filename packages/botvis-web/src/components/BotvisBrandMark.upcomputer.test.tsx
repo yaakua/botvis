@@ -1,8 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  resolveBotLiveMotion,
+  resolveBotMotionStyle,
+} from "~/components/bot-character-configurable/BotStatusProps";
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 
+import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 
 describe("BotvisBrandMark", () => {
@@ -40,11 +45,13 @@ describe("BotvisBrandCharacter", () => {
     expect(html).toContain('class="cbc cbc-brand"');
     expect(html).toContain('data-brand="botvis"');
     expect(html).toContain('data-state="working"');
+    expect(html).toContain('data-live="working"');
     expect(html).toContain('data-detail="regular"');
     expect(html).toContain('viewBox="0 0 128 128"');
     expect(html).toContain("cbc-shadow");
     expect(html).toContain("cbc-pose");
     expect(html).toContain("cbc-eyes");
+    expect(html).toContain("cbc-gaze");
     expect(html).toContain("cbc-blink");
     expect(html).toContain("cbc-brand-visor");
     expect(html).toContain("cbc-brand-dot");
@@ -56,5 +63,58 @@ describe("BotvisBrandCharacter", () => {
     const html = renderToStaticMarkup(<BotvisBrandCharacter state="idle" size={24} decorative />);
     expect(html).toContain('data-detail="compact"');
     expect(html).toContain('viewBox="0 10 128 128"');
+    expect(html).not.toContain("data-live=");
+  });
+
+  it("activates live eye motion for focused and working bots with per-bot phase offsets", () => {
+    expect(resolveBotLiveMotion("idle", false)).toBeUndefined();
+    expect(resolveBotLiveMotion("idle", true)).toBe("active");
+    expect(resolveBotLiveMotion("waiting", true)).toBe("active");
+    expect(resolveBotLiveMotion("working", false)).toBe("working");
+    expect(resolveBotLiveMotion("working", true)).toBe("working");
+
+    expect(resolveBotMotionStyle("bot-a", undefined)).toBeUndefined();
+    const activeStyle = resolveBotMotionStyle("bot-a", "active") as Record<string, string>;
+    expect(activeStyle["--cbc-delay-gaze"]).toBe("0s");
+    const workingA = resolveBotMotionStyle("bot-a", "working") as Record<string, string>;
+    const workingB = resolveBotMotionStyle("bot-b", "working") as Record<string, string>;
+    expect(workingA["--cbc-delay-gaze"]).not.toBe(workingB["--cbc-delay-gaze"]);
+
+    const focusedHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="cloud:coral"
+        botId="bot-monitor"
+        state="idle"
+        active
+        size={32}
+        decorative
+      />,
+    );
+    expect(focusedHtml).toContain('data-live="active"');
+    expect(focusedHtml).toContain("cbc-gaze");
+    expect(focusedHtml).toContain("--cbc-delay-gaze:0s");
+
+    const runningHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="cloud:coral"
+        botId="bot-monitor"
+        state="working"
+        size={32}
+        decorative
+      />,
+    );
+    expect(runningHtml).toContain('data-live="working"');
+    expect(runningHtml).toContain("cbc-gaze");
+
+    const idleHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="cloud:coral"
+        botId="bot-monitor"
+        state="idle"
+        size={32}
+        decorative
+      />,
+    );
+    expect(idleHtml).not.toContain("data-live=");
   });
 });

@@ -564,6 +564,7 @@ export function BotRow({
                     id={bot.agent.id}
                     appearance={bot.appearance}
                     state={status.state}
+                    active={active}
                     size={20}
                   />
                 </span>

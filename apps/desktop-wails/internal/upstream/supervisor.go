@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,6 +42,7 @@ type Options struct {
 	EntryPath        string
 	RepoRoot         string
 	BaseDir          string
+	DataDir          string
 	Host             string
 	Port             int
 	BootstrapToken   string
@@ -290,8 +292,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	args = append(args, s.opts.EntryPath, "--bootstrap-fd", fmt.Sprintf("%d", bootstrapFd))
 	cmd := exec.Command(s.opts.NodeBinary, args...)
-	if s.opts.RepoRoot != "" {
+	if s.opts.RepoRoot != "" && fileExists(filepath.Join(s.opts.RepoRoot, "apps", "server", "dist", "bin.mjs")) {
 		cmd.Dir = s.opts.RepoRoot
+	} else if entryDir := filepath.Dir(s.opts.EntryPath); entryDir != "" {
+		serverRoot := filepath.Dir(entryDir)
+		if info, statErr := os.Stat(serverRoot); statErr == nil && info.IsDir() {
+			cmd.Dir = serverRoot
+		}
 	}
 	if useExtraBootFd {
 		// Child inherits fd 3 = bootstrap pipe, fd 4 = telemetry pipe (matching DesktopBackendManager.ts).
@@ -383,7 +390,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		Host:                     s.opts.Host,
 		DesktopBootstrapToken:    bootToken,
 		DesktopBootstrapSecret:   s.opts.BootstrapSecret,
-		ShellEnvironmentPrepared: true,
+		// Wails GUI launches inherit a minimal OS PATH (e.g. /usr/bin:/bin on macOS Finder)
+		// without pre-hydrating the user's login shell environment, so let the upstream
+		// server run fixPath() to discover user-installed provider CLIs.
+		ShellEnvironmentPrepared: false,
 		TailscaleServeEnabled:    false,
 		TailscaleServePort:       443,
 		DesktopTelemetryFd:       telemetryFd,
@@ -687,6 +697,73 @@ func (s *Supervisor) ExchangeDesktopBearerToken(ctx context.Context) (string, er
 	return s.cachedBearerToken, nil
 }
 
+// PairingCredential is a one-time remote pairing credential minted by the upstream Node server.
+type PairingCredential struct {
+	ID         string `json:"id"`
+	Credential string `json:"credential"`
+	Label      string `json:"label,omitempty"`
+	ExpiresAt  string `json:"expiresAt"`
+}
+
+// CreatePairingCredential asks the upstream Node server for a one-time pairing token
+// usable by remote web and mobile clients via POST /oauth/token.
+func (s *Supervisor) CreatePairingCredential(ctx context.Context, label *string) (PairingCredential, error) {
+	s.mu.RLock()
+	ready := s.status.Ready
+	baseURL := s.baseURL
+	s.mu.RUnlock()
+
+	if !ready || baseURL == nil {
+		return PairingCredential{}, errors.New("upstream backend is not ready")
+	}
+
+	bearer, err := s.ExchangeDesktopBearerToken(ctx)
+	if err != nil {
+		return PairingCredential{}, err
+	}
+	if strings.TrimSpace(bearer) == "" {
+		return PairingCredential{}, errors.New("upstream desktop bearer token unavailable")
+	}
+
+	payload := map[string]any{}
+	if label != nil && strings.TrimSpace(*label) != "" {
+		payload["label"] = strings.TrimSpace(*label)
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return PairingCredential{}, err
+	}
+
+	endpoint := baseURL.ResolveReference(&url.URL{Path: "/api/auth/pairing-token"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return PairingCredential{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return PairingCredential{}, fmt.Errorf("create upstream pairing credential: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PairingCredential{}, fmt.Errorf("upstream /api/auth/pairing-token returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+
+	var cred PairingCredential
+	if err := json.Unmarshal(respBytes, &cred); err != nil {
+		return PairingCredential{}, fmt.Errorf("decode /api/auth/pairing-token response: %w", err)
+	}
+	if strings.TrimSpace(cred.Credential) == "" {
+		return PairingCredential{}, errors.New("upstream /api/auth/pairing-token returned empty credential")
+	}
+	return cred, nil
+}
+
 // ValidateAccessToken verifies an upstream-issued Bearer token via /api/auth/session and returns its granted scopes.
 func (s *Supervisor) ValidateAccessToken(ctx context.Context, token string) ([]string, bool) {
 	token = strings.TrimSpace(token)
@@ -766,6 +843,9 @@ func (s *Supervisor) buildReverseProxy(target *url.URL) http.Handler {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
+			if pr.In.Header.Get("X-Botvis-Relay-Forwarded") == "1" && pr.In.URL.Path == defaultReadinessPath {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// The Go gateway's corsMiddleware owns CORS headers (including echoing
@@ -778,6 +858,32 @@ func (s *Supervisor) buildReverseProxy(target *url.URL) http.Handler {
 			resp.Header.Del("Access-Control-Allow-Headers")
 			resp.Header.Del("Access-Control-Expose-Headers")
 			resp.Header.Del("Access-Control-Max-Age")
+
+			// Path-routed public relays (/m/<machineId>/...) rewrite external URLs and forward
+			// stateless tunnel frames, so disable client DPoP renewal to keep Bearer tokens working cleanly.
+			if resp.Request != nil &&
+				resp.Request.Header.Get("X-Botvis-Relay-Forwarded") == "1" &&
+				resp.Request.URL.Path == defaultReadinessPath &&
+				resp.StatusCode == http.StatusOK &&
+				resp.Body != nil {
+				raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				var doc map[string]any
+				if err := json.Unmarshal(raw, &doc); err == nil {
+					if caps, ok := doc["capabilities"].(map[string]any); ok {
+						caps["accessTokenRenewal"] = false
+						if rewritten, mErr := json.Marshal(doc); mErr == nil {
+							raw = rewritten
+						}
+					}
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(raw))
+				resp.ContentLength = int64(len(raw))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+			}
 			return nil
 		},
 		FlushInterval: -1,
@@ -851,6 +957,11 @@ func (s *Supervisor) buildChildEnv() []string {
 		overrides["UPCOMPUTER_HOME"] = s.opts.BaseDir
 		overrides["T3CODE_HOME"] = s.opts.BaseDir
 	}
+	if dataDir := strings.TrimSpace(s.opts.DataDir); dataDir != "" {
+		overrides["BOTVIS_DATA_DIR"] = dataDir
+	} else if s.opts.BaseDir != "" {
+		overrides["BOTVIS_DATA_DIR"] = s.opts.BaseDir
+	}
 	if ver := strings.TrimSpace(s.opts.DesktopVersion); ver != "" {
 		overrides["T3CODE_DESKTOP_VERSION"] = ver
 	}
@@ -864,6 +975,23 @@ func (s *Supervisor) buildChildEnv() []string {
 	if !hasBackendURLEnv {
 		if backendURL := strings.TrimSpace(s.opts.BackendURL); backendURL != "" {
 			overrides["BOTVIS_BACKEND_URL"] = backendURL
+		}
+	}
+	if nodeBin := strings.TrimSpace(s.opts.NodeBinary); filepath.IsAbs(nodeBin) {
+		nodeDir := filepath.Dir(nodeBin)
+		pathKey := "PATH"
+		existingPath := ""
+		for _, entry := range base {
+			if k, v, ok := strings.Cut(entry, "="); ok && strings.EqualFold(k, "PATH") {
+				pathKey = k
+				existingPath = v
+				break
+			}
+		}
+		if existingPath == "" {
+			overrides[pathKey] = nodeDir
+		} else if !strings.Contains(existingPath, nodeDir) {
+			overrides[pathKey] = nodeDir + string(os.PathListSeparator) + existingPath
 		}
 	}
 	out := make([]string, 0, len(base)+len(overrides))

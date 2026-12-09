@@ -41,16 +41,19 @@ export function isBotCompletionUnread(
   }
   if (localOverride) {
     if (localOverride.mode === "unread") {
-      return localOverride.targetCompletedAt === bot.lastCompletedAt;
+      if (localOverride.targetCompletedAt === bot.lastCompletedAt) {
+        return true;
+      }
+    } else {
+      const overrideMs = Date.parse(localOverride.readAt);
+      const serverReadMs = bot.lastReadAt ? Date.parse(bot.lastReadAt) : Number.NaN;
+      const effectiveMs = Math.max(
+        Number.isNaN(overrideMs) ? -Infinity : overrideMs,
+        Number.isNaN(serverReadMs) ? -Infinity : serverReadMs,
+      );
+      if (effectiveMs === -Infinity) return true;
+      return completedMs > effectiveMs;
     }
-    const overrideMs = Date.parse(localOverride.readAt);
-    const serverReadMs = bot.lastReadAt ? Date.parse(bot.lastReadAt) : Number.NaN;
-    const effectiveMs = Math.max(
-      Number.isNaN(overrideMs) ? -Infinity : overrideMs,
-      Number.isNaN(serverReadMs) ? -Infinity : serverReadMs,
-    );
-    if (effectiveMs === -Infinity) return true;
-    return completedMs > effectiveMs;
   }
   if (typeof bot.hasUnreadCompletion === "boolean") {
     return bot.hasUnreadCompletion;
@@ -120,11 +123,33 @@ export function resolveBotSidebarStatus(
 
   const attention = bot.approvals + bot.needsAction;
   if (attention > 0) {
+    if (bot.approvals > 0 && bot.needsAction > 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel: t(`${attention} pending`, `${attention} 待处理`),
+        fullLabel: t(
+          `${bot.approvals} approval, ${bot.needsAction} task needs action`,
+          `${bot.approvals} 项待审批，${bot.needsAction} 项待处理任务`,
+        ),
+      };
+    }
+    if (bot.approvals > 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel: t(`${bot.approvals} approval`, `${bot.approvals} 待审批`),
+        fullLabel: t(
+          `${bot.approvals} pending approval or confirmation`,
+          `${bot.approvals} 项待审批或待确认`,
+        ),
+      };
+    }
     return {
       kind: "attention",
       count: attention,
-      compactLabel: t(`${attention} action`, `${attention} 待处理`),
-      fullLabel: t(`${attention} needs attention`, `${attention} 项待确认`),
+      compactLabel: t(`${bot.needsAction} action`, `${bot.needsAction} 待处理`),
+      fullLabel: t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
     };
   }
 
@@ -166,6 +191,585 @@ export function resolveBotSidebarPreview(
     formatSidebarPreviewText(bot.customRoleLabel) ??
     fallbackReadyText
   );
+}
+
+export type BotContextMenuAction =
+  | "new-chat"
+  | "pin"
+  | "unpin"
+  | "mark-read"
+  | "mark-unread"
+  | "move-to-group"
+  | "remove-from-group"
+  | "settings"
+  | "schedules"
+  | "tasks"
+  | "projects"
+  | "memories"
+  | "skills"
+  | "delete";
+
+export interface BotContextMenuItem<T extends string = BotContextMenuAction> {
+  id: T;
+  label: string;
+  icon?: string;
+  destructive?: boolean;
+  separatorBefore?: boolean;
+}
+
+export type BotSidebarPanelContextMenuAction = "new-group" | "new-bot";
+
+export type BotGroupContextMenuAction =
+  | "new-subgroup"
+  | "rename-group"
+  | "toggle-collapse"
+  | "delete-group";
+
+export interface BotSidebarGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly collapsed: boolean;
+}
+
+export interface BotSidebarLayout {
+  readonly groups: ReadonlyArray<BotSidebarGroup>;
+  readonly botGroupById: Readonly<Record<string, string>>;
+  readonly botOrder: ReadonlyArray<string>;
+}
+
+export const EMPTY_BOT_SIDEBAR_LAYOUT: BotSidebarLayout = {
+  groups: [],
+  botGroupById: {},
+  botOrder: [],
+};
+
+export function getBotGroupDepth(
+  groups: ReadonlyArray<BotSidebarGroup>,
+  groupId: string,
+): 1 | 2 | null {
+  const group = groups.find((entry) => entry.id === groupId);
+  if (!group) return null;
+  if (group.parentId === null) return 1;
+  const parent = groups.find((entry) => entry.id === group.parentId);
+  if (!parent || parent.parentId !== null) return null;
+  return 2;
+}
+
+export function normalizeBotSidebarLayout(raw: unknown): BotSidebarLayout {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return EMPTY_BOT_SIDEBAR_LAYOUT;
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const candidateGroups: BotSidebarGroup[] = [];
+  const seenGroupIds = new Set<string>();
+  for (const entry of rawGroups) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!id || !name || seenGroupIds.has(id)) continue;
+    seenGroupIds.add(id);
+    const parentId =
+      typeof rec.parentId === "string" && rec.parentId.trim().length > 0
+        ? rec.parentId.trim()
+        : null;
+    candidateGroups.push({
+      id,
+      name,
+      parentId,
+      collapsed: rec.collapsed === true,
+    });
+  }
+
+  // Enforce max 2 levels: level-1 groups have parentId === null;
+  // level-2 groups must reference an existing level-1 group.
+  const level1Ids = new Set(
+    candidateGroups.filter((group) => group.parentId === null).map((group) => group.id),
+  );
+  const validGroups: BotSidebarGroup[] = [];
+  const validGroupIds = new Set<string>();
+  for (const group of candidateGroups) {
+    if (group.parentId === null) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    } else if (group.parentId !== group.id && level1Ids.has(group.parentId)) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    }
+  }
+
+  const botGroupById: Record<string, string> = {};
+  if (
+    obj.botGroupById &&
+    typeof obj.botGroupById === "object" &&
+    !Array.isArray(obj.botGroupById)
+  ) {
+    for (const [botId, groupId] of Object.entries(obj.botGroupById as Record<string, unknown>)) {
+      if (botId.length > 0 && typeof groupId === "string" && validGroupIds.has(groupId)) {
+        botGroupById[botId] = groupId;
+      }
+    }
+  }
+
+  const botOrder: string[] = [];
+  const seenBotIds = new Set<string>();
+  if (Array.isArray(obj.botOrder)) {
+    for (const id of obj.botOrder) {
+      if (typeof id === "string" && id.length > 0 && !seenBotIds.has(id)) {
+        seenBotIds.add(id);
+        botOrder.push(id);
+      }
+    }
+  }
+
+  return {
+    groups: validGroups,
+    botGroupById,
+    botOrder,
+  };
+}
+
+export function orderBotsStably<T extends Pick<BotRosterItem, "id" | "name" | "createdAt">>(
+  bots: ReadonlyArray<T>,
+  botOrder: ReadonlyArray<string>,
+): T[] {
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < botOrder.length; i += 1) {
+    const id = botOrder[i];
+    if (id !== undefined && !indexById.has(id)) {
+      indexById.set(id, i);
+    }
+  }
+  return bots
+    .map((bot, fallbackIndex) => ({
+      bot,
+      orderIndex: indexById.get(bot.id),
+      createdAtMs: bot.createdAt ? Date.parse(bot.createdAt) : Number.NaN,
+      fallbackIndex,
+    }))
+    .sort((a, b) => {
+      // Newly added / unordered bots appear at the front, sorted by createdAt DESC,
+      // while bots with a saved manual order preserve that manual order underneath.
+      if (a.orderIndex === undefined && b.orderIndex !== undefined) return -1;
+      if (a.orderIndex !== undefined && b.orderIndex === undefined) return 1;
+      if (a.orderIndex !== undefined && b.orderIndex !== undefined) {
+        return a.orderIndex - b.orderIndex;
+      }
+      const aValid = !Number.isNaN(a.createdAtMs);
+      const bValid = !Number.isNaN(b.createdAtMs);
+      if (aValid && bValid && a.createdAtMs !== b.createdAtMs) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      if (aValid !== bValid) {
+        return aValid ? -1 : 1;
+      }
+      const aRaw = a.bot.createdAt ?? "";
+      const bRaw = b.bot.createdAt ?? "";
+      if (aRaw !== bRaw) {
+        return bRaw.localeCompare(aRaw);
+      }
+      return a.fallbackIndex - b.fallbackIndex;
+    })
+    .map((entry) => entry.bot);
+}
+
+export function createBotGroup(
+  layout: BotSidebarLayout,
+  input: { readonly id: string; readonly name: string; readonly parentId?: string | null },
+): BotSidebarLayout {
+  const trimmedName = input.name.trim();
+  const trimmedId = input.id.trim();
+  if (!trimmedName || !trimmedId) return layout;
+  if (layout.groups.some((group) => group.id === trimmedId)) return layout;
+
+  const parentId = input.parentId ?? null;
+  if (parentId !== null) {
+    const parentDepth = getBotGroupDepth(layout.groups, parentId);
+    // Max 2 levels: only level-1 groups can have children.
+    if (parentDepth !== 1) return layout;
+  }
+
+  const nextGroups = layout.groups.map((group) =>
+    parentId !== null && group.id === parentId && group.collapsed
+      ? { ...group, collapsed: false }
+      : group,
+  );
+
+  return {
+    ...layout,
+    groups: [
+      ...nextGroups,
+      {
+        id: trimmedId,
+        name: trimmedName,
+        parentId,
+        collapsed: false,
+      },
+    ],
+  };
+}
+
+export function renameBotGroup(
+  layout: BotSidebarLayout,
+  groupId: string,
+  name: string,
+): BotSidebarLayout {
+  const trimmed = name.trim();
+  if (!trimmed) return layout;
+  let changed = false;
+  const nextGroups = layout.groups.map((group) => {
+    if (group.id !== groupId || group.name === trimmed) return group;
+    changed = true;
+    return { ...group, name: trimmed };
+  });
+  return changed ? { ...layout, groups: nextGroups } : layout;
+}
+
+export function toggleBotGroupCollapsed(
+  layout: BotSidebarLayout,
+  groupId: string,
+): BotSidebarLayout {
+  let changed = false;
+  const nextGroups = layout.groups.map((group) => {
+    if (group.id !== groupId) return group;
+    changed = true;
+    return { ...group, collapsed: !group.collapsed };
+  });
+  return changed ? { ...layout, groups: nextGroups } : layout;
+}
+
+export function deleteBotGroup(layout: BotSidebarLayout, groupId: string): BotSidebarLayout {
+  const target = layout.groups.find((group) => group.id === groupId);
+  if (!target) return layout;
+
+  const removedIds = new Set<string>([groupId]);
+  for (const group of layout.groups) {
+    if (group.parentId === groupId) {
+      removedIds.add(group.id);
+    }
+  }
+
+  const nextGroups = layout.groups.filter((group) => !removedIds.has(group.id));
+  const fallbackParentId = target.parentId;
+  const nextBotGroupById: Record<string, string> = {};
+  for (const [botId, assignedGroupId] of Object.entries(layout.botGroupById)) {
+    if (removedIds.has(assignedGroupId)) {
+      if (fallbackParentId !== null && !removedIds.has(fallbackParentId)) {
+        nextBotGroupById[botId] = fallbackParentId;
+      }
+      continue;
+    }
+    nextBotGroupById[botId] = assignedGroupId;
+  }
+
+  return {
+    ...layout,
+    groups: nextGroups,
+    botGroupById: nextBotGroupById,
+  };
+}
+
+export function moveBotToGroup(
+  layout: BotSidebarLayout,
+  botId: string,
+  targetGroupId: string | null,
+): BotSidebarLayout {
+  if (targetGroupId !== null && !layout.groups.some((group) => group.id === targetGroupId)) {
+    return layout;
+  }
+  const currentGroupId = layout.botGroupById[botId] ?? null;
+  const nextBotGroupById = { ...layout.botGroupById };
+  if (targetGroupId === null) {
+    delete nextBotGroupById[botId];
+  } else {
+    nextBotGroupById[botId] = targetGroupId;
+  }
+  const nextGroups =
+    targetGroupId !== null
+      ? layout.groups.map((group) =>
+          group.id === targetGroupId && group.collapsed ? { ...group, collapsed: false } : group,
+        )
+      : layout.groups;
+
+  if (currentGroupId === targetGroupId && nextGroups === layout.groups) {
+    return layout;
+  }
+
+  return {
+    ...layout,
+    groups: nextGroups,
+    botGroupById: nextBotGroupById,
+  };
+}
+
+export function reorderBotInLayout(
+  layout: BotSidebarLayout,
+  input: {
+    readonly allBotIds: ReadonlyArray<string>;
+    readonly draggedBotId: string;
+    readonly targetBotId: string;
+    readonly position: "before" | "after";
+    readonly targetGroupId: string | null;
+  },
+): BotSidebarLayout {
+  const { allBotIds, draggedBotId, targetBotId, position, targetGroupId } = input;
+  if (draggedBotId === targetBotId) return layout;
+
+  const inSavedOrder = new Set(layout.botOrder);
+  const baseOrder: string[] = [];
+  const seen = new Set<string>();
+  for (const id of allBotIds) {
+    if (!inSavedOrder.has(id) && !seen.has(id)) {
+      seen.add(id);
+      baseOrder.push(id);
+    }
+  }
+  for (const id of layout.botOrder) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      baseOrder.push(id);
+    }
+  }
+
+  const withoutDragged = baseOrder.filter((id) => id !== draggedBotId);
+  const targetIndex = withoutDragged.indexOf(targetBotId);
+  if (targetIndex === -1) return layout;
+
+  const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
+  const nextOrder = [
+    ...withoutDragged.slice(0, insertIndex),
+    draggedBotId,
+    ...withoutDragged.slice(insertIndex),
+  ];
+
+  const withGroup = moveBotToGroup(layout, draggedBotId, targetGroupId);
+  return {
+    ...withGroup,
+    botOrder: nextOrder,
+  };
+}
+
+export function reorderBotGroup(
+  layout: BotSidebarLayout,
+  input: {
+    readonly draggedGroupId: string;
+    readonly targetGroupId: string;
+    readonly position: "before" | "after";
+  },
+): BotSidebarLayout {
+  const { draggedGroupId, targetGroupId, position } = input;
+  if (draggedGroupId === targetGroupId) return layout;
+  const dragged = layout.groups.find((group) => group.id === draggedGroupId);
+  const target = layout.groups.find((group) => group.id === targetGroupId);
+  if (!dragged || !target || dragged.parentId !== target.parentId) {
+    return layout;
+  }
+
+  const withoutDragged = layout.groups.filter((group) => group.id !== draggedGroupId);
+  const targetIndex = withoutDragged.findIndex((group) => group.id === targetGroupId);
+  if (targetIndex === -1) return layout;
+  const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
+
+  return {
+    ...layout,
+    groups: [
+      ...withoutDragged.slice(0, insertIndex),
+      dragged,
+      ...withoutDragged.slice(insertIndex),
+    ],
+  };
+}
+
+export function reorderPinnedBotIds(
+  pinnedIds: ReadonlyArray<string>,
+  input: {
+    readonly defaultBotId: string;
+    readonly draggedBotId: string;
+    readonly targetBotId: string;
+    readonly position: "before" | "after";
+  },
+): string[] {
+  const { defaultBotId, draggedBotId, targetBotId, position } = input;
+  if (draggedBotId === defaultBotId || draggedBotId === targetBotId) {
+    return [...pinnedIds];
+  }
+  const rest = pinnedIds.filter((id) => id !== defaultBotId && id !== draggedBotId);
+  if (targetBotId === defaultBotId) {
+    return [defaultBotId, draggedBotId, ...rest];
+  }
+  const targetIndex = rest.indexOf(targetBotId);
+  if (targetIndex === -1) return [...pinnedIds];
+  const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
+  return [defaultBotId, ...rest.slice(0, insertIndex), draggedBotId, ...rest.slice(insertIndex)];
+}
+
+export function buildSidebarPanelContextMenuItems(
+  t: BotvisTextTranslator,
+): BotContextMenuItem<BotSidebarPanelContextMenuAction>[] {
+  return [
+    {
+      id: "new-group",
+      label: t("New Group", "新建分组"),
+      icon: "folder-plus",
+    },
+    {
+      id: "new-bot",
+      label: t("New Bot", "新建 Bot"),
+      icon: "bot",
+    },
+  ];
+}
+
+export function buildBotGroupContextMenuItems(input: {
+  readonly depth: 1 | 2;
+  readonly collapsed: boolean;
+  readonly t: BotvisTextTranslator;
+}): BotContextMenuItem<BotGroupContextMenuAction>[] {
+  const { depth, collapsed, t } = input;
+  const items: BotContextMenuItem<BotGroupContextMenuAction>[] = [];
+  if (depth === 1) {
+    items.push({
+      id: "new-subgroup",
+      label: t("New Subgroup", "新建子分组"),
+      icon: "folder-plus",
+    });
+  }
+  items.push(
+    {
+      id: "rename-group",
+      label: t("Rename Group", "重命名分组"),
+      icon: "pencil",
+    },
+    {
+      id: "toggle-collapse",
+      label: collapsed ? t("Expand Group", "展开分组") : t("Collapse Group", "收起分组"),
+      icon: "folder",
+    },
+    {
+      id: "delete-group",
+      label: t("Delete Group", "删除分组"),
+      icon: "trash",
+      destructive: true,
+      separatorBefore: true,
+    },
+  );
+  return items;
+}
+
+export function buildBotContextMenuItems(input: {
+  readonly isDefaultBot: boolean;
+  readonly isPinned: boolean;
+  readonly isUnread: boolean;
+  readonly canMarkUnread: boolean;
+  readonly hasGroups?: boolean;
+  readonly inGroup?: boolean;
+  readonly t: BotvisTextTranslator;
+}): BotContextMenuItem[] {
+  const { isDefaultBot, isPinned, isUnread, canMarkUnread, hasGroups, inGroup, t } = input;
+  const items: BotContextMenuItem[] = [
+    {
+      id: "new-chat",
+      label: t("New Chat", "新建对话"),
+      icon: "message-square-plus",
+    },
+  ];
+
+  if (!isDefaultBot) {
+    items.push(
+      isPinned
+        ? {
+            id: "unpin",
+            label: t("Unpin Bot", "取消置顶"),
+            icon: "pin-off",
+          }
+        : {
+            id: "pin",
+            label: t("Pin Bot", "置顶 Bot"),
+            icon: "pin",
+          },
+    );
+  }
+
+  if (isUnread) {
+    items.push({
+      id: "mark-read",
+      label: t("Mark as read", "标为已读"),
+      icon: "circle-check",
+    });
+  } else if (canMarkUnread) {
+    items.push({
+      id: "mark-unread",
+      label: t("Mark as unread", "标为未读"),
+      icon: "mail-open",
+    });
+  }
+
+  if (!isPinned && (hasGroups || inGroup)) {
+    if (hasGroups) {
+      items.push({
+        id: "move-to-group",
+        label: t("Move to Group...", "移至分组..."),
+        icon: "folder-tree",
+        separatorBefore: true,
+      });
+    }
+    if (inGroup) {
+      items.push({
+        id: "remove-from-group",
+        label: t("Remove from Group", "移出分组"),
+        icon: "folder",
+        ...(!hasGroups ? { separatorBefore: true } : {}),
+      });
+    }
+  }
+
+  items.push(
+    {
+      id: "settings",
+      label: t("Bot Settings", "Bot 设置"),
+      icon: "settings",
+      separatorBefore: true,
+    },
+    {
+      id: "schedules",
+      label: t("Schedules", "定时任务"),
+      icon: "clock",
+    },
+    {
+      id: "tasks",
+      label: t("Tasks", "任务列表"),
+      icon: "list-todo",
+    },
+    {
+      id: "projects",
+      label: t("Projects", "关联项目"),
+      icon: "folder",
+    },
+    {
+      id: "memories",
+      label: t("Memories", "记忆管理"),
+      icon: "brain",
+    },
+    {
+      id: "skills",
+      label: t("Skills", "技能管理"),
+      icon: "wrench",
+    },
+  );
+
+  if (!isDefaultBot) {
+    items.push({
+      id: "delete",
+      label: t("Delete Bot", "删除 Bot"),
+      icon: "trash",
+      destructive: true,
+      separatorBefore: true,
+    });
+  }
+
+  return items;
 }
 
 export function sortBotsByRecentActivity(

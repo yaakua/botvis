@@ -47,7 +47,7 @@ function makeProject(
 function makeScope(projects: ReadonlyArray<EnvironmentProject>): HomeProjectScope {
   return {
     key: "github.com/t3tools/t3code",
-    title: "T3 Code",
+    title: "Botvis",
     representative: projects[0]!,
     projects,
     projectRefs: projects.map((project) => ({
@@ -348,14 +348,36 @@ describe("newTaskDestination", () => {
     ).toEqual(picker);
   });
 
-  it("opens the picker rather than the first project when nothing matches", () => {
+  it("opens directly into the first real project draft when 2+ real projects exist and nothing matches", () => {
     expect(
       destination({
         useLastProject: true,
         projects: [makeProject("first"), makeProject("second")],
         current: makeProject("removed"),
       }),
-    ).toEqual(picker);
+    ).toEqual({
+      draft: { requestId: "request", environmentId: "environment", projectId: "first" },
+    });
+  });
+
+  it("ignores internal botvis chat projects when selecting a destination", () => {
+    const internal = makeProject("botvis-chat-project", "environment", {
+      title: "botvis-chat",
+      workspaceRoot: "/tmp/botvis-chat",
+    });
+    const first = makeProject("first");
+    const second = makeProject("second");
+    expect(
+      destination({
+        useLastProject: true,
+        projects: [internal, first, second],
+        current: internal,
+        filtered: internal,
+        last: { environmentId: "environment", projectId: "botvis-chat-project" },
+      }),
+    ).toEqual({
+      draft: { requestId: "request", environmentId: "environment", projectId: "first" },
+    });
   });
 
   it("always opens the picker when the preference is off", () => {

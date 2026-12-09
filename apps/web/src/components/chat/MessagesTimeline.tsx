@@ -11,7 +11,10 @@ import { MarkdownFindContext } from "./markdownFindContext";
 import { useChatCanvas } from "./ChatCanvasContext";
 import { WorkLogBlock } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { OrchestrationV2Run, WorktreeSetupSnapshot } from "@t3tools/contracts";
+import type { ProviderInstanceEntry } from "../../providerInstances";
+import type { AssistantMetaRun } from "./assistantMessageMeta.logic";
 import {
   isTimelineMinimapTickInView,
   useTimelineMinimapTicks,
@@ -330,7 +333,13 @@ interface MessagesTimelineProps {
   timestampFormat: TimestampFormat;
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
-  runs: ReadonlyArray<HandoffTimelineRun & Pick<OrchestrationV2Run, "startedAt" | "completedAt">>;
+  runs: ReadonlyArray<
+    HandoffTimelineRun &
+      Pick<OrchestrationV2Run, "startedAt" | "completedAt"> &
+      Partial<AssistantMetaRun>
+  >;
+  providerInstanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
+  contextWindow?: ContextWindowSnapshot | null | undefined;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -439,6 +448,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  providerInstanceEntries,
+  contextWindow = null,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -1185,6 +1196,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workspaceRoot,
     skills,
     runs,
+    finishedRunElapsedMs,
+    providerInstanceEntries,
+    contextWindow,
     activeThreadEnvironmentId,
     onRevertToTurnCount,
     onRunShellCommand,

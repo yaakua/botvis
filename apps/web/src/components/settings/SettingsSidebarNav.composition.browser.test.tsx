@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { WEB_PRODUCT } from "../../product/productEntry";
 import { isSettingsPathShown } from "../../product/productFlags";
+import { hasBotvisFeature } from "../../product/ProductSlots";
 import { SidebarProvider } from "../ui/sidebar";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
 import { SETTINGS_NAV_GROUPS, SETTINGS_SECTION_LABELS } from "./settingsSearch";
@@ -80,7 +81,13 @@ it("moves Tab through every settings section", async () => {
 
   // UpComputer: hidden pages leave the nav, and the product's pages follow the Agents group.
   const sections = SETTINGS_NAV_GROUPS.flatMap((group) => [
-    ...group.paths.filter(isSettingsPathShown).map((to) => SETTINGS_SECTION_LABELS[to]),
+    ...group.paths
+      .filter(isSettingsPathShown)
+      .flatMap((to) =>
+        hasBotvisFeature && to === "/settings/general"
+          ? [SETTINGS_SECTION_LABELS[to], "Usage"]
+          : [SETTINGS_SECTION_LABELS[to]],
+      ),
     ...(group.paths.includes("/settings/providers")
       ? WEB_PRODUCT.settings.map((settingsPage) => settingsPage.label)
       : []),

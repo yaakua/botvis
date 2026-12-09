@@ -83,9 +83,9 @@ function primarySocketUrl(
   owners: ClientOwnerParams,
 ): string {
   const url = new URL(target.wsBaseUrl);
-  if (url.pathname === "" || url.pathname === "/") {
-    url.pathname = "/ws";
-  }
+  const trimmedPath = url.pathname.replace(/\/+$/, "");
+  url.pathname =
+    trimmedPath === "" ? "/ws" : trimmedPath.endsWith("/ws") ? trimmedPath : `${trimmedPath}/ws`;
   appendClientConnectionParams(url, clientMetadata, "direct", owners);
   return url.toString();
 }

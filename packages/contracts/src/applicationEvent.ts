@@ -59,6 +59,7 @@ export const ApplicationProjectMetaUpdatedPayload = Schema.Struct({
   autoPull: Schema.optional(Schema.Boolean),
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   projectIcon: Schema.optional(Schema.NullOr(StoredProjectIcon)),
+  userTags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
   linkedProjectIds: Schema.optional(Schema.Array(ProjectId)),
   pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),

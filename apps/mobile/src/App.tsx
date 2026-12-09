@@ -56,6 +56,7 @@ import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
+import { AnimatedLaunchSplash } from "./components/AnimatedLaunchSplash";
 import { shouldHandleAppLink, restoreDraftLinkState } from "./lib/appLinking";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
@@ -140,9 +141,13 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
 const appLinking = {
   prefixes: [
     Linking.createURL("/"),
+    "botvis://",
+    "botvis-dev://",
+    "botvis-preview://",
     "t3code://",
     "t3code-dev://",
     "t3code-preview://",
+    "https://app.botvis.dev",
     DEFAULT_HOSTED_APP_URL,
   ],
   config: { initialRouteName: "Home" },
@@ -227,19 +232,20 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 const SPLASH_WAIT_MS = 1_500;
 
 function SplashScreenCoordinator() {
-  const { isReady } = useAppearancePreferences();
+  const { isReady, themeAppearance } = useAppearancePreferences();
   const shellCachesRead = useAtomValue(shellCachesReadAtom);
   const homeRowsPending = useLaunchSplashHomeRowsPending();
   const [waitEnded, setWaitEnded] = useState(false);
-  const hidden = useRef(false);
+  const [readyToHide, setReadyToHide] = useState(false);
+  const settledRef = useRef(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the limit on how long the native splash screen waits for cached shells and their rows
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the limit on how long the launch splash waits for cached shells and their rows
   useEffect(() => {
     const timer = setTimeout(() => setWaitEnded(true), SPLASH_WAIT_MS);
     return () => clearTimeout(timer);
   }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hides the native splash screen once preferences have loaded and the cached rows are laid out
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- signals the animated launch splash to exit once preferences have loaded and cached rows are laid out
   useEffect(() => {
     const canHide = splashCanHide({
       preferencesReady: isReady,
@@ -249,13 +255,20 @@ function SplashScreenCoordinator() {
       homeRowsPending: homeRowsPending || launchSplashHomeRowsPending(),
       waitEnded,
     });
-    if (!canHide || hidden.current) return;
-    hidden.current = true;
+    if (!canHide || settledRef.current) return;
+    settledRef.current = true;
     settleLaunchSplashHomeRows();
-    void SplashScreen.hide();
+    setReadyToHide(true);
   }, [isReady, shellCachesRead, homeRowsPending, waitEnded]);
 
-  return null;
+  return (
+    <AnimatedLaunchSplash
+      themeAppearance={themeAppearance}
+      preferencesReady={isReady}
+      readyToHide={readyToHide}
+      skipMinWait={process.env.EXPO_PUBLIC_SHOWCASE === "1"}
+    />
+  );
 }
 
 function QuickActionsLanguage() {
@@ -299,7 +312,6 @@ function AppContent() {
 
   return (
     <>
-      <SplashScreenCoordinator />
       <QuickActionsLanguage />
       <SubscriptionUsageCoordinator />
       <ConnectDeviceApprovalCoordinator />
@@ -323,6 +335,7 @@ function AppContent() {
               </NativeLayoutMetricsProvider>
             </GlobalVoiceInputControl>
             <OverlayPortalHost />
+            <SplashScreenCoordinator />
           </SafeAreaProvider>
         </KeyboardProvider>
       </GestureHandlerRootView>

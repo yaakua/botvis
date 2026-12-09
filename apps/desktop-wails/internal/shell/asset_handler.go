@@ -35,6 +35,9 @@ import (
 const (
 	// BridgePath is the synthetic JS path injected at the top of <head> for Wails desktop.
 	BridgePath = "/__botvis_wails_bridge.js"
+	// WailsRuntimePath is served by Wails v3's asset middleware and registers native window
+	// drag (--wails-draggable), titlebar double-click, and file-drop listeners.
+	WailsRuntimePath = "/wails/runtime.js"
 	// IPCPrefix is the authenticated local desktop bridge RPC prefix.
 	IPCPrefix = "/__botvis_desktop_ipc/"
 	// BridgeNonceHeader carries the per-process secret required for all desktop IPC actions.
@@ -92,8 +95,11 @@ type NativeShellHooks struct {
 	PickProjectFavicon    func(ctx context.Context, initialPath string) (string, error)
 	PickThemeFiles        func(ctx context.Context) ([]string, error)
 	RevealWindow          func()
+	ToggleWindowMaximise  func()
 	SetTheme              func(theme string)
 	SetNotificationBadge  func(count int, image string)
+	SetTrayUnreadState    func(state TrayUnreadState)
+	SetRunningTasksState  func(state RunningTasksState)
 	PasteAsText           func()
 	OpenExternal          func(url string) error
 	ShowContextMenu       func(ctx context.Context, items []ContextMenuItem, position *ContextMenuPosition, source string) (string, bool, error)
@@ -121,6 +127,79 @@ type ContextMenuItem struct {
 type ContextMenuPosition struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
+}
+
+// TrayUnreadItem represents a running, unread, or recent bot or project thread conversation shown in the OS tray menu.
+type TrayUnreadItem struct {
+	ID             string `json:"id"`
+	Kind           string `json:"kind"`
+	Title          string `json:"title"`
+	Preview        string `json:"preview"`
+	IconDataURL    string `json:"iconDataUrl,omitempty"`
+	BotID          string `json:"botId,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+	EnvironmentID  string `json:"environmentId,omitempty"`
+	ThreadID       string `json:"threadId,omitempty"`
+}
+
+// TrayUnreadLabels holds optional localized UI strings for the OS tray menu.
+type TrayUnreadLabels struct {
+	ShowApp       string `json:"showApp,omitempty"`
+	QuitApp       string `json:"quitApp,omitempty"`
+	BadgeLabel    string `json:"badgeLabel,omitempty"`
+	RunningHeader string `json:"runningHeader,omitempty"`
+	MoreRunning   string `json:"moreRunning,omitempty"`
+	UnreadHeader  string `json:"unreadHeader,omitempty"`
+	NoUnread      string `json:"noUnread,omitempty"`
+	MoreUnread    string `json:"moreUnread,omitempty"`
+	RecentHeader  string `json:"recentHeader,omitempty"`
+	Tooltip       string `json:"tooltip,omitempty"`
+}
+
+// TrayUnreadState carries the live running, unread, and recent conversation summary for the OS tray icon and menu.
+type TrayUnreadState struct {
+	TotalUnreadCount int               `json:"totalUnreadCount"`
+	RunningCount     int               `json:"runningCount,omitempty"`
+	FailedCount      int               `json:"failedCount,omitempty"`
+	Status           string            `json:"status,omitempty"`
+	Items            []TrayUnreadItem  `json:"items"`
+	RunningItems     []TrayUnreadItem  `json:"runningItems,omitempty"`
+	RecentItems      []TrayUnreadItem  `json:"recentItems,omitempty"`
+	Labels           *TrayUnreadLabels `json:"labels,omitempty"`
+}
+
+// RunningTaskItem describes an active thread or bot run synced from the UI for quit confirmation
+// and next-launch recovery.
+type RunningTaskItem struct {
+	EnvironmentID string  `json:"environmentId"`
+	ThreadID      string  `json:"threadId"`
+	RunID         *string `json:"runId,omitempty"`
+	Title         string  `json:"title"`
+	Subtitle      string  `json:"subtitle,omitempty"`
+	Kind          string  `json:"kind"`
+	BotID         string  `json:"botId,omitempty"`
+	StartedAt     string  `json:"startedAt,omitempty"`
+}
+
+// QuitPromptLabels holds optional localized labels for the native quit confirmation dialog.
+type QuitPromptLabels struct {
+	Title   string `json:"title,omitempty"`
+	Message string `json:"message,omitempty"`
+	Cancel  string `json:"cancel,omitempty"`
+	Quit    string `json:"quit,omitempty"`
+}
+
+// RunningTasksState carries the live running tasks summary and quit-confirmation preference.
+type RunningTasksState struct {
+	ConfirmQuitWithRunningTasks bool              `json:"confirmQuitWithRunningTasks"`
+	Tasks                       []RunningTaskItem `json:"tasks"`
+	Labels                      *QuitPromptLabels `json:"labels,omitempty"`
+}
+
+// InterruptedTasksSnapshot is persisted when the app force-quits while tasks are still running.
+type InterruptedTasksSnapshot struct {
+	InterruptedAt string            `json:"interruptedAt"`
+	Tasks         []RunningTaskItem `json:"tasks"`
 }
 
 // DesktopAppBranding matches @t3tools/contracts DesktopAppBranding.
@@ -529,25 +608,34 @@ func isGatewayRoute(reqPath string) bool {
 		reqPath == "/healthz"
 }
 
-// InjectBridgeScript inserts <script src="/__botvis_wails_bridge.js"></script> immediately
-// after the opening <head> tag (case-insensitive) so window.desktopBridge is installed before
-// any inline or module scripts execute.
+// InjectBridgeScript inserts the Botvis desktop bridge script and the Wails v3 runtime
+// module immediately after the opening <head> tag (case-insensitive) so window.desktopBridge
+// is installed before any inline or module scripts execute and Wails drag/file-drop handlers
+// are active in the WebView.
 func InjectBridgeScript(html []byte) []byte {
-	if bytes.Contains(html, []byte(BridgePath)) {
+	hasBridge := bytes.Contains(html, []byte(BridgePath))
+	hasRuntime := bytes.Contains(html, []byte(WailsRuntimePath))
+	if hasBridge && hasRuntime {
 		return html
 	}
-	tag := []byte("\n    <script src=\"" + BridgePath + "\"></script>")
+	var tags []byte
+	if !hasBridge {
+		tags = append(tags, "\n    <script src=\""+BridgePath+"\"></script>"...)
+	}
+	if !hasRuntime {
+		tags = append(tags, "\n    <script type=\"module\" src=\""+WailsRuntimePath+"\"></script>"...)
+	}
 	loc := headOpenTagPattern.FindIndex(html)
 	if loc == nil {
-		out := make([]byte, 0, len(tag)+len(html)+1)
-		out = append(out, tag[1:]...)
+		out := make([]byte, 0, len(tags)+len(html)+1)
+		out = append(out, tags[1:]...)
 		out = append(out, '\n')
 		out = append(out, html...)
 		return out
 	}
-	out := make([]byte, 0, len(html)+len(tag))
+	out := make([]byte, 0, len(html)+len(tags))
 	out = append(out, html[:loc[1]]...)
-	out = append(out, tag...)
+	out = append(out, tags...)
 	out = append(out, html[loc[1]:]...)
 	return out
 }
@@ -870,6 +958,12 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
+	case "toggleWindowMaximise":
+		if hooks.ToggleWindowMaximise != nil {
+			hooks.ToggleWindowMaximise()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
 	case "setTheme":
 		var req struct {
 			Theme string `json:"theme"`
@@ -900,6 +994,37 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		_ = decodeOptionalJSON(body, &req)
 		if hooks.SetNotificationBadge != nil {
 			hooks.SetNotificationBadge(req.Count, req.Image)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
+	case "setTrayUnreadState":
+		var req TrayUnreadState
+		_ = decodeOptionalJSON(body, &req)
+		if hooks.SetTrayUnreadState != nil {
+			hooks.SetTrayUnreadState(req)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
+	case "setRunningTasksState":
+		var req RunningTasksState
+		_ = decodeOptionalJSON(body, &req)
+		if hooks.SetRunningTasksState != nil {
+			hooks.SetRunningTasksState(req)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
+	case "getInterruptedTasks":
+		snapshot, err := h.LoadInterruptedTasks()
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, snapshot)
+
+	case "clearInterruptedTasks":
+		if err := h.ClearInterruptedTasks(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
@@ -1327,6 +1452,56 @@ func (h *AssetHandler) readStateFile(name string) ([]byte, error) {
 		return nil, os.ErrNotExist
 	}
 	return os.ReadFile(filepath.Join(h.desktopStateDir, name))
+}
+
+const interruptedTasksFileName = "interrupted-tasks.json"
+
+// SaveInterruptedTasks persists tasks that were still running when the app quit so the UI can
+// offer to restart them on next launch.
+func (h *AssetHandler) SaveInterruptedTasks(tasks []RunningTaskItem) error {
+	if len(tasks) == 0 {
+		return h.ClearInterruptedTasks()
+	}
+	snapshot := InterruptedTasksSnapshot{
+		InterruptedAt: time.Now().UTC().Format(time.RFC3339),
+		Tasks:         tasks,
+	}
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	return h.writeStateFile(interruptedTasksFileName, raw)
+}
+
+// LoadInterruptedTasks returns the persisted interrupted tasks snapshot, or nil if none exists.
+func (h *AssetHandler) LoadInterruptedTasks() (*InterruptedTasksSnapshot, error) {
+	raw, err := h.readStateFile(interruptedTasksFileName)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var snapshot InterruptedTasksSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, nil
+	}
+	if len(snapshot.Tasks) == 0 {
+		return nil, nil
+	}
+	return &snapshot, nil
+}
+
+// ClearInterruptedTasks removes any persisted interrupted tasks snapshot.
+func (h *AssetHandler) ClearInterruptedTasks() error {
+	if h.desktopStateDir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(h.desktopStateDir, interruptedTasksFileName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (h *AssetHandler) writeStateFile(name string, content []byte) error {

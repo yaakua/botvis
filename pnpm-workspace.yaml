@@ -1,7 +1,5 @@
 packages:
   - apps/*
-  # UpComputer does not ship the mobile app; it stays in the tree for upstream syncs.
-  - "!apps/mobile"
   - evals
   - infra/*
   - oxlint-plugin-t3code

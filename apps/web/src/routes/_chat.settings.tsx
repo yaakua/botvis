@@ -128,6 +128,7 @@ function SettingsContentLayout() {
   const location = useLocation();
   const shownPathname = useShownPathname();
   const { search, environment } = useSettingsScope();
+  const isUsagePage = location.pathname === "/settings/usage";
   const contentScopeKey =
     location.pathname === "/settings/diagnostics" || location.pathname === "/settings/providers"
       ? environment?.environmentId
@@ -139,17 +140,19 @@ function SettingsContentLayout() {
       <div className="relative flex min-h-0 flex-1">
         <SettingsSidebarNav pathname={location.pathname} />
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
-            <SettingsBreadcrumb pathname={location.pathname} />
-            <div className="ms-auto flex shrink-0 items-center gap-1">
-              {location.pathname === "/settings/general" ? (
-                <RestoreDeviceDefaultsButton
-                  onRestored={() => setRestoreSignal((value) => value + 1)}
-                />
-              ) : null}
-              <AppRouteModalClose />
-            </div>
-          </header>
+          {isUsagePage ? null : (
+            <header className="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">
+              <SettingsBreadcrumb pathname={location.pathname} />
+              <div className="ms-auto flex shrink-0 items-center gap-1">
+                {location.pathname === "/settings/general" ? (
+                  <RestoreDeviceDefaultsButton
+                    onRestored={() => setRestoreSignal((value) => value + 1)}
+                  />
+                ) : null}
+                <AppRouteModalClose />
+              </div>
+            </header>
+          )}
           <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
             {/* UpComputer: until a page's lazy chunk has loaded on its first visit, the
                 outlet still holds the previous page, which must not sit under this header. */}

@@ -8,6 +8,7 @@ export interface BotvisBotAvatarProps {
   readonly avatar?: string | null | undefined;
   readonly botId: string;
   readonly state: BotCharacterState;
+  readonly active?: boolean | undefined;
   readonly size: number;
   readonly className?: string | undefined;
   readonly decorative?: boolean | undefined;
@@ -18,6 +19,7 @@ export function BotvisBotAvatar({
   avatar,
   botId,
   state,
+  active,
   size,
   className,
   decorative = false,
@@ -27,6 +29,8 @@ export function BotvisBotAvatar({
     return (
       <BotvisBrandCharacter
         state={state}
+        active={active}
+        phaseSeed={botId}
         size={size}
         className={className}
         decorative={decorative}
@@ -39,6 +43,8 @@ export function BotvisBotAvatar({
     <ConfigurableBotCharacter
       appearance={resolveBotAppearance(avatar, botId)}
       state={state}
+      active={active}
+      phaseSeed={botId}
       size={size}
       decorative={decorative}
       {...(className !== undefined ? { className } : {})}

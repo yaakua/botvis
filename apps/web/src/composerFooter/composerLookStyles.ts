@@ -44,14 +44,14 @@ export const COMPOSER_CONTROL_ICON_TRIGGER_CLASS = `flex size-8 shrink-0 items-c
 export const COMPOSER_CONTROL_TEXT_TRIGGER_CLASS = `h-8 min-h-0 min-w-0 shrink-0 justify-start gap-1 overflow-hidden rounded-lg border-0 !bg-transparent px-2 py-[7px] text-left ${V1_LABEL_TEXT_CLASS} ${V1_MUTED_TEXT_CLASS} ${V1_BRIGHT_TEXT_CLASS} aria-pressed:!text-(--composer-bright) shadow-none transition-colors hover:!bg-transparent focus-visible:!ring-0 focus-visible:ring-offset-0 data-pressed:!bg-transparent aria-expanded:!bg-transparent aria-pressed:!bg-transparent before:hidden [&_svg]:mx-0 [&_svg:not([class*='text-'])]:text-current [&_[data-composer-control-chevron]]:hidden [&>[aria-hidden]:has(>[data-composer-control-chevron])]:hidden`;
 
 /** V1's model picker trigger width. */
-export const COMPOSER_MODEL_PICKER_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-64 shrink sm:max-w-80`;
+export const COMPOSER_MODEL_PICKER_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-72 shrink sm:max-w-88`;
 
 /** V1's model picker trigger width when an account pill is also shown inside the trigger. */
-export const COMPOSER_MODEL_PICKER_WITH_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-80 shrink sm:max-w-104`;
+export const COMPOSER_MODEL_PICKER_WITH_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONTROL_TEXT_TRIGGER_CLASS} max-w-96 shrink sm:max-w-112`;
 
 /** Compact muted pill for the active account inside the model picker trigger; shrinks and truncates before the model name or effort. */
 export const COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS =
-  "min-w-8 max-w-28 shrink-[8] truncate rounded bg-muted px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-36";
+  "min-w-8 max-w-28 shrink-[8] truncate rounded bg-muted/70 px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-36";
 
 /**
  * The footer's paperclip and send are concentric with the card's bottom

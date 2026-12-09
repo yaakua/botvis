@@ -206,6 +206,10 @@ export const make = Effect.gen(function* () {
     defaultThreadEnvMode: row.defaultThreadEnvMode,
     autoPull: row.autoPull,
     projectIcon: row.projectIcon,
+    ...(row.userTags === undefined || row.userTags.length === 0 ? {} : { userTags: row.userTags }),
+    ...(enrichment?.derivedTags === undefined || enrichment.derivedTags.length === 0
+      ? {}
+      : { derivedTags: enrichment.derivedTags }),
     scripts: row.scripts,
     ...(row.linkedProjectIds === undefined || row.linkedProjectIds.length === 0
       ? {}
@@ -471,6 +475,7 @@ export const make = Effect.gen(function* () {
         ...(input.autoPull === undefined ? {} : { autoPull: input.autoPull }),
         ...(input.projectIcon === undefined ? {} : { projectIcon: input.projectIcon }),
         ...(input.faviconPath === undefined ? {} : { faviconPath: input.faviconPath }),
+        ...(input.userTags === undefined ? {} : { userTags: input.userTags }),
         ...(input.defaultThreadEnvMode === undefined
           ? {}
           : { defaultThreadEnvMode: input.defaultThreadEnvMode }),

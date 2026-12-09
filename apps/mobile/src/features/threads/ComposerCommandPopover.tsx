@@ -24,6 +24,7 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
+import type { MobileComposerRecipientGroup } from "../botvis/composerRecipients.logic";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 export type ComposerCommandItem =
   | {
@@ -83,6 +84,17 @@ export type ComposerCommandItem =
       readonly option: ModelOption;
       readonly label: string;
       readonly description: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "recipient";
+      readonly recipientId: string;
+      readonly name: string;
+      readonly group: MobileComposerRecipientGroup;
+      readonly label: string;
+      readonly description: string;
+      readonly disabled?: boolean | undefined;
+      readonly disabledReason?: string | undefined;
     };
 
 interface ComposerCommandPopoverProps {
@@ -120,6 +132,12 @@ const SKILL_SOURCE_SYMBOL_BY_KIND: Record<ProviderSkillSourceKind, AppSymbolName
   other: "cube",
 };
 
+const RECIPIENT_GROUP_SYMBOL: Record<MobileComposerRecipientGroup, AppSymbolName> = {
+  bot: "robot",
+  project: "folder",
+  schedule: "calendar.badge.clock",
+};
+
 function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
   switch (item.type) {
     case "pull-request":
@@ -136,6 +154,8 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
       return "text.bubble";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
+    case "recipient":
+      return RECIPIENT_GROUP_SYMBOL[item.group];
   }
 }
 
@@ -189,12 +209,22 @@ const CommandRow = memo(function CommandRow(props: {
   readonly isSlashSkill: boolean;
 }) {
   const iconName = itemIcon(props.item);
+  const isDisabled = props.item.type === "recipient" && props.item.disabled === true;
+  const displayDescription =
+    isDisabled && props.item.type === "recipient" && props.item.disabledReason
+      ? props.item.disabledReason
+      : props.item.description;
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled: isDisabled }}
+      disabled={isDisabled}
       onPress={props.onPress}
-      className="flex-row items-center gap-2.5 border-border px-3.5 py-2.5 active:opacity-60"
+      className={cn(
+        "flex-row items-center gap-2.5 border-border px-3.5 py-2.5",
+        isDisabled ? "opacity-50" : "active:opacity-60",
+      )}
       style={{ borderBottomWidth: props.isLast ? 0 : StyleSheet.hairlineWidth }}
     >
       {props.item.type === "path" ? (
@@ -220,7 +250,7 @@ const CommandRow = memo(function CommandRow(props: {
       <Text
         className={cn(
           "shrink-0 text-base font-t3-medium text-foreground",
-          props.item.type === "thread" && "max-w-[45%]",
+          (props.item.type === "thread" || props.item.type === "recipient") && "max-w-[45%]",
         )}
         numberOfLines={1}
       >
@@ -233,9 +263,9 @@ const CommandRow = memo(function CommandRow(props: {
           props.item.label
         )}
       </Text>
-      {props.item.description ? (
+      {displayDescription ? (
         <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-          {props.item.description}
+          {displayDescription}
         </Text>
       ) : null}
     </Pressable>

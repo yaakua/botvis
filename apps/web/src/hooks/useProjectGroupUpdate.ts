@@ -23,6 +23,7 @@ export type ProjectGroupUpdate = Partial<{
   title: string;
   faviconPath: string | null;
   projectIcon: ProjectIconOverride | null;
+  userTags: ReadonlyArray<string>;
   pinned: boolean;
   archived: boolean;
 }>;

@@ -60,6 +60,12 @@ const state = vi.hoisted(() => ({
   tasksLoaded: true,
   secondary: false,
   remove: vi.fn(),
+  bots: [{ id: "bot-1", name: "Ops Bot", role: "engineer", customRoleLabel: null }],
+  botSchedules: [] as Array<Record<string, unknown>>,
+  createBotSchedule: vi.fn(),
+  updateBotSchedule: vi.fn(),
+  deleteBotSchedule: vi.fn(),
+  triggerBotSchedule: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -69,6 +75,12 @@ function setup() {
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.secondary = false;
+  state.bots = [{ id: "bot-1", name: "Ops Bot", role: "engineer", customRoleLabel: null }];
+  state.botSchedules = [];
+  state.createBotSchedule.mockReset().mockResolvedValue({ id: "sched-new" });
+  state.updateBotSchedule.mockReset().mockResolvedValue({ id: "sched-1" });
+  state.deleteBotSchedule.mockReset().mockResolvedValue({ ok: true, deletedId: "sched-1" });
+  state.triggerBotSchedule.mockReset().mockResolvedValue({ skipped: false });
   permissions.clear();
   permissions.set(environmentId, Atom.make(true));
   permissions.set(secondaryId, Atom.make(true));
@@ -167,6 +179,28 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
   useEnvironmentSettings: (() => DEFAULT_UNIFIED_SETTINGS) as never,
 }));
+vi.mock("@botvis/web", async () => {
+  const React = await import("react");
+  const api = {
+    listBots: () => Promise.resolve(state.bots),
+    listSchedules: () => Promise.resolve(state.botSchedules),
+    searchProjects: () => Promise.resolve([]),
+    createSchedule: state.createBotSchedule,
+    updateSchedule: state.updateBotSchedule,
+    deleteSchedule: state.deleteBotSchedule,
+    triggerSchedule: state.triggerBotSchedule,
+  };
+  return {
+    BotvisProjectPicker: () => null,
+    bumpBotvisEventVersion: vi.fn(),
+    useBotvisApi: () => api,
+    useBotvisRefreshEffect: (loader: () => Promise<void>) => {
+      React.useEffect(() => {
+        void loader();
+      }, [loader]);
+    },
+  };
+});
 
 describe("ScheduledTasksSettings", () => {
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
@@ -208,7 +242,7 @@ describe("ScheduledTasksSettings", () => {
         <ScheduledTasksSettings />
       </RegistryContext.Provider>,
     );
-    const create = screen.getByRole("button", { name: "New prompt" });
+    const create = screen.getByRole("button", { name: "New scheduled task" });
     await expect.element(create).toBeEnabled();
     await act(() => registry.set(permissions.get(secondaryId)!, false));
     await expect.element(create).toBeDisabled();
@@ -222,7 +256,7 @@ describe("ScheduledTasksSettings", () => {
     setup();
     state.secondary = true;
     await using screen = await render(<ScheduledTasksSettings />);
-    await screen.getByRole("button", { name: "New prompt" }).click();
+    await screen.getByRole("button", { name: "New scheduled task" }).click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Laptop");
   });
 
@@ -230,7 +264,7 @@ describe("ScheduledTasksSettings", () => {
     setup();
     state.connected = false;
     await using screen = await render(<ScheduledTasksSettings />);
-    await expect.element(screen.getByRole("button", { name: "New prompt" })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "New scheduled task" })).toBeDisabled();
   });
 
   it("keeps a linked task's unsaved edits across a disconnect and reconnect", async () => {
@@ -268,7 +302,7 @@ describe("ScheduledTasksSettings", () => {
     setup();
     state.tasksLoaded = false;
     await using screen = await render(<ScheduledTasksSettings taskId={task.id} />);
-    await userEvent.click(page.getByRole("button", { name: "New prompt" }));
+    await userEvent.click(page.getByRole("button", { name: "New scheduled task" }));
     const dialog = page.getByRole("dialog");
     const name = dialog.getByRole("textbox", { name: "Name" });
     await userEvent.fill(name, "My draft");
@@ -276,7 +310,38 @@ describe("ScheduledTasksSettings", () => {
     state.tasksLoaded = true;
     await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
 
-    await expect.element(dialog.getByRole("heading", { name: "New prompt" })).toBeInTheDocument();
+    await expect
+      .element(dialog.getByRole("heading", { name: "New scheduled task" }))
+      .toBeInTheDocument();
     await expect.element(name).toHaveValue("My draft");
+  });
+
+  it("creates a Bot-based scheduled task through the Botvis schedule API", async () => {
+    setup();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await userEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
+    const dialog = page.getByRole("dialog");
+    await expect
+      .element(dialog.getByRole("heading", { name: "New scheduled task" }))
+      .toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Bot", exact: true }));
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Name" }), "Morning Bot audit");
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Prompt" }), "Audit all repos");
+    await userEvent.click(dialog.getByRole("button", { name: "Create task", exact: true }));
+    await vi.waitFor(() =>
+      expect(state.createBotSchedule).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          name: "Morning Bot audit",
+          botId: "bot-1",
+          promptTemplate: "Audit all repos",
+          cron: "0 9 * * 1-5",
+          enabled: true,
+          targetScope: "bot",
+          projectScopeMode: "none",
+          inheritBotMemory: true,
+          inheritBotSkills: true,
+        }),
+      ),
+    );
   });
 });

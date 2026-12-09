@@ -62,6 +62,11 @@ type Server struct {
 
 	handler http.Handler
 
+	// streamCtx ends long-lived SSE handlers. http.Server.Shutdown waits for every active
+	// connection, so a quitting app would otherwise stall until its deadline on the event stream.
+	streamCtx   context.Context
+	stopStreams context.CancelFunc
+
 	mu         sync.Mutex
 	httpServer *http.Server
 	listener   net.Listener
@@ -74,6 +79,7 @@ func NewServer(opts Options) *Server {
 	if ping <= 0 {
 		ping = defaultSSEPingPeriod
 	}
+	streamCtx, stopStreams := context.WithCancel(context.Background())
 	s := &Server{
 		cp:           opts.ControlPlane,
 		store:        opts.Store,
@@ -83,6 +89,8 @@ func NewServer(opts Options) *Server {
 		cfg:          opts.Cfg,
 		pingInterval: ping,
 		startedAt:    time.Now().UTC(),
+		streamCtx:    streamCtx,
+		stopStreams:  stopStreams,
 	}
 
 	mux := http.NewServeMux()
@@ -213,6 +221,9 @@ func (s *Server) BaseURL() string {
 
 // Shutdown gracefully stops the HTTP listener within ctx's deadline.
 func (s *Server) Shutdown(ctx context.Context) error {
+	// End SSE streams first: Shutdown waits for active connections, and they never end on their own.
+	s.stopStreams()
+
 	s.mu.Lock()
 	srv := s.httpServer
 	s.httpServer = nil

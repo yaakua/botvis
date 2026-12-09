@@ -33,9 +33,15 @@ const turn = (ordinal: number, providerInstanceId = claude, model = "claude-sonn
 });
 const freeTurn = (ordinal: number) => turn(ordinal, openCode, freeModel);
 
+const PENDING_ONBOARDING_INSTRUCTIONS = `${DEFAULT_CUSTOM_INSTRUCTIONS}
+
+<!-- onboarding: remove after setup -->
+Offer once to agree on how to work.
+<!-- /onboarding -->`;
+
 const note = (overrides: Partial<Parameters<typeof onboardingTurnNote<never, never>>[0]> = {}) =>
   onboardingTurnNote({
-    instructions: DEFAULT_CUSTOM_INSTRUCTIONS,
+    instructions: PENDING_ONBOARDING_INSTRUCTIONS,
     thread: rootThread,
     run: turn(1),
     runs: [turn(1)],
@@ -50,10 +56,7 @@ const note = (overrides: Partial<Parameters<typeof onboardingTurnNote<never, nev
 
 it.effect("is sent with a person's first message in their first conversation", () =>
   Effect.gen(function* () {
-    assert.include(
-      yield* note(),
-      "UpComputer onboarding note: this is the user's first conversation",
-    );
+    assert.include(yield* note(), "Botvis onboarding note: this is the user's first conversation");
     assert.include(
       yield* note({ message: { createdBy: "user", creationSource: "mobile" } }),
       "onboarding",
@@ -91,11 +94,7 @@ it.effect("is not sent on a later turn", () =>
 
 it.effect("stops once setup removed the onboarding block", () =>
   Effect.gen(function* () {
-    const withoutBlock = DEFAULT_CUSTOM_INSTRUCTIONS.slice(
-      0,
-      DEFAULT_CUSTOM_INSTRUCTIONS.indexOf("<!-- onboarding"),
-    );
-    assert.strictEqual(yield* note({ instructions: withoutBlock }), "");
+    assert.strictEqual(yield* note({ instructions: DEFAULT_CUSTOM_INSTRUCTIONS }), "");
     assert.strictEqual(yield* note({ instructions: undefined }), "");
   }),
 );

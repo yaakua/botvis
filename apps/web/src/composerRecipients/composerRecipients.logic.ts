@@ -233,11 +233,14 @@ export function parseComposerRecipientMessage<R extends NamedRecipient>(
 
 interface AddressableRecipient extends NamedRecipient {
   readonly behavior?: "reroute" | "inline-mention" | undefined;
+  readonly disabled?: boolean | undefined;
 }
 
 /** Filters recipients that reroute submission (`behavior` defaults to `"reroute"`). */
 export function rerouteComposerRecipients<R extends AddressableRecipient>(
   recipients: ReadonlyArray<R>,
 ): ReadonlyArray<R> {
-  return recipients.filter((recipient) => recipient.behavior !== "inline-mention");
+  return recipients.filter(
+    (recipient) => !recipient.disabled && recipient.behavior !== "inline-mention",
+  );
 }

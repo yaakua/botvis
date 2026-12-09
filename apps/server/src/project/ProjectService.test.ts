@@ -276,6 +276,7 @@ it.layer(layerTest)("ProjectService", (it) => {
         autoPull: true,
         projectIcon: { kind: "emoji", emoji: "🦊" },
         faviconPath: "/work/project/custom.svg",
+        userTags: [" web ", "prod", "web"],
         defaultThreadEnvMode: "worktree",
       });
       assert.equal(updated.title, "Renamed");
@@ -283,6 +284,7 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.isTrue(updated.autoPull);
       assert.deepEqual(updated.projectIcon, { kind: "emoji", emoji: "🦊" });
       assert.equal(updated.faviconPath, "/work/project/custom.svg");
+      assert.deepEqual(updated.userTags, ["web", "prod"]);
       assert.equal(updated.defaultThreadEnvMode, "worktree");
 
       const byId = yield* service.getById(projectId);
@@ -293,6 +295,7 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.isTrue(Option.getOrThrow(byId).autoPull);
       assert.deepEqual(Option.getOrThrow(byId).projectIcon, updated.projectIcon);
       assert.equal(Option.getOrThrow(byId).faviconPath, updated.faviconPath);
+      assert.deepEqual(Option.getOrThrow(byId).userTags, ["web", "prod"]);
       assert.equal(Option.getOrThrow(byId).defaultThreadEnvMode, "worktree");
       const reset = yield* service.update({
         commandId: CommandId.make("command:project:reset-appearance"),
@@ -300,10 +303,12 @@ it.layer(layerTest)("ProjectService", (it) => {
         autoPull: false,
         projectIcon: null,
         faviconPath: null,
+        userTags: [],
         defaultThreadEnvMode: null,
       });
       assert.isFalse(reset.autoPull);
       assert.isNull(reset.projectIcon);
+      assert.equal(reset.userTags, undefined);
       assert.equal(
         (yield* waitForProject(
           service,

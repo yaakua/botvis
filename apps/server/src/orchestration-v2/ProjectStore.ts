@@ -39,6 +39,7 @@ export const ProjectRow = Schema.Struct({
   autoPull: Schema.Boolean,
   faviconPath: Schema.NullOr(Schema.String),
   projectIcon: Schema.NullOr(StoredProjectIcon),
+  userTags: Schema.optional(Schema.Array(Schema.String)),
   scripts: Schema.Array(ProjectScript),
   /** Projects every thread of this one also belongs to (UpComputer). */
   linkedProjectIds: Schema.optional(Schema.Array(ProjectId)),
@@ -56,6 +57,7 @@ const ProjectDbRow = Schema.Struct({
   hasCustomTitle: Schema.BooleanFromBit,
   autoPull: Schema.BooleanFromBit,
   projectIcon: Schema.NullOr(Schema.fromJsonString(StoredProjectIcon)),
+  userTags: Schema.fromJsonString(Schema.Array(Schema.String)),
   scripts: Schema.fromJsonString(Schema.Array(ProjectScript)),
   linkedProjectIds: Schema.fromJsonString(Schema.Array(ProjectId)),
 });
@@ -72,6 +74,7 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
     autoPull: row.autoPull,
     faviconPath: row.faviconPath,
     projectIcon: row.projectIcon,
+    ...(row.userTags === undefined || row.userTags.length === 0 ? {} : { userTags: row.userTags }),
     scripts: row.scripts,
     ...(row.linkedProjectIds === undefined || row.linkedProjectIds.length === 0
       ? {}
@@ -133,6 +136,7 @@ export const make = Effect.gen(function* () {
         auto_pull AS "autoPull",
         favicon_path AS "faviconPath",
         project_icon_json AS "projectIcon",
+        user_tags_json AS "userTags",
         scripts_json AS "scripts",
         linked_project_ids_json AS "linkedProjectIds",
         pinned_at AS "pinnedAt",
@@ -154,7 +158,11 @@ export const make = Effect.gen(function* () {
   });
 
   const upsertRow = (row: ProjectRow) =>
-    encodeRow({ ...row, linkedProjectIds: row.linkedProjectIds ?? [] }).pipe(
+    encodeRow({
+      ...row,
+      userTags: row.userTags ?? [],
+      linkedProjectIds: row.linkedProjectIds ?? [],
+    }).pipe(
       Effect.flatMap(
         (encoded) => sql`
           INSERT INTO projection_projects (
@@ -167,6 +175,7 @@ export const make = Effect.gen(function* () {
             auto_pull,
             favicon_path,
             project_icon_json,
+            user_tags_json,
             scripts_json,
             linked_project_ids_json,
             pinned_at,
@@ -185,6 +194,7 @@ export const make = Effect.gen(function* () {
             ${encoded.autoPull},
             ${encoded.faviconPath},
             ${encoded.projectIcon},
+            ${encoded.userTags},
             ${encoded.scripts},
             ${encoded.linkedProjectIds},
             ${encoded.pinnedAt},
@@ -207,6 +217,7 @@ export const make = Effect.gen(function* () {
             auto_pull = excluded.auto_pull,
             favicon_path = excluded.favicon_path,
             project_icon_json = excluded.project_icon_json,
+            user_tags_json = excluded.user_tags_json,
             scripts_json = excluded.scripts_json,
             linked_project_ids_json = excluded.linked_project_ids_json,
             pinned_at = excluded.pinned_at,
@@ -259,6 +270,7 @@ export const make = Effect.gen(function* () {
           autoPull: false,
           faviconPath: payload.faviconPath ?? null,
           projectIcon: payload.projectIcon ?? null,
+          userTags: [],
           scripts: payload.scripts,
           linkedProjectIds: [],
           pinnedAt: null,
@@ -292,6 +304,7 @@ export const make = Effect.gen(function* () {
         ...(payload.autoPull === undefined ? {} : { autoPull: payload.autoPull }),
         ...(payload.faviconPath === undefined ? {} : { faviconPath: payload.faviconPath }),
         ...(payload.projectIcon === undefined ? {} : { projectIcon: payload.projectIcon }),
+        ...(payload.userTags === undefined ? {} : { userTags: payload.userTags }),
         ...(payload.scripts === undefined ? {} : { scripts: payload.scripts }),
         ...(payload.linkedProjectIds === undefined
           ? {}

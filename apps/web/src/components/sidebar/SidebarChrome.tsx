@@ -48,6 +48,7 @@ import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
+import { SidebarHostSwitcher } from "./SidebarHostSwitcher";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
@@ -294,7 +295,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     if (isMobile) {
       setOpenMobile(false);
     }
-    void navigate({ to: "/usage" });
+    void navigate({ to: "/settings/usage" });
   };
 
   const handleOntologyClick = () => {
@@ -479,6 +480,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       ) : (
         <SidebarUpdateArchitectureWarning />
       )}
+      <SidebarHostSwitcher />
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

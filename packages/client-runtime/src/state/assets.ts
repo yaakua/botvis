@@ -29,6 +29,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
 import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
+import { resolveEnvironmentPathUrl } from "./environmentHttpAuth.ts";
 import { createEnvironmentQueryAtomFamily } from "./runtime.ts";
 
 const ASSET_URL_REFRESH_INTERVAL_MS = 30 * 60_000;
@@ -63,7 +64,10 @@ function parseAssetCollectionKey(
 
 export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): string | null {
   try {
-    return new URL(relativeUrl, httpBaseUrl).toString();
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(relativeUrl)) {
+      return new URL(relativeUrl).toString();
+    }
+    return resolveEnvironmentPathUrl(httpBaseUrl, relativeUrl);
   } catch {
     return null;
   }

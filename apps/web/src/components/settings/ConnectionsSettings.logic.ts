@@ -253,11 +253,19 @@ export function parsePairingUrlFields(
   if (!trimmed) return null;
 
   try {
+    const baseOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
     const urlLikeInput =
       /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//u.test(trimmed) || trimmed.startsWith("//")
         ? trimmed
         : `https://${trimmed}`;
-    const url = new URL(urlLikeInput, window.location.origin);
+    const parsedInitial = new URL(urlLikeInput, baseOrigin);
+    // Support custom deep links such as `botvis://pair?pairingUrl=...`
+    const nestedPairingUrl =
+      parsedInitial.protocol === "botvis:" || parsedInitial.protocol === "t3code:"
+        ? parsedInitial.searchParams.get("pairingUrl")
+        : null;
+    const url = nestedPairingUrl ? new URL(nestedPairingUrl, baseOrigin) : parsedInitial;
+
     const hostedPairingRequest = readHostedPairingRequest(url);
     if (hostedPairingRequest) {
       return {
@@ -268,8 +276,12 @@ export function parsePairingUrlFields(
 
     const pairingCode = getPairingTokenFromUrl(url);
     if (!pairingCode) return null;
+
+    const normalizedPathname = url.pathname.replace(/\/+$/u, "");
+    const preservePathPrefix =
+      normalizedPathname.length > 0 && normalizedPathname !== "/pair";
     return {
-      host: url.origin,
+      host: preservePathPrefix ? `${url.origin}${normalizedPathname}` : url.origin,
       pairingCode,
     };
   } catch {

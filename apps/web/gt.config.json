@@ -7,7 +7,7 @@
     "../../packages/shared/src/**/*.{ts,tsx}",
     "../../packages/tasks-web/src/**/*.{ts,tsx}",
     "../../packages/computer-use-web/src/**/*.{ts,tsx}",
-    "../../packages/botvis-web/src/feature.tsx",
+    "../../packages/botvis-web/src/**/*.{ts,tsx}",
     "!**/*.test.{ts,tsx}"
   ],
   "files": {

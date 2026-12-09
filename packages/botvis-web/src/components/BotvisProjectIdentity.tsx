@@ -45,12 +45,42 @@ export function BotvisProjectIcon({
     return null;
   }, [environmentProjects, project.realPath, project.workspaceRoot]);
 
+  const effectiveLogoRef = (project.userLogoRef ?? project.logoRef)?.trim() || null;
+  const isRemoteLogoRef =
+    effectiveLogoRef !== null &&
+    (effectiveLogoRef.startsWith("http://") || effectiveLogoRef.startsWith("https://"));
+
+  // Canonical source: when this project exists in core EnvironmentProject, always render
+  // through <ProjectFavicon> so icons stay 100% consistent across every surface.
+  if (matchedEnvProject) {
+    if (
+      isRemoteLogoRef &&
+      remoteLogoFailedUrl !== effectiveLogoRef &&
+      !matchedEnvProject.projectIcon &&
+      !matchedEnvProject.faviconPath
+    ) {
+      return (
+        <img
+          src={effectiveLogoRef}
+          alt=""
+          className={cn("rounded-[25%] object-contain", className)}
+          onError={() => setRemoteLogoFailedUrl(effectiveLogoRef)}
+        />
+      );
+    }
+    const resolvedFaviconPath =
+      matchedEnvProject.faviconPath ?? project.userLogoRef ?? project.logoRef ?? null;
+    return (
+      <ProjectFavicon
+        project={{ ...matchedEnvProject, faviconPath: resolvedFaviconPath }}
+        className={className}
+      />
+    );
+  }
+
   const artifactId = project.logoArtifactId?.trim() || null;
   const shouldPreferArtifact =
-    artifactId !== null &&
-    artifactFailedId !== artifactId &&
-    !project.userLogoRef &&
-    !matchedEnvProject?.projectIcon;
+    artifactId !== null && artifactFailedId !== artifactId && !project.userLogoRef;
 
   if (shouldPreferArtifact) {
     const artifactUrl = `${api.baseUrl}${BOTVIS_HTTP_ROUTES.artifactById.replace(
@@ -67,29 +97,13 @@ export function BotvisProjectIcon({
     );
   }
 
-  const effectiveLogoRef = (project.userLogoRef ?? project.logoRef)?.trim() || null;
-  if (
-    effectiveLogoRef &&
-    (effectiveLogoRef.startsWith("http://") || effectiveLogoRef.startsWith("https://")) &&
-    remoteLogoFailedUrl !== effectiveLogoRef
-  ) {
+  if (isRemoteLogoRef && remoteLogoFailedUrl !== effectiveLogoRef) {
     return (
       <img
         src={effectiveLogoRef}
         alt=""
         className={cn("rounded-[25%] object-contain", className)}
         onError={() => setRemoteLogoFailedUrl(effectiveLogoRef)}
-      />
-    );
-  }
-
-  if (matchedEnvProject) {
-    const resolvedFaviconPath =
-      project.userLogoRef ?? matchedEnvProject.faviconPath ?? project.logoRef ?? null;
-    return (
-      <ProjectFavicon
-        project={{ ...matchedEnvProject, faviconPath: resolvedFaviconPath }}
-        className={className}
       />
     );
   }
@@ -120,12 +134,43 @@ export function BotvisProjectTags({
   className,
   tagClassName,
 }: {
-  readonly project: Pick<ProjectInstance, "kind" | "derivedTags" | "userTags">;
+  readonly project: Pick<ProjectInstance, "kind" | "derivedTags" | "userTags"> & {
+    readonly realPath?: string | null | undefined;
+    readonly workspaceRoot?: string | null | undefined;
+  };
   readonly maxTags?: number;
   readonly className?: string;
   readonly tagClassName?: string;
 }) {
-  const tags = selectCoreProjectTags(project, maxTags);
+  const environmentProjects = useProjects();
+  const matchedEnvProject = useMemo(() => {
+    const realKey = normalizeProjectRootPath(project.realPath);
+    const rootKey = normalizeProjectRootPath(project.workspaceRoot);
+    if (!realKey && !rootKey) return null;
+    for (const envProject of environmentProjects) {
+      const envKey = normalizeProjectRootPath(envProject.workspaceRoot);
+      if (envKey && (envKey === realKey || envKey === rootKey)) {
+        return envProject;
+      }
+    }
+    return null;
+  }, [environmentProjects, project.realPath, project.workspaceRoot]);
+
+  const mergedSource = useMemo(
+    () =>
+      matchedEnvProject
+        ? {
+            kind: project.kind,
+            userTags: matchedEnvProject.userTags ?? project.userTags,
+            derivedTags:
+              matchedEnvProject.derivedTags && matchedEnvProject.derivedTags.length > 0
+                ? matchedEnvProject.derivedTags
+                : project.derivedTags,
+          }
+        : project,
+    [matchedEnvProject, project],
+  );
+  const tags = selectCoreProjectTags(mergedSource, maxTags);
   if (tags.length === 0) return null;
 
   return (

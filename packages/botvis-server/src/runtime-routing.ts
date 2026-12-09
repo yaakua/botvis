@@ -371,6 +371,8 @@ export function dispatchConversationMessage(
     const updatedBot = store.updateBot(resolvedBot.id, {
       instructions: refined,
       description: resolvedBot.description?.trim() ? resolvedBot.description : shortDescription,
+      chatIntro: null,
+      starterPrompts: [],
     });
     publishEvent("bot", updatedBot.id, "bot.updated", { bot: updatedBot });
     const confirmReply = store.inbox.addConversationMessage({

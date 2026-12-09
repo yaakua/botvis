@@ -18,7 +18,9 @@ import {
   proposeBotvisQuickCommands,
   queryBotvisBots,
   queryBotvisProjects,
+  queryBotvisSchedules,
   resolveCallerContext,
+  updateBotvisSchedule,
 } from "./mcpTools.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 
@@ -589,6 +591,54 @@ describe("botvis MCP tools & clean prompt builders", () => {
             String(projectThreadId),
           ).pipe(Effect.provide(projectCtxLayer), Effect.flip);
           expect(disabledErr.message).toMatch(/disabled/i);
+
+          // 4. botvis_list_schedules / botvis_update_schedule: list caller Bot schedules (including paused) and apply direct updates
+          const sched = cp.store.schedules.createSchedule({
+            name: "服务器监控 · 每月 CDN/SSL 核对",
+            promptTemplate: "执行每月 CDN/SSL 核对。",
+            cron: "0 10 1 * *",
+            timezone: "Asia/Shanghai",
+            botId: opsBot.id,
+            enabled: false,
+          });
+          cp.store.schedules.createSchedule({
+            name: "其他 Bot 日报",
+            promptTemplate: "生成日报。",
+            cron: "0 9 * * *",
+            timezone: "Asia/Shanghai",
+            botId: "bot-default",
+            enabled: true,
+          });
+
+          const listedOwn = queryBotvisSchedules(cp, {}, opsBot.id);
+          expect(listedOwn.total).toBe(1);
+          expect(listedOwn.schedules[0]?.id).toBe(sched.id);
+          expect(listedOwn.schedules[0]?.enabled).toBe(false);
+
+          const listedAll = queryBotvisSchedules(cp, { botId: "all" }, opsBot.id);
+          expect(listedAll.total).toBe(2);
+
+          const updated = updateBotvisSchedule(
+            cp,
+            {
+              scheduleId: sched.name,
+              cron: "30 9 15 * *",
+              enabled: true,
+              promptTemplate: "执行每月 15 日 CDN/SSL 核对并输出摘要。",
+            },
+            opsBot.id,
+          );
+          expect(updated.ok).toBe(true);
+          expect(updated.changedFields).toEqual(["promptTemplate", "cron", "enabled"]);
+          expect(updated.changes.cron).toEqual({ before: "0 10 1 * *", after: "30 9 15 * *" });
+          expect(updated.changes.enabled).toEqual({ before: false, after: true });
+          expect(cp.store.schedules.getSchedule(sched.id)?.enabled).toBe(true);
+          expect(cp.store.schedules.getSchedule(sched.id)?.cron).toBe("30 9 15 * *");
+          expect(events.some((e) => e.type === "schedule.updated")).toBe(true);
+
+          expect(() =>
+            updateBotvisSchedule(cp, { scheduleId: sched.id, cron: "not-a-cron" }, opsBot.id),
+          ).toThrow(/5-field cron/i);
         } finally {
           unsubscribe();
           cp.close();

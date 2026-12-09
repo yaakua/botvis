@@ -116,6 +116,24 @@ export const BOTVIS_DISCOVERY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               ? body.userLogoRef
               : undefined,
         });
+        if (res.project && (body.userLogoRef !== undefined || body.userTags !== undefined)) {
+          const normalizedLogo =
+            typeof body.userLogoRef === "string"
+              ? body.userLogoRef.trim() || null
+              : body.userLogoRef === null
+                ? null
+                : undefined;
+          await ctx.syncCoreProjectMetadata({
+            workspaceRoot: res.project.workspaceRoot || res.project.realPath,
+            ...(normalizedLogo !== undefined
+              ? {
+                  faviconPath: normalizedLogo,
+                  ...(normalizedLogo ? { clearProjectIcon: true } : {}),
+                }
+              : {}),
+            ...(body.userTags !== undefined ? { userTags: res.project.userTags } : {}),
+          });
+        }
         return {
           body: res,
           status: 200,
@@ -224,6 +242,32 @@ export const BOTVIS_DISCOVERY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           resetAutoDetection:
             typeof body.resetAutoDetection === "boolean" ? body.resetAutoDetection : undefined,
         });
+        if (
+          body.userLogoRef !== undefined ||
+          body.userTags !== undefined ||
+          body.resetAutoDetection === true
+        ) {
+          const normalizedLogo =
+            body.resetAutoDetection === true
+              ? null
+              : typeof body.userLogoRef === "string"
+                ? body.userLogoRef.trim() || null
+                : body.userLogoRef === null
+                  ? null
+                  : undefined;
+          await ctx.syncCoreProjectMetadata({
+            workspaceRoot: project.workspaceRoot || project.realPath,
+            ...(normalizedLogo !== undefined
+              ? {
+                  faviconPath: normalizedLogo,
+                  ...(normalizedLogo || body.resetAutoDetection === true
+                    ? { clearProjectIcon: true }
+                    : {}),
+                }
+              : {}),
+            ...(body.userTags !== undefined ? { userTags: project.userTags } : {}),
+          });
+        }
         return { body: { project }, status: 200, resourceType: "project", resourceId: projectId };
       });
     },

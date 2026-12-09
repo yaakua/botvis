@@ -285,9 +285,12 @@ function ProjectDetail({
     reportFailure: false,
   });
   const projectNameEditedRef = useRef(false);
+  const projectTagsEditedRef = useRef(false);
 
   const faviconPath = group.faviconPath ?? null;
   const projectIcon = group.projectIcon ?? null;
+  const userTags = group.userTags ?? [];
+  const derivedTags = group.derivedTags ?? [];
   const pickProjectFavicon =
     typeof window !== "undefined" &&
     group.memberProjects.every(
@@ -321,6 +324,25 @@ function ProjectDetail({
     }
     if (!projectGroupTitleNeedsUpdate(group.memberProjects, title, wasEdited)) return;
     await updateAllMembers({ title }, gt("Failed to rename project"));
+  };
+
+  const saveUserTags = async (raw: string, wasEdited: boolean) => {
+    if (!wasEdited) return;
+    const nextTags = [
+      ...new Set(
+        raw
+          .split(/[,，]/)
+          .map((token) => token.trim())
+          .filter((token) => token.length > 0),
+      ),
+    ];
+    if (
+      nextTags.length === userTags.length &&
+      nextTags.every((tag, idx) => tag === userTags[idx])
+    ) {
+      return;
+    }
+    await updateAllMembers({ userTags: nextTags }, gt("Failed to update project tags"));
   };
 
   const [faviconPickerOpen, setFaviconPickerOpen] = useComposerMenuState(!canEditGroup);
@@ -530,6 +552,14 @@ function ProjectDetail({
     </SettingsSection>
   );
 
+  const workspaceRoots = [
+    ...new Set(
+      group.memberProjects
+        .map((member) => member.workspaceRoot.trim())
+        .filter((root) => root.length > 0),
+    ),
+  ];
+
   return (
     <>
       <SettingsPageContainer className="gap-6">
@@ -552,9 +582,25 @@ function ProjectDetail({
           ) : null}
           <SettingsRow
             title={gt("Name")}
-            description={gt(
-              "The shared name for this project group in the sidebar and thread lists.",
-            )}
+            description={
+              <>
+                <span className="block">
+                  {gt("The shared name for this project group in the sidebar and thread lists.")}
+                </span>
+                {workspaceRoots.map((root) => (
+                  <Tooltip key={root}>
+                    <TooltipTrigger
+                      render={
+                        <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground/85 select-text" />
+                      }
+                    >
+                      {root}
+                    </TooltipTrigger>
+                    <TooltipPopup>{root}</TooltipPopup>
+                  </Tooltip>
+                ))}
+              </>
+            }
             resetAction={
               canResetScratchTitle ? (
                 <SettingResetButton
@@ -636,6 +682,50 @@ function ProjectDetail({
                   <T>Choose file</T>
                 </Button>
               </div>
+            }
+          />
+          <SettingsRow
+            title={gt("Project tags")}
+            description={
+              derivedTags.length > 0
+                ? gt("Detected: {tags}. Add comma-separated custom tags.", {
+                    tags: derivedTags.join(", "),
+                  })
+                : gt("Comma-separated tags shared across all project views.")
+            }
+            resetAction={
+              userTags.length > 0 ? (
+                <SettingResetButton
+                  ariaLabel={gt("Clear custom project tags")}
+                  disabled={!canEditGroup}
+                  onClick={() =>
+                    void updateAllMembers({ userTags: [] }, gt("Failed to update project tags"))
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Input
+                key={`${group.projectKey}:${userTags.join(",")}`}
+                size="sm"
+                className="w-full sm:w-64"
+                aria-label={gt("Project tags")}
+                placeholder={gt("e.g. web, production")}
+                disabled={!canEditGroup}
+                defaultValue={userTags.join(", ")}
+                onChange={() => {
+                  projectTagsEditedRef.current = true;
+                }}
+                onBlur={(event) => {
+                  const wasEdited = projectTagsEditedRef.current;
+                  projectTagsEditedRef.current = false;
+                  void saveUserTags(event.currentTarget.value, wasEdited);
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+              />
             }
           />
           {canOrganize ? (

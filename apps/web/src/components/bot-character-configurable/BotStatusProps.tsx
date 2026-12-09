@@ -1,11 +1,61 @@
 /* oxlint-disable shadcn/no-unknown-classes, shadcn/no-raw-colors -- SVG artwork uses colocated CSS and fixed illustration colors independent of UI tokens. */
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
 import type { BotCharacterState } from "./catalog";
 import "./BotStatusProps.css";
 
 /** Small drawings show simplified props; the character and a portrait overlay pick it alike. */
 export const botStatusDetail = (pixels: number) =>
   pixels < 40 ? "compact" : pixels < 96 ? "regular" : "full";
+
+export type BotLiveMotionMode = "working" | "active" | undefined;
+
+/**
+ * Live eye motion turns on when the bot is actively working or focused/selected.
+ * Working takes priority over active so running sessions keep their brisk scanning motion.
+ */
+export function resolveBotLiveMotion(
+  state: BotCharacterState,
+  active: boolean | undefined,
+): BotLiveMotionMode {
+  if (state === "working") return "working";
+  if (active) return "active";
+  return undefined;
+}
+
+/**
+ * Deterministic negative animation delays derived from a bot seed so multiple running
+ * bots never move in lockstep. Active (focused) bots start near 0s so selecting a bot
+ * produces an immediate glance in both the sidebar and dialog.
+ */
+export function resolveBotMotionStyle(
+  seed: string | undefined,
+  liveMode: BotLiveMotionMode,
+): CSSProperties | undefined {
+  if (!liveMode || !seed) return undefined;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const u = hash >>> 0;
+  if (liveMode === "active") {
+    const blinkOffset = -(((u >>> 7) % 41) / 10).toFixed(2);
+    const exprOffset = -(((u >>> 14) % 73) / 10).toFixed(2);
+    return {
+      "--cbc-delay-gaze": "0s",
+      "--cbc-delay-blink": `${blinkOffset}s`,
+      "--cbc-delay-expr": `${exprOffset}s`,
+    } as CSSProperties;
+  }
+  const gazeOffset = -((u % 53) / 10).toFixed(2);
+  const blinkOffset = -(((u >>> 7) % 43) / 10).toFixed(2);
+  const exprOffset = -(((u >>> 14) % 61) / 10).toFixed(2);
+  return {
+    "--cbc-delay-gaze": `${gazeOffset}s`,
+    "--cbc-delay-blink": `${blinkOffset}s`,
+    "--cbc-delay-expr": `${exprOffset}s`,
+  } as CSSProperties;
+}
 
 /** A ref that marks its drawing paused while off screen or the page is hidden, so nothing repaints. */
 export function usePausedWhenHidden() {

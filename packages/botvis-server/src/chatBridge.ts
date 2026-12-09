@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
@@ -38,12 +39,14 @@ import {
   ProviderRegistry,
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
+import { OrchestrationEventStore } from "../../../apps/server/src/persistence/OrchestrationEventStore.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
 import {
   buildBotChatProfileAiPrompt,
   buildFallbackBotChatProfile,
   hasBotChatProfile,
+  hasBotResponsibilityChanged,
   parseBotChatProfileResponse,
   type BotChatProfile,
 } from "./botChatProfile.ts";
@@ -75,7 +78,9 @@ import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
 const BOTVIS_CHAT_PROJECT_FOLDER = "botvis-chat";
 const BOTVIS_CHAT_PROJECT_TITLE = "Botvis";
-const BOTVIS_CHAT_TURN_TIMEOUT_MS = 300_000;
+// Match ScheduledTaskService.RUN_OUTCOME_WAIT_MS so long-running Bot/project
+// turns are never falsely marked failed while still executing in the host.
+const BOTVIS_CHAT_TURN_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
 const PROCESS_BROADCAST_THROTTLE_MS = 180;
 
 const VALID_RUNTIME_MODES = new Set<RuntimeMode>([
@@ -558,10 +563,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     });
     activeTurn.projectId = project.id;
 
-    const hostThreadTag = input.bot?.tags?.find((tag) => tag.startsWith("host-thread:"));
-    const hostThreadId = hostThreadTag ? hostThreadTag.slice("host-thread:".length).trim() : "";
-    const rawThreadKey =
-      input.threadIdOverride ?? (hostThreadId || `botvis:conv:${input.conversationId}`);
+    const rawThreadKey = input.threadIdOverride ?? `botvis:conv:${input.conversationId}`;
     const threadId = ThreadId.make(rawThreadKey);
     activeTurn.threadId = threadId;
     const attemptSuffix = input.attempt && input.attempt > 1 ? `:attempt:${input.attempt}` : "";
@@ -569,17 +571,9 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     const createCommandId = CommandId.make(
       input.threadIdOverride
         ? `botvis:thread:create:${input.threadIdOverride}`
-        : hostThreadId
-          ? `botvis:thread:create:${hostThreadId}`
-          : `botvis:thread:create:${input.conversationId}`,
+        : `botvis:thread:create:${input.conversationId}`,
     );
-    const alreadyCreated =
-      (yield* threads.hasReceipt(createCommandId)) ||
-      (hostThreadId.length > 0 &&
-        (yield* threads.getThreadRecords(threadId, []).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        )));
+    const alreadyCreated = yield* threads.hasReceipt(createCommandId);
     if (!alreadyCreated) {
       yield* threads.dispatch({
         type: "thread.create",
@@ -824,7 +818,12 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     );
     const fallbackAssistant = [...records.messages]
       .reverse()
-      .find((m) => m.role === "assistant" && m.text.trim().length > 0);
+      .find(
+        (m) =>
+          m.role === "assistant" &&
+          (m.runId === null || m.runId === sent.run.id) &&
+          m.text.trim().length > 0,
+      );
     const finalText =
       runMessages.length > 0
         ? runMessages.map((m) => m.text).join("\n\n")
@@ -2446,6 +2445,166 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
   return true;
 });
 
+export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSession")(function* (
+  cp: BotvisControlPlane,
+  taskId: string,
+) {
+  const task = cp.store.inbox.getTask(taskId);
+  if (!task) return false;
+
+  const bot = task.assignedBotId ? cp.store.getBot(task.assignedBotId) : null;
+  const linkedIds = new Set<string>();
+  for (const link of cp.store.inbox.listTaskProjectLinks(task.id)) {
+    linkedIds.add(link.projectId);
+  }
+  if (task.primaryProjectId) {
+    linkedIds.add(task.primaryProjectId);
+  }
+  const metaProjectIds = task.metadata?.targetProjectIds;
+  if (Array.isArray(metaProjectIds)) {
+    for (const id of metaProjectIds) {
+      if (typeof id === "string" && id.trim().length > 0) {
+        linkedIds.add(id.trim());
+      }
+    }
+  }
+  const targetProjects: ProjectInstance[] = [];
+  for (const projectId of linkedIds) {
+    const project = cp.store.getProject(projectId);
+    if (project) targetProjects.push(project);
+  }
+
+  let targetConversationId: string | null =
+    task.sourceConversationId ??
+    (typeof task.metadata?.targetConversationId === "string" &&
+    task.metadata.targetConversationId.trim().length > 0
+      ? task.metadata.targetConversationId.trim()
+      : null);
+
+  if (
+    targetConversationId &&
+    !cp.store.inbox.listConversations().some((c) => c.id === targetConversationId)
+  ) {
+    targetConversationId = null;
+  }
+
+  // Clear stale error/summary from the previous attempt before re-launching.
+  patchTaskMetadata(cp, task.id, {
+    error: null,
+    resultSummary: null,
+  });
+
+  if (targetProjects.length > 0) {
+    return yield* launchBotvisTaskSession({
+      cp,
+      task,
+      bot,
+      targetProjects,
+      targetConversationId: targetConversationId ?? undefined,
+      executorSpec: {},
+    });
+  }
+
+  if (!targetConversationId && bot) {
+    const existingBotConv = cp.store.inbox
+      .listConversations()
+      .filter((c) => c.botId === bot.id && c.scope === "bot")
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (existingBotConv) {
+      targetConversationId = existingBotConv.id;
+    } else {
+      const created = cp.store.inbox.createConversation({
+        title: bot.name,
+        scope: "bot",
+        botId: bot.id,
+        projectId: null,
+      });
+      cp.publishDomainEvent("conversation", created.id, "conversation.created", {
+        conversation: created,
+      });
+      targetConversationId = created.id;
+    }
+  }
+
+  if (!targetConversationId) {
+    return false;
+  }
+
+  const prompt =
+    task.description && task.description.trim().length > 0 ? task.description.trim() : task.title;
+  const senderBotId = bot?.id ?? task.assignedBotId ?? "bot-default";
+
+  const userMsg = cp.store.inbox.addConversationMessage({
+    conversationId: targetConversationId,
+    senderType: "user",
+    senderId: "local-user",
+    taskId: task.id,
+    kind: "text",
+    content: prompt,
+  });
+  const pendingReply = cp.store.inbox.addConversationMessage({
+    conversationId: targetConversationId,
+    senderType: "bot",
+    senderId: senderBotId,
+    taskId: task.id,
+    kind: "text",
+    content: "",
+    metadata: { status: "pending" },
+  });
+  cp.publishDomainEvent("conversation", targetConversationId, "conversation.message_created", {
+    conversationId: targetConversationId,
+    messageId: userMsg.id,
+  });
+  cp.publishDomainEvent("conversation", targetConversationId, "conversation.message_created", {
+    conversationId: targetConversationId,
+    messageId: pendingReply.id,
+  });
+
+  const launched = yield* launchBotvisChatTurn({
+    cp,
+    conversationId: targetConversationId,
+    replyMessageId: pendingReply.id,
+    bot,
+    userContent: prompt,
+    executorSpec: {},
+    onComplete: (outcome) => {
+      const summary = outcome.text.trim().slice(0, 240);
+      if (outcome.status === "completed") {
+        if (summary) {
+          patchTaskMetadata(cp, task.id, { resultSummary: summary });
+        }
+        safeTransitionTaskStatus(cp, task.id, "done");
+      } else {
+        patchTaskMetadata(cp, task.id, {
+          ...(summary ? { resultSummary: summary } : {}),
+          error: outcome.error ?? outcome.status,
+        });
+        safeTransitionTaskStatus(
+          cp,
+          task.id,
+          "failed",
+          outcome.error === "timeout"
+            ? "Session timed out"
+            : outcome.status === "cancelled"
+              ? "Session cancelled"
+              : `Session ${outcome.error ?? "failed"}`,
+        );
+      }
+      if (task.parentTaskId) {
+        syncParentPortfolioTaskStatus(cp, task.parentTaskId);
+      }
+    },
+  }).pipe(Effect.orElseSucceed(() => false));
+
+  if (launched) {
+    safeTransitionTaskStatus(cp, task.id, "in_progress");
+    if (task.parentTaskId) {
+      safeTransitionTaskStatus(cp, task.parentTaskId, "in_progress");
+    }
+  }
+  return launched;
+});
+
 const BOTVIS_CHAT_PROFILE_TIMEOUT_MS = 45_000;
 const inFlightChatProfileGenerations = new Map<string, Deferred.Deferred<BotProfile>>();
 let chatProfileNonce = 0;
@@ -2592,26 +2751,40 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
         }
       }
 
-      const finalProfile = generatedProfile ?? buildFallbackBotChatProfile(latestBot, input.locale);
+      const finalProfile =
+        generatedProfile ??
+        buildFallbackBotChatProfile(latestBot, input.locale, {
+          managedProjects,
+          skills,
+        });
 
       const stillExists = input.cp.store.getBot(latestBot.id);
-      if (stillExists) {
+      if (stillExists && !hasBotResponsibilityChanged(latestBot, stillExists)) {
         resolvedBotRef = input.cp.updateBot(latestBot.id, {
           chatIntro: finalProfile.chatIntro,
           starterPrompts: [...finalProfile.starterPrompts],
         });
+      } else if (stillExists) {
+        resolvedBotRef = stillExists;
       }
       return resolvedBotRef;
     }).pipe(
       Effect.catch(() =>
         Effect.sync(() => {
           const stillExists = input.cp.store.getBot(input.botId);
-          if (stillExists) {
-            const fallbackProfile = buildFallbackBotChatProfile(stillExists, input.locale);
+          if (stillExists && !hasBotResponsibilityChanged(current, stillExists)) {
+            const fallbackProfile = buildFallbackBotChatProfile(stillExists, input.locale, {
+              managedProjects: input.cp.store.resolveBotManagedProjects(stillExists),
+              skills: input.cp.store.governance.listBotSkills(stillExists.id, {
+                enabledOnly: true,
+              }),
+            });
             resolvedBotRef = input.cp.updateBot(stillExists.id, {
               chatIntro: fallbackProfile.chatIntro,
               starterPrompts: [...fallbackProfile.starterPrompts],
             });
+          } else if (stillExists) {
+            resolvedBotRef = stillExists;
           }
           return resolvedBotRef;
         }),
@@ -2780,7 +2953,12 @@ export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWi
     );
     const fallbackAssistant = [...records.messages]
       .reverse()
-      .find((m) => m.role === "assistant" && m.text.trim().length > 0);
+      .find(
+        (m) =>
+          m.role === "assistant" &&
+          (m.runId === null || m.runId === sent.run.id) &&
+          m.text.trim().length > 0,
+      );
     const rawText =
       runMessages.length > 0
         ? runMessages.map((m) => m.text).join("\n\n")
@@ -3405,25 +3583,49 @@ export const ensureBotvisConversationThread = Effect.fn(
       ? conv.title.trim()
       : (bot?.name ?? "Botvis");
 
-  const threadId = ThreadId.make(`botvis:conv:${conversationId}`);
-  const createCommandId = CommandId.make(`botvis:thread:create:${conversationId}`);
-  const hasReceipt = yield* threads.hasReceipt(createCommandId);
+  const baseThreadId = ThreadId.make(`botvis:conv:${conversationId}`);
+  const baseCommandId = CommandId.make(`botvis:thread:create:${conversationId}`);
   const hasShell =
     typeof threads.getThreadShell === "function"
-      ? (yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null))) !== null
-      : yield* threads.getThreadRecords(threadId, []).pipe(
+      ? (yield* threads.getThreadShell(baseThreadId).pipe(Effect.orElseSucceed(() => null))) !==
+        null
+      : yield* threads.getThreadRecords(baseThreadId, []).pipe(
           Effect.as(true),
           Effect.orElseSucceed(() => false),
         );
-  const alreadyCreated = hasReceipt || hasShell;
 
-  if (!alreadyCreated) {
-    yield* threads.dispatch({
+  if (hasShell) {
+    return {
+      projectId: String(project.id),
+      threadId: String(baseThreadId),
+      created: false,
+    };
+  }
+
+  const hasReceipt = yield* threads.hasReceipt(baseCommandId);
+  const dispatchCommandId = hasReceipt
+    ? CommandId.make(
+        `botvis:thread:create:${conversationId}:recreate:${NodeCrypto.randomUUID().slice(0, 8)}`,
+      )
+    : baseCommandId;
+
+  const isThreadAlreadyExistsError = (err: unknown): boolean => {
+    if (!err || typeof err !== "object") return false;
+    const tag = "_tag" in err ? String((err as { readonly _tag?: unknown })._tag ?? "") : "";
+    if (tag === "OrchestratorThreadAlreadyExistsError") return true;
+    const message =
+      "message" in err ? String((err as { readonly message?: unknown }).message ?? "") : "";
+    return message.toLowerCase().includes("already exists");
+  };
+
+  let resolvedThreadId = baseThreadId;
+  yield* threads
+    .dispatch({
       type: "thread.create",
       createdBy: "user",
       creationSource: "web",
-      commandId: createCommandId,
-      threadId,
+      commandId: dispatchCommandId,
+      threadId: baseThreadId,
       projectId: project.id,
       title: threadTitle,
       modelSelection,
@@ -3431,13 +3633,36 @@ export const ensureBotvisConversationThread = Effect.fn(
       interactionMode: "default",
       branch: null,
       worktreePath: null,
-    });
-  }
+    })
+    .pipe(
+      Effect.catch((err) => {
+        if (!isThreadAlreadyExistsError(err)) {
+          return Effect.fail(err);
+        }
+        // The original `botvis:conv:<id>` was soft-deleted (tombstoned), so allocate a fresh recovery thread ID.
+        const suffix = NodeCrypto.randomUUID().slice(0, 8);
+        resolvedThreadId = ThreadId.make(`botvis:conv:${conversationId}:r${suffix}`);
+        return threads.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`botvis:thread:create:${conversationId}:r${suffix}`),
+          threadId: resolvedThreadId,
+          projectId: project.id,
+          title: threadTitle,
+          modelSelection,
+          runtimeMode,
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }),
+    );
 
   return {
     projectId: String(project.id),
-    threadId: String(threadId),
-    created: !alreadyCreated,
+    threadId: String(resolvedThreadId),
+    created: true,
   };
 });
 
@@ -3548,7 +3773,9 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
   ) {
     const threadIdStr = String(event.threadId);
     if (!threadIdStr.startsWith("botvis:conv:")) return;
-    const convId = threadIdStr.slice("botvis:conv:".length);
+    const rest = threadIdStr.slice("botvis:conv:".length);
+    const colonIdx = rest.indexOf(":");
+    const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
     const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
     if (!conv) return;
 
@@ -3816,6 +4043,48 @@ export const watchBotvisHostThreads = Effect.fn("BotvisChatBridge.watchHostThrea
   yield* threads.streamDomainEvents.pipe(
     Stream.runForEach((event) =>
       processWatchedHostThreadEvent(cp, threads, state, event).pipe(Effect.ignore),
+    ),
+  );
+});
+
+export const watchCoreProjectMetadataUpdates = Effect.fn(
+  "BotvisChatBridge.watchCoreProjectMetadataUpdates",
+)(function* (cp: BotvisControlPlane) {
+  const eventStoreOpt = yield* Effect.serviceOption(OrchestrationEventStore);
+  const projectServiceOpt = yield* Effect.serviceOption(ProjectService);
+  if (Option.isNone(eventStoreOpt) || Option.isNone(projectServiceOpt)) return;
+  const eventStore = eventStoreOpt.value;
+  const projectService = projectServiceOpt.value;
+  const afterSequence = yield* eventStore.latestApplicationSequence.pipe(
+    Effect.orElseSucceed(() => 0),
+  );
+
+  yield* eventStore.streamApplicationEvents({ afterSequence }).pipe(
+    Stream.runForEach((stored) =>
+      Effect.gen(function* () {
+        if (
+          !("aggregateKind" in stored) ||
+          stored.aggregateKind !== "project" ||
+          stored.type !== "project.meta-updated"
+        ) {
+          return;
+        }
+        if (stored.commandId?.startsWith("botvis-meta-sync:")) return;
+        const { faviconPath, userTags } = stored.payload;
+        if (faviconPath === undefined && userTags === undefined) return;
+        const coreProjectOpt = yield* projectService.getById(stored.payload.projectId);
+        if (Option.isNone(coreProjectOpt)) return;
+        const targetRoot = NodePath.resolve(coreProjectOpt.value.workspaceRoot);
+        const botvisProjects = cp.store.listProjects();
+        for (const bp of botvisProjects) {
+          const bpRoot = NodePath.resolve(bp.workspaceRoot || bp.realPath);
+          if (bpRoot !== targetRoot) continue;
+          cp.updateProject(bp.id, {
+            ...(faviconPath === undefined ? {} : { userLogoRef: faviconPath }),
+            ...(userTags === undefined ? {} : { userTags: [...userTags] }),
+          });
+        }
+      }).pipe(Effect.ignore),
     ),
   );
 });

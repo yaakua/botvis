@@ -112,6 +112,8 @@ function composerRecipientItems(
     icon: recipient.icon,
     label: recipient.name,
     description: recipient.description,
+    ...(recipient.disabled ? { disabled: true } : {}),
+    ...(recipient.disabledReason ? { disabledReason: recipient.disabledReason } : {}),
   }));
 }
 

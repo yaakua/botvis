@@ -18,5 +18,19 @@ describe("resolveComposerMenuActiveItemId", () => {
         items: [{ id: "new-result" }, { id: "second" }],
       }),
     ).toBe("new-result");
+    expect(
+      resolveComposerMenuActiveItemId({
+        ...search,
+        highlightedItemId: "disabled-first",
+        items: [{ id: "disabled-first", disabled: true }, { id: "selectable" }],
+      }),
+    ).toBe("selectable");
+    expect(
+      resolveComposerMenuActiveItemId({
+        ...search,
+        highlightedItemId: "disabled-only",
+        items: [{ id: "disabled-only", disabled: true }],
+      }),
+    ).toBeNull();
   });
 });

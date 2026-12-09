@@ -1,12 +1,16 @@
-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-
-import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
-import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      [
+        ["APP_VARIANT", process.env.APP_VARIANT],
+        ["BOTVIS_APPLE_TEAM_ID", process.env.BOTVIS_APPLE_TEAM_ID],
+        ["BOTVIS_EAS_PROJECT_ID", process.env.BOTVIS_EAS_PROJECT_ID],
+        ["BOTVIS_EAS_OWNER", process.env.BOTVIS_EAS_OWNER],
+      ].filter((entry): entry is [string, string] => entry[1] !== undefined),
+    ),
 }));
 
 afterEach(() => {
@@ -26,22 +30,50 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code"],
-  ["development", "com.t3tools.t3code.dev"],
-  ["preview", "com.t3tools.t3code.preview"],
-  ["production", "com.t3tools.t3code"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
-  const config = await loadConfig(value);
-  expect(config.ios?.bundleIdentifier).toBe(identifier);
-  expect(config.android?.package).toBe(identifier);
-  // Copied thread links open this app only while app.t3.codes lists it.
-  const host = new URL(DEFAULT_HOSTED_APP_URL).host;
-  expect(config.ios?.associatedDomains).toContain(`applinks:${host}`);
-  expect(appleAppSiteAssociation.applinks.details[0]?.appIDs).toContain(
-    `${config.ios?.appleTeamId}.${identifier}`,
+  [undefined, "Botvis", "botvis", "dev.botvis.mobile", "./assets/ios-splash-icon-prod.png"],
+  ["development", "Botvis Dev", "botvis-dev", "dev.botvis.mobile.dev", "./assets/ios-splash-icon-dev.png"],
+  ["preview", "Botvis Preview", "botvis-preview", "dev.botvis.mobile.preview", "./assets/ios-splash-icon-nightly.png"],
+  ["production", "Botvis", "botvis", "dev.botvis.mobile", "./assets/ios-splash-icon-prod.png"],
+])(
+  "keeps the Botvis branding and identifiers for APP_VARIANT=%j",
+  async (value, appName, scheme, identifier, expectedSplashIcon) => {
+    const config = await loadConfig(value);
+    expect(config.name).toBe(appName);
+    expect(config.scheme).toBe(scheme);
+    expect(config.ios?.bundleIdentifier).toBe(identifier);
+    expect(config.android?.package).toBe(identifier);
+    expect(config.ios?.associatedDomains).toContain("applinks:app.botvis.dev");
+    expect(config.android?.intentFilters?.[0]?.data).toEqual([
+      { scheme: "https", host: "app.botvis.dev", pathPrefix: "/threads/" },
+    ]);
+    const splashPlugin = config.plugins?.find(
+      (plugin): plugin is [string, { image?: string; imageWidth?: number; dark?: { image?: string } }] =>
+        Array.isArray(plugin) && plugin[0] === "expo-splash-screen",
+    );
+    expect(splashPlugin?.[1]?.image).toBe(expectedSplashIcon);
+    expect(splashPlugin?.[1]?.dark?.image).toBe(expectedSplashIcon);
+    expect(splashPlugin?.[1]?.imageWidth).toBe(120);
+    expect(config.owner).toBeUndefined();
+    expect(config.ios?.appleTeamId).toBeUndefined();
+    expect(config.updates?.enabled).toBe(false);
+    expect(config.updates?.url).toBeUndefined();
+    expect((config.extra as { eas?: { projectId?: string } })?.eas?.projectId).toBe(
+      "botvis-standalone-observe-disabled",
+    );
+  },
+);
+
+it("reads optional Apple Team ID and EAS settings from BOTVIS_* env vars", async () => {
+  vi.stubEnv("BOTVIS_APPLE_TEAM_ID", "TEAM123456");
+  vi.stubEnv("BOTVIS_EAS_PROJECT_ID", "00000000-0000-0000-0000-000000000000");
+  vi.stubEnv("BOTVIS_EAS_OWNER", "botvis-org");
+
+  const config = await loadConfig("production");
+  expect(config.ios?.appleTeamId).toBe("TEAM123456");
+  expect(config.owner).toBe("botvis-org");
+  expect(config.updates?.enabled).toBe(true);
+  expect(config.updates?.url).toBe("https://u.expo.dev/00000000-0000-0000-0000-000000000000");
+  expect((config.extra as { eas?: { projectId?: string } })?.eas?.projectId).toBe(
+    "00000000-0000-0000-0000-000000000000",
   );
-  expect(config.android?.intentFilters?.[0]?.data).toEqual([
-    { scheme: "https", host, pathPrefix: "/threads/" },
-  ]);
-  expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
 });

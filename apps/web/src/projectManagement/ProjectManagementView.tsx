@@ -28,6 +28,7 @@ import { useState } from "react";
 import { errorToastDescription } from "~/components/errors/ErrorDetails";
 import { EnvironmentMachineIcon } from "../components/EnvironmentMachineIcon";
 import { ProjectFavicon } from "../components/ProjectFavicon";
+import { ProjectTags } from "../components/ProjectTags";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -148,7 +149,7 @@ export function ProjectManagementView({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<ProjectStatusFilter>("active");
-  const [sortMode, setSortMode] = useState<ProjectSortMode>("name");
+  const [sortMode, setSortMode] = useState<ProjectSortMode>("recent");
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [actionEnvironmentOverride, setActionEnvironmentOverride] = useState<EnvironmentId | null>(
@@ -707,6 +708,7 @@ export function ProjectManagementView({
                             <span className="truncate text-sm font-medium text-foreground">
                               {group.displayName}
                             </span>
+                            <ProjectTags project={group} maxTags={3} />
                             {group.archived ? (
                               <Badge variant="secondary" size="sm">
                                 <T context="project state">Archived</T>

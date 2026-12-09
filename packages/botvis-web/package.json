@@ -15,6 +15,10 @@
       "types": "./src/views/BotvisHubRoute.tsx",
       "import": "./src/views/BotvisHubRoute.tsx"
     },
+    "./schedules": {
+      "types": "./src/views/BotvisSchedulesView.tsx",
+      "import": "./src/views/BotvisSchedulesView.tsx"
+    },
     "./api": {
       "types": "./src/api.ts",
       "import": "./src/api.ts"

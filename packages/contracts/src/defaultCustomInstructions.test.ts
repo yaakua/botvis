@@ -3,94 +3,74 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_CUSTOM_INSTRUCTIONS,
   FREE_AGENT_SETUP_INSTRUCTIONS,
+  hasPendingOnboarding,
   upgradeCustomInstructions,
 } from "./defaultCustomInstructions.ts";
 
-it("asks for the provider catalog only to make the onboarding offer", () => {
-  // Every chat gets this text; a chat that only queues a task must not fetch the catalog.
-  const lines = DEFAULT_CUSTOM_INSTRUCTIONS.split("\n").filter((line) =>
-    line.includes('include ["providers"]'),
+const LEGACY_UPCOMPUTER_DEFAULT = `In UpComputer, work is delegated. When the user describes work in a chat, create a task for a suitable background agent with the task tools (task_context first), unless the user prefers that you do it yourself; a task-agent run does its assigned task itself. Keep talking with the user while agents work.
+Change these shared instructions only when the user explicitly asks to save, change or remove an instruction or rule. Follow a preference the user states for the current work now; do not save it. If saving it seems useful, you may ask once in a short question, and write nothing until the user says yes. When the user does ask, use instructions_update with a field per topic, not AGENTS.md or memory files; rules for one agent go into that agent's own instructions.
+
+<!-- onboarding: remove after setup -->
+One-time onboarding for a conversation with a person; task-agent runs ignore it.
+Skip the offer, and keep this block, when the task instructions from task_context (promptGuidance) already route tasks, e.g. a project instruction that names the agents for its tasks.
+Decide this from task_context before anything else. Only to make the offer, call task_context again with include ["providers"] and name only the harnesses and models it reports as available; fetch no model catalog before that.
+After the user answers the offer:
+To install another agent the user asks for, run its official installer in your shell: Claude Code \`curl -fsSL https://claude.ai/install.sh | bash\`, Codex \`curl -fsSL https://chatgpt.com/codex/install.sh | sh\`, Grok \`curl -fsSL https://x.ai/cli/install.sh | bash\` (Windows: \`irm https://claude.ai/install.ps1 | iex\`, \`irm https://chatgpt.com/codex/install.ps1 | iex\`, \`npm install -g @xai-official/grok\`). Then call provider_sign_in for it, which opens its sign-in in this chat. Without that tool, tell the user to sign in from a new Terminal window with the full path, \`~/.local/bin/claude auth login\`, \`~/.local/bin/codex login\` or \`~/.grok/bin/grok login\` (Windows: \`claude auth login\`, \`codex login\`, \`grok login\`), to turn Grok on in Settings → Providers, and to press Refresh provider status there. Give the full path because an installer that finds its folder on your PATH does not add it to the Terminal's. Cursor and Antigravity install from Settings → Providers → Connect your agents.
+When the user agrees, create the agents, then with one instructions_update of allChats add the agreed process to the text above and delete this block. If they decline, record that instead (e.g. "Work directly; delegate only when asked.") and delete the block too. In Plan mode these writes only dry-run: say so, and suggest switching to the default mode.
+The offer, brief and in the user's language, to agree on how to work:
+- I see you're new here; let's agree on the process.
+- The most effective way to work with UpComputer: start a new chat and say what you want done. I create a task and give it to a separate agent, so we keep talking while the work runs in the background.
+- New tasks queue: each starts when the previous one finishes. You can reorder the queue at any time, or describe a workflow, e.g. one agent implements, a second reviews, then the next task starts.
+- Agents can have their own instructions; I write them for you.
+- Tell me which harnesses and models you prefer for which work, and I'll create those agents, e.g. [available model] as reviewer, [available model] as developer.
+- For this orchestrating chat, use a strong model that delegates well, such as [the strongest available model].
+- If you'd rather I do the work myself, say so; I'll delegate only when you ask. The whole process adapts to how you work.
+Make this offer only when this turn's UpComputer onboarding note asks for it: then, even if the user only greets you, first answer the message and end with the offer. Otherwise do not make the offer; use this block only if the user asks about setting up agents or how to work.
+<!-- /onboarding -->`;
+
+it("ships minimal default instructions without legacy UpComputer delegation or onboarding", () => {
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toContain("UpComputer");
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toContain("task_context");
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toContain("—");
+  expect(hasPendingOnboarding(DEFAULT_CUSTOM_INSTRUCTIONS)).toBe(false);
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toMatch(
+    /^Change these shared instructions only when the user explicitly asks/,
   );
-  expect(lines).toHaveLength(1);
-  expect(lines[0]).toMatch(
-    /^Decide this from task_context before anything else\. Only to make the offer/,
-  );
-  // The skip rule comes first, so a routed project never reaches the catalog line.
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS.indexOf("Skip the offer")).toBeLessThan(
-    DEFAULT_CUSTOM_INSTRUCTIONS.indexOf(lines[0]!),
-  );
+  expect(upgradeCustomInstructions(DEFAULT_CUSTOM_INSTRUCTIONS)).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
 });
 
-it("upgrades a saved copy of the shipped model examples without adding new onboarding lines", () => {
-  // A free-OpenCode-only user must not be offered models they do not have.
+it("upgrades an untouched saved UpComputer default to the Botvis default", () => {
+  const upgraded = upgradeCustomInstructions(LEGACY_UPCOMPUTER_DEFAULT);
+  expect(upgraded).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
+  expect(hasPendingOnboarding(upgraded)).toBe(false);
+  expect(upgradeCustomInstructions(upgraded)).toBe(upgraded);
+});
+
+it("preserves user-added lines while upgrading verbatim retired lines", () => {
+  const saved = `${LEGACY_UPCOMPUTER_DEFAULT}\n\nAlways reply in Chinese.`;
+  const upgraded = upgradeCustomInstructions(saved);
+  expect(upgraded).toBe(`${DEFAULT_CUSTOM_INSTRUCTIONS}\n\nAlways reply in Chinese.`);
+});
+
+it("upgrades earlier shipped model examples and sign-in lines idempotently", () => {
   const shipped = [
     "- Tell me which harnesses and models you prefer for which work, and I'll create those agents, e.g. GPT-6 Astra high as reviewer, Claude Opus 5.5 high as developer.",
     "- For this orchestrating chat, use a strong model that delegates well, such as GPT-6 Astra or Claude Opus 5.5.",
-    "- If you'd rather I do the work myself, say so; I'll delegate only when you ask.",
+    "Then tell the user to sign in from a new Terminal window with the full path, `~/.local/bin/claude auth login`, `~/.local/bin/codex login` or `~/.grok/bin/grok login` (Windows: `claude auth login`, `codex login`, `grok login`), to turn Grok on in Settings → Providers, and to press Refresh provider status there.",
   ].join("\n");
   const upgraded = upgradeCustomInstructions(shipped);
 
   expect(upgraded).not.toMatch(/Astra|Opus/);
-  expect(upgraded).not.toContain("OpenCode");
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain(upgraded.split("\n").slice(0, 2).join("\n"));
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toMatch(/Astra|Opus/);
-});
-
-it("ends the onboarding block with the trigger, tied to the first-conversation note", () => {
-  // A small model reads "hi" as no request and follows the line closest to the user turn.
-  // Only the server's note tells the first conversation from later ones.
-  const block = DEFAULT_CUSTOM_INSTRUCTIONS.slice(
-    DEFAULT_CUSTOM_INSTRUCTIONS.indexOf("<!-- onboarding: remove after setup -->"),
-    DEFAULT_CUSTOM_INSTRUCTIONS.indexOf("<!-- /onboarding -->"),
-  );
-  const lines = block.trimEnd().split("\n");
-  expect(lines.at(-1)).toMatch(
-    /^Make this offer only when this turn's UpComputer onboarding note asks for it: then, even if the user only greets you/,
-  );
-  expect(lines.at(-1)).toContain("Otherwise do not make the offer");
-  expect(block).not.toContain("After answering the user's first request");
-  expect(block).not.toContain("first reply in this conversation");
-});
-
-it("ties a saved copy of the shipped onboarding intro to the note, greetings included", () => {
-  const shipped =
-    "One-time onboarding for a conversation with a person; task-agent runs ignore it. After answering the user's first request, offer once, briefly, in the user's language, to agree on how to work:";
-  const upgraded = upgradeCustomInstructions(shipped);
-
-  expect(upgraded).toContain("Only when this turn's UpComputer onboarding note asks for it");
-  expect(upgraded).toContain("even a greeting");
-  expect(upgraded).not.toContain("After answering the user's first request");
+  expect(upgraded).toContain("Then call provider_sign_in for it");
   expect(upgradeCustomInstructions(upgraded)).toBe(upgraded);
 });
 
-it("gives sign-in commands by the path each installer uses", () => {
-  // The app's PATH already has these folders, so an installer run from the agent's
-  // shell skips the shell profile and a new Terminal cannot find the bare command.
-  const installLine = DEFAULT_CUSTOM_INSTRUCTIONS.split("\n").find((line) =>
-    line.includes("codex/install.sh"),
-  );
-  expect(installLine).toContain("`~/.local/bin/claude auth login`");
-  expect(installLine).toContain("`~/.local/bin/codex login`");
-  expect(installLine).toContain("`~/.grok/bin/grok login`");
-});
-
-it("leaves the free agent's setup to its own block", () => {
-  // The free agent sets up agents with FREE_AGENT_SETUP_INSTRUCTIONS; the offer is for real agents.
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toContain("OpenCode");
+it("strips the retired free-OpenCode onboarding line", () => {
   const shipped =
     "- I write them for you.\n- If OpenCode on a free model is the only available harness: UpComputer also works with other agents, such as Claude Code, Codex, Cursor and Grok. Right now I run on OpenCode's free model. Tell me which one you want and I'll install it for you, then tell you how to sign in.\n- If you'd rather I do the work myself, say so.";
   expect(upgradeCustomInstructions(shipped)).toBe(
     "- I write them for you.\n- If you'd rather I do the work myself, say so.",
   );
-});
-
-it("signs a newly installed agent in through the chat first", () => {
-  const shipped =
-    "Then tell the user to sign in from a new Terminal window with the full path, `~/.local/bin/claude auth login`, `~/.local/bin/codex login` or `~/.grok/bin/grok login` (Windows: `claude auth login`, `codex login`, `grok login`), to turn Grok on in Settings → Providers, and to press Refresh provider status there.";
-  const upgraded = upgradeCustomInstructions(shipped);
-  expect(upgraded).toMatch(/^Then call provider_sign_in for it/);
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain(upgraded);
-  expect(upgradeCustomInstructions(upgraded)).toBe(upgraded);
 });
 
 describe("FREE_AGENT_SETUP_INSTRUCTIONS", () => {
@@ -113,8 +93,6 @@ describe("FREE_AGENT_SETUP_INSTRUCTIONS", () => {
     expect(step("3.")).toContain("provider_sign_in");
     expect(step("4.")).toContain("provider_sign_in again to check");
     expect(step("4.")).toContain("switching this chat");
-    // The installers are the same ones the onboarding block names.
-    expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain("curl -fsSL https://claude.ai/install.sh | bash");
   });
 
   it("falls back to Terminal with full paths", () => {

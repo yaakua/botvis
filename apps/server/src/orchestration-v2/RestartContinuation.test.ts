@@ -1479,3 +1479,26 @@ it.effect("skips restart discovery when no project enables continuation", () =>
     yield* recovery.prepareForShutdown;
   }),
 );
+
+it.effect(
+  "skips silent restart continuation preparation when promptInterruptedTasksOnRestart is enabled",
+  () =>
+    Effect.gen(function* () {
+      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({
+              continueThreadsAfterServerUpdate: true,
+              promptInterruptedTasksOnRestart: true,
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+            Layer.mock(EventSink.EventSinkV2)({}),
+            IdAllocator.layer,
+            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
+            Layer.mock(EffectOutbox.EffectOutboxV2)({}),
+          ),
+        ),
+      );
+      yield* recovery.prepareForShutdown;
+    }),
+);

@@ -1,0 +1,364 @@
+import type { Conversation } from "@botvis/contracts";
+import type {
+  EnvironmentThreadShell,
+  ThreadStructureTurnItem,
+} from "@t3tools/client-runtime/state/models";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+
+import type { BotRosterItem } from "../api.ts";
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import { formatSidebarPreviewText } from "./BotvisSidebarSection.logic.ts";
+
+function parseTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return Number.NaN;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+function pickLaterIso(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const aMs = parseTimestampMs(a);
+  const bMs = parseTimestampMs(b);
+  if (Number.isNaN(aMs)) return b;
+  if (Number.isNaN(bMs)) return a;
+  return bMs > aMs ? b : a;
+}
+
+function isLaterIso(
+  candidate: string | null | undefined,
+  reference: string | null | undefined,
+): boolean {
+  const candidateMs = parseTimestampMs(candidate);
+  if (Number.isNaN(candidateMs)) return false;
+  const referenceMs = parseTimestampMs(reference);
+  if (Number.isNaN(referenceMs)) return true;
+  return candidateMs > referenceMs;
+}
+
+function isListedBotHostThread(thread: EnvironmentThreadShell): boolean {
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true
+  );
+}
+
+export function isThreadStatusRunning(status: string | null | undefined): boolean {
+  return status === "preparing" || status === "starting" || status === "running";
+}
+
+export function isThreadStatusWaiting(status: string | null | undefined): boolean {
+  return status === "queued" || status === "waiting";
+}
+
+function extractTurnItemSummary(
+  item: ThreadStructureTurnItem | OrchestrationV2TurnItem,
+): string | null {
+  const rec = item as Record<string, unknown>;
+  const type = typeof rec.type === "string" ? rec.type : "";
+  switch (type) {
+    case "reasoning": {
+      const summary = typeof rec.summary === "string" ? formatSidebarPreviewText(rec.summary) : null;
+      if (summary) return summary;
+      const text = typeof rec.text === "string" ? formatSidebarPreviewText(rec.text) : null;
+      return text;
+    }
+    case "assistant_message": {
+      return typeof rec.text === "string" ? formatSidebarPreviewText(rec.text) : null;
+    }
+    case "command_execution": {
+      const command =
+        typeof rec.command === "string"
+          ? rec.command
+          : typeof rec.input === "string"
+            ? rec.input
+            : typeof rec.title === "string"
+              ? rec.title
+              : null;
+      return formatSidebarPreviewText(command);
+    }
+    case "file_change": {
+      const path =
+        typeof rec.path === "string"
+          ? rec.path
+          : Array.isArray(rec.paths) && typeof rec.paths[0] === "string"
+            ? rec.paths[0]
+            : typeof rec.title === "string"
+              ? rec.title
+              : null;
+      return formatSidebarPreviewText(path);
+    }
+    case "file_search":
+    case "web_search": {
+      const query =
+        typeof rec.query === "string"
+          ? rec.query
+          : typeof rec.pattern === "string"
+            ? rec.pattern
+            : typeof rec.title === "string"
+              ? rec.title
+              : null;
+      return formatSidebarPreviewText(query);
+    }
+    case "dynamic_tool":
+    case "subagent": {
+      const label =
+        typeof rec.title === "string"
+          ? rec.title
+          : typeof rec.toolName === "string"
+            ? rec.toolName
+            : typeof rec.name === "string"
+              ? rec.name
+              : null;
+      return formatSidebarPreviewText(label);
+    }
+    default: {
+      const fallback =
+        typeof rec.title === "string"
+          ? rec.title
+          : typeof rec.text === "string"
+            ? rec.text
+            : null;
+      return formatSidebarPreviewText(fallback);
+    }
+  }
+}
+
+export function extractLiveTurnProgressPreview(input: {
+  readonly turnItems?: ReadonlyArray<ThreadStructureTurnItem | OrchestrationV2TurnItem> | undefined;
+  readonly messages?:
+    | ReadonlyArray<{
+        readonly role: string;
+        readonly runId?: string | null | undefined;
+        readonly text: string;
+      }>
+    | undefined;
+  readonly activeRunId?: string | null | undefined;
+}): string | null {
+  const { turnItems, messages, activeRunId } = input;
+
+  if (messages && messages.length > 0 && activeRunId) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== "assistant") continue;
+      if (msg.runId !== activeRunId) continue;
+      const formatted = formatSidebarPreviewText(msg.text);
+      if (formatted) return formatted;
+    }
+  }
+
+  if (turnItems && turnItems.length > 0) {
+    for (let i = turnItems.length - 1; i >= 0; i -= 1) {
+      const item = turnItems[i];
+      if (!item) continue;
+      if (activeRunId && item.runId && item.runId !== activeRunId) continue;
+      if (item.type === "user_message" || item.type === "checkpoint") continue;
+      const summary = extractTurnItemSummary(item);
+      if (summary) return summary;
+    }
+  }
+
+  return null;
+}
+
+export interface MergeBotsWithLiveThreadsInput {
+  readonly bots: ReadonlyArray<BotRosterItem>;
+  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId" | "title">>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
+}
+
+interface LiveBotThreadAggregate {
+  runningCount: number;
+  waitingCount: number;
+  attentionCount: number;
+  bestRunningPreview: string | null;
+  bestRunningSortMs: number;
+  bestLatestPreview: string | null;
+  bestLatestMessageAt: string | null;
+  bestLatestMessageMs: number;
+  bestCompletedAt: string | null;
+  bestCompletedStatus: "completed" | "failed" | null;
+}
+
+export function mergeBotsWithLiveThreads(
+  input: MergeBotsWithLiveThreadsInput,
+): ReadonlyArray<BotRosterItem> {
+  const { bots, conversations, threads, livePreviewByThreadKey } = input;
+  if (bots.length === 0 || threads.length === 0) {
+    return bots;
+  }
+
+  const botIdByConvId = new Map<string, string>();
+  for (const conv of conversations) {
+    if (conv.botId) {
+      botIdByConvId.set(conv.id, conv.botId);
+    }
+  }
+  if (botIdByConvId.size === 0) {
+    return bots;
+  }
+
+  const botNameById = new Map(bots.map((bot) => [bot.id, bot.name.trim()] as const));
+  const aggregates = new Map<string, LiveBotThreadAggregate>();
+
+  const getOrCreate = (botId: string): LiveBotThreadAggregate => {
+    let agg = aggregates.get(botId);
+    if (!agg) {
+      agg = {
+        runningCount: 0,
+        waitingCount: 0,
+        attentionCount: 0,
+        bestRunningPreview: null,
+        bestRunningSortMs: -Infinity,
+        bestLatestPreview: null,
+        bestLatestMessageAt: null,
+        bestLatestMessageMs: -Infinity,
+        bestCompletedAt: null,
+        bestCompletedStatus: null,
+      };
+      aggregates.set(botId, agg);
+    }
+    return agg;
+  };
+
+  for (const thread of threads) {
+    if (!isListedBotHostThread(thread)) continue;
+    const convId = extractConversationIdFromHostThreadId(thread.id);
+    if (!convId) continue;
+    const botId = botIdByConvId.get(convId);
+    if (!botId) continue;
+
+    const agg = getOrCreate(botId);
+    const runtimeStatus = thread.runtime?.status ?? null;
+    const running = isThreadStatusRunning(runtimeStatus);
+    const waiting = !running && isThreadStatusWaiting(runtimeStatus);
+    const attention = thread.hasPendingApprovals || thread.hasPendingUserInput;
+
+    if (running) {
+      agg.runningCount += 1;
+    } else if (waiting) {
+      agg.waitingCount += 1;
+    }
+    if (attention) {
+      agg.attentionCount += 1;
+    }
+
+    const threadKey = `${thread.environmentId}:${thread.id}`;
+    const updatedMs = parseTimestampMs(thread.updatedAt);
+    const sortMs = Number.isNaN(updatedMs) ? 0 : updatedMs;
+
+    const latestVisibleText = formatSidebarPreviewText(thread.source.latestVisibleMessage?.text);
+    const latestVisibleRole = thread.source.latestVisibleMessage?.role ?? null;
+
+    if (running) {
+      const liveTurnPreview = formatSidebarPreviewText(livePreviewByThreadKey?.[threadKey]);
+      const startingLabel = formatSidebarPreviewText(thread.latestRun?.providerStartingLabel);
+      const activityStartedMs = parseTimestampMs(thread.runtime?.activityStartedAt);
+      const latestVisibleIsFreshAssistant =
+        latestVisibleRole === "assistant" &&
+        latestVisibleText !== null &&
+        (Number.isNaN(activityStartedMs) ||
+          Number.isNaN(updatedMs) ||
+          updatedMs >= activityStartedMs);
+      const botName = botNameById.get(botId) ?? "";
+      const threadTitle = formatSidebarPreviewText(thread.title);
+      const fallbackTitle =
+        threadTitle && threadTitle !== botName && threadTitle !== "New Conversation"
+          ? threadTitle
+          : null;
+      const candidatePreview =
+        liveTurnPreview ??
+        startingLabel ??
+        (latestVisibleIsFreshAssistant ? latestVisibleText : null) ??
+        fallbackTitle;
+
+      if (candidatePreview && sortMs >= agg.bestRunningSortMs) {
+        agg.bestRunningPreview = candidatePreview;
+        agg.bestRunningSortMs = sortMs;
+      }
+    }
+
+    if (latestVisibleText && sortMs >= agg.bestLatestMessageMs) {
+      agg.bestLatestPreview = latestVisibleText;
+      agg.bestLatestMessageAt = thread.updatedAt;
+      agg.bestLatestMessageMs = sortMs;
+    }
+
+    if (
+      thread.latestRun?.completedAt &&
+      (thread.latestRun.status === "completed" || thread.latestRun.status === "failed")
+    ) {
+      if (isLaterIso(thread.latestRun.completedAt, agg.bestCompletedAt)) {
+        agg.bestCompletedAt = thread.latestRun.completedAt;
+        agg.bestCompletedStatus = thread.latestRun.status;
+      }
+    }
+  }
+
+  if (aggregates.size === 0) {
+    return bots;
+  }
+
+  return bots.map((bot) => {
+    const live = aggregates.get(bot.id);
+    if (!live) return bot;
+
+    const nextRunning = Math.max(bot.running ?? 0, live.runningCount);
+    const nextWaiting = Math.max(bot.waiting ?? 0, live.waitingCount);
+    const nextApprovals = Math.max(bot.approvals ?? 0, live.attentionCount);
+    const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
+    const nextPreview =
+      nextRunning > 0
+        ? (live.bestRunningPreview ?? bot.lastMessagePreview ?? live.bestLatestPreview ?? null)
+        : liveHasNewerMessage && live.bestLatestPreview
+          ? live.bestLatestPreview
+          : (bot.lastMessagePreview ?? live.bestLatestPreview ?? null);
+    const nextLastMessageAt = pickLaterIso(bot.lastMessageAt, live.bestLatestMessageAt);
+    const liveHasNewerCompletion = isLaterIso(live.bestCompletedAt, bot.lastCompletedAt);
+    const nextLastCompletedAt = liveHasNewerCompletion
+      ? (live.bestCompletedAt ?? null)
+      : (bot.lastCompletedAt ?? null);
+    const nextLastRunStatus = liveHasNewerCompletion
+      ? (live.bestCompletedStatus ?? bot.lastRunStatus)
+      : bot.lastRunStatus;
+    const nextHasUnreadCompletion =
+      nextRunning > 0 || nextWaiting > 0
+        ? false
+        : liveHasNewerCompletion
+          ? isLaterIso(nextLastCompletedAt, bot.lastReadAt)
+          : bot.hasUnreadCompletion;
+
+    if (
+      nextRunning === bot.running &&
+      nextWaiting === (bot.waiting ?? 0) &&
+      nextApprovals === bot.approvals &&
+      nextPreview === (bot.lastMessagePreview ?? null) &&
+      nextLastMessageAt === (bot.lastMessageAt ?? null) &&
+      nextLastCompletedAt === (bot.lastCompletedAt ?? null) &&
+      nextLastRunStatus === bot.lastRunStatus &&
+      nextHasUnreadCompletion === bot.hasUnreadCompletion
+    ) {
+      return bot;
+    }
+
+    return {
+      ...bot,
+      running: nextRunning,
+      waiting: nextWaiting,
+      approvals: nextApprovals,
+      lastRunStatus: nextLastRunStatus,
+      lastMessagePreview: nextPreview,
+      lastMessageAt: nextLastMessageAt,
+      lastCompletedAt: nextLastCompletedAt,
+      ...(nextHasUnreadCompletion !== undefined
+        ? { hasUnreadCompletion: nextHasUnreadCompletion }
+        : {}),
+    };
+  });
+}

@@ -39,7 +39,7 @@
 
 Botvis est un plan de contrôle open source, local-first et une application desktop native conçue pour orchestrer Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx et les agents ACP sur des dizaines ou des centaines de dépôts.
 
-Développé sur les fondations open source de [T3 Code](https://github.com/pingdotgg/t3code) et [Up.computer](https://github.com/krl-gr/upcomputer), Botvis repense le pilotage d'agents à grande échelle : au lieu de gérer des fils isolés dépôt par dépôt, vous démarrez depuis des **Bots évolutifs et indépendants d'un projet unique** qui comprennent votre portefeuille, enrichissent une mémoire en couches et un graphe d'ontologie de connaissances, génèrent dynamiquement des sous-exécuteurs à la demande, transfèrent le contexte d'un fournisseur à l'autre et appliquent des validations de sécurité localement.
+Développé sur les fondations open source de [T3 Code](https://github.com/pingdotgg/t3code), Botvis repense le pilotage d'agents à grande échelle : au lieu de gérer des fils isolés dépôt par dépôt, vous démarrez depuis des **Bots évolutifs et indépendants d'un projet unique** qui comprennent votre portefeuille, enrichissent une mémoire en couches et un graphe d'ontologie de connaissances, génèrent dynamiquement des sous-exécuteurs à la demande, transfèrent le contexte d'un fournisseur à l'autre et appliquent des validations de sécurité localement.
 
 ## Philosophie de conception : en quoi Botvis diffère de T3 Code
 
@@ -161,21 +161,21 @@ pnpm run test:desktop:wails
 node scripts/check-branding.ts
 ```
 
-Les données locales sont enregistrées par défaut dans `~/.botvis` (`BOTVIS_HOME`, avec prise en charge rétrocompatible de `UPCOMPUTER_*` et `T3CODE_*`). Consultez [docs/operations/development.md](../operations/development.md) et [docs/WAILS_DESKTOP_ARCHITECTURE.md](../WAILS_DESKTOP_ARCHITECTURE.md).
+Les données locales sont enregistrées par défaut dans `~/.botvis` (`BOTVIS_HOME`, avec prise en charge rétrocompatible de `T3CODE_*`). Consultez [docs/operations/development.md](../operations/development.md) et [docs/WAILS_DESKTOP_ARCHITECTURE.md](../WAILS_DESKTOP_ARCHITECTURE.md).
 
 ## Attribution &amp; Remerciements
 
-Botvis est développé à partir des bases open source **[T3 Code](https://github.com/pingdotgg/t3code)** (par [T3 Tools Inc.](https://github.com/pingdotgg)) et **[Up.computer](https://github.com/krl-gr/upcomputer)** (par [Kirill Gurianov](https://github.com/krl-gr)).
+Botvis est développé à partir de la base open source **[T3 Code](https://github.com/pingdotgg/t3code)** (par [T3 Tools Inc.](https://github.com/pingdotgg)).
 
-Nous remercions chaleureusement les auteurs de **T3 Code** ainsi que les mainteneurs et contributeurs d'**Up.computer** pour avoir conçu et publié en open source le moteur d'orchestration Effect orienté événements, la couche d'adaptation multi-fournisseurs, les points de contrôle git cachés et le système de plugins extensibles sur lesquels repose Botvis.
+Nous remercions chaleureusement les auteurs de **T3 Code** ainsi que les contributeurs open source pour avoir conçu et publié en open source le moteur d'orchestration Effect orienté événements, la couche d'adaptation multi-fournisseurs, les points de contrôle git cachés et le système de plugins extensibles sur lesquels repose Botvis.
 
 Par choix d'ingénierie, les portées de paquets internes (`@t3tools/*`), les variables de compatibilité (`T3CODE_*`) et les protocoles de base restent alignés avec l'amont, tandis que l'identité utilisateur, le runtime natif Go + Wails v3 et le plan de contrôle multi-projets Botvis (`packages/botvis-*`, `apps/desktop-wails`) sont développés et maintenus de manière indépendante. Voir [docs/branding.md](../branding.md).
 
 ## Licence &amp; Marque
 
-Botvis est distribué sous **licence MIT**, conformément à T3 Code et Up.computer. Voir [LICENSE](../../LICENSE) (préservant les mentions de copyright de **T3 Tools Inc.** et **Kirill Gurianov**, complétées par **yaakua / Botvis Contributors**) ainsi que [third-party-licenses/](../../third-party-licenses/).
+Botvis est distribué sous **licence MIT**, conformément à T3 Code. Voir [LICENSE](../../LICENSE) (préservant l'ensemble des mentions de copyright d'origine, complétées par **yaakua / Botvis Contributors**) ainsi que [third-party-licenses/](../../third-party-licenses/).
 
-La licence MIT porte uniquement sur le code source et n'accorde aucun droit sur les noms, logos ou identités visuelles T3 Code, Up.computer ou Botvis. Botvis est un projet indépendant et n'est ni affilié à ni approuvé par T3 Tools Inc. ou Up.computer.
+La licence MIT porte uniquement sur le code source et n'accorde aucun droit sur les noms, logos ou identités visuelles T3 Code ou Botvis. Botvis est un projet indépendant et n'est ni affilié à ni approuvé par T3 Tools Inc.
 
 ## Contribuer &amp; Retours
 

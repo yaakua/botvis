@@ -1,4 +1,7 @@
-const DEFAULT_MARKETING_SITE_URL = "https://t3.codes";
+const DEFAULT_MARKETING_SITE_URL = "https://botvis.dev";
+const DEFAULT_PRIVACY_POLICY_URL = "https://7c99a98423.htmlurl.page";
+const APPLE_STANDARD_EULA_URL =
+  "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 
 function resolveMarketingSiteUrl(override: string | undefined): URL {
   try {
@@ -22,10 +25,10 @@ function marketingSiteDocumentUrl(path: string): string {
   return new URL(path, MARKETING_SITE_URL).toString();
 }
 
-const PRIVACY_POLICY_URL = marketingSiteDocumentUrl("privacy-policy");
+const PRIVACY_POLICY_URL = DEFAULT_PRIVACY_POLICY_URL;
 const SECURITY_POLICY_URL = marketingSiteDocumentUrl("security-policy");
-const TERMS_OF_SERVICE_URL = marketingSiteDocumentUrl("terms-of-service");
-export const LEGAL_URL = marketingSiteDocumentUrl("legal");
+const TERMS_OF_SERVICE_URL = APPLE_STANDARD_EULA_URL;
+export const LEGAL_URL = DEFAULT_PRIVACY_POLICY_URL;
 
 const ALLOWED_LEGAL_DOCUMENT_URLS = [
   LEGAL_URL,

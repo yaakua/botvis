@@ -43,7 +43,7 @@ import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
-import { isAppModalPage } from "./sidebar/mainAppLocation";
+import { isAppModalPage, isUsagePathname } from "./sidebar/mainAppLocation";
 import { PhoneUndoNotice, threadUndoNoticeOnScreen } from "./sidebar/PhoneUndoNotice.upcomputer";
 import { useCloseMobileSidebarOnNavigate } from "./sidebar/closeMobileSidebarOnNavigate.upcomputer";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
@@ -137,7 +137,7 @@ function readInitialThreadSidebarWidth(): number {
 }
 
 function readUsagePageOpen(router: AnyRouter) {
-  return router.state.location.pathname === "/usage";
+  return isUsagePathname(router.state.location.pathname);
 }
 
 function isKeybindingCaptureTarget(event: KeyboardEvent) {
@@ -326,7 +326,7 @@ export function registerAppShellCommands(router: AnyRouter, shellElement: Elemen
 function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   const gt = useGT();
   const router = useRouter();
-  const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
+  const usagePageOpen = useLocation({ select: (location) => isUsagePathname(location.pathname) });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { toggleSidebar: toggleOpen, isMobile } = useSidebar();
   const toggleSidebar = useSidebarToggle(toggleOpen);

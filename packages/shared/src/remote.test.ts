@@ -34,6 +34,37 @@ describe("remote", () => {
     });
   });
 
+  it("preserves path prefixes for path-routed public relay pairing urls and hosts", () => {
+    expect(
+      resolveRemotePairingTarget({
+        pairingUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4#token=pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4/",
+      wsBaseUrl: "wss://hk-relay.botvis.dev/m/bv-87383af72af4/",
+    });
+    expect(
+      resolveRemotePairingTarget({
+        pairingUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4/pair#token=pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4/",
+      wsBaseUrl: "wss://hk-relay.botvis.dev/m/bv-87383af72af4/",
+    });
+    expect(
+      resolveRemotePairingTarget({
+        host: "https://hk-relay.botvis.dev/m/bv-87383af72af4",
+        pairingCode: "pairing-token",
+      }),
+    ).toEqual({
+      credential: "pairing-token",
+      httpBaseUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4/",
+      wsBaseUrl: "wss://hk-relay.botvis.dev/m/bv-87383af72af4/",
+    });
+  });
+
   it("derives backend urls from hosted app pairing links", () => {
     expect(
       resolveRemotePairingTarget({

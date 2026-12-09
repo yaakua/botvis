@@ -53,6 +53,7 @@ const state = vi.hoisted(() => ({
   scratchRoot: "/scratch",
   updateMetadata: vi.fn(async (_input: unknown) => ({ _tag: "Success" })),
   retargetDraft: vi.fn(),
+  openProjectDraft: vi.fn(),
   setDraftThreadContext: vi.fn(),
   branchSelector: vi.fn(),
   openBranchPicker: vi.fn(),
@@ -84,6 +85,7 @@ vi.mock("../state/entities", () => {
     useThreadShell: () => state.serverThread,
     useProject: byRef,
     useProjects: () => state.projects,
+    useQuietThreadShells: () => [],
     useThreadShells: () => [],
     useThreadShellsForProjectRefs: () => [],
   };
@@ -103,6 +105,9 @@ vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "updat
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => state.updateMetadata }));
 vi.mock("./useRetargetDraftToProject", () => ({
   useRetargetDraftToProject: () => state.retargetDraft,
+}));
+vi.mock("../hooks/useHandleNewThread", () => ({
+  useNewThreadHandler: () => state.openProjectDraft,
 }));
 // Upstream's branch selector loads refs from the server; the stub records what
 // the row hands it and exposes the same `open` handle.
@@ -269,7 +274,7 @@ describe("the row under the composer", () => {
     );
   });
 
-  it("is not shown at all with no control to show", async () => {
+  it("still shows the project directory selector without git or in the scratch folder", async () => {
     // Not a git checkout, on the only (primary) environment.
     state.serverThread = {
       environmentId: ENV,
@@ -278,15 +283,33 @@ describe("the row under the composer", () => {
       worktreePath: null,
     };
     await render(<UpComputerComposerContextRow {...rowProps({ isGitRepo: false })} />);
-    expect(container.querySelector("[data-composer-context-row]")).toBeNull();
+    expect(container.querySelector("[data-composer-context-row]")).not.toBeNull();
+    expect(visibleText(container.querySelector("[data-composer-project-selector]"))).toBe(
+      "UpComputer",
+    );
+    expect(container.querySelector("[data-context-row-workspace]")).toBeNull();
 
-    // The scratch folder shows no checkout, even when it is a repository.
+    // The scratch folder hides checkout/branch controls, but keeps the project switcher.
     state.serverThread = { ...state.serverThread, projectId: SCRATCH.id };
     await render(<UpComputerComposerContextRow {...rowProps()} />);
-    expect(container.querySelector("[data-composer-context-row]")).toBeNull();
+    expect(container.querySelector("[data-composer-context-row]")).not.toBeNull();
+    expect(visibleText(container.querySelector("[data-composer-project-selector]"))).toBe(
+      "No project",
+    );
+    expect(container.querySelector("[data-context-row-workspace]")).toBeNull();
   });
 
-  it("leaves the projects and the panel toggles to the header", async () => {
+  it("switches project directory from the composer context row", async () => {
+    state.draftThread = { environmentId: ENV, projectId: UPCOMPUTER.id, worktreePath: null };
+    await render(<UpComputerComposerContextRow {...rowProps({ draftId: "draft-1" as never })} />);
+    const projectButton = container.querySelector("[data-composer-project-selector]")!;
+    expect(visibleText(projectButton)).toBe("UpComputer");
+    await click(projectButton);
+    await click(optionByText("kv")!);
+    expect(state.retargetDraft).toHaveBeenCalledWith("draft-1", KV);
+  });
+
+  it("leaves the panel toggles to the header while showing the current project switcher", async () => {
     state.serverThread = {
       environmentId: ENV,
       id: THREAD,
@@ -296,7 +319,9 @@ describe("the row under the composer", () => {
     };
     await render(<UpComputerComposerContextRow {...rowProps()} />);
     expect(container.querySelector("[data-composer-context-row]")).not.toBeNull();
-    expect(container.querySelector('[data-testid="favicon"]')).toBeNull();
+    expect(visibleText(container.querySelector("[data-composer-project-selector]"))).toBe(
+      "UpComputer",
+    );
     expect(byLabel("Toggle right panel")).toBeNull();
     expect(byLabel("Toggle thread details panel")).toBeNull();
   });

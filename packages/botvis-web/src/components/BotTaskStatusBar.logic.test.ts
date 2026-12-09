@@ -9,16 +9,29 @@ import type {
   TaskStatus,
 } from "@botvis/contracts";
 import {
+  BOT_QUICK_COMMANDS_SURFACE_ID,
+  BOT_SCHEDULES_SURFACE_ID,
+  BOT_TASKS_SURFACE_ID,
   INITIAL_IN_PROGRESS_TASKS_LIMIT,
   IN_PROGRESS_TASKS_STEP,
   buildCollapsedRailTabItems,
   extractTaskSessionTarget,
   getBotTaskStatusBarTabs,
+  hasBotScheduleAlert,
+  isActivityRailTargetActive,
   paginateTasks,
   partitionBotTasksForStatusBar,
+  resolveActivityRailAction,
   summarizeBotQuickCommandsStatus,
   summarizeBotSchedulesForStatusBar,
-} from "./BotTaskStatusBar.tsx";
+} from "./BotTaskStatusBar.logic.ts";
+import {
+  clearBotRightPanelBridgeState,
+  getBotRightPanelBridgeState,
+  setBotRightPanelBridgeState,
+  subscribeBotRightPanelBridgeState,
+  type BotRightPanelBridgeState,
+} from "./botRightPanelBridge.ts";
 
 function makeTask(id: string, status: TaskStatus, updatedAt: string): InboxTask {
   return {
@@ -68,6 +81,22 @@ describe("BotTaskStatusBar logic", () => {
     expect(summary.recentFinishedTasks).toHaveLength(5);
     expect(summary.recentFinishedTasks[0]?.id).toBe("done-7");
     expect(summary.hiddenFinishedCount).toBe(3);
+  });
+
+  it("places failed tasks with needsAction into pending confirmation and moves dismissed failed tasks to finished", () => {
+    const failedPending: InboxTask = {
+      ...makeTask("fail-pending", "failed", "2026-12-05T15:20:00.000Z"),
+      needsAction: true,
+    };
+    const failedDismissed: InboxTask = {
+      ...makeTask("fail-dismissed", "failed", "2026-12-05T15:10:00.000Z"),
+      needsAction: false,
+    };
+
+    const summary = partitionBotTasksForStatusBar([failedPending, failedDismissed], 0, 5);
+    expect(summary.needsConfirmCount).toBe(1);
+    expect(summary.pendingTasks.map((t) => t.id)).toEqual(["fail-pending"]);
+    expect(summary.recentFinishedTasks.map((t) => t.id)).toEqual(["fail-dismissed"]);
   });
 
   it("prefers targetConversationId over threadId when resolving session targets", () => {
@@ -369,9 +398,69 @@ describe("BotTaskStatusBar logic", () => {
     });
 
     expect(items).toEqual([
-      { tab: "tasks", badgeCount: 1, badgeTone: "primary", active: false },
-      { tab: "schedules", badgeCount: 2, badgeTone: "primary", active: false },
-      { tab: "commands", badgeCount: 1, badgeTone: "primary", active: true },
+      {
+        tab: "tasks",
+        badgeCount: 1,
+        badgeTone: "running",
+        badgePosition: "top-right",
+        active: false,
+      },
+      {
+        tab: "schedules",
+        badgeCount: 2,
+        badgeTone: "muted",
+        badgePosition: "bottom-right",
+        active: false,
+      },
+      {
+        tab: "commands",
+        badgeCount: 1,
+        badgeTone: "running",
+        badgePosition: "top-right",
+        active: true,
+      },
+    ]);
+
+    const scheduleAlertItems = buildCollapsedRailTabItems({
+      activeTab: null,
+      hasBot: true,
+      taskSummary: partitionBotTasksForStatusBar(
+        [makeTask("pend-1", "approval", "2026-12-06T12:00:00Z")],
+        0,
+      ),
+      totalTasksCount: 1,
+      totalScheduleCount: 3,
+      hasScheduleAlert: true,
+      quickCommandSummary: {
+        totalCount: 2,
+        runningCount: 0,
+        sessionBackgroundCount: 0,
+        pendingProposalCount: 0,
+        badgeCount: 0,
+      },
+    });
+    expect(scheduleAlertItems).toEqual([
+      {
+        tab: "tasks",
+        badgeCount: 1,
+        badgeTone: "warning",
+        badgePosition: "top-right",
+        active: false,
+      },
+      {
+        tab: "schedules",
+        badgeCount: 3,
+        badgeTone: "destructive",
+        badgePosition: "top-right",
+        active: false,
+      },
+      {
+        tab: "commands",
+        badgeCount: 2,
+        badgeTone: "muted",
+        badgePosition: "bottom-right",
+        active: false,
+      },
     ]);
 
     const idleNoBot = buildCollapsedRailTabItems({
@@ -389,8 +478,210 @@ describe("BotTaskStatusBar logic", () => {
       },
     });
     expect(idleNoBot).toEqual([
-      { tab: "tasks", badgeCount: null, badgeTone: "muted", active: true },
-      { tab: "schedules", badgeCount: null, badgeTone: "muted", active: false },
+      {
+        tab: "tasks",
+        badgeCount: null,
+        badgeTone: "muted",
+        badgePosition: "top-right",
+        active: true,
+      },
+      {
+        tab: "schedules",
+        badgeCount: null,
+        badgeTone: "muted",
+        badgePosition: "bottom-right",
+        active: false,
+      },
     ]);
+  });
+
+  it("computes IDE-style Activity Rail active state and toggle actions for workspace and Bot surfaces", () => {
+    const filesSurface = { id: "files" as const, kind: "files" as const };
+    const singleFileSurface = { id: "file:src/index.ts" as const, kind: "file" as const };
+    const browserSurface = { id: "browser:tab-1" as const, kind: "preview" as const };
+    const tasksSurface = {
+      id: `feature:${BOT_TASKS_SURFACE_ID}` as const,
+      kind: "feature" as const,
+      featureSurfaceId: BOT_TASKS_SURFACE_ID,
+    };
+    const schedulesSurface = {
+      id: `feature:${BOT_SCHEDULES_SURFACE_ID}` as const,
+      kind: "feature" as const,
+      featureSurfaceId: BOT_SCHEDULES_SURFACE_ID,
+    };
+    const commandsSurface = {
+      id: `feature:${BOT_QUICK_COMMANDS_SURFACE_ID}` as const,
+      kind: "feature" as const,
+      featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID,
+    };
+
+    // Panel closed: nothing active; clicking any target opens it
+    expect(isActivityRailTargetActive("files", false, filesSurface)).toBe(false);
+    expect(resolveActivityRailAction("toggle", false, null)).toEqual({ kind: "toggleVisibility" });
+    expect(resolveActivityRailAction("files", false, null)).toEqual({ kind: "openFiles" });
+    expect(resolveActivityRailAction("browser", false, null)).toEqual({ kind: "openBrowser" });
+    expect(resolveActivityRailAction("tasks", false, null)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_TASKS_SURFACE_ID,
+    });
+    expect(resolveActivityRailAction("schedules", false, null)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_SCHEDULES_SURFACE_ID,
+    });
+    expect(resolveActivityRailAction("commands", false, null)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID,
+    });
+
+    // Panel open on files or single file: files is active and clicking it closes panel
+    expect(isActivityRailTargetActive("files", true, filesSurface)).toBe(true);
+    expect(isActivityRailTargetActive("files", true, singleFileSurface)).toBe(true);
+    expect(resolveActivityRailAction("files", true, singleFileSurface)).toEqual({ kind: "close" });
+    expect(resolveActivityRailAction("toggle", true, filesSurface)).toEqual({ kind: "close" });
+
+    // Panel open on files, clicking browser/tasks switches without closing
+    expect(resolveActivityRailAction("browser", true, filesSurface)).toEqual({
+      kind: "openBrowser",
+    });
+    expect(resolveActivityRailAction("tasks", true, filesSurface)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_TASKS_SURFACE_ID,
+    });
+
+    // Panel open on each target: clicking same target closes panel
+    expect(isActivityRailTargetActive("browser", true, browserSurface)).toBe(true);
+    expect(resolveActivityRailAction("browser", true, browserSurface)).toEqual({ kind: "close" });
+    expect(isActivityRailTargetActive("tasks", true, tasksSurface)).toBe(true);
+    expect(resolveActivityRailAction("tasks", true, tasksSurface)).toEqual({ kind: "close" });
+    expect(isActivityRailTargetActive("schedules", true, schedulesSurface)).toBe(true);
+    expect(resolveActivityRailAction("schedules", true, schedulesSurface)).toEqual({
+      kind: "close",
+    });
+    expect(isActivityRailTargetActive("commands", true, commandsSurface)).toBe(true);
+    expect(resolveActivityRailAction("commands", true, commandsSurface)).toEqual({
+      kind: "close",
+    });
+  });
+
+  it("flags destructive badge tone on schedules when a recent run failed", () => {
+    const failedScheduleItem = {
+      schedule: {
+        id: "sch-1",
+        name: "Nightly",
+        promptTemplate: "Run",
+        cron: "0 2 * * *",
+        timezone: "UTC",
+        enabled: true,
+        targetScope: "bot" as const,
+        targetProjectIds: [],
+        botId: "bot-1",
+        concurrencyPolicy: "skip" as const,
+        misfirePolicy: "run_once" as const,
+        maxActiveOccurrences: 1,
+        nextRunAt: null,
+        lastRunAt: "2026-12-06T02:00:00Z",
+        createdAt: "2026-12-01T00:00:00Z",
+        updatedAt: "2026-12-06T02:00:00Z",
+      },
+      recentOccurrences: [
+        {
+          id: "occ-fail",
+          scheduleId: "sch-1",
+          dedupeKey: "sch-1:1",
+          rootTaskId: "t-1",
+          scheduledAt: "2026-12-06T02:00:00Z",
+          startedAt: "2026-12-06T02:00:00Z",
+          completedAt: "2026-12-06T02:01:00Z",
+          status: "failed" as const,
+        },
+      ],
+      totalOccurrenceCount: 1,
+    };
+
+    expect(hasBotScheduleAlert([failedScheduleItem], [])).toBe(true);
+    const items = buildCollapsedRailTabItems({
+      activeTab: null,
+      hasBot: true,
+      taskSummary: partitionBotTasksForStatusBar([], 0),
+      totalTasksCount: 0,
+      totalScheduleCount: 1,
+      hasScheduleAlert: true,
+      quickCommandSummary: {
+        totalCount: 0,
+        runningCount: 0,
+        sessionBackgroundCount: 0,
+        pendingProposalCount: 0,
+        badgeCount: 0,
+      },
+    });
+    expect(items[1]).toEqual({
+      tab: "schedules",
+      badgeCount: 1,
+      badgeTone: "destructive",
+      badgePosition: "top-right",
+      active: false,
+    });
+  });
+
+  it("isolates Bot right panel bridge state by threadKey and owner symbol", () => {
+    const threadKey = "env-1::botvis:conv:conv-bridge-test";
+    const ownerA = Symbol("owner-a");
+    const ownerB = Symbol("owner-b");
+    const noop = () => {};
+    const makeBridgeState = (botId: string): BotRightPanelBridgeState => ({
+      botId,
+      botTasks: [],
+      botSchedules: [],
+      hostScheduledTasks: [],
+      scheduleOccurrencesById: new Map(),
+      projectsById: new Map(),
+      pendingProposalCount: 0,
+      pendingApprovalCount: 0,
+      currentConversationId: "conv-bridge-test",
+      onOpenSession: noop,
+      onOpenTaskDetail: noop,
+      onOpenScheduleDetail: noop,
+      onEditSchedule: noop,
+      onOpenHostScheduleDetail: noop,
+      onEditHostSchedule: noop,
+      onOpenAllSchedules: noop,
+      onOpenBotSchedules: noop,
+      onAbandonTask: noop,
+      abandoningTaskId: null,
+      onOpenAllTasks: noop,
+      quickCommands: [],
+      activeQuickCommandRuns: [],
+      pendingQuickCommandProposals: [],
+      managedProjects: [],
+      allProjects: [],
+      onOpenQuickCommandLogs: noop,
+      onQuickCommandsChanged: noop,
+      sessionBackgroundTasks: [],
+      busyBackgroundTaskId: null,
+      onStopSessionBackgroundTask: noop,
+      onRestartSessionBackgroundTask: noop,
+      onOpenSessionBackgroundLogs: noop,
+    });
+
+    let notifications = 0;
+    const unsubscribe = subscribeBotRightPanelBridgeState(threadKey, () => {
+      notifications += 1;
+    });
+
+    setBotRightPanelBridgeState(threadKey, ownerA, makeBridgeState("bot-a"));
+    expect(getBotRightPanelBridgeState(threadKey)?.botId).toBe("bot-a");
+    expect(notifications).toBe(1);
+
+    // Owner B takes over; stale unmount from owner A must not clear owner B's state.
+    setBotRightPanelBridgeState(threadKey, ownerB, makeBridgeState("bot-b"));
+    clearBotRightPanelBridgeState(threadKey, ownerA);
+    expect(getBotRightPanelBridgeState(threadKey)?.botId).toBe("bot-b");
+    expect(notifications).toBe(2);
+
+    clearBotRightPanelBridgeState(threadKey, ownerB);
+    expect(getBotRightPanelBridgeState(threadKey)).toBeNull();
+    expect(notifications).toBe(3);
+
+    unsubscribe();
   });
 });

@@ -18,6 +18,11 @@ import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope"
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  botScheduleCronFromDraft,
+  botScheduleSummaryLabel,
+  botScheduleTargetScope,
+  botScheduleToDraft,
+  parseBotScheduleCron,
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
@@ -431,4 +436,98 @@ it("appends the server zone only to fixed-time schedule labels", () => {
   expect(scheduleLabel({ type: "fixed_time", timeOfDay: "09:00" })).toBe("Daily at 09:00");
   expect(scheduleLabel({ type: "interval", everyMs: 60_000 }, "Etc/UTC")).toBe("Every 1 min");
   expect(scheduleLabel({ type: "webhook", signature: null }, "Etc/UTC")).toBe("On webhook");
+});
+
+describe("bot schedule cron and draft helpers", () => {
+  it("converts fixed-time, interval, and cron drafts to 5-field cron expressions", () => {
+    const base = {
+      timeOfDay: "09:30",
+      weekdays: new Set([1, 2, 3, 4, 5]),
+      intervalMinutes: "15",
+      cron: "0 9 1 * *",
+    };
+    expect(botScheduleCronFromDraft({ ...base, scheduleMode: "fixed" })).toBe("30 9 * * 1-5");
+    expect(
+      botScheduleCronFromDraft({
+        ...base,
+        scheduleMode: "fixed",
+        weekdays: new Set([0, 1, 2, 3, 4, 5, 6]),
+      }),
+    ).toBe("30 9 * * *");
+    expect(
+      botScheduleCronFromDraft({ ...base, scheduleMode: "fixed", weekdays: new Set([1, 3, 5]) }),
+    ).toBe("30 9 * * 1,3,5");
+    expect(botScheduleCronFromDraft({ ...base, scheduleMode: "interval" })).toBe("*/15 * * * *");
+    expect(
+      botScheduleCronFromDraft({ ...base, scheduleMode: "interval", intervalMinutes: "60" }),
+    ).toBe("0 * * * *");
+    expect(
+      botScheduleCronFromDraft({ ...base, scheduleMode: "interval", intervalMinutes: "120" }),
+    ).toBe("0 */2 * * *");
+    expect(
+      botScheduleCronFromDraft({ ...base, scheduleMode: "interval", intervalMinutes: "90" }),
+    ).toBeNull();
+    expect(botScheduleCronFromDraft({ ...base, scheduleMode: "cron" })).toBe("0 9 1 * *");
+    expect(
+      botScheduleCronFromDraft({ ...base, scheduleMode: "cron", cron: "bad cron" }),
+    ).toBeNull();
+  });
+
+  it("parses fixed-time, interval, macro, and custom crons back into draft modes", () => {
+    const weekdays = parseBotScheduleCron("30 9 * * 1-5");
+    expect(weekdays.scheduleMode).toBe("fixed");
+    expect(weekdays.timeOfDay).toBe("09:30");
+    expect([...weekdays.weekdays].toSorted()).toEqual([1, 2, 3, 4, 5]);
+
+    const every15 = parseBotScheduleCron("*/15 * * * *");
+    expect(every15.scheduleMode).toBe("interval");
+    expect(every15.intervalMinutes).toBe("15");
+
+    const hourly = parseBotScheduleCron("@hourly");
+    expect(hourly.scheduleMode).toBe("interval");
+    expect(hourly.intervalMinutes).toBe("60");
+
+    const custom = parseBotScheduleCron("0 9 1 * *");
+    expect(custom.scheduleMode).toBe("cron");
+    expect(custom.cron).toBe("0 9 1 * *");
+  });
+
+  it("derives bot schedule targetScope and converts existing schedules to drafts", () => {
+    expect(botScheduleTargetScope("none", [])).toBe("bot");
+    expect(botScheduleTargetScope("explicit", ["proj-1"])).toBe("project");
+    expect(botScheduleTargetScope("explicit", ["proj-1", "proj-2"])).toBe("portfolio");
+    expect(botScheduleTargetScope("inherit_bot", [])).toBe("portfolio");
+
+    const draft = botScheduleToDraft(
+      {
+        id: "sched-1",
+        name: "Daily bot check",
+        promptTemplate: "Inspect issues",
+        cron: "0 9 * * 1-5",
+        timezone: "Etc/UTC",
+        enabled: true,
+        botId: "bot-1",
+        projectScopeMode: "explicit",
+        filterTags: ["core"],
+        targetProjectIds: ["proj-1"],
+        inheritBotMemory: true,
+        inheritBotSkills: false,
+        executorOverride: { instanceId: "claude-main", provider: "claude", model: "claude-sonnet" },
+        concurrencyPolicy: "skip",
+        misfirePolicy: "run_once",
+        maxActiveOccurrences: 2,
+        nextRunAt: null,
+        lastRunAt: null,
+      },
+      [],
+    );
+    expect(draft.editingId).toBe("sched-1");
+    expect(draft.scheduleMode).toBe("fixed");
+    expect(draft.timeOfDay).toBe("09:00");
+    expect(draft.modelKey).toBe("claude-main:claude-sonnet");
+    expect(draft.inheritBotSkills).toBe(false);
+    expect(draft.maxActiveOccurrences).toBe("2");
+    expect(botScheduleSummaryLabel("0 9 * * 1-5", "Etc/UTC")).toBe("Weekdays at 09:00 UTC");
+    expect(botScheduleSummaryLabel("0 9 1 * *", "Etc/UTC")).toBe("0 9 1 * * · UTC");
+  });
 });

@@ -5,6 +5,7 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   formatAccountShortLabel,
   groupModelPickerInstances,
+  resolveAutoSwitchAccountInstance,
   resolveGroupSelectedInstance,
 } from "./modelPickerGroups";
 
@@ -123,5 +124,56 @@ describe("groupModelPickerInstances", () => {
 
     expect(formatAccountShortLabel(defaultEntry!, "Codex")).toBe("me@example.com");
     expect(formatAccountShortLabel(prefixedEntry!, "Codex")).toBe("work@example.com");
+  });
+
+  it("keeps a healthy current account when selecting auto-switch and moves off an exhausted one", () => {
+    const entries = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex",
+        displayName: "Codex",
+        usageLimits: {
+          checkedAt: "2026-12-04T11:55:00.000Z",
+          windows: [
+            {
+              id: "primary",
+              kind: "session",
+              label: "5h",
+              usedPercent: 100,
+              resetsAt: "2026-12-04T15:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      makeSnapshot({
+        instanceId: "codex_backup",
+        displayName: "Codex - backup@example.com",
+        usageLimits: {
+          checkedAt: "2026-12-04T11:55:00.000Z",
+          windows: [
+            {
+              id: "primary",
+              kind: "session",
+              label: "5h",
+              usedPercent: 20,
+              resetsAt: "2026-12-04T15:00:00.000Z",
+            },
+          ],
+        },
+      }),
+    ]);
+
+    const [group] = groupModelPickerInstances(entries);
+    expect(
+      resolveAutoSwitchAccountInstance(group!, {
+        currentInstanceId: ProviderInstanceId.make("codex"),
+        now: NOW,
+      }),
+    ).toBe(ProviderInstanceId.make("codex_backup"));
+    expect(
+      resolveAutoSwitchAccountInstance(group!, {
+        currentInstanceId: ProviderInstanceId.make("codex_backup"),
+        now: NOW,
+      }),
+    ).toBe(ProviderInstanceId.make("codex_backup"));
   });
 });

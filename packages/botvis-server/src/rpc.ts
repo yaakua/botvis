@@ -14,6 +14,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import { defineNamespacedRpcContribution } from "../../../apps/server/src/extensionApi.ts";
+import { cancelBotvisTaskSession, retryBotvisTaskSession } from "./chatBridge.ts";
 import { mapErrorToHttp } from "./errors.ts";
 import { BotvisControlPlaneService } from "./runtime.ts";
 
@@ -92,7 +93,14 @@ export const BotvisRpcGroup = RpcGroup.make(
   }),
   Rpc.make(M.tasksBatch, {
     payload: Schema.Struct({
-      action: Schema.Literals(["mark_read", "archive", "cancel", "retry", "delete"]),
+      action: Schema.Literals([
+        "mark_read",
+        "dismiss_attention",
+        "archive",
+        "cancel",
+        "retry",
+        "delete",
+      ]),
       taskIds: Schema.Array(Schema.String),
       userId: Schema.optional(Schema.String),
       idempotencyKey: Schema.optional(Schema.String),
@@ -253,18 +261,38 @@ export const BOTVIS_RPC_CONTRIBUTION = defineNamespacedRpcContribution({
           Effect.flatMap(BotvisControlPlaneService, (cp) =>
             runRpc(() => ({ receipts: cp.store.inbox.markRead([...input.taskIds], input.userId) })),
           ),
-        [M.tasksBatch]: (input) =>
-          Effect.flatMap(BotvisControlPlaneService, (cp) =>
-            runRpc(() =>
-              cp.store.inbox.batchTaskAction({
-                action: input.action as BatchTaskAction,
-                taskIds: [...input.taskIds],
-                userId: input.userId,
-                idempotencyKey: input.idempotencyKey ?? null,
-                reason: input.reason,
-              }),
-            ),
-          ),
+        [M.tasksBatch]: Effect.fn("BotvisRpc.tasksBatch")(function* (input) {
+          const cp = yield* BotvisControlPlaneService;
+          const action = input.action as BatchTaskAction;
+          const result = yield* runRpc(() =>
+            cp.store.inbox.batchTaskAction({
+              action,
+              taskIds: [...input.taskIds],
+              userId: input.userId,
+              idempotencyKey: input.idempotencyKey ?? null,
+              reason: input.reason,
+            }),
+          );
+          for (const item of result.items) {
+            if (item.status !== "succeeded") continue;
+            if (action === "cancel") {
+              yield* cancelBotvisTaskSession(cp, item.taskId).pipe(Effect.ignore);
+            } else if (action === "retry") {
+              yield* retryBotvisTaskSession(cp, item.taskId).pipe(Effect.ignore);
+            }
+            if (action === "delete") {
+              cp.publishDomainEvent("task", item.taskId, "task.deleted", {
+                taskId: item.taskId,
+              });
+              continue;
+            }
+            const refreshed = cp.store.inbox.getTask(item.taskId);
+            if (refreshed) {
+              cp.publishDomainEvent("task", item.taskId, "task.updated", { task: refreshed });
+            }
+          }
+          return result;
+        }),
         [M.routerRoute]: (input) =>
           Effect.flatMap(BotvisControlPlaneService, (cp) =>
             runRpc(() =>

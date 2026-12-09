@@ -1446,6 +1446,36 @@ func (s *Store) SeedDefaults(ctx context.Context) error {
 	return nil
 }
 
+// GetMeta retrieves a persisted key-value entry from app_metadata.
+func (s *Store) GetMeta(ctx context.Context, key string) (string, bool, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM app_metadata WHERE key = ?`, key).Scan(&value)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get app_metadata %q: %w", key, err)
+	}
+	return value, true, nil
+}
+
+// SetMeta upserts a key-value entry in app_metadata.
+func (s *Store) SetMeta(ctx context.Context, key string, value string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO app_metadata (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key,
+		value,
+		now,
+	)
+	if err != nil {
+		return fmt.Errorf("set app_metadata %q: %w", key, err)
+	}
+	return nil
+}
+
 func boolToInt(v bool) int {
 	if v {
 		return 1

@@ -19,6 +19,8 @@ export const OrchestrationProjectShell = Schema.Struct({
   autoPull: Schema.optional(Schema.Boolean),
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
+  userTags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  derivedTags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   scripts: Schema.Array(ProjectScript),
   /** Projects every thread of this one also belongs to; optional for older servers. */
   linkedProjectIds: Schema.optional(Schema.Array(ProjectId)),

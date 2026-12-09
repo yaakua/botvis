@@ -34,6 +34,7 @@ import {
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
   makeRevisionedAssetUrlFamily,
+  resolveAssetUrl,
 } from "./assets.ts";
 
 describe("project favicon URL cache", () => {
@@ -62,6 +63,12 @@ describe("project favicon URL cache", () => {
       expect(registry.get(favicon({ ...target, faviconPath: null }))).toBe(
         "https://remote.test/api/assets/token/icon.svg",
       );
+      expect(
+        resolveAssetUrl(
+          "https://hk-relay.botvis.dev/m/bv-87383af72af4/",
+          "/api/assets/token/icon.svg",
+        ),
+      ).toBe("https://hk-relay.botvis.dev/m/bv-87383af72af4/api/assets/token/icon.svg");
     } finally {
       unmount();
       registry.dispose();

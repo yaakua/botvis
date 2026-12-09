@@ -124,6 +124,7 @@ import {
   disarmDraftMoveIntoAddedProject,
 } from "../composerContextRow/draftIntoAddedProject";
 import { selectAddedProjectInSidebar } from "../sidebarProjects/sidebarProjectScope";
+import { setSidebarViewMode } from "../sidebarViewMode/sidebarViewMode";
 import { readLocalApi } from "../localApi";
 import { threadLinkOrigin } from "../threadLinks/threadLinkOrigin";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -194,6 +195,7 @@ import {
 } from "../product/productFlags";
 import { hasBotvisFeature } from "../product/ProductSlots";
 import { useSendFeedbackPaletteItem } from "../sendFeedback/useSendFeedbackPaletteItem";
+import { useProductCommandPaletteItems } from "../product/useProductCommandPaletteItems";
 import { useProductPanelSurfacePaletteItems } from "../product/useProductPanelSurfacePaletteItems";
 import { useThreadProjectMovePaletteItem } from "../threadProjectMove/useThreadProjectMovePaletteItem";
 import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
@@ -534,6 +536,8 @@ function OpenCommandPaletteDialog(props: {
   );
   const sendFeedbackItem = useSendFeedbackPaletteItem();
   const panelSurfaceItems = useProductPanelSurfacePaletteItems();
+  const { rootGroups: featureRootGroups, searchGroups: featureSearchGroups } =
+    useProductCommandPaletteItems();
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
   const referenceThreadRef =
@@ -891,6 +895,9 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openProjectFromSearch = async (project: (typeof projects)[number]) => {
+    if (hasBotvisFeature) {
+      setSidebarViewMode("projects");
+    }
     const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
     const groupedProjectKeys = group
       ? new Set(
@@ -1913,7 +1920,7 @@ function OpenCommandPaletteDialog(props: {
     icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "usage.open",
     run: async () => {
-      await navigate({ to: "/usage" });
+      await navigate({ to: "/settings/usage" });
     },
   });
 
@@ -2000,7 +2007,10 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const rootGroups = buildRootGroups(
+    { actionItems, recentThreadItems, featureRootGroups },
+    messages,
+  );
   // Every setting goes to the palette's own matcher, so settings get the same
   // word starts and typo tolerance as threads.
   const settingsSearchItems: CommandPaletteActionItem[] = settingsForThisPlatform(
@@ -2075,6 +2085,7 @@ function OpenCommandPaletteDialog(props: {
         : {}),
       projectSearchItems: projectSearchItems,
       settingsSearchItems,
+      featureSearchGroups,
       threadSearchItems:
         isLinkedThreadSearch && linkedThreadSearch?.linkedThreads
           ? buildLinkedThreadActionItems(
@@ -2090,6 +2101,9 @@ function OpenCommandPaletteDialog(props: {
                 query: linkedThreadSearch.query,
                 icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
                 runThread: async (thread) => {
+                  if (hasBotvisFeature) {
+                    setSidebarViewMode("projects");
+                  }
                   await navigate({
                     to: "/$environmentId/$threadId",
                     params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),

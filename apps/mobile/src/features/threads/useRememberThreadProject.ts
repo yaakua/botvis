@@ -1,5 +1,6 @@
 import { useFocusEffect } from "@react-navigation/native";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
@@ -16,7 +17,12 @@ export function useRememberThreadProject(project: EnvironmentProject | null) {
   const remember =
     project !== null &&
     serverConfig !== null &&
-    !isScratchProject(project, serverConfig.scratchWorkspaceRoot);
+    !isScratchProject(project, serverConfig.scratchWorkspaceRoot) &&
+    !isInternalBotvisChatProject({
+      id: project.id,
+      title: project.title,
+      workspaceRoot: project.workspaceRoot,
+    });
 
   useFocusEffect(
     useCallback(() => {

@@ -124,6 +124,7 @@ export function sortSidebarProjectFolders<
   TGroup extends {
     readonly displayName: string;
     readonly archived?: boolean;
+    readonly createdAt?: string | undefined;
   },
   TThread extends EnvironmentThreadShell,
   TFolder extends {
@@ -138,8 +139,8 @@ export function sortSidebarProjectFolders<
   if (sortMode === "recent" || folders.length <= 1) return folders;
 
   const indexed = folders.map((folder, index) => {
-    let statusRank = folder.threads.length > 0 ? 2 : 3;
-    let newestCreatedMs = 0;
+    let statusRank = 2;
+    let newestCreatedMs = parseTimestamp(folder.group.createdAt);
     for (const thread of folder.threads) {
       if (sortMode === "status") {
         const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));

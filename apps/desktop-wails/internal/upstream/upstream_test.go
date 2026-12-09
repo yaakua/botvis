@@ -261,7 +261,12 @@ rl.once("line", (line) => {
           if (!msgLine.trim()) continue;
           const msg = JSON.parse(msgLine);
           if (msg.type === "desktopShutdownRequest") {
-            fs.writeFileSync(markerFile, JSON.stringify({ t3Home: boot.t3Home, type: msg.type, bootFd }));
+            fs.writeFileSync(markerFile, JSON.stringify({
+              t3Home: boot.t3Home,
+              type: msg.type,
+              bootFd,
+              shellEnvironmentPrepared: boot.shellEnvironmentPrepared,
+            }));
             server.close(() => process.exit(0));
           }
         }
@@ -324,6 +329,9 @@ rl.once("line", (line) => {
 	}
 	if marker["t3Home"] != tmpDir || marker["type"] != "desktopShutdownRequest" {
 		t.Fatalf("unexpected marker contents: %+v", marker)
+	}
+	if prepared, ok := marker["shellEnvironmentPrepared"].(bool); !ok || prepared {
+		t.Fatalf("expected shellEnvironmentPrepared=false so upstream server hydrates login shell PATH, got %#v", marker["shellEnvironmentPrepared"])
 	}
 }
 
@@ -419,6 +427,25 @@ func TestSupervisorBuildChildEnvPassesBackendURLAndDesktopVersion(t *testing.T) 
 		if got["T3CODE_DESKTOP_VERSION"] != "0.2.0" {
 			t.Fatalf("expected T3CODE_DESKTOP_VERSION=0.2.0, got %q", got["T3CODE_DESKTOP_VERSION"])
 		}
+		if got["BOTVIS_DATA_DIR"] != sup.opts.BaseDir {
+			t.Fatalf("expected BOTVIS_DATA_DIR to default to BaseDir %q, got %q", sup.opts.BaseDir, got["BOTVIS_DATA_DIR"])
+		}
+	})
+
+	t.Run("prefers explicit DataDir over BaseDir for BOTVIS_DATA_DIR", func(t *testing.T) {
+		baseDir := t.TempDir()
+		dataDir := t.TempDir()
+		sup := NewSupervisor(Options{
+			BaseDir: baseDir,
+			DataDir: dataDir,
+		})
+		got := envMap(sup.buildChildEnv())
+		if got["BOTVIS_DATA_DIR"] != dataDir {
+			t.Fatalf("expected BOTVIS_DATA_DIR=%q, got %q", dataDir, got["BOTVIS_DATA_DIR"])
+		}
+		if got["BOTVIS_HOME"] != baseDir {
+			t.Fatalf("expected BOTVIS_HOME=%q, got %q", baseDir, got["BOTVIS_HOME"])
+		}
 	})
 
 	t.Run("preserves existing BOTVIS_BACKEND_URL in env including empty string", func(t *testing.T) {
@@ -433,4 +460,82 @@ func TestSupervisorBuildChildEnvPassesBackendURLAndDesktopVersion(t *testing.T) 
 			t.Fatalf("expected explicit empty BOTVIS_BACKEND_URL preserved, got ok=%v val=%q", ok, val)
 		}
 	})
+}
+
+func TestSupervisorCreatePairingCredentialAndRelayEnvironmentRewrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"admin-bearer-tok","expires_in":3600}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/pairing-token":
+			if got := r.Header.Get("Authorization"); got != "Bearer admin-bearer-tok" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pair-1","credential":"upstream-pair-secret","label":"Phone","expiresAt":"2026-12-09T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/.well-known/t3/environment":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"environmentId":"env-1","label":"Demo","capabilities":{"repositoryIdentity":true,"accessTokenRenewal":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sup := NewSupervisor(Options{
+		ExternalURL:     srv.URL,
+		BaseDir:         t.TempDir(),
+		BootstrapSecret: "test-secret",
+	})
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("sup.Start: %v", err)
+	}
+	defer func() { _ = sup.Stop(context.Background()) }()
+
+	label := "Phone"
+	cred, err := sup.CreatePairingCredential(context.Background(), &label)
+	if err != nil {
+		t.Fatalf("CreatePairingCredential: %v", err)
+	}
+	if cred.ID != "pair-1" || cred.Credential != "upstream-pair-secret" || cred.Label != "Phone" {
+		t.Fatalf("unexpected pairing credential: %+v", cred)
+	}
+
+	proxy := sup.ReverseProxy()
+
+	// Direct loopback request keeps accessTokenRenewal intact.
+	directRec := httptest.NewRecorder()
+	directReq := httptest.NewRequest(http.MethodGet, "/.well-known/t3/environment", nil)
+	proxy.ServeHTTP(directRec, directReq)
+	if directRec.Code != http.StatusOK {
+		t.Fatalf("direct /.well-known/t3/environment got %d", directRec.Code)
+	}
+	var directDoc map[string]any
+	if err := json.Unmarshal(directRec.Body.Bytes(), &directDoc); err != nil {
+		t.Fatalf("unmarshal direct doc: %v", err)
+	}
+	directCaps := directDoc["capabilities"].(map[string]any)
+	if directCaps["accessTokenRenewal"] != true {
+		t.Fatalf("expected direct accessTokenRenewal=true, got %v", directCaps["accessTokenRenewal"])
+	}
+
+	// Relay-forwarded request disables DPoP accessTokenRenewal.
+	relayRec := httptest.NewRecorder()
+	relayReq := httptest.NewRequest(http.MethodGet, "/.well-known/t3/environment", nil)
+	relayReq.Header.Set("X-Botvis-Relay-Forwarded", "1")
+	proxy.ServeHTTP(relayRec, relayReq)
+	if relayRec.Code != http.StatusOK {
+		t.Fatalf("relay /.well-known/t3/environment got %d", relayRec.Code)
+	}
+	var relayDoc map[string]any
+	if err := json.Unmarshal(relayRec.Body.Bytes(), &relayDoc); err != nil {
+		t.Fatalf("unmarshal relay doc: %v", err)
+	}
+	relayCaps := relayDoc["capabilities"].(map[string]any)
+	if relayCaps["accessTokenRenewal"] != false {
+		t.Fatalf("expected relay accessTokenRenewal=false, got %v", relayCaps["accessTokenRenewal"])
+	}
 }

@@ -36,7 +36,7 @@ export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   failed: ["queued", "cancelled"],
   to_verify: ["done", "queued", "failed", "cancelled"],
   done: [],
-  cancelled: [],
+  cancelled: ["queued"],
 };
 
 export const COMMAND_TO_STATUS: Record<TaskTransitionCommand, TaskStatus> = {
@@ -652,6 +652,51 @@ export class InboxStore {
         }
         const { hasActiveRun, hasActiveLease } = this.hasActiveLeaseOrRun(taskId);
         const hasPendingApproval = this.hasPendingApproval(taskId);
+        if (input.action === "dismiss_attention") {
+          if (task.status === "approval" || hasPendingApproval)
+            items.push({
+              taskId,
+              status: "invalid_state",
+              reason: "Task has pending approval; approve or reject it instead",
+              taskStatus: task.status,
+            });
+          else if (task.status === "blocked")
+            items.push({
+              taskId,
+              status: "invalid_state",
+              reason: "Cannot dismiss blocked task without resolving blocker",
+              taskStatus: task.status,
+            });
+          else if (!task.needsAction) {
+            const nowIso = this.now().toISOString();
+            this.upsertReadReceiptRow({ taskId, userId, readAt: nowIso });
+            items.push({
+              taskId,
+              status: "skipped",
+              reason: "Task has no pending reminder",
+              taskStatus: task.status,
+            });
+          } else {
+            const nowIso = this.now().toISOString();
+            this.upsertTaskRow({ ...task, needsAction: false, updatedAt: nowIso });
+            this.upsertReadReceiptRow({ taskId, userId, readAt: nowIso });
+            this.events.append(
+              "task",
+              taskId,
+              "task.status_changed",
+              {
+                taskId,
+                from: task.status,
+                to: task.status,
+                needsAction: false,
+                reason: input.reason ?? "dismiss_attention",
+              },
+              nowIso,
+            );
+            items.push({ taskId, status: "succeeded", taskStatus: task.status });
+          }
+          continue;
+        }
         if (input.action === "archive") {
           if (task.archivedAt)
             items.push({
@@ -772,11 +817,11 @@ export class InboxStore {
             reason: "Cannot retry task with pending approval",
             taskStatus: task.status,
           });
-        else if (task.status !== "failed")
+        else if (task.status !== "failed" && task.status !== "cancelled")
           items.push({
             taskId,
             status: "invalid_state",
-            reason: `Only failed tasks can be retried (current status: ${task.status})`,
+            reason: `Only failed or cancelled tasks can be retried (current status: ${task.status})`,
             taskStatus: task.status,
           });
         else {

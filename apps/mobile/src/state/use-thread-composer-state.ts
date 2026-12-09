@@ -136,6 +136,14 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import {
+  applyProjectMentionsToMessage,
+  isBotConversationThreadId,
+} from "../features/botvis/projectIdentity";
+import {
+  consumeSelectedProjectMentions,
+  setSelectedProjectMentions,
+} from "../features/botvis/multiProjectComposer.logic";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
@@ -901,6 +909,11 @@ export function useThreadComposerState(input: {
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
+    const selectedMentions = isBotConversationThreadId(selectedThreadShell.id)
+      ? consumeSelectedProjectMentions(threadKey)
+      : [];
+    const outboundText =
+      selectedMentions.length > 0 ? applyProjectMentionsToMessage(text, selectedMentions) : text;
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
@@ -908,7 +921,7 @@ export function useThreadComposerState(input: {
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: outboundText,
       attachments,
       context: draft.context,
       modelSelection,
@@ -930,6 +943,9 @@ export function useThreadComposerState(input: {
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {
+        if (selectedMentions.length > 0) {
+          setSelectedProjectMentions(threadKey, selectedMentions);
+        }
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,
@@ -961,7 +977,7 @@ export function useThreadComposerState(input: {
     if (serverConfig.environment.capabilities.sideChats !== true) {
       return resolve(
         msg("Update this environment's {product} server to use side chats.", {
-          product: "T3 Code",
+          product: "Botvis",
         }),
       );
     }

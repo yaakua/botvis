@@ -23,12 +23,15 @@ import * as Socket from "effect/socket/Socket";
 import { authenticateMediaRequest, failEnvironmentInternal } from "../auth/http.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { assetResponseHeaders } from "../http.ts";
+import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import { requestUrl } from "../requestUrl.ts";
 
 const PREVIEW_STREAM_ROUTE_PREFIX = "/api/preview-stream";
 const TAB_GONE_CODE = 4404;
+const RETRYABLE_INSTALL_CODE = 4503;
+const isInstallingError = Schema.is(PreviewBrowser.PreviewBrowserInstallingError);
 
 const DEFAULT_QUALITY = 70;
 const MAX_SOCKET_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -97,6 +100,12 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           Effect.catchTags({
             ServerBrowserTabNotFoundError: () => Effect.succeed({ _tag: "gone" as const }),
             ServerBrowserLaunchError: (error) => {
+              if (isInstallingError(error.cause)) {
+                return Effect.succeed({
+                  _tag: "retryable" as const,
+                  reason: error.cause.message.slice(0, 120),
+                });
+              }
               const setup = hostSetup(error.cause);
               return setup === undefined
                 ? Effect.fail(error)
@@ -123,6 +132,10 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         yield* writer.write(
           new Socket.CloseEvent(PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE, attached.reason),
         );
+        return HttpServerResponse.empty();
+      }
+      if (attached._tag === "retryable") {
+        yield* writer.write(new Socket.CloseEvent(RETRYABLE_INSTALL_CODE, attached.reason));
         return HttpServerResponse.empty();
       }
       const viewer = attached.viewer;

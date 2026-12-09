@@ -1,8 +1,13 @@
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
+import { useGT, useMessages } from "gt-react-native";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
-import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import {
+  WORKSPACE_TAB_LABELS,
+  useNavigationTabOrder,
+  useHiddenNavigationTabs,
+} from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
@@ -10,6 +15,7 @@ import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
+    tabLabels?: Readonly<Record<string, string>>;
     selectedTab: string;
     selectedColor: string;
     appearance: string;
@@ -25,11 +31,20 @@ export function WorkspaceSidebarTabs(props: {
   readonly compact?: boolean;
   readonly reserveComposeSpace?: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const { layout } = useAdaptiveWorkspaceLayout();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
+  const tabLabels = {
+    bots: m(WORKSPACE_TAB_LABELS.bots),
+    projects: m(WORKSPACE_TAB_LABELS.projects),
+    threads: m(WORKSPACE_TAB_LABELS.threads),
+    schedules: m(WORKSPACE_TAB_LABELS.schedules),
+    settings: gt("Settings"),
+  } as const;
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
   // UIKit loses accessible names when updating nil-titled items in place.
@@ -38,6 +53,7 @@ export function WorkspaceSidebarTabs(props: {
     <NativeSidebarTabBar
       key={tabBarKey}
       tabs={tabs}
+      tabLabels={tabLabels}
       selectedTab={selectedNavigationTab(
         order,
         workspace.state.selectedTab,

@@ -47,7 +47,6 @@ import {
 } from "./pullRequestList";
 import { useDebouncedValue } from "../../state/queries";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
-import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
 function PullRequestListError(props: { readonly message: string }) {
@@ -109,21 +108,10 @@ export function PullRequestsScreen(
   const bottomSafeArea =
     Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
   const listRef = useRef<LegendListRef>(null);
-  const tab = workspace.state.tabs.pullRequests;
-  const [initialScrollOffset] = useState(() => workspace.getScrollOffset("pullRequests"));
-  useSearchScrollRestoration(tab.searchMode, () => {
-    void listRef.current?.scrollToOffset({
-      offset: tab.scrollOffset - contentTopInset,
-      animated: false,
-    });
-  });
-  const maintainVisiblePosition = {
-    data: tab.searchMode === "resting",
-    shouldRestorePosition: () => workspace.getScrollOffset("pullRequests") > 0,
-  };
-  const debouncedQuery = useDebouncedValue(tab.query.trim(), 180);
-  const query = tab.searchMode === "resting" ? "" : debouncedQuery;
-  const typedQuery = tab.searchMode === "resting" ? "" : tab.query;
+  const [searchQuery, setSearchQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(searchQuery.trim(), 180);
+  const query = debouncedQuery;
+  const typedQuery = searchQuery;
   const typedDraft = parsePullRequestQuery(typedQuery).filters.draft;
   const listControls = usePullRequestListControls();
   const selectedEnvironmentId = listControls.environmentId;
@@ -241,8 +229,7 @@ export function PullRequestsScreen(
     onChange: (next) => {
       const update = applyPullRequestDraftFilterChange(typedQuery, controls.filters, next.filters);
       listControls.setControls(environmentId, { ...next, filters: update.filters });
-      if (update.query !== typedQuery)
-        workspace.dispatch({ type: "query", tab: "pullRequests", query: update.query });
+      if (update.query !== typedQuery) setSearchQuery(update.query);
       void listRef.current?.scrollToOffset({
         offset: -contentTopInset,
         animated: false,
@@ -282,7 +269,7 @@ export function PullRequestsScreen(
         itemsAreEqual={pullRequestListRowsAreEqual}
         estimatedItemSize={88}
         drawDistance={1_000}
-        maintainVisibleContentPosition={result.continued ? maintainVisiblePosition : false}
+        maintainVisibleContentPosition={false}
         onEndReached={() => void result.loadMore()}
         onEndReachedThreshold={0.5}
         onViewableItemsChanged={result.onViewableItemsChanged}
@@ -302,19 +289,8 @@ export function PullRequestsScreen(
         renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
         contentInsetAdjustmentBehavior="never"
         contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
-        // A plain offset: LegendList adds the list header to an index-based restore, which
-        // landed every return one header lower.
-        initialScrollOffset={
-          initialScrollOffset > 0 ? initialScrollOffset - contentTopInset : undefined
-        }
         contentContainerStyle={{
           paddingBottom: Math.max(bottomSafeArea, workspace.bottomClearance),
-        }}
-        onScroll={(event) => {
-          workspace.recordScrollOffset(
-            "pullRequests",
-            Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
-          );
         }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
@@ -337,20 +313,11 @@ export function PullRequestsScreen(
                   scope={{
                     environmentId,
                     controls,
-                    query: tab.searchMode === "resting" ? "" : tab.query,
+                    query: searchQuery,
                   }}
                   onApply={async (view) => {
                     await listControls.applyView(view);
-                    workspace.dispatch(
-                      view.query.trim()
-                        ? { type: "search", tab: "pullRequests" }
-                        : { type: "cancel", tab: "pullRequests", scrollToTop: true },
-                    );
-                    workspace.dispatch({
-                      type: "query",
-                      tab: "pullRequests",
-                      query: view.query.trim(),
-                    });
+                    setSearchQuery(view.query.trim());
                     void listRef.current?.scrollToOffset({
                       offset: Platform.OS === "ios" ? -insets.top : 0,
                       animated: false,

@@ -1,23 +1,22 @@
+import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useAndroidFloatingTabs } from "../../settings/appearance/AppearancePreferencesProvider";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
-import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
-import type { ReactNode } from "react";
 import { View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { AppBar } from "../../../components/ui/AppBar";
 import { WorkspaceEmptyDetail } from "../WorkspaceEmptyDetail";
-import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
+import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
+import { BotsTabScreen } from "../../botvis/BotsTabScreen";
+import { openSettings } from "../../settings/settings-navigation";
+import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
+import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
-import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
-import { ListSearchToolbar } from "./ListSearchToolbar.android";
-import { IssuesScreen } from "../../issues/IssuesScreen";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
-import { WorkspaceSettledContentWidthContext } from "../workspace-content-width";
 import { AndroidWorkspaceNavigation, FloatingWorkspaceTabs } from "./AndroidWorkspaceNavigation";
 import { FLOATING_TABS } from "./floating-workspace-tabs";
 import { WorkspaceTabsContext, useWorkspaceTabs } from "./WorkspaceTabsContext";
@@ -26,7 +25,7 @@ import { WorkspaceAppBarScope } from "../../../components/ui/WorkspaceAppBar.and
 import { usePaneRole } from "../../../components/ui/Pane";
 import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
 import type { WorkspaceTab } from "./workspace-tabs-state";
-import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
+import { useSelectWorkspaceTab, useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../../lib/backHandler";
 
 const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
@@ -37,32 +36,33 @@ export function WorkspaceRootScreen() {
 
 function WorkspaceRoot() {
   const gt = useGT();
+  const navigation = useNavigation();
   const floatingTabsEnabled = useAndroidFloatingTabs();
-  const { layout, startNewTask, workspacePageWidth } = useAdaptiveWorkspaceLayout();
+  const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
   const insets = useSafeAreaInsets();
-  const { fabClearance, fabSize } = useAndroidControlSizing();
+  const { fabSize } = useAndroidControlSizing();
   const context = {
     ...workspace,
     bottomClearance: layout.usesSplitView
       ? workspace.bottomClearance
       : floatingTabsEnabled
         ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
-        : workspace.state.selectedTab === "threads"
-          ? fabClearance + 16
-          : 16,
+        : 16,
   };
   const tab = workspace.state.selectedTab;
   const selectTab = useSelectWorkspaceTab();
+  useWorkspaceTabDeepLink();
+  const defaultTab = enabled.includes("bots") ? "bots" : enabled[0];
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.
   useHardwareBack(
-    tab !== "threads" &&
-      enabled.includes("threads") &&
+    defaultTab !== undefined &&
+      tab !== defaultTab &&
       workspace.state.tabs[tab].searchMode === "resting",
     () => {
-      selectTab("threads");
+      if (defaultTab) selectTab(defaultTab);
       return true;
     },
   );
@@ -74,15 +74,7 @@ function WorkspaceRoot() {
           <NativeStackScreenOptions options={{ headerShown: false }} />
         ) : null}
         <SafeAreaInsetsContext
-          value={
-            layout.usesSplitView
-              ? insets
-              : floatingTabsEnabled
-                ? tab === "usage"
-                  ? { ...insets, bottom: context.bottomClearance }
-                  : insets
-                : { ...insets, bottom: 0 }
-          }
+          value={layout.usesSplitView || floatingTabsEnabled ? insets : { ...insets, bottom: 0 }}
         >
           {enabled.length === 0 ? (
             layout.usesSplitView ? (
@@ -95,44 +87,41 @@ function WorkspaceRoot() {
               <WorkspaceTabPanes
                 tabs={TABS}
                 selected={tab}
-                renderTab={(tab) =>
-                  tab === "threads" ? (
-                    <HomeRouteScreen />
-                  ) : tab === "usage" ? (
-                    <WorkspacePageFrame width={workspacePageWidth ?? null}>
-                      <WorkspaceExtraTab tab={tab} />
-                    </WorkspacePageFrame>
-                  ) : layout.usesSplitView ? (
+                renderTab={(paneTab) =>
+                  layout.usesSplitView ? (
                     <>
                       <NativeStackScreenOptions options={{ headerShown: false }} />
                       <AppBar
                         embedded
                         title={
-                          tab === "issues"
-                            ? gt("Issues", { $context: "screen title, list of issues" })
-                            : gt("Pull requests")
+                          paneTab === "bots"
+                            ? gt("Bots")
+                            : paneTab === "projects"
+                              ? gt("Projects")
+                              : paneTab === "schedules"
+                                ? gt("Schedules")
+                                : gt("Sessions")
+                        }
+                        titleContent={
+                          paneTab === "bots" ? (
+                            <BotsHeaderControls
+                              onOpenEnvironments={() =>
+                                openSettings(navigation, "SettingsEnvironments")
+                              }
+                            />
+                          ) : undefined
                         }
                       />
-                      <WorkspaceEmptyDetail tab={tab} />
+                      <WorkspaceEmptyDetail tab={paneTab} onStartNewTask={startNewTask} />
                     </>
-                  ) : tab === "issues" ? (
-                    <IssuesScreen
-                      renderFrame={(filters, list) => (
-                        <>
-                          <ListSearchToolbar tab="issues" filters={filters} />
-                          <ScreenContent>{list}</ScreenContent>
-                        </>
-                      )}
-                    />
+                  ) : paneTab === "bots" ? (
+                    <BotsTabScreen />
+                  ) : paneTab === "projects" ? (
+                    <ProjectsTabScreen />
+                  ) : paneTab === "schedules" ? (
+                    <SchedulesTabScreen />
                   ) : (
-                    <PullRequestsScreen
-                      renderFrame={(filters, list) => (
-                        <>
-                          <ListSearchToolbar tab="pullRequests" filters={filters} />
-                          <ScreenContent>{list}</ScreenContent>
-                        </>
-                      )}
-                    />
+                    <HomeRouteScreen />
                   )
                 }
               />
@@ -146,19 +135,5 @@ function WorkspaceRoot() {
         )}
       </View>
     </WorkspaceTabsContext>
-  );
-}
-
-// Hidden, the page sits in the narrower pane beside the list; laying it out at the width it opens
-// at keeps measured bars and breakpoints from catching up a frame after it appears.
-function WorkspacePageFrame(props: {
-  readonly width: number | null;
-  readonly children: ReactNode;
-}) {
-  if (props.width === null) return props.children;
-  return (
-    <WorkspaceSettledContentWidthContext value={props.width}>
-      <View style={{ flex: 1, width: props.width }}>{props.children}</View>
-    </WorkspaceSettledContentWidthContext>
   );
 }

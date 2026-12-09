@@ -1,0 +1,23 @@
+services:
+  botvis-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      # Region identifier: cn | hk | global
+      RELAY_REGION: ${RELAY_REGION:-global}
+      # Display label returned by /v1/ping and /healthz
+      RELAY_LABEL: ${RELAY_LABEL:-海外}
+      # Public HTTPS origin behind reverse proxy / Caddy (e.g. https://hk-relay.botvis.dev)
+      RELAY_PUBLIC_URL: ${RELAY_PUBLIC_URL:-}
+      RELAY_LISTEN_ADDR: ":8080"
+      # Optional shared secret to prevent unauthorized host tunnel registrations
+      RELAY_SHARED_SECRET: ${RELAY_SHARED_SECRET:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3

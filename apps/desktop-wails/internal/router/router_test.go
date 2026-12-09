@@ -138,10 +138,32 @@ func TestBotsRosterAndActivity(t *testing.T) {
 		t.Fatalf("CreateBot failed: %+v err=%v", webBot, err)
 	}
 
+	initialIntro := "Cached intro before responsibility update"
+	withProfile, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{
+		ChatIntro: &initialIntro,
+		StarterPrompts: []domain.BotStarterPrompt{
+			{Label: "Check", Prompt: "Check status"},
+			{Label: "Audit", Prompt: "Audit issues"},
+		},
+	})
+	if err != nil || withProfile.ChatIntro == nil || *withProfile.ChatIntro != initialIntro {
+		t.Fatalf("UpdateBot profile set failed: %+v err=%v", withProfile, err)
+	}
+
+	// Non-responsibility update preserves cached chat profile
+	enabledTrue := true
+	preserved, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{Enabled: &enabledTrue})
+	if err != nil || preserved.ChatIntro == nil || *preserved.ChatIntro != initialIntro || len(preserved.StarterPrompts) != 2 {
+		t.Fatalf("expected non-responsibility UpdateBot to preserve chat profile, got %+v err=%v", preserved, err)
+	}
+
 	newDesc := "Updated web portfolio bot"
 	updatedWeb, err := env.svc.UpdateBot(ctx, "bot-web", domain.UpdateBotInput{Description: &newDesc})
 	if err != nil || updatedWeb.Description != newDesc {
 		t.Fatalf("UpdateBot failed: %+v err=%v", updatedWeb, err)
+	}
+	if updatedWeb.ChatIntro != nil || len(updatedWeb.StarterPrompts) != 0 {
+		t.Fatalf("expected responsibility UpdateBot to clear stale chat profile, got intro=%v prompts=%+v", updatedWeb.ChatIntro, updatedWeb.StarterPrompts)
 	}
 
 	saved, err := env.svc.SaveBot(ctx, domain.BotProfile{
@@ -151,9 +173,14 @@ func TestBotsRosterAndActivity(t *testing.T) {
 		Enabled:      true,
 		Tags:         []string{"go", "sql"},
 		Capabilities: []string{"read", "write"},
+		CreatedAt:    "2099-01-01T00:00:00Z",
 	})
 	if err != nil || saved.ID != "bot-custom" {
 		t.Fatalf("SaveBot failed: %+v err=%v", saved, err)
+	}
+	orderedBots, err := env.svc.ListBots(ctx)
+	if err != nil || len(orderedBots) != 2 || orderedBots[0].ID != "bot-custom" || orderedBots[1].ID != "bot-web" {
+		t.Fatalf("expected ListBots to order newest bot first, got %+v err=%v", orderedBots, err)
 	}
 	if err := env.svc.DeleteBot(ctx, "bot-custom"); err != nil {
 		t.Fatalf("DeleteBot failed: %v", err)
@@ -571,5 +598,109 @@ func TestRouteTaskUpdatesTaskLinksAndEmitsEvent(t *testing.T) {
 	}
 	if _, err := env.svc.RouteTask(ctx, "task-route-1", domain.RouteTaskInput{ProjectID: "no-such-project"}); err == nil {
 		t.Fatalf("expected NotFoundError for missing project")
+	}
+}
+
+func TestMarkBotReadPersistsAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "botvis-read-persist.sqlite")
+	artifactsDir := filepath.Join(tmp, "artifacts")
+	st1, err := store.Open(ctx, store.Options{DBPath: dbPath, ArtifactsDir: artifactsDir})
+	if err != nil {
+		t.Fatalf("store.Open 1: %v", err)
+	}
+	svc1 := NewService(st1, nil)
+
+	bot, err := svc1.CreateBot(ctx, domain.CreateBotInput{Name: "Ops Bot"})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+
+	// Seed baseline watermark first via initial roster call (simulates existing app startup).
+	if _, err := svc1.ListBotRoster(ctx); err != nil {
+		t.Fatalf("initial ListBotRoster: %v", err)
+	}
+
+	completedAt := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
+	if _, err := st1.DB().ExecContext(
+		ctx,
+		`INSERT INTO tasks (id, title, description, scope, assigned_bot_id, source, status, needs_action, priority, metadata, created_at, updated_at)
+		 VALUES ('task-read-1', 'Deploy check', 'verify', 'bot', ?, 'chat', 'completed', 0, 'normal', '{}', ?, ?)`,
+		bot.ID, completedAt, completedAt,
+	); err != nil {
+		t.Fatalf("insert task: %v", err)
+	}
+	if _, err := st1.DB().ExecContext(
+		ctx,
+		`INSERT INTO runs (id, task_id, provider, account_id, model, status, started_at, completed_at, created_at, updated_at)
+		 VALUES ('run-read-1', 'task-read-1', 'codex', 'acc-1', 'gpt-5', 'completed', ?, ?, ?, ?)`,
+		completedAt, completedAt, completedAt, completedAt,
+	); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+
+	findBot := func(items []domain.BotRosterItem, id string) *domain.BotRosterItem {
+		for i := range items {
+			if items[i].ID == id {
+				return &items[i]
+			}
+		}
+		return nil
+	}
+
+	// New completion after baseline should be unread.
+	roster1, err := svc1.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster 1: %v", err)
+	}
+	entry1 := findBot(roster1, bot.ID)
+	if entry1 == nil || !entry1.HasUnreadCompletion {
+		t.Fatalf("expected initial HasUnreadCompletion=true for %s, got %+v", bot.ID, entry1)
+	}
+
+	// Mark read with an explicit timestamp after completion.
+	readAt := time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339Nano)
+	markRes, err := svc1.MarkBotRead(ctx, bot.ID, domain.MarkBotReadInput{ReadAt: &readAt})
+	if err != nil {
+		t.Fatalf("MarkBotRead: %v", err)
+	}
+	if markRes.HasUnreadCompletion || markRes.LastReadAt == nil || *markRes.LastReadAt != readAt {
+		t.Fatalf("unexpected MarkBotRead result: %+v", markRes)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatalf("close store 1: %v", err)
+	}
+
+	// Re-open the SQLite database to simulate an app restart and verify watermark persisted.
+	st2, err := store.Open(ctx, store.Options{DBPath: dbPath, ArtifactsDir: artifactsDir})
+	if err != nil {
+		t.Fatalf("store.Open 2: %v", err)
+	}
+	defer st2.Close()
+	svc2 := NewService(st2, nil)
+
+	roster2, err := svc2.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster 2: %v", err)
+	}
+	entry2 := findBot(roster2, bot.ID)
+	if entry2 == nil {
+		t.Fatalf("expected bot %s in roster after reopen", bot.ID)
+	}
+	if entry2.HasUnreadCompletion {
+		t.Fatalf("expected HasUnreadCompletion=false after restart, got %+v", entry2)
+	}
+	if entry2.LastReadAt == nil || *entry2.LastReadAt != readAt {
+		t.Fatalf("expected persisted LastReadAt=%q after restart, got %v", readAt, entry2.LastReadAt)
+	}
+
+	// Mark unread should also persist.
+	unreadRes, err := svc2.MarkBotRead(ctx, bot.ID, domain.MarkBotReadInput{Unread: true})
+	if err != nil {
+		t.Fatalf("MarkBotRead unread: %v", err)
+	}
+	if !unreadRes.HasUnreadCompletion {
+		t.Fatalf("expected HasUnreadCompletion=true after marking unread, got %+v", unreadRes)
 	}
 }

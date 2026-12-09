@@ -1,6 +1,6 @@
 {
   "name": "t3",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -81,6 +81,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@botvis/discovery": "workspace:*",
     "@botvis/server": "workspace:*",
     "@effect/graphql-generator": "catalog:",
     "@effect/vitest": "catalog:",

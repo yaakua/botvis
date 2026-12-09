@@ -20,20 +20,28 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import type { HttpClient } from "effect/http";
 import { AsyncResult } from "effect/reactivity";
 
+import type * as RpcSession from "../rpc/session.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
+  AVAILABLE_CONNECTION_STATE,
   ConnectionTransientError,
   RelayConnectionTarget,
   type PreparedConnection,
   type PreparedHttpAuthorization,
 } from "../connection/model.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { type RemoteEnvironmentRequestError } from "../rpc/http.ts";
 import * as RpcHttp from "../rpc/http.ts";
+import {
+  executeConnectedEnvironmentJsonRequest,
+  resolveEnvironmentPathUrl,
+} from "./environmentHttpAuth.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import { fetchEnvironmentSessionState, sessionDeniesScope } from "./session.ts";
 import { fetchEnvironmentShellSnapshot } from "./shellSnapshotHttp.ts";
@@ -669,6 +677,265 @@ describe("authenticated environment HTTP requests", () => {
         message: "No relay authorization service is available for the environment request.",
       });
       expect(harness.calls).toEqual([]);
+    }),
+  );
+});
+
+describe("resolveEnvironmentPathUrl", () => {
+  it("resolves paths against root origins and trailing slashes", () => {
+    expect(
+      resolveEnvironmentPathUrl("https://hk.relay.botvis.dev", "/api/extensions/botvis.core/bots"),
+    ).toBe("https://hk.relay.botvis.dev/api/extensions/botvis.core/bots");
+    expect(
+      resolveEnvironmentPathUrl("https://hk.relay.botvis.dev/", "/api/extensions/botvis.core/bots"),
+    ).toBe("https://hk.relay.botvis.dev/api/extensions/botvis.core/bots");
+  });
+
+  it("preserves relay machine base paths with or without trailing slashes", () => {
+    expect(
+      resolveEnvironmentPathUrl(
+        "https://hk.relay.botvis.dev/m/machine-123",
+        "/api/extensions/botvis.core/bots",
+      ),
+    ).toBe("https://hk.relay.botvis.dev/m/machine-123/api/extensions/botvis.core/bots");
+    expect(
+      resolveEnvironmentPathUrl(
+        "https://hk.relay.botvis.dev/m/machine-123/",
+        "api/extensions/botvis.core/bots",
+      ),
+    ).toBe("https://hk.relay.botvis.dev/m/machine-123/api/extensions/botvis.core/bots");
+  });
+
+  it("preserves query parameters cleanly", () => {
+    expect(
+      resolveEnvironmentPathUrl(
+        "https://hk.relay.botvis.dev/m/machine-123",
+        "/api/extensions/botvis.core/conversations?botId=bot-1&limit=25",
+      ),
+    ).toBe(
+      "https://hk.relay.botvis.dev/m/machine-123/api/extensions/botvis.core/conversations?botId=bot-1&limit=25",
+    );
+    expect(
+      resolveEnvironmentPathUrl(
+        "https://hk.relay.botvis.dev/m/machine-123?route=relay",
+        "/api/extensions/botvis.core/schedules?botId=bot-2",
+      ),
+    ).toBe(
+      "https://hk.relay.botvis.dev/m/machine-123/api/extensions/botvis.core/schedules?route=relay&botId=bot-2",
+    );
+  });
+});
+
+function makeSupervisorLayer(prepared: PreparedConnection | null) {
+  return Layer.effect(
+    EnvironmentSupervisor.EnvironmentSupervisor,
+    Effect.gen(function* () {
+      const state = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const session = yield* SubscriptionRef.make(Option.none<RpcSession.RpcSession>());
+      const preparedRef = yield* SubscriptionRef.make(Option.fromNullishOr(prepared));
+      return EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target: TARGET,
+        state,
+        session,
+        prepared: preparedRef,
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+    }),
+  );
+}
+
+describe("executeConnectedEnvironmentJsonRequest", () => {
+  it.effect("preserves relay base paths, sets headers, signs URL, and parses JSON over DPoP", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness(() => Response.json({ bots: [{ id: "bot-1" }] }));
+      const relayBase = "https://hk.relay.botvis.dev/m/machine-123";
+      const remoteAuth = RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.of({
+        ...harness.remoteAuthorization,
+        authorizeDpopHttp: (input) =>
+          Effect.sync(() => {
+            harness.authorizations.push(input);
+            return {
+              environmentId: TARGET.environmentId,
+              label: TARGET.label,
+              httpBaseUrl: relayBase,
+              httpAuthorization: {
+                _tag: "Dpop" as const,
+                accessToken: "relay-dpop-token",
+                expiresAtEpochMs: 3_600_000,
+              },
+            };
+          }),
+      });
+      const layer = Layer.mergeAll(
+        harness.httpLayer,
+        makeSupervisorLayer(PREPARED),
+        Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, Option.getOrThrow(harness.input.signer)),
+        Layer.succeed(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization, remoteAuth),
+      );
+
+      const result = yield* executeConnectedEnvironmentJsonRequest({
+        path: "/api/extensions/botvis.core/bots?limit=10",
+      }).pipe(Effect.provide(layer));
+
+      expect(result).toEqual({ bots: [{ id: "bot-1" }] });
+      expect(harness.calls).toHaveLength(1);
+      const call = harness.calls[0]!;
+      expect(call.url).toBe(`${relayBase}/api/extensions/botvis.core/bots?limit=10`);
+      expect(call.init.method).toBe("GET");
+      const headers = new Headers(call.init.headers);
+      expect(headers.get("authorization")).toBe("DPoP relay-dpop-token");
+      expect(headers.get("dpop")).toBe("proof-1");
+      expect(headers.get("accept")).toBe("application/json");
+      expect(headers.get("content-type")).toBeNull();
+      expect(headers.get(ORCHESTRATION_PROTOCOL_HEADER)).toBe(ORCHESTRATION_PROTOCOL_VERSION_TEXT);
+      expect(harness.proofs).toEqual([
+        {
+          method: "GET",
+          url: `${relayBase}/api/extensions/botvis.core/bots?limit=10`,
+          accessToken: "relay-dpop-token",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("retries once on 401 invalid_credential and sends JSON body cleanly", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness((requestNumber) =>
+        requestNumber === 1
+          ? credentialRejectedResponse("invalid_credential")
+          : Response.json({ conversation: { id: "conv-1" } }, { status: 201 }),
+      );
+      const layer = Layer.mergeAll(
+        harness.httpLayer,
+        makeSupervisorLayer(PREPARED),
+        Layer.succeed(ManagedRelay.ManagedRelayDpopSigner, Option.getOrThrow(harness.input.signer)),
+        Layer.succeed(
+          RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+          harness.remoteAuthorization,
+        ),
+      );
+
+      const result = yield* executeConnectedEnvironmentJsonRequest({
+        path: "/api/extensions/botvis.core/conversations",
+        method: "POST",
+        body: { botId: "bot-1", title: "Daily sync" },
+      }).pipe(Effect.provide(layer));
+
+      expect(result).toEqual({ conversation: { id: "conv-1" } });
+      expect(harness.calls).toHaveLength(2);
+      expect(harness.authorizations).toEqual([
+        { expectedEnvironmentId: TARGET.environmentId },
+        { expectedEnvironmentId: TARGET.environmentId, rejectedAccessToken: "current-token" },
+      ]);
+      const headers = new Headers(harness.calls[1]!.init.headers);
+      expect(headers.get("authorization")).toBe("DPoP renewed-token");
+      expect(headers.get("content-type")).toBe("application/json");
+      expect(headers.get("accept")).toBe("application/json");
+      expect(harness.calls[1]!.init.body).toEqual(harness.calls[0]!.init.body);
+    }),
+  );
+
+  it.effect("supports bearer and cookie credentials without relay services", () =>
+    Effect.gen(function* () {
+      const bearerHarness = makeHarness(() => Response.json({ ok: true }));
+      const bearerResult = yield* executeConnectedEnvironmentJsonRequest({
+        path: "/api/extensions/botvis.core/bots/b1/read",
+        method: "POST",
+        body: {},
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            bearerHarness.httpLayer,
+            makeSupervisorLayer({
+              ...PREPARED,
+              httpAuthorization: { _tag: "Bearer", token: "bearer-secret" },
+            }),
+          ),
+        ),
+      );
+      expect(bearerResult).toEqual({ ok: true });
+      expect(new Headers(bearerHarness.calls[0]!.init.headers).get("authorization")).toBe(
+        "Bearer bearer-secret",
+      );
+      expect(bearerHarness.calls[0]!.init.credentials).toBeUndefined();
+
+      const cookieHarness = makeHarness(() => new Response(null, { status: 204 }));
+      const cookieResult = yield* executeConnectedEnvironmentJsonRequest({
+        path: "/api/extensions/botvis.core/bots/b1/read",
+        method: "POST",
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            cookieHarness.httpLayer,
+            makeSupervisorLayer({ ...PREPARED, httpAuthorization: null }),
+          ),
+        ),
+      );
+      expect(cookieResult).toBeUndefined();
+      expect(new Headers(cookieHarness.calls[0]!.init.headers).get("authorization")).toBeNull();
+      expect(cookieHarness.calls[0]!.init.credentials).toBe("include");
+    }),
+  );
+
+  it.effect(
+    "throws EnvironmentAuthInvalidError or RemoteEnvironmentAuthUndeclaredStatusError on error statuses",
+    () =>
+      Effect.gen(function* () {
+        const authErrorHarness = makeHarness(() =>
+          credentialRejectedResponse("missing_credential"),
+        );
+        const authErrorLayer = Layer.mergeAll(
+          authErrorHarness.httpLayer,
+          makeSupervisorLayer(PREPARED),
+          Layer.succeed(
+            ManagedRelay.ManagedRelayDpopSigner,
+            Option.getOrThrow(authErrorHarness.input.signer),
+          ),
+          Layer.succeed(
+            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+            authErrorHarness.remoteAuthorization,
+          ),
+        );
+        const authError = yield* executeConnectedEnvironmentJsonRequest({
+          path: "/api/extensions/botvis.core/bots",
+        }).pipe(Effect.provide(authErrorLayer), Effect.asVoid, Effect.flip);
+        expect(authError).toMatchObject({
+          _tag: "EnvironmentAuthInvalidError",
+          reason: "missing_credential",
+        });
+        expect(authErrorHarness.calls).toHaveLength(1);
+
+        const statusHarness = makeHarness(() => new Response("Unauthorized", { status: 401 }));
+        const statusLayer = Layer.mergeAll(
+          statusHarness.httpLayer,
+          makeSupervisorLayer({ ...PREPARED, httpAuthorization: null }),
+        );
+        const statusError = yield* executeConnectedEnvironmentJsonRequest({
+          path: "/api/extensions/botvis.core/bots",
+        }).pipe(Effect.provide(statusLayer), Effect.asVoid, Effect.flip);
+        expect(statusError).toMatchObject({
+          _tag: "RemoteEnvironmentAuthUndeclaredStatusError",
+          status: 401,
+        });
+      }),
+  );
+
+  it.effect("fails with RemoteEnvironmentAuthFetchError when environment is disconnected", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness(() => Response.json({}));
+      const error = yield* executeConnectedEnvironmentJsonRequest({
+        path: "/api/extensions/botvis.core/bots",
+      }).pipe(
+        Effect.provide(Layer.mergeAll(harness.httpLayer, makeSupervisorLayer(null))),
+        Effect.asVoid,
+        Effect.flip,
+      );
+      expect(error).toMatchObject({
+        _tag: "RemoteEnvironmentAuthFetchError",
+        message: "The environment is not connected.",
+      });
     }),
   );
 });

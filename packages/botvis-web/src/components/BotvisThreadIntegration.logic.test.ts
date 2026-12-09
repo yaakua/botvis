@@ -320,6 +320,47 @@ describe("BotvisThreadIntegration logic", () => {
     const openBot = vi.fn();
     const sendToProject = vi.fn(async () => ({ repliesHere: true }));
     const openProject = vi.fn();
+    const openSchedule = vi.fn();
+    const schedules = [
+      {
+        id: "sched-paused",
+        name: "服务器监控 · 每月 CDN/SSL 核对",
+        promptTemplate: "核对 CDN 与 SSL 证书",
+        cron: "0 10 1 * *",
+        timezone: "Asia/Shanghai",
+        enabled: false,
+        targetScope: "bot" as const,
+        projectScopeMode: "inherit_bot" as const,
+        targetProjectIds: [],
+        botId: "bot-1",
+        concurrencyPolicy: "skip" as const,
+        misfirePolicy: "skip" as const,
+        maxActiveOccurrences: 1,
+        nextRunAt: null,
+        lastRunAt: null,
+        createdAt: "2026-04-10T00:00:00.000Z",
+        updatedAt: "2026-04-10T00:00:00.000Z",
+      },
+      {
+        id: "sched-active",
+        name: "每日巡检",
+        promptTemplate: "巡检所有站点",
+        cron: "0 9 * * *",
+        timezone: "Asia/Shanghai",
+        enabled: true,
+        targetScope: "bot" as const,
+        projectScopeMode: "inherit_bot" as const,
+        targetProjectIds: [],
+        botId: "bot-1",
+        concurrencyPolicy: "skip" as const,
+        misfirePolicy: "skip" as const,
+        maxActiveOccurrences: 1,
+        nextRunAt: null,
+        lastRunAt: null,
+        createdAt: "2026-04-09T00:00:00.000Z",
+        updatedAt: "2026-04-09T00:00:00.000Z",
+      },
+    ];
 
     const projectViewRecipients = buildBotvisComposerRecipients({
       threadId: "thread-project-123",
@@ -328,6 +369,7 @@ describe("BotvisThreadIntegration logic", () => {
       currentBotId: null,
       bots,
       projects,
+      schedules,
       locale: "zh",
       botIcon: undefined,
       projectIcon: undefined,
@@ -335,6 +377,7 @@ describe("BotvisThreadIntegration logic", () => {
       openBot,
       sendToProject,
       openProject,
+      openSchedule,
     });
 
     // Excludes disabled bot, excludes current project & ignored project.
@@ -356,6 +399,7 @@ describe("BotvisThreadIntegration logic", () => {
       bots,
       projects,
       managedProjectIds: new Set(["proj-1", "proj-2"]),
+      schedules,
       locale: "zh",
       botIcon: undefined,
       projectIcon: undefined,
@@ -363,17 +407,80 @@ describe("BotvisThreadIntegration logic", () => {
       openBot,
       sendToProject,
       openProject,
+      openSchedule,
     });
 
-    // Excludes self bot ("bot-1"), offers Reviewer and active projects as inline-mention.
+    // Excludes self bot ("bot-1"), offers Reviewer, active projects, and Bot-owned schedules as inline-mention.
     expect(botViewRecipients.map((r) => `${r.name}:${r.behavior}`)).toEqual([
       "Reviewer:inline-mention",
       "current-repo:inline-mention",
       "other-repo:inline-mention",
+      "每日巡检:inline-mention",
+      "服务器监控 · 每月 CDN/SSL 核对:inline-mention",
     ]);
     expect(botViewRecipients[0]?.description).toBe("提及此 Bot 协作或同步任务");
     expect(botViewRecipients[0]?.group).toBe("bot");
     expect(botViewRecipients[1]?.group).toBe("project");
     expect(botViewRecipients[1]?.searchTerms).toContain("proj-1");
+    expect(botViewRecipients[3]?.group).toBe("schedule");
+    expect(botViewRecipients[3]?.description).toBe("定时任务 · 已启用 (0 9 * * *)");
+    expect(botViewRecipients[4]?.group).toBe("schedule");
+    expect(botViewRecipients[4]?.description).toBe("定时任务 · 已暂停 (0 10 1 * *)");
+    expect(botViewRecipients[4]?.searchTerms).toContain("sched-paused");
+    botViewRecipients[4]?.open({} as never);
+    expect(openSchedule).toHaveBeenCalledWith(schedules[0], expect.anything());
+
+    // Filters out internal botvis-chat host projects and marks unmanaged projects & schedules as disabled.
+    const scopedRecipients = buildBotvisComposerRecipients({
+      threadId: "botvis:conv:conv-1",
+      currentProjectId: null,
+      currentProjectWorkspaceRoot: null,
+      currentBotId: "bot-1",
+      bots,
+      projects: [
+        ...projects,
+        {
+          ...projects[0]!,
+          id: "proj-internal-chat",
+          name: "Botvis",
+          workspaceRoot: "/Users/test/.botvis/botvis-chat",
+          realPath: "/Users/test/.botvis/botvis-chat",
+        },
+      ],
+      managedProjectIds: new Set(["proj-1"]),
+      schedules: [
+        ...schedules,
+        {
+          ...schedules[0]!,
+          id: "sched-other-bot",
+          botId: "bot-2",
+          name: "其他 Bot 定时任务",
+          enabled: true,
+        },
+      ],
+      locale: "zh",
+      botIcon: undefined,
+      projectIcon: undefined,
+      sendToBot,
+      openBot,
+      sendToProject,
+      openProject,
+      openSchedule,
+    });
+
+    expect(scopedRecipients.some((r) => r.id.includes("proj-internal-chat"))).toBe(false);
+    const managedProj = scopedRecipients.find((r) => r.id === "botvis-project:proj-1");
+    const unmanagedProj = scopedRecipients.find((r) => r.id === "botvis-project:proj-2");
+    expect(managedProj?.disabled).toBeUndefined();
+    expect(unmanagedProj?.disabled).toBe(true);
+    expect(unmanagedProj?.disabledReason).toBe("当前项目不属于当前 Bot 管辖");
+
+    const ownSchedule = scopedRecipients.find((r) => r.id === "botvis-schedule:sched-enabled");
+    const otherBotSchedule = scopedRecipients.find(
+      (r) => r.id === "botvis-schedule:sched-other-bot",
+    );
+    expect(ownSchedule?.disabled).toBeUndefined();
+    expect(otherBotSchedule?.disabled).toBe(true);
+    expect(otherBotSchedule?.disabledReason).toBe("当前定时任务不属于当前 Bot 管辖");
   });
 });

@@ -1,0 +1,587 @@
+import { useAtomValue } from "@effect/atom-react";
+import { LegendList } from "@legendapp/list/react-native";
+import { useNavigation } from "@react-navigation/native";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import * as Haptics from "expo-haptics";
+import { useState } from "react";
+import { Platform, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { StatusPill } from "../../components/StatusPill";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { RefreshControl } from "../../components/ui/RefreshControl";
+import { useContentTopInset } from "../../components/ui/useBarInset";
+import { uuidv4 } from "../../lib/uuid";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { useProjects, useServerConfigs } from "../../state/entities";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useWorkspaceState } from "../../state/workspace";
+import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
+import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { openSettings } from "../settings/settings-navigation";
+import { ActionPillButton } from "./ActionPillButton";
+import {
+  ProjectSessionsSheet,
+  formatWorkspacePathTail,
+  isProjectThreadActive,
+  type ProjectSessionsSheetTarget,
+} from "./ProjectSessionsSheet";
+import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
+import {
+  isBotConversationThreadId,
+  isInternalBotvisChatProject,
+  normalizeProjectRootPath,
+  selectCoreProjectTags,
+} from "./projectIdentity";
+import { useBotvisWorkspaceSnapshot, usePrimaryBotvisEnvironment } from "./state";
+import { enableBotvisDemoMode } from "./demoWorkspace";
+import type { ProjectInstance } from "./types";
+
+type ProjectsFilterMode = "all" | "active";
+
+interface ProjectCardEntry extends ProjectSessionsSheetTarget {
+  readonly key: string;
+  readonly tags: ReadonlyArray<string>;
+  readonly latestThread: EnvironmentThreadShell | null;
+  readonly latestUpdatedMs: number;
+}
+
+function parseMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function buildProjectCardEntries(input: {
+  readonly workspaceProjects: ReadonlyArray<EnvironmentProject>;
+  readonly botvisProjects: ReadonlyArray<ProjectInstance>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly scratchRootsByEnv: ReadonlyMap<string, string | undefined>;
+  readonly primaryEnvId: string | null;
+}): ProjectCardEntry[] {
+  const botvisById = new Map<string, ProjectInstance>();
+  const botvisByPath = new Map<string, ProjectInstance>();
+  for (const bp of input.botvisProjects) {
+    if (isInternalBotvisChatProject(bp)) continue;
+    botvisById.set(bp.id, bp);
+    const rootKey = normalizeProjectRootPath(bp.workspaceRoot);
+    if (rootKey) botvisByPath.set(rootKey, bp);
+    const realKey = normalizeProjectRootPath(bp.realPath);
+    if (realKey) botvisByPath.set(realKey, bp);
+  }
+
+  const visibleThreads = input.threads.filter(
+    (thread) =>
+      thread.deletedAt === null &&
+      thread.archivedAt === null &&
+      !isBotConversationThreadId(thread.id),
+  );
+
+  const entries: ProjectCardEntry[] = [];
+  for (const project of input.workspaceProjects) {
+    const scratchRoot = input.scratchRootsByEnv.get(project.environmentId);
+    if (isScratchProject(project, scratchRoot)) continue;
+    if (
+      isInternalBotvisChatProject({
+        id: project.id,
+        title: project.title,
+        workspaceRoot: project.workspaceRoot,
+      })
+    ) {
+      continue;
+    }
+
+    const normalizedPath = normalizeProjectRootPath(project.workspaceRoot);
+    const botvisProject =
+      (input.primaryEnvId === null || project.environmentId === input.primaryEnvId
+        ? botvisById.get(project.id)
+        : undefined) ??
+      (normalizedPath ? botvisByPath.get(normalizedPath) : undefined) ??
+      null;
+
+    const projectThreads = visibleThreads
+      .filter(
+        (thread) =>
+          thread.environmentId === project.environmentId &&
+          (thread.projectId === project.id ||
+            (thread.linkedProjectIds?.includes(project.id) ?? false)),
+      )
+      .sort((left, right) => {
+        const leftActive = isProjectThreadActive(left);
+        const rightActive = isProjectThreadActive(right);
+        if (leftActive !== rightActive) return leftActive ? -1 : 1;
+        return parseMs(right.updatedAt) - parseMs(left.updatedAt);
+      });
+
+    let latestThread: EnvironmentThreadShell | null = null;
+    let latestThreadMs = 0;
+    let activeCount = 0;
+    for (const thread of projectThreads) {
+      if (isProjectThreadActive(thread)) {
+        activeCount += 1;
+      }
+      const updatedMs = parseMs(thread.updatedAt);
+      if (latestThread === null || updatedMs > latestThreadMs) {
+        latestThread = thread;
+        latestThreadMs = updatedMs;
+      }
+    }
+
+    const tags = botvisProject ? selectCoreProjectTags(botvisProject, 3) : [];
+    const latestUpdatedMs = Math.max(
+      latestThreadMs,
+      parseMs(project.updatedAt ?? project.createdAt),
+    );
+
+    entries.push({
+      key: `${project.environmentId}:${project.id}`,
+      project,
+      botvisProject,
+      threads: projectThreads,
+      activeCount,
+      tags,
+      latestThread,
+      latestUpdatedMs,
+    });
+  }
+
+  return entries.sort((left, right) => {
+    if (left.activeCount > 0 !== right.activeCount > 0) {
+      return left.activeCount > 0 ? -1 : 1;
+    }
+    if (left.activeCount !== right.activeCount) {
+      return right.activeCount - left.activeCount;
+    }
+    if (left.latestUpdatedMs !== right.latestUpdatedMs) {
+      return right.latestUpdatedMs - left.latestUpdatedMs;
+    }
+    return left.project.title.localeCompare(right.project.title);
+  });
+}
+
+export function ProjectsTabScreen(
+  props: {
+    readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
+  } = {},
+) {
+  const t = useBotvisMobileText();
+  const locale = useBotvisMobileLocale();
+  const navigation = useNavigation();
+  const workspace = useWorkspaceTabs();
+  const selectDetail = useSelectWorkspaceDetail();
+  const selectTab = useSelectWorkspaceTab();
+  const insets = useSafeAreaInsets();
+  const contentTopInset = useContentTopInset();
+  const columnSafeBottom = useNativeColumnLayoutMetrics()?.safeArea.bottom;
+  const bottomSafeArea =
+    Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
+
+  const workspaceProjects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const { state: catalogState } = useWorkspaceState();
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+
+  const [localSearchQuery, setLocalSearchQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<ProjectsFilterMode>("all");
+  const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
+
+  const searchQuery =
+    Platform.OS === "android"
+      ? localSearchQuery
+      : (workspace?.state.tabs.projects.query ?? localSearchQuery);
+  const setSearchQuery = (query: string) => {
+    if (Platform.OS !== "android" && workspace) {
+      workspace.dispatch({ type: "query", query, tab: "projects" });
+    } else {
+      setLocalSearchQuery(query);
+    }
+  };
+
+  const scratchRootsByEnv = new Map<string, string | undefined>();
+  for (const [envId, config] of serverConfigs.entries()) {
+    scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
+  }
+
+  const allEntries = buildProjectCardEntries({
+    workspaceProjects,
+    botvisProjects: snapshot.projects,
+    threads: allThreads,
+    scratchRootsByEnv,
+    primaryEnvId: primaryEnv.environmentId,
+  });
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredEntries = allEntries.filter((entry) => {
+    if (filterMode === "active" && entry.activeCount === 0) return false;
+    if (!normalizedQuery) return true;
+    const title = entry.project.title.toLowerCase();
+    const dirName = (
+      entry.project.workspaceRoot
+        .trim()
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]+/)
+        .filter(Boolean)
+        .at(-1) ?? ""
+    ).toLowerCase();
+    const tagsMatch = entry.tags.some((tag) => {
+      const lowerTag = tag.toLowerCase();
+      return (
+        lowerTag.startsWith(normalizedQuery) ||
+        lowerTag.split(/[\s_-]+/u).some((word) => word.startsWith(normalizedQuery))
+      );
+    });
+    const latestMatch = entry.latestThread?.title.toLowerCase().includes(normalizedQuery) ?? false;
+    return (
+      title.includes(normalizedQuery) ||
+      dirName.includes(normalizedQuery) ||
+      tagsMatch ||
+      latestMatch
+    );
+  });
+
+  const activeProjectsCount = allEntries.filter((entry) => entry.activeCount > 0).length;
+  const totalActiveSessions = allEntries.reduce((sum, entry) => sum + entry.activeCount, 0);
+  const selectedTarget =
+    selectedProjectKey === null
+      ? null
+      : (allEntries.find((entry) => entry.key === selectedProjectKey) ?? null);
+
+  const startNewSessionInProject = (project: EnvironmentProject) => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setSelectedProjectKey(null);
+    selectDetail({
+      name: "Thread",
+      params: {
+        draft: {
+          requestId: uuidv4(),
+          environmentId: String(project.environmentId),
+          projectId: String(project.id),
+        },
+      },
+    });
+  };
+
+  const openProjectThread = (thread: EnvironmentThreadShell) => {
+    setSelectedProjectKey(null);
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: String(thread.environmentId),
+        threadId: String(thread.id),
+      },
+    });
+  };
+
+  return (
+    <View className="flex-1 bg-screen">
+      <WorkspaceListHeader
+        accessibilityLabel={t("Botvis, Projects", "Botvis, 项目")}
+        tab="projects"
+        onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+        onOpenSettings={workspace ? () => selectTab("settings") : undefined}
+        sidebar={props.sidebar}
+        search={{
+          value: searchQuery,
+          onChangeText: setSearchQuery,
+          placeholder: t("Search projects", "搜索项目"),
+          accessibilityLabel: t("Search projects", "搜索项目"),
+        }}
+        filter={{
+          customized: filterMode !== "all",
+          items: [
+            {
+              id: "all",
+              title: t("All projects", "全部项目"),
+              selected: filterMode === "all",
+              onPress: () => setFilterMode("all"),
+            },
+            {
+              id: "active",
+              title: t("With active sessions", "有运行中会话"),
+              selected: filterMode === "active",
+              onPress: () => setFilterMode("active"),
+            },
+          ],
+        }}
+      />
+
+      <LegendList
+        data={filteredEntries}
+        extraData={{ locale, filterMode, selectedProjectKey }}
+        keyExtractor={(item) => item.key}
+        estimatedItemSize={152}
+        recycleItems
+        alwaysBounceVertical
+        renderScrollComponent={NativeScrollView}
+        contentInsetAdjustmentBehavior="never"
+        contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
+        refreshControl={
+          <RefreshControl
+            refreshing={snapshot.isRefreshing}
+            onRefresh={() => void snapshot.refresh()}
+            progressViewOffset={Platform.OS === "ios" ? 60 : undefined}
+          />
+        }
+        contentContainerStyle={{
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 20,
+        }}
+        keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={
+          <View className="gap-2.5 pb-3">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2">
+                <Chip
+                  label={t(
+                    `All projects (${allEntries.length})`,
+                    `全部项目 (${allEntries.length})`,
+                  )}
+                  selected={filterMode === "all"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("all");
+                  }}
+                />
+                <Chip
+                  label={t(
+                    `Active (${activeProjectsCount})`,
+                    `有运行中会话 (${activeProjectsCount})`,
+                  )}
+                  selected={filterMode === "active"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("active");
+                  }}
+                />
+              </View>
+              {totalActiveSessions > 0 ? (
+                <StatusPill
+                  size="compact"
+                  label={t(`${totalActiveSessions} running`, `运行中 ${totalActiveSessions}`)}
+                  pillClassName="bg-primary/15"
+                  textClassName="text-primary-text"
+                />
+              ) : null}
+            </View>
+            {snapshot.error ? (
+              <Text textRole="caption" className="text-danger-foreground">
+                {snapshot.error}
+              </Text>
+            ) : null}
+          </View>
+        }
+        renderItem={({ item }) => {
+          const pathTail = formatWorkspacePathTail(item.project.workspaceRoot);
+          return (
+            <View className="mb-3 overflow-hidden rounded-[22px] border border-border bg-card">
+              <View className="flex-row items-start gap-3 p-4 pb-2.5">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={item.project.title}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setSelectedProjectKey(item.key);
+                  }}
+                  className="min-w-0 flex-1 flex-row items-center gap-3 active:opacity-75"
+                >
+                  <ProjectFavicon
+                    environmentId={item.project.environmentId}
+                    size={40}
+                    projectTitle={item.project.title}
+                    workspaceRoot={item.project.workspaceRoot}
+                    faviconPath={item.project.faviconPath}
+                    projectIcon={item.project.projectIcon}
+                  />
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text
+                      textRole="headline"
+                      className="font-t3-bold text-foreground"
+                      numberOfLines={1}
+                    >
+                      {item.project.title}
+                    </Text>
+                    {pathTail.length > 0 ? (
+                      <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
+                        {pathTail}
+                      </Text>
+                    ) : null}
+                  </View>
+                </Pressable>
+
+                <ActionPillButton
+                  tone="primary"
+                  icon="plus"
+                  label={t("New Session", "新会话")}
+                  accessibilityLabel={t(
+                    `New session in ${item.project.title}`,
+                    `在 ${item.project.title} 发起新会话`,
+                  )}
+                  onPress={() => startNewSessionInProject(item.project)}
+                />
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t(
+                  `Open sessions for ${item.project.title}`,
+                  `查看 ${item.project.title} 的会话列表`,
+                )}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setSelectedProjectKey(item.key);
+                }}
+                className="gap-2.5 px-4 pb-4 active:opacity-75"
+              >
+                {item.tags.length > 0 ? (
+                  <View className="flex-row flex-wrap items-center gap-1.5">
+                    {item.tags.map((tag) => (
+                      <View key={tag} className="rounded-md bg-grouped-card px-2 py-0.5">
+                        <Text className="text-2xs font-t3-medium text-foreground-muted">{tag}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+
+                <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+                  <View className="flex-row items-center gap-2">
+                    {item.activeCount > 0 ? (
+                      <StatusPill
+                        size="compact"
+                        label={t(`Running ${item.activeCount}`, `运行中 ${item.activeCount}`)}
+                        pillClassName="bg-primary/15"
+                        textClassName="text-primary-text"
+                      />
+                    ) : null}
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {t(`${item.threads.length} sessions`, `${item.threads.length} 个会话`)}
+                    </Text>
+                  </View>
+
+                  {item.latestThread ? (
+                    <Text className="text-2xs tabular-nums text-foreground-muted">
+                      {formatRelativeTime(item.latestThread.updatedAt, locale)}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {item.latestThread ? (
+                  <View className="flex-row items-center gap-1.5">
+                    <SymbolView
+                      name="text.bubble"
+                      size={13}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text
+                      textRole="footnote"
+                      className="min-w-0 flex-1 text-foreground-secondary"
+                      numberOfLines={1}
+                    >
+                      {item.latestThread.title || t("Untitled session", "未命名会话")}
+                    </Text>
+                    <SymbolView
+                      name="chevron.right"
+                      size={12}
+                      tintColorClassName="accent-chevron"
+                      type="monochrome"
+                    />
+                  </View>
+                ) : (
+                  <Text textRole="caption" className="text-foreground-tertiary">
+                    {t(
+                      "No sessions yet. Tap + New to start coding.",
+                      "暂无会话，点击右上角 + 新会话 立即开始",
+                    )}
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          );
+        }}
+        ListEmptyComponent={
+          <View className="pt-8">
+            <EmptyState
+              variant="plain"
+              title={
+                !primaryEnv.hasConnections
+                  ? t("No environments connected", "尚未连接运行环境")
+                  : filterMode === "active"
+                    ? t("No projects with active sessions", "暂无运行中会话的项目")
+                    : normalizedQuery
+                      ? t("No matching projects", "未找到匹配项目")
+                      : t("No projects found", "暂无项目")
+              }
+              detail={
+                !primaryEnv.hasConnections
+                  ? t(
+                      "Connect a desktop or server environment to inspect projects and sessions, or explore the offline Demo Workspace.",
+                      "请先连接桌面或服务端环境，或先体验内置离线演示空间。",
+                    )
+                  : filterMode === "active"
+                    ? t(
+                        "Switch to All projects or start a new session from any project card.",
+                        "可切换到「全部项目」，或在项目卡片中发起新会话。",
+                      )
+                    : normalizedQuery
+                      ? t("Try another project name or tag.", "请尝试更换项目名称或技术栈关键词。")
+                      : t(
+                          "Projects synced from your connected environment will appear here.",
+                          "连接环境同步后的项目会显示在这里。",
+                        )
+              }
+              action={
+                !primaryEnv.hasConnections ? (
+                  <View className="flex-row flex-wrap items-center justify-center gap-2.5">
+                    <Button
+                      tone="primary"
+                      label={t("Manage environments", "管理环境")}
+                      onPress={() => openSettings(navigation, "SettingsEnvironments")}
+                    />
+                    <Button
+                      tone="secondary"
+                      label={t("Explore Demo Workspace", "体验演示空间")}
+                      onPress={() => enableBotvisDemoMode()}
+                    />
+                  </View>
+                ) : undefined
+              }
+              actionLabel={
+                primaryEnv.hasConnections && filterMode === "active"
+                  ? t("Show all projects", "显示全部项目")
+                  : undefined
+              }
+              onAction={
+                primaryEnv.hasConnections && filterMode === "active"
+                  ? () => setFilterMode("all")
+                  : undefined
+              }
+            />
+          </View>
+        }
+      />
+
+      <ProjectSessionsSheet
+        target={selectedTarget}
+        onClose={() => setSelectedProjectKey(null)}
+        onSelectThread={openProjectThread}
+        onStartNewSession={startNewSessionInProject}
+      />
+    </View>
+  );
+}

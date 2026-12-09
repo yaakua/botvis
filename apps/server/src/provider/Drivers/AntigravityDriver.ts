@@ -741,6 +741,8 @@ export const AntigravityDriver: ProviderDriver<
       textGeneration,
       auth: authFlow.controller,
       refreshModels,
+      modelRefreshGroupKey: `${auth.authMethod}:${settings.binaryPath.trim()}`,
+      applySharedModels: provider.applyDiscoveredModels,
     } satisfies ProviderInstance;
   }),
 };

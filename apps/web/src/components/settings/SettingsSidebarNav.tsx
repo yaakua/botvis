@@ -400,10 +400,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       {/* The heading stays outside the group it names so NVDA does not read the name twice. */}
                       <div role="group" aria-labelledby={`settings-nav-group-${index}`}>
                         <SidebarMenu>
-                          {group.paths.filter(isSettingsPathShown).map((to) => {
+                          {group.paths.filter(isSettingsPathShown).flatMap((to) => {
                             const Icon = SETTINGS_SECTION_ICONS[to];
                             const isActive = activePath === to || activePath.startsWith(`${to}/`);
-                            return (
+                            const item = (
                               <SidebarMenuItem
                                 key={to}
                                 ref={isActive ? scrollResultIntoView : undefined}
@@ -427,28 +427,44 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                                 </SidebarMenuButton>
                               </SidebarMenuItem>
                             );
+                            if (hasBotvisFeature && to === "/settings/general") {
+                              return [
+                                item,
+                                <SidebarMenuItem key="/settings/usage">
+                                  <SidebarMenuButton
+                                    data-track="settings.nav.usage"
+                                    data-settings-section="/settings/usage"
+                                    aria-current={
+                                      pathname === "/settings/usage" ? "page" : undefined
+                                    }
+                                    isActive={pathname === "/settings/usage"}
+                                    onClick={() => {
+                                      void navigate({
+                                        to: "/settings/usage",
+                                        hash: "",
+                                        replace: true,
+                                        hashScrollIntoView: false,
+                                      });
+                                    }}
+                                  >
+                                    <ChartNoAxesColumnIcon />
+                                    <span
+                                      className={cn(
+                                        "truncate",
+                                        !compactSearchOpen && "max-md:sr-only",
+                                      )}
+                                    >
+                                      <T>Usage</T>
+                                    </span>
+                                  </SidebarMenuButton>
+                                </SidebarMenuItem>,
+                              ];
+                            }
+                            return [item];
                           })}
                           {/* UpComputer: feature pages (Browser Use, Computer Use, Instructions) are agent settings. */}
                           {group.paths.includes("/settings/providers") ? (
                             <ProductSettingsNavItems pathname={pathname} />
-                          ) : null}
-                          {hasBotvisFeature && group.paths.includes("/settings/general") ? (
-                            <SidebarMenuItem key="/usage">
-                              <SidebarMenuButton
-                                data-track="settings.nav.usage"
-                                isActive={pathname === "/usage"}
-                                onClick={() => {
-                                  void navigate({ to: "/usage" });
-                                }}
-                              >
-                                <ChartNoAxesColumnIcon />
-                                <span
-                                  className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}
-                                >
-                                  <T>Usage</T>
-                                </span>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
                           ) : null}
                         </SidebarMenu>
                       </div>

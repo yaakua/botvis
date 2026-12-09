@@ -1,0 +1,1197 @@
+import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { msg } from "gt-react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+
+import { m } from "../../i18n/messages";
+import { isAppActive, subscribeAppActive } from "../../lib/appState";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
+import {
+  startOpeningEnvironmentThread,
+  steadyNavigationThreadShellsAtom,
+} from "../../state/threads";
+import { setComposerDraftText } from "../../state/use-composer-drafts";
+import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
+import { botvisMobileApi } from "./api";
+import {
+  DEMO_BOTVIS_ENVIRONMENT_ID,
+  DEMO_BOTVIS_ENVIRONMENT_LABEL,
+  isBotvisDemoEnvironmentId,
+  useBotvisDemoMode,
+} from "./demoWorkspace";
+import { type BotLocalReadOverride, resolveMarkReadTimestamp } from "./botsList.logic";
+import { useBotvisMobileLocale, type BotvisMobileLocale } from "./i18n";
+import {
+  isBotConversationThreadId,
+  isInternalBotvisChatProject,
+  normalizeProjectRootPath,
+} from "./projectIdentity";
+import type {
+  BotRosterItem,
+  Conversation,
+  ProjectInstance,
+  Schedule,
+  ScheduleOccurrence,
+} from "./types";
+
+let refreshVersion = 0;
+const refreshListeners = new Set<() => void>();
+
+export function bumpBotvisMobileRefresh(): void {
+  refreshVersion += 1;
+  for (const listener of refreshListeners) {
+    listener();
+  }
+}
+
+function subscribeBotvisMobileRefresh(listener: () => void): () => void {
+  refreshListeners.add(listener);
+  return () => {
+    refreshListeners.delete(listener);
+  };
+}
+
+export function useBotvisRefreshVersion(): number {
+  return useSyncExternalStore(
+    subscribeBotvisMobileRefresh,
+    () => refreshVersion,
+    () => refreshVersion,
+  );
+}
+
+let selectedBotvisEnvironmentId: EnvironmentId | null = null;
+const selectedEnvListeners = new Set<() => void>();
+
+export function setSelectedBotvisEnvironmentId(environmentId: EnvironmentId | null): void {
+  if (selectedBotvisEnvironmentId === environmentId) return;
+  selectedBotvisEnvironmentId = environmentId;
+  for (const listener of selectedEnvListeners) {
+    listener();
+  }
+}
+
+function subscribeSelectedBotvisEnvironmentId(listener: () => void): () => void {
+  selectedEnvListeners.add(listener);
+  return () => {
+    selectedEnvListeners.delete(listener);
+  };
+}
+
+export function useSelectedBotvisEnvironmentId(): EnvironmentId | null {
+  return useSyncExternalStore(
+    subscribeSelectedBotvisEnvironmentId,
+    () => selectedBotvisEnvironmentId,
+    () => selectedBotvisEnvironmentId,
+  );
+}
+
+const EMPTY_LOCAL_READ_STATE: Readonly<Record<string, BotLocalReadOverride>> = {};
+const localReadStateByEnv = new Map<
+  EnvironmentId,
+  Readonly<Record<string, BotLocalReadOverride>>
+>();
+const localReadListeners = new Set<() => void>();
+
+function notifyLocalReadListeners(): void {
+  for (const listener of localReadListeners) {
+    listener();
+  }
+}
+
+function subscribeLocalReadState(listener: () => void): () => void {
+  localReadListeners.add(listener);
+  return () => {
+    localReadListeners.delete(listener);
+  };
+}
+
+export function markBotvisMobileBotReadOptimistic(
+  environmentId: EnvironmentId,
+  botId: string,
+  lastCompletedAt?: string | null,
+): string {
+  const readAt = resolveMarkReadTimestamp(lastCompletedAt);
+  const current = localReadStateByEnv.get(environmentId) ?? EMPTY_LOCAL_READ_STATE;
+  localReadStateByEnv.set(environmentId, {
+    ...current,
+    [botId]: { mode: "read", readAt },
+  });
+  notifyLocalReadListeners();
+  return readAt;
+}
+
+export function markBotvisMobileBotUnreadOptimistic(
+  environmentId: EnvironmentId,
+  botId: string,
+  targetCompletedAt: string,
+): void {
+  const current = localReadStateByEnv.get(environmentId) ?? EMPTY_LOCAL_READ_STATE;
+  localReadStateByEnv.set(environmentId, {
+    ...current,
+    [botId]: { mode: "unread", targetCompletedAt },
+  });
+  notifyLocalReadListeners();
+}
+
+export function clearBotvisMobileBotReadOverride(
+  environmentId: EnvironmentId,
+  botId: string,
+): void {
+  const current = localReadStateByEnv.get(environmentId);
+  if (!current || !(botId in current)) return;
+  const next = { ...current };
+  delete next[botId];
+  localReadStateByEnv.set(environmentId, next);
+  notifyLocalReadListeners();
+}
+
+export function useBotvisMobileLocalReadState(
+  environmentId: EnvironmentId | null,
+): Readonly<Record<string, BotLocalReadOverride>> {
+  const getSnapshot = useCallback(
+    () =>
+      environmentId
+        ? (localReadStateByEnv.get(environmentId) ?? EMPTY_LOCAL_READ_STATE)
+        : EMPTY_LOCAL_READ_STATE,
+    [environmentId],
+  );
+  return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+}
+
+export interface BotvisHeaderSummary {
+  readonly unreadCount: number;
+  readonly runningCount: number;
+  readonly totalCount: number;
+}
+
+let botvisHeaderSummary: BotvisHeaderSummary = {
+  unreadCount: 0,
+  runningCount: 0,
+  totalCount: 0,
+};
+const headerSummaryListeners = new Set<() => void>();
+
+export function setBotvisHeaderSummary(summary: BotvisHeaderSummary): void {
+  if (
+    botvisHeaderSummary.unreadCount === summary.unreadCount &&
+    botvisHeaderSummary.runningCount === summary.runningCount &&
+    botvisHeaderSummary.totalCount === summary.totalCount
+  ) {
+    return;
+  }
+  botvisHeaderSummary = summary;
+  for (const listener of headerSummaryListeners) {
+    listener();
+  }
+}
+
+function subscribeBotvisHeaderSummary(listener: () => void): () => void {
+  headerSummaryListeners.add(listener);
+  return () => {
+    headerSummaryListeners.delete(listener);
+  };
+}
+
+export function useBotvisHeaderSummary(): BotvisHeaderSummary {
+  return useSyncExternalStore(
+    subscribeBotvisHeaderSummary,
+    () => botvisHeaderSummary,
+    () => botvisHeaderSummary,
+  );
+}
+
+let botvisUnreadFilterOnly = false;
+const unreadFilterListeners = new Set<() => void>();
+
+export function setBotvisUnreadFilterOnly(unreadOnly: boolean): void {
+  if (botvisUnreadFilterOnly === unreadOnly) return;
+  botvisUnreadFilterOnly = unreadOnly;
+  for (const listener of unreadFilterListeners) {
+    listener();
+  }
+}
+
+function subscribeBotvisUnreadFilterOnly(listener: () => void): () => void {
+  unreadFilterListeners.add(listener);
+  return () => {
+    unreadFilterListeners.delete(listener);
+  };
+}
+
+export function useBotvisUnreadFilterOnly(): boolean {
+  return useSyncExternalStore(
+    subscribeBotvisUnreadFilterOnly,
+    () => botvisUnreadFilterOnly,
+    () => botvisUnreadFilterOnly,
+  );
+}
+
+function formatBotvisError(error: unknown): string {
+  const display = errorDisplayMessage(error, m);
+  if (display) {
+    return display;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return m(msg("Could not load Botvis data."));
+}
+
+function sortConversationsNewestFirst(items: ReadonlyArray<Conversation>): Conversation[] {
+  return [...items].sort((a, b) => {
+    const aMs = Date.parse(a.updatedAt || a.createdAt || "0") || 0;
+    const bMs = Date.parse(b.updatedAt || b.createdAt || "0") || 0;
+    if (aMs !== bMs) {
+      return bMs - aMs;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function matchesBotProjectScopeFallback(project: ProjectInstance, bot: BotRosterItem): boolean {
+  if (isInternalBotvisChatProject(project)) {
+    return false;
+  }
+  const scope = bot.projectScope;
+  if (!scope) {
+    return true;
+  }
+  if (scope.excludeProjectIds?.includes(project.id)) {
+    return false;
+  }
+  if (scope.mode === "explicit") {
+    return (scope.projectIds ?? []).includes(project.id);
+  }
+  if (scope.mode === "filter") {
+    const allowedRoots = scope.rootGroupIds ?? [];
+    if (allowedRoots.length > 0 && !allowedRoots.includes(project.rootGroupId)) {
+      return false;
+    }
+    const allowedTags = new Set(
+      (scope.tags ?? []).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
+    );
+    if (allowedTags.size > 0) {
+      const projectTags = new Set(
+        [...project.userTags, ...project.derivedTags, project.kind]
+          .map((tag) => tag.trim().toLowerCase())
+          .filter(Boolean),
+      );
+      let matchedTag = false;
+      for (const tag of allowedTags) {
+        if (projectTags.has(tag)) {
+          matchedTag = true;
+          break;
+        }
+      }
+      if (!matchedTag) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export interface BotvisEnvironmentOption {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connectionState: string;
+  readonly isEnabled: boolean;
+}
+
+export interface PrimaryBotvisEnvironment {
+  readonly environmentId: EnvironmentId | null;
+  readonly label: string | null;
+  readonly isConnected: boolean;
+  readonly isConnecting: boolean;
+  readonly hasConnections: boolean;
+  readonly environments: ReadonlyArray<BotvisEnvironmentOption>;
+}
+
+export function usePrimaryBotvisEnvironment(): PrimaryBotvisEnvironment {
+  const environments = useWorkspaceEnvironments();
+  const connectionState = useWorkspaceConnectionState();
+  const preferredEnvironmentId = useSelectedBotvisEnvironmentId();
+  const demoMode = useBotvisDemoMode();
+
+  return useMemo(() => {
+    if (demoMode && environments.length === 0) {
+      return {
+        environmentId: DEMO_BOTVIS_ENVIRONMENT_ID,
+        label: DEMO_BOTVIS_ENVIRONMENT_LABEL,
+        isConnected: true,
+        isConnecting: false,
+        hasConnections: true,
+        environments: [
+          {
+            environmentId: DEMO_BOTVIS_ENVIRONMENT_ID,
+            label: DEMO_BOTVIS_ENVIRONMENT_LABEL,
+            connectionState: "connected",
+            isEnabled: true,
+          },
+        ],
+      };
+    }
+
+    const environmentOptions: BotvisEnvironmentOption[] = environments.map((env) => ({
+      environmentId: env.environmentId,
+      label: env.environmentLabel,
+      connectionState: env.connectionState,
+      isEnabled: env.isEnabled,
+    }));
+
+    const enabled = environments.filter((env) => env.isEnabled);
+    const preferred =
+      preferredEnvironmentId !== null
+        ? (environments.find((env) => env.environmentId === preferredEnvironmentId) ?? null)
+        : null;
+    const selected =
+      preferred ??
+      enabled.find((env) => env.connectionState === "connected") ??
+      enabled.find(
+        (env) => env.connectionState === "connecting" || env.connectionState === "reconnecting",
+      ) ??
+      enabled[0] ??
+      environments[0] ??
+      null;
+
+    const isConnected =
+      selected !== null &&
+      selected.connectionState === "connected" &&
+      connectionState.networkStatus !== "offline";
+
+    const isConnecting = selected
+      ? selected.connectionState === "connecting" || selected.connectionState === "reconnecting"
+      : connectionState.hasConnectingEnvironment;
+
+    return {
+      environmentId: selected?.environmentId ?? null,
+      label: selected?.environmentLabel ?? null,
+      isConnected,
+      isConnecting,
+      hasConnections: connectionState.hasConnections,
+      environments: environmentOptions,
+    };
+  }, [
+    connectionState.hasConnections,
+    connectionState.hasConnectingEnvironment,
+    connectionState.networkStatus,
+    demoMode,
+    environments,
+    preferredEnvironmentId,
+  ]);
+}
+
+export interface BotvisWorkspaceSnapshot {
+  readonly bots: BotRosterItem[];
+  readonly conversations: Conversation[];
+  readonly projects: ProjectInstance[];
+  readonly schedules: Schedule[];
+  readonly isLoading: boolean;
+  readonly isRefreshing: boolean;
+  readonly error: string | null;
+  readonly refresh: () => Promise<void>;
+  readonly silentRefresh: () => Promise<void>;
+}
+
+interface WorkspaceProjectSyncCandidate {
+  readonly name: string;
+  readonly path: string;
+}
+
+interface WorkspaceSnapshotData {
+  readonly environmentId: EnvironmentId | null;
+  readonly bots: BotRosterItem[];
+  readonly conversations: Conversation[];
+  readonly projects: ProjectInstance[];
+  readonly schedules: Schedule[];
+}
+
+interface WorkspaceSnapshotSettledState {
+  readonly environmentId: EnvironmentId | null;
+  readonly version: number;
+  readonly error: string | null;
+}
+
+const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
+  environmentId: null,
+  bots: [],
+  conversations: [],
+  projects: [],
+  schedules: [],
+};
+
+const EMPTY_SETTLED_STATE: WorkspaceSnapshotSettledState = {
+  environmentId: null,
+  version: -1,
+  error: null,
+};
+
+async function syncMissingWorkspaceProjectsOnce(
+  targetEnvId: EnvironmentId,
+  existingProjects: ReadonlyArray<ProjectInstance>,
+  candidates: ReadonlyArray<WorkspaceProjectSyncCandidate>,
+  attemptedSyncPaths: Map<string, Set<string>>,
+): Promise<ProjectInstance[] | null> {
+  if (candidates.length === 0) {
+    return null;
+  }
+  const existingPaths = new Set<string>();
+  for (const proj of existingProjects) {
+    const real = normalizeProjectRootPath(proj.realPath);
+    if (real) existingPaths.add(real);
+    const root = normalizeProjectRootPath(proj.workspaceRoot);
+    if (root) existingPaths.add(root);
+  }
+  let attempted = attemptedSyncPaths.get(targetEnvId);
+  if (!attempted) {
+    attempted = new Set<string>();
+    attemptedSyncPaths.set(targetEnvId, attempted);
+  }
+  const missing: WorkspaceProjectSyncCandidate[] = [];
+  for (const candidate of candidates) {
+    const normalized = normalizeProjectRootPath(candidate.path);
+    if (!normalized || existingPaths.has(normalized) || attempted.has(normalized)) {
+      continue;
+    }
+    attempted.add(normalized);
+    missing.push(candidate);
+  }
+  if (missing.length === 0) {
+    return null;
+  }
+  try {
+    const synced = await botvisMobileApi.syncWorkspaceProjects(targetEnvId, missing);
+    return synced.length > 0 ? synced : null;
+  } catch {
+    return null;
+  }
+}
+
+const BOTVIS_SILENT_POLL_INTERVAL_MS = 15_000;
+const BOTVIS_SHELL_SYNC_DEBOUNCE_MS = 400;
+
+export function useBotvisWorkspaceSnapshot(
+  environmentId: EnvironmentId | null,
+): BotvisWorkspaceSnapshot {
+  const version = useBotvisRefreshVersion();
+  const environments = useWorkspaceEnvironments();
+  const workspaceProjects = useProjects();
+  const serverConfig = useEnvironmentServerConfig(environmentId);
+  const liveThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+
+  const envEntry = useMemo(
+    () =>
+      environmentId === null
+        ? null
+        : (environments.find((item) => item.environmentId === environmentId) ?? null),
+    [environmentId, environments],
+  );
+  const isEnvConnected =
+    isBotvisDemoEnvironmentId(environmentId) ||
+    envEntry === null ||
+    envEntry.connectionState === "connected";
+
+  const candidateWorkspaceProjects = useMemo(() => {
+    if (environmentId === null) {
+      return [] as WorkspaceProjectSyncCandidate[];
+    }
+    return workspaceProjects
+      .filter(
+        (proj) =>
+          proj.environmentId === environmentId &&
+          !isScratchProject(proj, serverConfig?.scratchWorkspaceRoot) &&
+          !isInternalBotvisChatProject({
+            id: proj.id,
+            title: proj.title,
+            workspaceRoot: proj.workspaceRoot,
+          }),
+      )
+      .map((proj) => ({
+        name: proj.title,
+        path: proj.workspaceRoot,
+      }));
+  }, [environmentId, serverConfig?.scratchWorkspaceRoot, workspaceProjects]);
+
+  const candidatesRef = useRef<ReadonlyArray<WorkspaceProjectSyncCandidate>>([]);
+  const versionRef = useRef(version);
+  const attemptedSyncPathsRef = useRef<Map<string, Set<string>>>(new Map());
+  const requestSeqRef = useRef(0);
+  const silentRefreshInFlightRef = useRef(false);
+  const lastShellSignatureRef = useRef<string | null>(null);
+
+  const liveBotThreadSignature = useMemo(() => {
+    if (environmentId === null) {
+      return "";
+    }
+    const parts: string[] = [];
+    for (const thread of liveThreadShells) {
+      if (thread.environmentId !== environmentId || !isBotConversationThreadId(thread.id)) {
+        continue;
+      }
+      parts.push(`${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}`);
+    }
+    return parts.join("|");
+  }, [environmentId, liveThreadShells]);
+
+  const [data, setData] = useState<WorkspaceSnapshotData>(EMPTY_SNAPSHOT_DATA);
+  const [settled, setSettled] = useState<WorkspaceSnapshotSettledState>(EMPTY_SETTLED_STATE);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest workspace project candidates accessible to async snapshot fetch without extra refetches
+  useEffect(() => {
+    candidatesRef.current = candidateWorkspaceProjects;
+  }, [candidateWorkspaceProjects]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active refresh version available to stable refresh callback
+  useEffect(() => {
+    versionRef.current = version;
+  }, [version]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot from HTTP API on connect, environment change, or refresh bump
+  useEffect(() => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    let cancelled = false;
+    const seq = ++requestSeqRef.current;
+    void Promise.all([
+      botvisMobileApi.listBots(environmentId),
+      botvisMobileApi.listConversations(environmentId),
+      botvisMobileApi.listProjects(environmentId),
+      botvisMobileApi.listSchedules(environmentId),
+    ])
+      .then(async ([bots, conversations, rawProjects, schedules]) => {
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        const syncedProjects = await syncMissingWorkspaceProjectsOnce(
+          environmentId,
+          rawProjects,
+          candidatesRef.current,
+          attemptedSyncPathsRef.current,
+        );
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        const nextProjects = (syncedProjects ?? rawProjects).filter(
+          (proj) => !isInternalBotvisChatProject(proj),
+        );
+        setData({
+          environmentId,
+          bots,
+          conversations: sortConversationsNewestFirst(conversations),
+          projects: nextProjects,
+          schedules,
+        });
+        setSettled({
+          environmentId,
+          version,
+          error: null,
+        });
+      })
+      .catch((err) => {
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        setSettled({
+          environmentId,
+          version,
+          error: formatBotvisError(err),
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, isEnvConnected, version]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync late-arriving workspace projects once after snapshot loads
+  useEffect(() => {
+    if (
+      environmentId === null ||
+      !isEnvConnected ||
+      data.environmentId !== environmentId ||
+      candidateWorkspaceProjects.length === 0
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const seq = requestSeqRef.current;
+    void syncMissingWorkspaceProjectsOnce(
+      environmentId,
+      data.projects,
+      candidateWorkspaceProjects,
+      attemptedSyncPathsRef.current,
+    ).then((synced) => {
+      if (cancelled || !synced || seq !== requestSeqRef.current) {
+        return;
+      }
+      const nextProjects = synced.filter((proj) => !isInternalBotvisChatProject(proj));
+      setData((prev) =>
+        prev.environmentId === environmentId ? { ...prev, projects: nextProjects } : prev,
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    candidateWorkspaceProjects,
+    data.environmentId,
+    data.projects,
+    environmentId,
+    isEnvConnected,
+  ]);
+
+  const refresh = useCallback(async () => {
+    if (environmentId === null) {
+      return;
+    }
+    const targetVersion = versionRef.current;
+    const seq = ++requestSeqRef.current;
+    setIsManualRefreshing(true);
+    const result = await fetchWorkspaceSnapshotResult(
+      environmentId,
+      candidatesRef.current,
+      attemptedSyncPathsRef.current,
+    );
+    if (seq === requestSeqRef.current) {
+      if (result.ok) {
+        setData({
+          environmentId,
+          bots: result.bots,
+          conversations: result.conversations,
+          projects: result.projects,
+          schedules: result.schedules,
+        });
+        setSettled({
+          environmentId,
+          version: targetVersion,
+          error: null,
+        });
+      } else {
+        setSettled({
+          environmentId,
+          version: targetVersion,
+          error: result.error,
+        });
+      }
+    }
+    setIsManualRefreshing(false);
+  }, [environmentId]);
+
+  const silentRefresh = useCallback(async () => {
+    if (environmentId === null || !isEnvConnected || silentRefreshInFlightRef.current) {
+      return;
+    }
+    silentRefreshInFlightRef.current = true;
+    const targetVersion = versionRef.current;
+    const seq = ++requestSeqRef.current;
+    try {
+      const result = await fetchWorkspaceSnapshotResult(
+        environmentId,
+        candidatesRef.current,
+        attemptedSyncPathsRef.current,
+      );
+      if (seq === requestSeqRef.current && result.ok) {
+        setData({
+          environmentId,
+          bots: result.bots,
+          conversations: result.conversations,
+          projects: result.projects,
+          schedules: result.schedules,
+        });
+        setSettled({
+          environmentId,
+          version: targetVersion,
+          error: null,
+        });
+      }
+    } finally {
+      silentRefreshInFlightRef.current = false;
+    }
+  }, [environmentId, isEnvConnected]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently sync PC read/completion state when app returns to foreground or on periodic active poll
+  useEffect(() => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    const unsubscribeActive = subscribeAppActive(() => {
+      void silentRefresh();
+    });
+    const intervalId = setInterval(() => {
+      if (isAppActive()) {
+        void silentRefresh();
+      }
+    }, BOTVIS_SILENT_POLL_INTERVAL_MS);
+    return () => {
+      unsubscribeActive();
+      clearInterval(intervalId);
+    };
+  }, [environmentId, isEnvConnected, silentRefresh]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently refresh bot roster when live bot thread shells update
+  useEffect(() => {
+    if (environmentId === null || !isEnvConnected) {
+      lastShellSignatureRef.current = null;
+      return;
+    }
+    const scopedSignature = `${environmentId}::${liveBotThreadSignature}`;
+    if (lastShellSignatureRef.current === null) {
+      lastShellSignatureRef.current = scopedSignature;
+      return;
+    }
+    if (lastShellSignatureRef.current === scopedSignature) {
+      return;
+    }
+    lastShellSignatureRef.current = scopedSignature;
+    const timerId = setTimeout(() => {
+      void silentRefresh();
+    }, BOTVIS_SHELL_SYNC_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timerId);
+    };
+  }, [environmentId, isEnvConnected, liveBotThreadSignature, silentRefresh]);
+
+  const activeData = data.environmentId === environmentId ? data : EMPTY_SNAPSHOT_DATA;
+  const hasSettledForEnv = settled.environmentId === environmentId;
+  const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
+  const isRefreshing =
+    isManualRefreshing ||
+    (environmentId !== null && isEnvConnected && hasSettledForEnv && settled.version !== version);
+  const error = hasSettledForEnv ? settled.error : null;
+
+  return {
+    bots: activeData.bots,
+    conversations: activeData.conversations,
+    projects: activeData.projects,
+    schedules: activeData.schedules,
+    isLoading,
+    isRefreshing,
+    error,
+    refresh,
+    silentRefresh,
+  };
+}
+
+export function useBotManagedProjects(
+  environmentId: EnvironmentId | null,
+  bot: BotRosterItem | null,
+  fallbackProjects: ReadonlyArray<ProjectInstance>,
+): { readonly projects: ProjectInstance[]; readonly isLoading: boolean } {
+  const version = useBotvisRefreshVersion();
+  const botId = bot?.id ?? null;
+  const targetKey = environmentId !== null && botId !== null ? `${environmentId}:${botId}` : null;
+
+  const [loadedState, setLoadedState] = useState<{
+    readonly key: string;
+    readonly version: number;
+    readonly projects: ProjectInstance[] | null;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load bot-scoped projects from HTTP endpoint when bot or refresh version changes
+  useEffect(() => {
+    if (environmentId === null || botId === null || targetKey === null) {
+      return;
+    }
+    let cancelled = false;
+    void botvisMobileApi
+      .listBotProjects(environmentId, botId)
+      .then((res) => {
+        if (cancelled) return;
+        setLoadedState({
+          key: targetKey,
+          version,
+          projects: res.projects.filter((proj) => !isInternalBotvisChatProject(proj)),
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoadedState({
+          key: targetKey,
+          version,
+          projects: null,
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, environmentId, targetKey, version]);
+
+  const fallback = useMemo(() => {
+    if (bot === null) {
+      return [] as ProjectInstance[];
+    }
+    return fallbackProjects.filter((project) => matchesBotProjectScopeFallback(project, bot));
+  }, [bot, fallbackProjects]);
+
+  const isLoading = targetKey !== null && loadedState?.key !== targetKey;
+  const projects =
+    targetKey !== null &&
+    loadedState !== null &&
+    loadedState.key === targetKey &&
+    loadedState.projects !== null
+      ? loadedState.projects
+      : fallback;
+
+  return {
+    projects,
+    isLoading,
+  };
+}
+
+export function useScheduleOccurrences(
+  environmentId: EnvironmentId | null,
+  scheduleId: string | null,
+): {
+  readonly occurrences: ScheduleOccurrence[];
+  readonly isLoading: boolean;
+  readonly error: string | null;
+  readonly refresh: () => Promise<void>;
+} {
+  const version = useBotvisRefreshVersion();
+  const targetKey =
+    environmentId !== null && scheduleId !== null ? `${environmentId}:${scheduleId}` : null;
+
+  const versionRef = useRef(version);
+  const requestSeqRef = useRef(0);
+  const [state, setState] = useState<{
+    readonly key: string | null;
+    readonly version: number;
+    readonly occurrences: ScheduleOccurrence[];
+    readonly error: string | null;
+  }>({ key: null, version: -1, occurrences: [], error: null });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active refresh version available to stable refresh callback
+  useEffect(() => {
+    versionRef.current = version;
+  }, [version]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load schedule execution history when selected schedule or refresh version changes
+  useEffect(() => {
+    if (environmentId === null || scheduleId === null || targetKey === null) {
+      return;
+    }
+    let cancelled = false;
+    const seq = ++requestSeqRef.current;
+    void botvisMobileApi
+      .listScheduleOccurrences(environmentId, scheduleId, 50)
+      .then((occurrences) => {
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        setState({ key: targetKey, version, occurrences, error: null });
+      })
+      .catch((err) => {
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        setState((prev) => ({
+          key: targetKey,
+          version,
+          occurrences: prev.key === targetKey ? prev.occurrences : [],
+          error: formatBotvisError(err),
+        }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [environmentId, scheduleId, targetKey, version]);
+
+  const refresh = useCallback(async () => {
+    if (environmentId === null || scheduleId === null || targetKey === null) {
+      return;
+    }
+    const targetVersion = versionRef.current;
+    const seq = ++requestSeqRef.current;
+    const result = await fetchScheduleOccurrencesResult(environmentId, scheduleId);
+    if (seq !== requestSeqRef.current) {
+      return;
+    }
+    if (result.ok) {
+      setState({
+        key: targetKey,
+        version: targetVersion,
+        occurrences: [...result.occurrences],
+        error: null,
+      });
+      return;
+    }
+    const errorMessage = result.error;
+    setState((prev) => ({
+      key: targetKey,
+      version: targetVersion,
+      occurrences: prev.key === targetKey ? prev.occurrences : [],
+      error: errorMessage,
+    }));
+  }, [environmentId, scheduleId, targetKey]);
+
+  const hasForKey = targetKey !== null && state.key === targetKey;
+  const occurrences = hasForKey ? state.occurrences : [];
+  const isLoading = targetKey !== null && !hasForKey;
+  const error = hasForKey ? state.error : null;
+
+  return {
+    occurrences,
+    isLoading,
+    error,
+    refresh,
+  };
+}
+
+export interface OpenBotConversationOptions {
+  readonly initialPrompt?: string | undefined;
+}
+
+export interface OpenBotConversationResult {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly conversation: Conversation;
+}
+
+export interface OpenExistingConversationResult {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+export interface OpenBotConversationController {
+  readonly openingBotId: string | null;
+  readonly openLatestOrCreateBotConversation: (
+    bot: BotRosterItem,
+    opts?: OpenBotConversationOptions,
+  ) => Promise<OpenBotConversationResult | null>;
+  readonly startNewBotConversation: (
+    bot: BotRosterItem,
+    opts?: OpenBotConversationOptions,
+  ) => Promise<OpenBotConversationResult | null>;
+  readonly openExistingConversation: (
+    conversation: Conversation,
+  ) => Promise<OpenExistingConversationResult | null>;
+}
+
+async function fetchWorkspaceSnapshotResult(
+  environmentId: EnvironmentId,
+  candidateProjects: ReadonlyArray<WorkspaceProjectSyncCandidate>,
+  attemptedSyncPaths: Map<string, Set<string>>,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly bots: BotRosterItem[];
+      readonly conversations: Conversation[];
+      readonly projects: ProjectInstance[];
+      readonly schedules: Schedule[];
+    }
+  | { readonly ok: false; readonly error: string }
+> {
+  try {
+    const [bots, conversations, rawProjects, schedules] = await Promise.all([
+      botvisMobileApi.listBots(environmentId),
+      botvisMobileApi.listConversations(environmentId),
+      botvisMobileApi.listProjects(environmentId),
+      botvisMobileApi.listSchedules(environmentId),
+    ]);
+    const syncedProjects = await syncMissingWorkspaceProjectsOnce(
+      environmentId,
+      rawProjects,
+      candidateProjects,
+      attemptedSyncPaths,
+    );
+    const nextProjects = (syncedProjects ?? rawProjects).filter(
+      (proj) => !isInternalBotvisChatProject(proj),
+    );
+    return {
+      ok: true,
+      bots,
+      conversations: sortConversationsNewestFirst(conversations),
+      projects: nextProjects,
+      schedules,
+    };
+  } catch (err) {
+    return { ok: false, error: formatBotvisError(err) };
+  }
+}
+
+const decodeThreadId = Schema.decodeUnknownSync(ThreadId);
+
+async function fetchScheduleOccurrencesResult(
+  environmentId: EnvironmentId,
+  scheduleId: string,
+): Promise<
+  | { readonly ok: true; readonly occurrences: ReadonlyArray<ScheduleOccurrence> }
+  | { readonly ok: false; readonly error: string }
+> {
+  try {
+    const occurrences = await botvisMobileApi.listScheduleOccurrences(
+      environmentId,
+      scheduleId,
+      50,
+    );
+    return { ok: true, occurrences };
+  } catch (err) {
+    return { ok: false, error: formatBotvisError(err) };
+  }
+}
+
+async function performStartNewBotConversation(
+  environmentId: EnvironmentId,
+  bot: BotRosterItem,
+  locale: BotvisMobileLocale,
+  opts?: OpenBotConversationOptions,
+): Promise<OpenBotConversationResult> {
+  const conversation = await botvisMobileApi.createConversation(environmentId, {
+    botId: bot.id,
+    title: bot.name,
+    scope: "bot",
+  });
+  const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
+  const threadId = decodeThreadId(ensured.threadId);
+  seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
+  startOpeningEnvironmentThread(environmentId, threadId);
+  const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
+  void botvisMobileApi.markBotRead(environmentId, bot.id, { readAt }).catch(() => undefined);
+  if (!bot.chatIntro) {
+    void botvisMobileApi
+      .ensureBotChatProfile(environmentId, bot.id, { locale })
+      .then(() => bumpBotvisMobileRefresh())
+      .catch(() => undefined);
+  }
+  bumpBotvisMobileRefresh();
+  return { environmentId, threadId, conversation };
+}
+
+async function performOpenLatestOrCreateBotConversation(
+  environmentId: EnvironmentId,
+  bot: BotRosterItem,
+  locale: BotvisMobileLocale,
+  opts?: OpenBotConversationOptions,
+): Promise<OpenBotConversationResult> {
+  const existing = sortConversationsNewestFirst(
+    await botvisMobileApi.listConversations(environmentId, { botId: bot.id, limit: 20 }),
+  );
+  const conversation =
+    existing[0] ??
+    (await botvisMobileApi.createConversation(environmentId, {
+      botId: bot.id,
+      title: bot.name,
+      scope: "bot",
+    }));
+  const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
+  const threadId = decodeThreadId(ensured.threadId);
+  seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
+  startOpeningEnvironmentThread(environmentId, threadId);
+  const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
+  void botvisMobileApi.markBotRead(environmentId, bot.id, { readAt }).catch(() => undefined);
+  if (!bot.chatIntro) {
+    void botvisMobileApi
+      .ensureBotChatProfile(environmentId, bot.id, { locale })
+      .then(() => bumpBotvisMobileRefresh())
+      .catch(() => undefined);
+  }
+  bumpBotvisMobileRefresh();
+  return { environmentId, threadId, conversation };
+}
+
+async function performOpenExistingConversation(
+  environmentId: EnvironmentId,
+  conversation: Conversation,
+): Promise<OpenExistingConversationResult> {
+  const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
+  const threadId = decodeThreadId(ensured.threadId);
+  startOpeningEnvironmentThread(environmentId, threadId);
+  if (conversation.botId) {
+    const readAt = markBotvisMobileBotReadOptimistic(environmentId, conversation.botId);
+    void botvisMobileApi
+      .markBotRead(environmentId, conversation.botId, { readAt })
+      .catch(() => undefined);
+    bumpBotvisMobileRefresh();
+  }
+  return { environmentId, threadId };
+}
+
+function seedInitialDraftPrompt(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  initialPrompt: string | undefined,
+): void {
+  if (typeof initialPrompt !== "string" || initialPrompt.trim().length === 0) {
+    return;
+  }
+  setComposerDraftText(scopedThreadKey(environmentId, threadId), initialPrompt);
+}
+
+export function useOpenBotConversation(): OpenBotConversationController {
+  const { environmentId } = usePrimaryBotvisEnvironment();
+  const locale = useBotvisMobileLocale();
+  const localeRef = useRef<BotvisMobileLocale>("en");
+  const [openingBotId, setOpeningBotId] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active locale available inside async navigation callbacks
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
+
+  const startNewBotConversation = useCallback(
+    async (
+      bot: BotRosterItem,
+      opts?: OpenBotConversationOptions,
+    ): Promise<OpenBotConversationResult | null> => {
+      if (environmentId === null) {
+        return null;
+      }
+      setOpeningBotId(bot.id);
+      return performStartNewBotConversation(environmentId, bot, localeRef.current, opts).finally(
+        () => {
+          setOpeningBotId((current) => (current === bot.id ? null : current));
+        },
+      );
+    },
+    [environmentId],
+  );
+
+  const openLatestOrCreateBotConversation = useCallback(
+    async (
+      bot: BotRosterItem,
+      opts?: OpenBotConversationOptions,
+    ): Promise<OpenBotConversationResult | null> => {
+      if (environmentId === null) {
+        return null;
+      }
+      setOpeningBotId(bot.id);
+      return performOpenLatestOrCreateBotConversation(
+        environmentId,
+        bot,
+        localeRef.current,
+        opts,
+      ).finally(() => {
+        setOpeningBotId((current) => (current === bot.id ? null : current));
+      });
+    },
+    [environmentId],
+  );
+
+  const openExistingConversation = useCallback(
+    async (conversation: Conversation): Promise<OpenExistingConversationResult | null> => {
+      if (environmentId === null) {
+        return null;
+      }
+      const busyKey = conversation.botId ?? conversation.id;
+      setOpeningBotId(busyKey);
+      return performOpenExistingConversation(environmentId, conversation).finally(() => {
+        setOpeningBotId((current) => (current === busyKey ? null : current));
+      });
+    },
+    [environmentId],
+  );
+
+  return {
+    openingBotId,
+    openLatestOrCreateBotConversation,
+    startNewBotConversation,
+    openExistingConversation,
+  };
+}

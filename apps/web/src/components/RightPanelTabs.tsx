@@ -162,6 +162,8 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Offers the product features' surfaces too; left out where the panel is not beside a thread. */
   onAddFeatureSurface?: (featureSurfaceId: string) => void;
+  /** Feature surface ids omitted from the launcher and add-surface menu in the current view mode. */
+  hiddenFeatureSurfaceIds?: ReadonlyArray<string> | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -237,21 +239,42 @@ interface FeatureSurfaceAction {
   readonly onClick: () => void;
 }
 
+const BOT_ONLY_FEATURE_SURFACE_IDS = ["botvis.bot-tasks", "botvis.bot-schedules"] as const;
+
+const BOT_MODE_HIDDEN_FEATURE_SURFACE_IDS = [
+  "tasks",
+  "tasks.mine",
+  "tasks.workers",
+  "tasks.automations",
+  "tasks.routines",
+] as const;
+
+export function hiddenFeatureSurfaceIdsForMode(isBotMode: boolean): ReadonlyArray<string> {
+  return isBotMode ? BOT_MODE_HIDDEN_FEATURE_SURFACE_IDS : BOT_ONLY_FEATURE_SURFACE_IDS;
+}
+
 /** Launcher entries for the product features' surfaces, after core's. */
-function featureSurfaceActions(
+export function featureSurfaceActions(
   surfaces: ReturnType<typeof useShownProductRightPanelSurfaces>,
   onAdd: ((featureSurfaceId: string) => void) | undefined,
   translate: (label: string) => string,
+  hiddenFeatureSurfaceIds?: ReadonlyArray<string>,
 ): FeatureSurfaceAction[] {
   if (!onAdd) return [];
-  return surfaces.map((surface) => ({
-    label: translate(surface.label),
-    icon: surface.icon,
-    shortcut: surface.shortcut,
-    available: true,
-    disabledReason: "",
-    onClick: () => onAdd(surface.id),
-  }));
+  const hidden =
+    hiddenFeatureSurfaceIds && hiddenFeatureSurfaceIds.length > 0
+      ? new Set(hiddenFeatureSurfaceIds)
+      : null;
+  return surfaces
+    .filter((surface) => !hidden?.has(surface.id))
+    .map((surface) => ({
+      label: translate(surface.label),
+      icon: surface.icon,
+      shortcut: surface.shortcut,
+      available: true,
+      disabledReason: "",
+      onClick: () => onAdd(surface.id),
+    }));
 }
 
 type TabContextMenuAction =
@@ -1225,6 +1248,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     useShownProductRightPanelSurfaces(),
     props.onAddFeatureSurface,
     messages,
+    props.hiddenFeatureSurfaceIds,
   );
   const coreAddSurfaceActions = withoutHiddenProductSurfaces([
     {
@@ -1712,7 +1736,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         {ownsDesktopTitleBar && !props.layoutControls ? (
           <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
         ) : null}
-        {ownsDesktopTitleBar ? (
+        {ownsDesktopTitleBar && !props.layoutControls ? (
           <span
             aria-hidden
             className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"

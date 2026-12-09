@@ -18,6 +18,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(props: {
   readonly project: SidebarProjectSnapshot;
+  readonly active?: boolean;
   readonly highlighted?: boolean;
   readonly canUnpin?: boolean;
   readonly onSelect: (project: SidebarProjectSnapshot) => void;
@@ -30,7 +31,8 @@ export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(pro
   ) => void;
 }) {
   const gt = useGT();
-  const { project } = props;
+  const { project, active = false, highlighted = false } = props;
+  const isEmphasized = active || highlighted;
   return (
     <li
       data-testid="sidebar-pinned-project"
@@ -38,6 +40,7 @@ export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(pro
     >
       <button
         type="button"
+        data-active={active ? "true" : undefined}
         onClick={() => props.onSelect(project)}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -49,11 +52,18 @@ export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(pro
         }}
         className={cn(
           SIDEBAR_LIST_ROW,
-          props.highlighted ? SIDEBAR_LIST_ROW_ACTIVE : SIDEBAR_LIST_ROW_REST,
+          isEmphasized ? SIDEBAR_LIST_ROW_ACTIVE : SIDEBAR_LIST_ROW_REST,
         )}
       >
         <ProjectFavicon project={project} className="size-(--sidebar-icon-size) shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-sm",
+            isEmphasized
+              ? "font-semibold text-foreground"
+              : "font-normal text-sidebar-foreground/85 group-hover/pinned-project:text-sidebar-foreground",
+          )}
+        >
           {project.displayName}
         </span>
         <PinIcon

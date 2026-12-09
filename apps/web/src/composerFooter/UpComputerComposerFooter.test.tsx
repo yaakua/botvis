@@ -262,10 +262,12 @@ describe("UpComputerComposerFooter", () => {
     ).toEqual(["Send message"]);
   });
 
-  it("shows the provider and model in one label, and keeps upstream's trigger for several models", async () => {
+  it("shows the provider icon, provider and model in one label, and keeps upstream's trigger for several models", async () => {
     await render(footerProps());
+    expect(container.querySelector('[data-chat-provider-model-picker-icon="true"]')).not.toBeNull();
     const label = container.querySelector('[data-chat-provider-model-picker-label="true"]');
-    expect(label?.textContent).toBe("Claude · Opus 5.5");
+    expect(label?.textContent).toContain("Claude");
+    expect(label?.textContent).toContain("Opus 5.5");
 
     await render(
       footerProps({
@@ -326,9 +328,10 @@ describe("UpComputerComposerFooter", () => {
     expect(badge?.className).toContain("bg-muted");
     expect(badge?.className).toContain("text-xs");
     expect(badge?.className).toContain("truncate");
+    expect(container.querySelector('[data-chat-provider-model-picker-icon="true"]')).not.toBeNull();
     const label = container.querySelector('[data-chat-provider-model-picker-label="true"]');
     expect(label?.textContent).toContain("Antigravity");
-    expect(label?.textContent).toContain("· 4 Neon");
+    expect(label?.textContent).toContain("4 Neon");
     expect(container.querySelector('[data-testid="effort-suffix"]')?.textContent).toBe("High");
   });
 

@@ -1,0 +1,99 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+import type { Conversation, Schedule } from "@botvis/contracts";
+
+import type { BotRosterItem } from "../api.ts";
+import { buildBotvisCommandPaletteItems } from "./BotvisCommandPaletteItems.tsx";
+
+function makeBot(id: string, name: string, overrides: Partial<BotRosterItem> = {}): BotRosterItem {
+  return {
+    id,
+    name,
+    description: `${name} description`,
+    avatar: null,
+    customRoleLabel: null,
+    systemPrompt: "",
+    defaultProvider: null,
+    defaultModel: null,
+    managedProjectIds: [],
+    status: "idle",
+    activeTasksCount: 0,
+    unreadTasksCount: 0,
+    needsActionCount: 0,
+    pendingApprovalsCount: 0,
+    lastActivityAt: "2026-12-01T00:00:00.000Z",
+    lastCompletedAt: null,
+    lastReadAt: null,
+    lastMessagePreview: null,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...overrides,
+  } as BotRosterItem;
+}
+
+describe("buildBotvisCommandPaletteItems", () => {
+  it("contributes bots, bot conversations, and Botvis pages with localized labels", async () => {
+    const bots = [
+      makeBot("bot-1", "Ops Bot", { customRoleLabel: "SRE" }),
+      makeBot("bot-2", "Design Bot"),
+    ];
+    const conversations: Conversation[] = [
+      {
+        id: "conv-1",
+        botId: "bot-1",
+        title: "Investigate prod latency",
+        scope: "bot",
+        projectId: null,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+      },
+    ];
+
+    const schedules: Schedule[] = [
+      {
+        id: "sched-1",
+        name: "Daily Health Check",
+        promptTemplate: "Check cluster health",
+        cron: "0 9 * * *",
+        timezone: "Asia/Shanghai",
+        enabled: true,
+        targetScope: "bot",
+        targetProjectIds: [],
+        botId: "bot-1",
+        nextRunAt: null,
+        lastRunAt: null,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+      },
+    ];
+
+    const items = buildBotvisCommandPaletteItems(
+      { locale: "zh-CN", environmentHttpBaseUrl: "http://127.0.0.1:3773" },
+      { bots, conversations, schedules },
+    );
+
+    const botItems = items.filter((item) => item.groupId === "botvis:bots");
+    expect(botItems).toHaveLength(2);
+    expect(botItems[0]?.showInRoot).toBe(true);
+    expect(botItems[0]?.groupLabel).toBe("Bot");
+
+    const convItems = items.filter((item) => item.groupId === "botvis:conversations");
+    expect(convItems).toHaveLength(1);
+    expect(convItems[0]?.title).toBe("Investigate prod latency");
+    expect(convItems[0]?.description).toBe("Ops Bot");
+
+    const navigate = vi.fn(async () => {});
+    await convItems[0]?.run({ navigate });
+    expect(navigate).toHaveBeenCalledWith({ to: "/$", params: { _splat: "botvis" } });
+
+    const scheduleItems = items.filter((item) => item.groupId === "botvis:schedules");
+    expect(scheduleItems).toHaveLength(1);
+    expect(scheduleItems[0]?.title).toBe("Daily Health Check");
+    expect(scheduleItems[0]?.description).toBe("Ops Bot · 0 9 * * *");
+    await scheduleItems[0]?.run({ navigate });
+    expect(navigate).toHaveBeenCalledWith({ to: "/$", params: { _splat: "schedules" } });
+
+    const featureItems = items.filter((item) => item.groupId === "botvis:features");
+    expect(featureItems.some((item) => item.id === "botvis:action:new-bot")).toBe(true);
+    expect(featureItems.some((item) => item.id === "botvis:page:schedules")).toBe(true);
+  });
+});

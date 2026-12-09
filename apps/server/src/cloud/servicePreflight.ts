@@ -51,7 +51,7 @@ export function runServicePreflight(input: {
       // launcher and report success, so name the version and the path check.
       reason: [
         `The installed service launcher speaks protocol ${launcherProtocol}, but Botvis ${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
-        `On the server machine, update the Botvis desktop app to ${version} or newer (https://up.computer/download/); its \`up\` command updates with it.`,
+        `On the server machine, update the Botvis desktop app to ${version} or newer (https://botvis.dev/download/); its \`up\` command updates with it.`,
         `Check that \`up --version\` prints ${version} and that \`which -a up\` lists no older up first, then run \`up service install\`.`,
       ].join(" "),
     };

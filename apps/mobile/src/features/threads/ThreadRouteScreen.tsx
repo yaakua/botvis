@@ -121,6 +121,9 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import { BotConversationsSheet } from "../botvis/BotConversationsSheet";
+import { extractBotConversationIdFromThreadId } from "../botvis/projectIdentity";
+import { useBotvisWorkspaceSnapshot, useOpenBotConversation } from "../botvis/state";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -180,6 +183,8 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly draft?: NewTaskDraftRouteParams;
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
+  readonly preselectProjects?: string | string[];
+  readonly mentionPicker?: string | string[];
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -381,6 +386,38 @@ function ThreadRouteContent(
     selectedEnvironmentConnection,
   } = useThreadSelection();
   useRememberThreadProject(selectedThreadProject);
+  const [botConversationsVisible, setBotConversationsVisible] = useState(false);
+  const botConversationId = extractBotConversationIdFromThreadId(selectedThread?.id);
+  const isBotThread = botConversationId !== null;
+  const botWorkspace = useBotvisWorkspaceSnapshot(
+    isBotThread ? (selectedThread?.environmentId ?? null) : null,
+  );
+  const openBotConversation = useOpenBotConversation();
+  const activeBotConversation =
+    botConversationId === null
+      ? null
+      : (botWorkspace.conversations.find((item) => item.id === botConversationId) ?? null);
+  const activeBot =
+    activeBotConversation !== null
+      ? (botWorkspace.bots.find((item) => item.id === activeBotConversation.botId) ?? null)
+      : (botWorkspace.bots[0] ?? null);
+  const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
+    if (!selectedThread) return;
+    setBotConversationsVisible(false);
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        environmentId: String(selectedThread.environmentId),
+        threadId: nextThreadId,
+      }),
+    );
+  };
+  const handleCreateNewBotConversation = async () => {
+    if (!activeBot || !selectedThread) return;
+    const opened = await openBotConversation.startNewBotConversation(activeBot);
+    if (opened) {
+      handleOpenBotThreadById(opened.threadId);
+    }
+  };
   const canOperateThread = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
@@ -1035,13 +1072,29 @@ function ThreadRouteContent(
           header={
             props.inspectorPresentation ? null : (
               <ThreadHeader
-                title={selectedThread.title}
-                subtitle={threadStatusLabel ?? headerSubtitle}
+                title={
+                  isBotThread ? (activeBot?.name ?? selectedThread.title) : selectedThread.title
+                }
+                subtitle={
+                  threadStatusLabel ??
+                  (isBotThread ? (activeBotConversation?.title ?? headerSubtitle) : headerSubtitle)
+                }
                 gitControls={threadGitControlProps}
-                hasThreadCwd={selectedThreadCwd !== null}
+                hasThreadCwd={isBotThread ? false : selectedThreadCwd !== null}
                 inspectorMode={inspectorMode}
                 onOpenFilesInspector={handleOpenFilesInspector}
                 onReturnToThread={props.onReturnToThread}
+                botMode={isBotThread}
+                onOpenBotConversations={
+                  isBotThread ? () => setBotConversationsVisible(true) : undefined
+                }
+                onComposeOverride={
+                  isBotThread && activeBot
+                    ? () => {
+                        void handleCreateNewBotConversation();
+                      }
+                    : undefined
+                }
               />
             )
           }
@@ -1125,6 +1178,8 @@ function ThreadRouteContent(
           onResumeQueue={composer.canResume ? handleResumeQueue : null}
           onSendMessage={composer.onSendMessage}
           offersSideChat={composer.sideChatUnavailableReason === null}
+          botPreselectProjects={firstRouteParam(props.route.params?.preselectProjects) ?? undefined}
+          botMentionPicker={firstRouteParam(props.route.params?.mentionPicker) ?? undefined}
           onSendCommand={composer.onSendCommand}
           onReconnectEnvironment={handleReconnectEnvironment}
           canSwitchThreadProvider={composer.canSwitchThreadProvider}
@@ -1154,6 +1209,23 @@ function ThreadRouteContent(
       ) : null}
 
       {renderThreadRouteBody()}
+      {isBotThread && selectedThread ? (
+        <BotConversationsSheet
+          visible={botConversationsVisible}
+          botId={activeBot?.id ?? null}
+          botName={activeBot?.name ?? selectedThread.title}
+          currentConversationId={botConversationId}
+          environmentId={selectedThread.environmentId}
+          onClose={() => setBotConversationsVisible(false)}
+          onSelectConversation={async (conversation) => {
+            const opened = await openBotConversation.openExistingConversation(conversation);
+            if (opened) {
+              handleOpenBotThreadById(opened.threadId);
+            }
+          }}
+          onNewConversation={handleCreateNewBotConversation}
+        />
+      ) : null}
     </>
   );
 }

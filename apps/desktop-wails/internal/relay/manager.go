@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 )
 
@@ -39,13 +41,14 @@ type ManagerOptions struct {
 
 // RelayManager runs the outbound relay tunnel state machine, reconnection backoff, and request/stream multiplexing.
 type RelayManager struct {
-	mu                sync.RWMutex
-	transport         TunnelTransport
-	handler           http.Handler
-	initialBackoff    time.Duration
-	maxBackoff        time.Duration
-	heartbeatInterval time.Duration
-	onStatusChange    func(domain.RelayStatus)
+	mu                 sync.RWMutex
+	transport          TunnelTransport
+	handler            http.Handler
+	localTargetURLFunc func() string
+	initialBackoff     time.Duration
+	maxBackoff         time.Duration
+	heartbeatInterval  time.Duration
+	onStatusChange     func(domain.RelayStatus)
 
 	cfg             domain.RelayConfig
 	state           string
@@ -96,11 +99,31 @@ func (m *RelayManager) SetTransport(t TunnelTransport) {
 	m.transport = t
 }
 
+// Transport returns the configured TunnelTransport (or nil if unset).
+func (m *RelayManager) Transport() TunnelTransport {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.transport
+}
+
 // SetHandler sets the local HTTP handler (e.g. gateway server) invoked for forwarded requests and streams.
 func (m *RelayManager) SetHandler(h http.Handler) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handler = h
+}
+
+// SetLocalTargetURL sets a fixed local HTTP base URL (e.g. http://127.0.0.1:3773) used for proxying WebSocket upgrades.
+func (m *RelayManager) SetLocalTargetURL(rawURL string) {
+	trimmed := strings.TrimSpace(rawURL)
+	m.SetLocalTargetURLFunc(func() string { return trimmed })
+}
+
+// SetLocalTargetURLFunc sets a resolver returning the local HTTP base URL for proxying WebSocket upgrades.
+func (m *RelayManager) SetLocalTargetURLFunc(fn func() string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.localTargetURLFunc = fn
 }
 
 // OnStatusChange registers a callback notified whenever the relay state updates.
@@ -342,6 +365,7 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 		EnvironmentID:   envID,
 		Issuer:          cfg.Issuer,
 		CredentialRef:   cfg.CredentialRef,
+		Proof:           strings.TrimSpace(os.Getenv("BOTVIS_RELAY_SHARED_SECRET")),
 		Capabilities:    []string{"http", "sse", "ws"},
 	})
 	if err != nil {
@@ -394,11 +418,15 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 
 	var streamsMu sync.Mutex
 	activeStreams := make(map[string]context.CancelFunc)
+	activeWSIn := make(map[string]chan StreamChunkPayload)
 	defer func() {
 		streamsMu.Lock()
 		for id, cancel := range activeStreams {
 			cancel()
 			delete(activeStreams, id)
+		}
+		for id := range activeWSIn {
+			delete(activeWSIn, id)
 		}
 		streamsMu.Unlock()
 	}()
@@ -471,11 +499,18 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 				continue
 			}
 			sCtx, sCancel := context.WithCancel(connCtx)
+			var wsInCh chan StreamChunkPayload
+			if strings.EqualFold(openPayload.Kind, "ws") {
+				wsInCh = make(chan StreamChunkPayload, 128)
+			}
 			streamsMu.Lock()
 			if prev, exists := activeStreams[streamID]; exists {
 				prev()
 			}
 			activeStreams[streamID] = sCancel
+			if wsInCh != nil {
+				activeWSIn[streamID] = wsInCh
+			}
 			streamsMu.Unlock()
 
 			wg.Add(1)
@@ -485,16 +520,37 @@ func (m *RelayManager) serveConnection(ctx context.Context, conn TunnelConnectio
 					sCancel()
 					streamsMu.Lock()
 					delete(activeStreams, streamID)
+					delete(activeWSIn, streamID)
 					streamsMu.Unlock()
 				}()
-				m.handleStreamOpen(sCtx, safeSend, streamID, openPayload)
+				if wsInCh != nil {
+					m.handleWebSocketStream(sCtx, safeSend, streamID, openPayload, wsInCh)
+				} else {
+					m.handleStreamOpen(sCtx, safeSend, streamID, openPayload)
+				}
 			}()
+		case FrameStreamChunk:
+			chunkPayload, err := DecodePayload[StreamChunkPayload](frame)
+			if err != nil {
+				continue
+			}
+			streamsMu.Lock()
+			ch := activeWSIn[frame.StreamID]
+			streamsMu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- chunkPayload:
+				case <-connCtx.Done():
+					return true, connCtx.Err()
+				}
+			}
 		case FrameStreamClose:
 			streamsMu.Lock()
 			cancel, ok := activeStreams[frame.StreamID]
 			if ok {
 				delete(activeStreams, frame.StreamID)
 			}
+			delete(activeWSIn, frame.StreamID)
 			streamsMu.Unlock()
 			if ok && cancel != nil {
 				cancel()
@@ -586,6 +642,176 @@ func (m *RelayManager) handleStreamOpen(
 	if err == nil {
 		_ = send(cf)
 	}
+}
+
+func (m *RelayManager) handleWebSocketStream(
+	ctx context.Context,
+	send func(RelayFrame) error,
+	streamID string,
+	payload StreamOpenPayload,
+	inCh <-chan StreamChunkPayload,
+) {
+	m.mu.RLock()
+	targetFn := m.localTargetURLFunc
+	m.mu.RUnlock()
+
+	baseURL := ""
+	if targetFn != nil {
+		baseURL = strings.TrimSpace(targetFn())
+	}
+	if baseURL == "" {
+		cf, _ := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+			Code:  http.StatusServiceUnavailable,
+			Error: "local websocket target unavailable",
+		})
+		_ = send(cf)
+		return
+	}
+
+	wsEndpoint, err := buildLocalWSURL(baseURL, payload.Path, payload.Query)
+	if err != nil {
+		cf, _ := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+			Code:  http.StatusBadGateway,
+			Error: err.Error(),
+		})
+		_ = send(cf)
+		return
+	}
+
+	headers := http.Header{}
+	var subprotocols []string
+	for k, vals := range payload.Headers {
+		lower := strings.ToLower(k)
+		if lower == "sec-websocket-protocol" {
+			for _, v := range vals {
+				for _, p := range strings.Split(v, ",") {
+					if pt := strings.TrimSpace(p); pt != "" {
+						subprotocols = append(subprotocols, pt)
+					}
+				}
+			}
+			continue
+		}
+		// Skip WebSocket handshake headers generated by websocket.Dial itself.
+		if strings.HasPrefix(lower, "sec-websocket-") || lower == "host" || lower == "upgrade" || lower == "connection" {
+			continue
+		}
+		for _, v := range vals {
+			headers.Add(k, v)
+		}
+	}
+	// Preserve security invariant: never let local gateway treat relayed WS as loopback.
+	headers.Set("X-Botvis-Relay-Forwarded", "1")
+
+	dialCtx, dialCancel := context.WithTimeout(ctx, 10*time.Second)
+	localConn, _, err := websocket.Dial(dialCtx, wsEndpoint, &websocket.DialOptions{
+		HTTPHeader:   headers,
+		Subprotocols: subprotocols,
+	})
+	dialCancel()
+	if err != nil {
+		cf, _ := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+			Code:  http.StatusBadGateway,
+			Error: fmt.Sprintf("dial local ws failed: %v", err),
+		})
+		_ = send(cf)
+		return
+	}
+	localConn.SetReadLimit(wsTunnelReadLimitBytes)
+	defer func() { _ = localConn.Close(websocket.StatusNormalClosure, "") }()
+
+	respOpen, err := NewFrame(FrameStreamOpen, "", streamID, StreamOpenPayload{
+		Kind:      "ws",
+		Status:    http.StatusSwitchingProtocols,
+		Direction: "response",
+	})
+	if err != nil || send(respOpen) != nil {
+		return
+	}
+
+	wsCtx, wsCancel := context.WithCancel(ctx)
+	defer wsCancel()
+
+	var wg sync.WaitGroup
+
+	// Pump tunnel -> local WebSocket.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer wsCancel()
+		for {
+			select {
+			case <-wsCtx.Done():
+				return
+			case chunk, ok := <-inCh:
+				if !ok {
+					return
+				}
+				msgType := websocket.MessageText
+				if chunk.Binary {
+					msgType = websocket.MessageBinary
+				}
+				if err := localConn.Write(wsCtx, msgType, chunk.Data); err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// Pump local WebSocket -> tunnel.
+	var seq int64
+	for {
+		msgType, data, err := localConn.Read(wsCtx)
+		if err != nil {
+			wsCancel()
+			break
+		}
+		seq++
+		cf, err := NewFrame(FrameStreamChunk, "", streamID, StreamChunkPayload{
+			Sequence: seq,
+			Data:     data,
+			Binary:   msgType == websocket.MessageBinary,
+		})
+		if err != nil {
+			continue
+		}
+		if err := send(cf); err != nil {
+			wsCancel()
+			break
+		}
+	}
+
+	wg.Wait()
+	closeFrame, err := NewFrame(FrameStreamClose, "", streamID, StreamClosePayload{
+		Code:   1000,
+		Reason: "ws stream closed",
+	})
+	if err == nil {
+		_ = send(closeFrame)
+	}
+}
+
+func buildLocalWSURL(baseURL, path, rawQuery string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("invalid local target URL %q", baseURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	default:
+		u.Scheme = "ws"
+	}
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u.Path = path
+	u.RawQuery = rawQuery
+	u.Fragment = ""
+	return u.String(), nil
 }
 
 func buildInboundHTTPRequest(

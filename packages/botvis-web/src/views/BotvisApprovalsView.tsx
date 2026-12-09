@@ -36,7 +36,6 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { ProjectionsRebuildResponse } from "../api.ts";
-import { BotvisDefaultAgentSettingCard } from "../components/BotvisDefaultAgentSettingCard.tsx";
 import { BotvisLanguageSettingCard } from "../components/BotvisLanguageSettingCard.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { ApprovalStatusBadge, RiskLevelBadge } from "../components/StatusBadges.tsx";
@@ -926,7 +925,6 @@ export function BotvisSettingsPage() {
     <div className="p-4 sm:p-6">
       <div className="mx-auto max-w-7xl">
         <BotvisLanguageSettingCard />
-        <BotvisDefaultAgentSettingCard />
       </div>
       <BotvisApprovalsAndOpsContent defaultTab="accounts" />
     </div>

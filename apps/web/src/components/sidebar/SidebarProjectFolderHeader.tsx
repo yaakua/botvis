@@ -41,6 +41,7 @@ export function sidebarFolderRowId(projectKey: string) {
 export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
   group: SidebarProjectSnapshot;
   collapsed: boolean;
+  active?: boolean;
   highlighted?: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   onToggle: (group: SidebarProjectSnapshot) => void;
@@ -53,7 +54,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads } = props;
+  const { group, collapsed, active = false, highlighted = false, hiddenThreads } = props;
+  const isEmphasized = active || highlighted;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const dot = collapsed
@@ -77,6 +79,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       <button
         type="button"
         data-sidebar-row={rowId}
+        data-active={active ? "true" : undefined}
         aria-expanded={!collapsed}
         onClick={() => props.onToggle(group)}
         onContextMenu={(event) => {
@@ -89,11 +92,19 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         }}
         className={cn(
           "flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-2 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          props.highlighted && "bg-sidebar-row-active ring-1 ring-inset ring-ring/50",
+          highlighted && "bg-sidebar-row-active ring-1 ring-inset ring-ring/50",
+          !highlighted && active && "bg-sidebar-row-active/60",
         )}
       >
         <ProjectFavicon project={group} className="size-(--sidebar-icon-size) shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-sidebar-foreground">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-sm",
+            isEmphasized
+              ? "font-semibold text-foreground"
+              : "font-normal text-sidebar-foreground/85 group-hover/project-folder:text-sidebar-foreground",
+          )}
+        >
           {group.displayName}
         </span>
         {dot ? (

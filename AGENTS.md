@@ -1,10 +1,10 @@
 # Botvis
 
-Botvis (`botvis.dev`) is a local-first, Bot-first multi-agent project control plane and native Go + Wails v3 desktop workspace. Originally forked from T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`), Botvis is now a standalone product fork that will no longer sync with upstream. A Node Effect WebSocket server and an embedded pure-Go control plane wrap provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Pi, Antigravity, Kiro, Muse Code, fx, ACP) and serve the web and desktop clients, combining core runtime orchestration with Bot-first orchestration, 5-layer memory, knowledge ontology, encrypted secret vault, multi-project discovery, tasks and task agents, bots, the planner, computer use, Botvis Connect, and its own onboarding, look and telemetry.
+Botvis (`botvis.dev`) is a local-first, Bot-first multi-agent project control plane and native Go + Wails v3 desktop workspace. Originally forked from T3 Code (`pingdotgg/t3code`), Botvis is now a standalone product fork that will no longer sync with upstream. A Node Effect WebSocket server and an embedded pure-Go control plane wrap provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Pi, Antigravity, Kiro, Muse Code, fx, ACP) and serve the web and desktop clients, combining core runtime orchestration with Bot-first orchestration, 5-layer memory, knowledge ontology, encrypted secret vault, multi-project discovery, tasks and task agents, bots, the planner, computer use, Botvis Connect, and its own onboarding, look and telemetry.
 
 ## Standalone Architecture (No Upstream Sync)
 
-Botvis originated from upstream T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`), and is now a standalone product fork that will no longer sync with upstream:
+Botvis originated from upstream T3 Code (`pingdotgg/t3code`), and is now a standalone product fork that will no longer sync with upstream:
 
 - **Direct core edits:** Authorize and prefer direct, first-class edits in `apps/web/src/*`, `apps/server/src/*`, `packages/contracts/*`, and `packages/client-runtime/*` whenever a capability belongs in core. Never build parallel wrappers, awkward workarounds, or duplicate UIs just to avoid editing core files.
 - **Modular domain packages:** Keep Botvis-specific domain logic in `packages/botvis-*`, `packages/tasks-*`, `packages/computer-use-*`, and `apps/desktop-wails` (using `ProductSlots` in `apps/web/src/product/` and [product flags](docs/internals/product-flags.md) for clean package boundaries and feature toggles, not upstream-merge isolation).
@@ -49,9 +49,10 @@ We need to be on the same page with terminology. When communicating, use this la
 ## The three ways to hurt yourself
 
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
-2. **Touching the live install.** `~/.botvis/userdata` (or legacy `~/.upcomputer/userdata`) is the developer's real database, in use while you work (`~/.botvis-local-test` and `~/.botvis-demo` belong to test builds). Never start a server against it, never open it read-write, never clean it up, and do not copy from it unless the developer asks.
+2. **Touching the live install.** `~/.botvis/userdata` is the developer's real database, in use while you work (`~/.botvis-local-test` and `~/.botvis-demo` belong to test builds). Never start a server against it, never open it read-write, never clean it up, and do not copy from it unless the developer asks.
 3. **Baking in origins.** Never set `VITE_HTTP_URL` or `VITE_WS_URL` for dev. Dev is single-origin and Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known`. Setting them bakes localhost into the bundle and silently breaks every remote browser.
 4. **Never query Antigravity APIs directly with extracted OAuth tokens.** Never call Google's internal CloudCode endpoints (`cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com`, etc.) directly using Antigravity OAuth tokens read from disk or keyring, as this risks Google account bans. Always query Antigravity usage exclusively through the official `agy` CLI (`agy usage --json`, via `AntigravityCliUsageProbe`).
+5. **Never bundle dynamically-linked Homebrew Node into `Botvis.app`.** On macOS, Homebrew's `node` links `@rpath/libnode.*.dylib` and crashes inside `Botvis.app/Contents/Resources/server/bin/node`. Always package with a standalone Node binary (e.g. `~/.nvm/versions/node/*/bin/node` or `BOTVIS_BUNDLE_NODE_PATH`); `scripts/build-wails-desktop.mjs` enforces this via `otool -L` and runs `node --version` after copying.
 
 ## Hit every surface
 
@@ -71,7 +72,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 - `vp i` installs. Worktrees get this from the t3.json setup script; if module resolution looks broken, it probably did not run.
 - Setup runs in the background. While `.t3/setup-running` names a live PID, wait for it and do not run `vp i`. It ends with `.t3/setup-done` or `.t3/setup-failed` (with the error tail). With no marker at all, setup never ran here, so run `vp i` yourself.
-- `vp run dev` starts server and web. In a worktree, state defaults to that worktree's gitignored `.botvis` / `.upcomputer`, which deliberately outranks an ambient `BOTVIS_HOME` / `T3CODE_HOME` so you cannot land on shared state by accident. An explicit `--home-dir` still wins. A plain `git clone` is not a worktree: it shares `~/.botvis/dev` with the main checkout and is not seeded. To isolate one, run `vp run migrate-dev-db --base-dir <clone>/.botvis`, then `vp run dev --home-dir <clone>/.botvis`.
+- `vp run dev` starts server and web. In a worktree, state defaults to that worktree's gitignored `.botvis`, which deliberately outranks an ambient `BOTVIS_HOME` / `T3CODE_HOME` so you cannot land on shared state by accident. An explicit `--home-dir` still wins. A plain `git clone` is not a worktree: it shares `~/.botvis/dev` with the main checkout and is not seeded. To isolate one, run `vp run migrate-dev-db --base-dir <clone>/.botvis`, then `vp run dev --home-dir <clone>/.botvis`.
 - Ports derive from the worktree path and are stable across restarts, but read the real ones from the `[dev-runner]` line since occupied ports shift.
 - Sharing over the tailnet is three steps: run `vp run dev --share` in the background, wait for the `pairingUrl:` line in its output, then give that full URL to an unpaired browser. Do not wire up `tailscale serve` by hand, open the URL yourself, or consume the user's pairing link. A browser with the reusable dev cookie can use the bare origin. If a normal one-time token was consumed, mint a fresh one with `node apps/server/src/bin.ts pair`. It carries standard scopes, while the startup URL carries admin scopes needed for Connections settings.
 - To reuse web dev auth across worktrees, configure one fixed `T3CODE_DEV_AUTH_TOKEN` in the main checkout's gitignored `.env`. The `t3.json` setup links that file into worktrees. Never commit or publish the token or a startup URL. See [Reusable dev credential](docs/operations/development.md#reusable-dev-credential).
@@ -81,7 +82,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 ## Test data
 
-The dev runner seeds a worktree's empty database from T3 Code's `~/.t3/userdata`, which a Botvis machine does not have, so dev starts empty; pass `--no-seed` (or `T3CODE_DEV_SEED=0`) to say so. For realistic data, build it in your own home with `--home-dir`, or ask the developer for a copy. Never point a dev server at `~/.botvis` or `~/.upcomputer`.
+The dev runner seeds a worktree's empty database from T3 Code's `~/.t3/userdata`, which a Botvis machine does not have, so dev starts empty; pass `--no-seed` (or `T3CODE_DEV_SEED=0`) to say so. For realistic data, build it in your own home with `--home-dir`, or ask the developer for a copy. Never point a dev server at `~/.botvis`.
 
 ## Verifying
 

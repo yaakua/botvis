@@ -39,7 +39,7 @@
 
 Botvis is an open-source, local-first control plane and native desktop app for running Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx, and ACP agents across dozens or hundreds of repositories.
 
-Built on the open-source foundation of [T3 Code](https://github.com/pingdotgg/t3code) and [Up.computer](https://github.com/krl-gr/upcomputer), Botvis reimagines how developers work with multiple coding agents at scale: instead of managing isolated threads inside one repository at a time, you start with **growable, project-independent Bots** that understand your portfolio, evolve layered memory and a knowledge ontology graph, spawn dynamic sub-executors on demand, hand off work cleanly across providers, and enforce security approvals locally.
+Built on the open-source foundation of [T3 Code](https://github.com/pingdotgg/t3code), Botvis reimagines how developers work with multiple coding agents at scale: instead of managing isolated threads inside one repository at a time, you start with **growable, project-independent Bots** that understand your portfolio, evolve layered memory and a knowledge ontology graph, spawn dynamic sub-executors on demand, hand off work cleanly across providers, and enforce security approvals locally.
 
 ## Core Design Philosophy: How Botvis Differs from T3 Code
 
@@ -161,21 +161,21 @@ pnpm run test:desktop:wails
 node scripts/check-branding.ts
 ```
 
-Local-first state lives under `~/.botvis` by default (`BOTVIS_HOME`, with backward-compatible `UPCOMPUTER_*` and `T3CODE_*` env aliases). See [docs/operations/development.md](./docs/operations/development.md) and [docs/WAILS_DESKTOP_ARCHITECTURE.md](./docs/WAILS_DESKTOP_ARCHITECTURE.md) for details.
+Local-first state lives under `~/.botvis` by default (`BOTVIS_HOME`, with `T3CODE_*` compatibility aliases). See [docs/operations/development.md](./docs/operations/development.md) and [docs/WAILS_DESKTOP_ARCHITECTURE.md](./docs/WAILS_DESKTOP_ARCHITECTURE.md) for details.
 
 ## Upstream Attribution & Acknowledgements
 
-Botvis is built upon the open-source foundation of **[T3 Code](https://github.com/pingdotgg/t3code)** (by [T3 Tools Inc.](https://github.com/pingdotgg)) and **[Up.computer](https://github.com/krl-gr/upcomputer)** (by [Kirill Gurianov](https://github.com/krl-gr)).
+Botvis is built upon the open-source foundation of **[T3 Code](https://github.com/pingdotgg/t3code)** (by [T3 Tools Inc.](https://github.com/pingdotgg)).
 
-We are sincerely grateful to the **T3 Code** authors and **Up.computer** maintainers and contributors for designing and open-sourcing the event-sourced Effect orchestration engine, multi-provider adapter architecture, hidden git-ref checkpointing, and extensible feature composition system that made Botvis possible.
+We are sincerely grateful to the **T3 Code** authors and open-source contributors for designing and open-sourcing the event-sourced Effect orchestration engine, multi-provider adapter architecture, hidden git-ref checkpointing, and extensible feature composition system that made Botvis possible.
 
 By design, internal package scopes (`@t3tools/*`), core compatibility environment prefixes (`T3CODE_*`), and core wire/pairing identifiers remain aligned with upstream, while all user-facing branding, native Go + Wails v3 runtime, and the Botvis multi-project control plane (`packages/botvis-*`, `apps/desktop-wails`) are developed and maintained independently by Botvis. See [docs/branding.md](./docs/branding.md).
 
 ## License & Brand Notice
 
-Botvis is released under the **MIT License**, consistent with upstream T3 Code and Up.computer. See [LICENSE](./LICENSE) (preserving copyright notices for **T3 Tools Inc.** and **Kirill Gurianov**, alongside **yaakua / Botvis Contributors**) and [third-party-licenses/](./third-party-licenses/).
+Botvis is released under the **MIT License**, consistent with upstream T3 Code. See [LICENSE](./LICENSE) (preserving all upstream copyright notices alongside **yaakua / Botvis Contributors**) and [third-party-licenses/](./third-party-licenses/).
 
-The MIT License grants permissions for the source code and does not grant trademark or brand rights to the T3 Code, Up.computer, or Botvis names, logos, or visual identities. Botvis is an independent open-source project and is not affiliated with or endorsed by T3 Tools Inc. or Up.computer.
+The MIT License grants permissions for the source code and does not grant trademark or brand rights to the T3 Code or Botvis names, logos, or visual identities. Botvis is an independent open-source project and is not affiliated with or endorsed by T3 Tools Inc.
 
 ## Code Signing Policy
 

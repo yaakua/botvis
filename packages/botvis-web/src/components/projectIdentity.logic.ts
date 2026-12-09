@@ -188,6 +188,27 @@ export function normalizeProjectRootPath(path: string | null | undefined): strin
   return (path ?? "").trim().replace(/[\\/]+$/, "");
 }
 
+const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
+
+export function isInternalBotvisChatProject(input: {
+  readonly id?: string | null | undefined;
+  readonly name?: string | null | undefined;
+  readonly path?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly realPath?: string | null | undefined;
+}): boolean {
+  if (input.id === BOTVIS_CHAT_PROJECT_ID) return true;
+  const rawPath = input.path ?? input.workspaceRoot ?? input.realPath ?? "";
+  const normalized = normalizeProjectRootPath(rawPath);
+  if (!normalized) return false;
+  const segments = normalized.split(/[\\/]+/).filter(Boolean);
+  const basename = segments.at(-1)?.toLowerCase();
+  if (basename !== "botvis-chat") return false;
+  const parent = segments.at(-2)?.toLowerCase() ?? "";
+  const name = (input.name ?? "").trim().toLowerCase();
+  return name === "botvis" || parent.includes("botvis");
+}
+
 export interface WorkspaceProjectCandidate {
   readonly name: string;
   readonly path: string;
@@ -209,6 +230,7 @@ export function selectWorkspaceProjectsNeedingSync<T extends WorkspaceProjectCan
   }
 
   return workspaceCandidates.filter((candidate) => {
+    if (isInternalBotvisChatProject({ name: candidate.name, path: candidate.path })) return false;
     const normalized = normalizeProjectRootPath(candidate.path);
     if (!normalized) return false;
     const existing = byPath.get(normalized);

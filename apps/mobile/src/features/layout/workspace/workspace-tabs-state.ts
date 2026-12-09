@@ -1,3 +1,4 @@
+import { isBotConversationThreadId } from "../../botvis/projectIdentity";
 import {
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
@@ -16,9 +17,9 @@ export type WorkspaceTab = NavigationTab;
 export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
-/** Settings, Chats, pull requests and issues pair a list with a detail column; Usage is one page. */
-export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || tab !== "usage";
+/** All four primary workspace tabs pair a list with a detail column on wide layouts. */
+export function workspaceUsesColumns(_tab: WorkspaceTab, _settingsOpen = false) {
+  return true;
 }
 
 export interface WorkspaceTabState {
@@ -39,22 +40,37 @@ function emptyTab(): WorkspaceTabState {
 }
 
 /** The list a workspace page belongs to. */
-export function workspaceTabOf(routeName: string | undefined): WorkspaceTab {
-  if (routeName === "Issue") return "issues";
-  return routeName === "PullRequest" ? "pullRequests" : "threads";
+export function workspaceTabOf(
+  routeName: string | undefined,
+  params?: unknown,
+  currentTab?: WorkspaceTab,
+): WorkspaceTab {
+  if (routeName === "ScheduleDetail") return "schedules";
+  if (routeName === "Thread") {
+    const rawThreadId =
+      params && typeof params === "object" && "threadId" in params
+        ? (params as { readonly threadId?: unknown }).threadId
+        : undefined;
+    const threadId = Array.isArray(rawThreadId) ? rawThreadId[0] : rawThreadId;
+    if (typeof threadId === "string" && isBotConversationThreadId(threadId)) {
+      return "bots";
+    }
+    if (currentTab === "projects") {
+      return "projects";
+    }
+  }
+  return "threads";
 }
 
-export function initialWorkspaceTabsState(
-  selectedTab: WorkspaceTab = "threads",
-): WorkspaceTabsState {
+export function initialWorkspaceTabsState(selectedTab: WorkspaceTab = "bots"): WorkspaceTabsState {
   return {
     selectedTab,
     selectionRevision: 0,
     tabs: {
+      bots: emptyTab(),
+      projects: emptyTab(),
       threads: emptyTab(),
-      pullRequests: emptyTab(),
-      issues: emptyTab(),
-      usage: emptyTab(),
+      schedules: emptyTab(),
       settings: emptyTab(),
     },
   };
@@ -81,7 +97,6 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab === "usage") return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
   switch (action.type) {

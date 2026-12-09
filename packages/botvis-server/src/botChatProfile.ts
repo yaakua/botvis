@@ -32,18 +32,133 @@ export function hasBotChatProfile(
   return intro.length > 0 && prompts.length >= 2;
 }
 
-function summarizeFirstSentence(text: string | undefined, maxLen: number): string {
+export type BotResponsibilitySnapshot = Pick<
+  BotProfile,
+  | "name"
+  | "description"
+  | "instructions"
+  | "customRoleLabel"
+  | "role"
+  | "tags"
+  | "capabilities"
+  | "skillIds"
+  | "projectScope"
+>;
+
+function normalizeStringList(
+  values: ReadonlyArray<string> | undefined,
+  options?: { readonly excludeHostThreadTags?: boolean },
+): string[] {
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((item) => item.trim())
+    .filter((item) => {
+      if (!item) return false;
+      if (options?.excludeHostThreadTags && item.startsWith("host-thread:")) return false;
+      return true;
+    });
+}
+
+function sameStringList(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function normalizeProjectScopeKey(scope: BotProfile["projectScope"] | undefined): string {
+  if (!scope) return "mode:all";
+  return JSON.stringify({
+    mode: scope.mode ?? "all",
+    projectIds: normalizeStringList(scope.projectIds),
+    tags: normalizeStringList(scope.tags),
+    rootGroupIds: normalizeStringList(scope.rootGroupIds),
+    excludeProjectIds: normalizeStringList(scope.excludeProjectIds),
+  });
+}
+
+export function hasBotResponsibilityChanged(
+  prev: Partial<BotResponsibilitySnapshot>,
+  next: Partial<BotResponsibilitySnapshot>,
+): boolean {
+  if ((prev.name ?? "").trim() !== (next.name ?? "").trim()) return true;
+  if ((prev.description ?? "").trim() !== (next.description ?? "").trim()) return true;
+  if ((prev.instructions ?? "").trim() !== (next.instructions ?? "").trim()) return true;
+  if ((prev.customRoleLabel ?? "").trim() !== (next.customRoleLabel ?? "").trim()) return true;
+  if ((prev.role ?? "").trim() !== (next.role ?? "").trim()) return true;
+  if (
+    !sameStringList(
+      normalizeStringList(prev.capabilities),
+      normalizeStringList(next.capabilities),
+    )
+  ) {
+    return true;
+  }
+  if (
+    !sameStringList(
+      normalizeStringList(prev.tags, { excludeHostThreadTags: true }),
+      normalizeStringList(next.tags, { excludeHostThreadTags: true }),
+    )
+  ) {
+    return true;
+  }
+  if (!sameStringList(normalizeStringList(prev.skillIds), normalizeStringList(next.skillIds))) {
+    return true;
+  }
+  if (normalizeProjectScopeKey(prev.projectScope) !== normalizeProjectScopeKey(next.projectScope)) {
+    return true;
+  }
+  return false;
+}
+
+export function hasBotResponsibilityPatchChanged(
+  existing: BotResponsibilitySnapshot,
+  patch: Partial<BotResponsibilitySnapshot>,
+): boolean {
+  return hasBotResponsibilityChanged(existing, {
+    name: patch.name !== undefined ? patch.name : existing.name,
+    description: patch.description !== undefined ? patch.description : existing.description,
+    instructions: patch.instructions !== undefined ? patch.instructions : existing.instructions,
+    customRoleLabel:
+      patch.customRoleLabel !== undefined ? patch.customRoleLabel : existing.customRoleLabel,
+    role: patch.role !== undefined ? patch.role : existing.role,
+    tags: patch.tags !== undefined ? patch.tags : existing.tags,
+    capabilities: patch.capabilities !== undefined ? patch.capabilities : existing.capabilities,
+    skillIds: patch.skillIds !== undefined ? patch.skillIds : existing.skillIds,
+    projectScope: patch.projectScope !== undefined ? patch.projectScope : existing.projectScope,
+  });
+}
+
+function summarizeText(text: string | undefined, maxLen: number): string {
   if (!text) return "";
-  const firstLine =
-    text
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0) ?? "";
-  if (!firstLine) return "";
-  const sentenceMatch = firstLine.match(/^(.+?[。.!?！？])(?:\s|$)/);
-  const candidate = sentenceMatch?.[1]?.trim() || firstLine;
-  if (candidate.length <= maxLen) return candidate;
-  return `${candidate.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  const cleaned = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[-*•\d.)\s]+/, "").trim())
+    .filter((line) => line.length > 0)
+    .join(" ");
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen);
+  const lastSentenceEnd = Math.max(
+    sliced.lastIndexOf("。"),
+    sliced.lastIndexOf("！"),
+    sliced.lastIndexOf("？"),
+    sliced.lastIndexOf(". "),
+    sliced.lastIndexOf("! "),
+    sliced.lastIndexOf("? "),
+  );
+  if (lastSentenceEnd >= Math.floor(maxLen * 0.45)) {
+    return sliced.slice(0, lastSentenceEnd + 1).trim();
+  }
+  return `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function ensureSentenceEnding(text: string, locale: "zh" | "en"): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (/[。.!?！？…]$/.test(trimmed)) return trimmed;
+  return locale === "zh" ? `${trimmed}。` : `${trimmed}.`;
 }
 
 export function buildBotChatProfileAiPrompt(input: {
@@ -103,21 +218,21 @@ export function buildBotChatProfileAiPrompt(input: {
 
   if (locale === "zh") {
     return [
-      "你正在为 Botvis 中的一个 Bot 生成进入新对话时展示的「能力简介」和「2 条推荐提示词」。",
+      "你正在为 Botvis 中的一个 Bot 生成进入新对话时展示的「职责与能力范围简介」和「2 条推荐提示词」。",
       "",
       "Bot 信息：",
       ...contextLines,
       "",
       "要求：",
-      "1. `chatIntro`：用简洁自然的一句话（18-48 字）直接告诉用户这个 Bot 能帮他做什么，紧扣它的名称、职责和能力，不要套用“支持独立对话/批量派发”这类通用平台说明。",
-      "2. `starterPrompts`：必须严格输出 2 条互不重复、具体且实用的开场提示，紧密贴合该 Bot 的职责与常见高频场景：",
+      "1. `chatIntro`：用 2-3 句自然清晰的话（60-130 字）向用户说明这个 Bot 的核心定位与具体功能范围：包括它负责什么领域、能帮用户完成哪些具体任务或排查/分析工作，以及覆盖的技能或项目范围（如有），让用户一眼看懂它的能力边界。不要套用“支持独立对话/批量派发”这类通用平台说明。",
+      "2. `starterPrompts`：必须严格输出 2 条互不重复、具体且实用的开场提示，紧密贴合该 Bot 当前的职责与高频场景：",
       "   - `label`：简短可点击的提示标题（6-16 字），一眼能看懂要做什么。",
       "   - `prompt`：用户点击后填入输入框的完整指令（1 句话，具体可执行）。",
       "3. 不要调用任何工具或执行命令，只输出一个合法的 JSON 对象，不要输出任何额外解释文字或 Markdown 标题，严格遵循如下结构：",
       "",
       "```json",
       "{",
-      '  "chatIntro": "一句话说明这个 Bot 能做什么。",',
+      '  "chatIntro": "用 2-3 句话说明这个 Bot 的核心职责、覆盖的功能范围与典型可协助处理的任务。",',
       '  "starterPrompts": [',
       '    { "label": "简短标题一", "prompt": "具体可执行的第一条指令" },',
       '    { "label": "简短标题二", "prompt": "具体可执行的第二条指令" }',
@@ -128,21 +243,21 @@ export function buildBotChatProfileAiPrompt(input: {
   }
 
   return [
-    "Generate a concise chat welcome summary and exactly 2 tailored starter prompts for a Bot in Botvis.",
+    "Generate a clear chat welcome overview and exactly 2 tailored starter prompts for a Bot in Botvis.",
     "",
     "Bot profile:",
     ...contextLines,
     "",
     "Requirements:",
-    "1. `chatIntro`: One concise, natural sentence (10-26 words) telling the user what this Bot can help them do, tailored specifically to its name, role, instructions, and capabilities. Avoid generic platform boilerplate.",
-    "2. `starterPrompts`: Exactly 2 distinct, concrete, actionable starter prompts tailored to this Bot's domain and capabilities:",
+    "1. `chatIntro`: 2-3 clear, natural sentences (30-65 words) telling the user this Bot's core role and concrete functional scope: what domain it owns, what specific tasks, checks, or analyses it can handle, and any relevant skills or managed projects. Make its scope obvious at a glance. Avoid generic platform boilerplate.",
+    "2. `starterPrompts`: Exactly 2 distinct, concrete, actionable starter prompts tailored to this Bot's current responsibilities and common workflows:",
     "   - `label`: Short clickable title (3-8 words).",
     "   - `prompt`: Full single-sentence prompt to prefill the chat composer when clicked.",
     "3. Do NOT invoke any tools or run commands. Output ONLY a valid JSON object matching this schema with no extra commentary:",
     "",
     "```json",
     "{",
-    '  "chatIntro": "One sentence explaining what this Bot can do.",',
+    '  "chatIntro": "Two to three sentences explaining this Bot\'s core role, functional scope, and typical tasks it can help with.",',
     '  "starterPrompts": [',
     '    { "label": "Short title 1", "prompt": "Concrete actionable prompt 1" },',
     '    { "label": "Short title 2", "prompt": "Concrete actionable prompt 2" }',
@@ -217,7 +332,7 @@ function tryParseChatProfileJson(candidate: string): BotChatProfile | null {
     );
     if (!rawIntro || starterPrompts.length < 2) return null;
     return {
-      chatIntro: rawIntro.replace(/\s+/g, " ").slice(0, 240),
+      chatIntro: rawIntro.replace(/\s+/g, " ").slice(0, 420),
       starterPrompts: starterPrompts.slice(0, 2),
     };
   } catch {
@@ -253,6 +368,13 @@ export function buildFallbackBotChatProfile(
     "name" | "description" | "instructions" | "customRoleLabel" | "role" | "tags" | "capabilities"
   >,
   preferredLocale?: "zh" | "en",
+  context?: {
+    readonly managedProjects?: ReadonlyArray<Pick<ProjectInstance, "name" | "kind">>;
+    readonly skills?: ReadonlyArray<{
+      readonly name: string;
+      readonly description?: string | undefined;
+    }>;
+  },
 ): BotChatProfile {
   const trimmedName = bot.name.trim() || "Bot";
   const locale = resolveOnboardingLocale(
@@ -260,16 +382,55 @@ export function buildFallbackBotChatProfile(
     preferredLocale,
   );
   const roleLabel = bot.customRoleLabel?.trim() || "";
-  const existingSummary =
-    summarizeFirstSentence(bot.description, locale === "zh" ? 64 : 140) ||
-    summarizeFirstSentence(bot.instructions, locale === "zh" ? 64 : 140);
+  const descSummary = summarizeText(bot.description, locale === "zh" ? 110 : 180);
+  const instrSummary = summarizeText(bot.instructions, locale === "zh" ? 110 : 180);
+  const distinctInstr =
+    instrSummary &&
+    (!descSummary ||
+      (!descSummary.toLowerCase().includes(instrSummary.toLowerCase()) &&
+        !instrSummary.toLowerCase().includes(descSummary.toLowerCase())))
+      ? instrSummary
+      : "";
+  const skillNames = (context?.skills ?? [])
+    .map((s) => s.name.trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  const capabilityNames = normalizeStringList(bot.capabilities).slice(0, 5);
+  const projectNames = (context?.managedProjects ?? [])
+    .map((p) => p.name.trim())
+    .filter(Boolean)
+    .slice(0, 4);
 
   if (locale === "zh") {
-    const chatIntro =
-      existingSummary ||
-      (roleLabel
-        ? `我是「${trimmedName}」（${roleLabel}），可以帮你处理相关分析、规划与具体任务执行。`
-        : `我是「${trimmedName}」，可以围绕你的目标提供分析建议、方案整理与具体任务执行。`);
+    const parts: string[] = [];
+    if (descSummary) {
+      parts.push(ensureSentenceEnding(descSummary, "zh"));
+    } else if (roleLabel) {
+      parts.push(`我是「${trimmedName}」（${roleLabel}），专注于该领域的日常分析、排查与执行支持。`);
+    } else {
+      parts.push(`我是「${trimmedName}」，专注于围绕你的目标提供分析建议、方案整理与具体任务执行。`);
+    }
+
+    if (distinctInstr) {
+      parts.push(`重点覆盖：${ensureSentenceEnding(distinctInstr, "zh")}`);
+    }
+
+    const scopeDetails: string[] = [];
+    if (skillNames.length > 0) {
+      scopeDetails.push(`可用技能包括 ${skillNames.join("、")}`);
+    } else if (capabilityNames.length > 0) {
+      scopeDetails.push(`能力范围涵盖 ${capabilityNames.join("、")}`);
+    }
+    if (projectNames.length > 0) {
+      scopeDetails.push(`关联项目覆盖 ${projectNames.join("、")}`);
+    }
+    if (scopeDetails.length > 0) {
+      parts.push(`${scopeDetails.join("，")}。`);
+    } else if (parts.length === 1) {
+      parts.push("可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。");
+    }
+
+    const chatIntro = parts.join("").slice(0, 320);
     return {
       chatIntro,
       starterPrompts: [
@@ -285,11 +446,42 @@ export function buildFallbackBotChatProfile(
     };
   }
 
-  const chatIntro =
-    existingSummary ||
-    (roleLabel
-      ? `I am ${trimmedName} (${roleLabel}), ready to help you plan, investigate, and execute tasks in this domain.`
-      : `I am ${trimmedName}, ready to help you plan, investigate, and execute tasks tailored to your goals.`);
+  const parts: string[] = [];
+  if (descSummary) {
+    parts.push(ensureSentenceEnding(descSummary, "en"));
+  } else if (roleLabel) {
+    parts.push(
+      `I am ${trimmedName} (${roleLabel}), focused on analysis, troubleshooting, and execution in this domain.`,
+    );
+  } else {
+    parts.push(
+      `I am ${trimmedName}, focused on helping you plan, investigate, and execute tasks tailored to your goals.`,
+    );
+  }
+
+  if (distinctInstr) {
+    parts.push(`Core focus: ${ensureSentenceEnding(distinctInstr, "en")}`);
+  }
+
+  const scopeDetails: string[] = [];
+  if (skillNames.length > 0) {
+    scopeDetails.push(`skills include ${skillNames.join(", ")}`);
+  } else if (capabilityNames.length > 0) {
+    scopeDetails.push(`capabilities cover ${capabilityNames.join(", ")}`);
+  }
+  if (projectNames.length > 0) {
+    scopeDetails.push(`managed projects include ${projectNames.join(", ")}`);
+  }
+  if (scopeDetails.length > 0) {
+    const joined = scopeDetails.join("; ");
+    parts.push(`${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`);
+  } else if (parts.length === 1) {
+    parts.push(
+      "I can help review current status, diagnose risks or blockers, and propose concrete next steps and improvements.",
+    );
+  }
+
+  const chatIntro = parts.join(" ").slice(0, 420);
   return {
     chatIntro,
     starterPrompts: [

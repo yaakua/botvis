@@ -1,6 +1,6 @@
 import type { ScopedProjectRef } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelectionWithAutoSwitch } from "@t3tools/shared/providerAccountSwitch";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import {
@@ -33,7 +33,7 @@ export function seedDraftModelSelection(draftId: DraftId, projectRef: ScopedProj
   const stickyActiveProvider = useComposerDraftStore.getState().stickyActiveProvider;
   const hasRunnableStickyProvider =
     stickyActiveProvider !== null && allowActiveProvider(stickyActiveProvider);
-  const resolution = resolveNewThreadModelSelection({
+  const resolution = resolveNewThreadModelSelectionWithAutoSwitch({
     defaultSelection:
       defaultSelection ??
       (hasRunnableStickyProvider || !settings

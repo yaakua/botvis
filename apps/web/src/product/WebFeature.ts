@@ -148,6 +148,10 @@ export interface ExperimentalWebComposerRecipient {
    * through `recipient.send`, whereas `"inline-mention"` inserts `@Name ` and submits normally.
    */
   readonly behavior?: "reroute" | "inline-mention" | undefined;
+  /** When true, stays searchable in `@` menu but is greyed out and cannot be selected. */
+  readonly disabled?: boolean | undefined;
+  /** Tooltip shown on hover when `disabled` is true. */
+  readonly disabledReason?: string | undefined;
   /**
    * Sends the text as the person's own message; rejects with the reason it was not sent.
    * `repliesHere` says the answer comes back to the open chat.
@@ -155,6 +159,26 @@ export interface ExperimentalWebComposerRecipient {
   readonly send: (text: string) => Promise<{ readonly repliesHere: boolean }>;
   /** Opens where the message went. */
   readonly open: (context: ExperimentalWebThreadActionContext) => void;
+}
+
+export interface ExperimentalWebCommandPaletteContext {
+  readonly locale?: string | undefined;
+  readonly environmentHttpBaseUrl: string | null;
+}
+
+/** A searchable item a feature contributes to the global Command Palette. */
+export interface ExperimentalWebCommandPaletteItem {
+  readonly id: string;
+  readonly groupId: string;
+  readonly groupLabel: string;
+  /** When true, also shown in the palette's root list before typing a query. */
+  readonly showInRoot?: boolean | undefined;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly searchTerms: ReadonlyArray<string>;
+  readonly timestamp?: string | undefined;
+  readonly icon?: ReactNode;
+  readonly run: (context: ExperimentalWebThreadActionContext) => void | Promise<void>;
 }
 
 /** A feature-rendered timeline card for its own notification kinds, such as bot mentions. */
@@ -247,6 +271,21 @@ export interface ExperimentalWebFeatureContribution {
    */
   readonly subscribeComposerRecipients?: (
     environmentId: EnvironmentId,
+    onChange: () => void,
+  ) => () => void;
+  /**
+   * Searchable items (such as Bots, Bot conversations, and feature actions) contributed
+   * to the global Command Palette. Answered from state the feature already holds.
+   */
+  readonly commandPaletteItems?: (
+    context: ExperimentalWebCommandPaletteContext,
+  ) => ReadonlyArray<ExperimentalWebCommandPaletteItem>;
+  /**
+   * Called while the Command Palette is open to load and follow what `commandPaletteItems`
+   * answers from; `onChange` asks again. Returns the unsubscribe.
+   */
+  readonly subscribeCommandPaletteItems?: (
+    context: ExperimentalWebCommandPaletteContext,
     onChange: () => void,
   ) => () => void;
   /** Renders timeline cards for the declared notification source kinds. */

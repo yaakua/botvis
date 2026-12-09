@@ -2,6 +2,8 @@ import { EnvironmentId, type ThreadPullRequestLink } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  featureSurfaceActions,
+  hiddenFeatureSurfaceIdsForMode,
   resolvePullRequestTabLink,
   surfaceShortcutActionForKey,
   surfaceShortcutTargetsTypingContext,
@@ -165,5 +167,70 @@ describe("pull request tab snapshots", () => {
         link,
       ),
     ).toBe(newer);
+  });
+});
+
+describe("featureSurfaceActions", () => {
+  const StubIcon = () => null;
+  const surfaces = [
+    { id: "tasks", label: "Tasks", shortcut: "K", icon: StubIcon, render: () => null },
+    { id: "tasks.mine", label: "My Tasks", shortcut: "Y", icon: StubIcon, render: () => null },
+    { id: "tasks.workers", label: "Workers", shortcut: "W", icon: StubIcon, render: () => null },
+    {
+      id: "tasks.automations",
+      label: "Automations",
+      shortcut: "A",
+      icon: StubIcon,
+      render: () => null,
+    },
+    { id: "tasks.routines", label: "Routines", shortcut: "R", icon: StubIcon, render: () => null },
+    {
+      id: "botvis.bot-tasks",
+      label: "Bot Tasks",
+      shortcut: "J",
+      icon: StubIcon,
+      render: () => null,
+    },
+    {
+      id: "botvis.bot-schedules",
+      label: "Schedules",
+      shortcut: "C",
+      icon: StubIcon,
+      render: () => null,
+    },
+    {
+      id: "botvis.quick-commands",
+      label: "Quick Commands",
+      shortcut: "Q",
+      icon: StubIcon,
+      render: () => null,
+    },
+    { id: "botvis.handoff", label: "Handoff", shortcut: "H", icon: StubIcon, render: () => null },
+  ] as unknown as Parameters<typeof featureSurfaceActions>[0];
+
+  it("hides bot-only surfaces in project mode and overlapping generic task surfaces in bot mode", () => {
+    const projectLabels = featureSurfaceActions(
+      surfaces,
+      () => {},
+      (label) => label,
+      hiddenFeatureSurfaceIdsForMode(false),
+    ).map((action) => action.label);
+    expect(projectLabels).toEqual([
+      "Tasks",
+      "My Tasks",
+      "Workers",
+      "Automations",
+      "Routines",
+      "Quick Commands",
+      "Handoff",
+    ]);
+
+    const botLabels = featureSurfaceActions(
+      surfaces,
+      () => {},
+      (label) => label,
+      hiddenFeatureSurfaceIdsForMode(true),
+    ).map((action) => action.label);
+    expect(botLabels).toEqual(["Bot Tasks", "Schedules", "Quick Commands", "Handoff"]);
   });
 });

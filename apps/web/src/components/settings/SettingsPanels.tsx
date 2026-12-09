@@ -6,7 +6,7 @@ import { WebPushSettings } from "./WebPushSettings";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
   type DesktopUpdateChannel,
@@ -621,6 +621,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
       ? [gt("Continue threads after restarts")]
       : []),
+    ...(settings.promptInterruptedTasksOnRestart !==
+    DEFAULT_UNIFIED_SETTINGS.promptInterruptedTasksOnRestart
+      ? [gt("Confirm quit and restore interrupted tasks")]
+      : []),
     ...(isBackgroundActivityDirty ? [gt("Background activity")] : []),
     ...(settings.keepAwakeWhileAgentsWork !== DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork
       ? [gt("Keep awake while agents work")]
@@ -759,6 +763,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
+      promptInterruptedTasksOnRestart: DEFAULT_UNIFIED_SETTINGS.promptInterruptedTasksOnRestart,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
       backgroundActivityProfile: DEFAULT_UNIFIED_SETTINGS.backgroundActivityProfile,
@@ -2476,6 +2481,40 @@ export function MaintenanceSettingsPanel() {
           }
         />
         <SettingsRow
+          {...setting("prompt-interrupted-tasks-on-restart")}
+          serverScoped
+          settingKeys={["promptInterruptedTasksOnRestart"]}
+          description={gt(
+            "Ask for confirmation before quitting while tasks are running, and let you choose which interrupted tasks to restart on next launch.",
+          )}
+          resetAction={
+            hasServerTargets &&
+            settings.promptInterruptedTasksOnRestart !==
+              DEFAULT_UNIFIED_SETTINGS.promptInterruptedTasksOnRestart ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset confirm quit and restore interrupted tasks to default")}
+                onClick={() =>
+                  updateSettings({
+                    promptInterruptedTasksOnRestart:
+                      DEFAULT_UNIFIED_SETTINGS.promptInterruptedTasksOnRestart,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["promptInterruptedTasksOnRestart"]}
+              checked={settings.promptInterruptedTasksOnRestart}
+              disabled={!hasServerTargets}
+              onCheckedChange={(checked) =>
+                updateSettings({ promptInterruptedTasksOnRestart: Boolean(checked) })
+              }
+              aria-label={gt("Confirm quit and restore interrupted tasks")}
+            />
+          }
+        />
+        <SettingsRow
           {...setting("continue-threads-after-server-update")}
           serverScoped
           settingKeys={["continueThreadsAfterServerUpdate"]}
@@ -2584,6 +2623,8 @@ export function AboutSettingsPanel() {
   const primaryPolicy = usePrimaryManagedPolicy();
   // The Welcome page sets up this computer, so it needs one.
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const currentHref = useLocation({ select: (location) => location.href });
+  const welcomeSearch = currentHref.startsWith("/settings") ? { returnTo: currentHref } : {};
   return (
     <SettingsPageContainer>
       <SettingsSection id="about" title={gt("App")}>
@@ -2630,7 +2671,11 @@ export function AboutSettingsPanel() {
                 : gt("See your agents and import projects.")
             }
             control={
-              <Button size="sm" variant="outline" render={<Link to="/welcome" />}>
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link to="/welcome" search={welcomeSearch} />}
+              >
                 <T context="verb, opens a page">Open</T>
               </Button>
             }

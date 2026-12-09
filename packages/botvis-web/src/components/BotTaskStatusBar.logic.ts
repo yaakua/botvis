@@ -1,0 +1,379 @@
+import type {
+  InboxTask,
+  QuickCommand,
+  QuickCommandProposal,
+  QuickCommandRun,
+  Schedule,
+  ScheduleOccurrence,
+} from "@botvis/contracts";
+
+import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
+
+export const INITIAL_IN_PROGRESS_TASKS_LIMIT = 5;
+export const IN_PROGRESS_TASKS_STEP = 10;
+export const RECENT_FINISHED_TASKS_LIMIT = 5;
+export const RECENT_SCHEDULE_OCCURRENCES_LIMIT = 3;
+
+export const BOT_TASKS_SURFACE_ID = "botvis.bot-tasks";
+export const BOT_SCHEDULES_SURFACE_ID = "botvis.bot-schedules";
+export const BOT_QUICK_COMMANDS_SURFACE_ID = "botvis.quick-commands";
+
+export type BotTaskStatusBarTab = "tasks" | "schedules" | "commands";
+export type BotTaskStatusBarFilter = "all" | "running" | "pending" | "done";
+export type BotActivityRailTarget =
+  | "toggle"
+  | "files"
+  | "browser"
+  | "tasks"
+  | "schedules"
+  | "commands";
+
+export type BotActivityRailAction =
+  | { readonly kind: "close" }
+  | { readonly kind: "toggleVisibility" }
+  | { readonly kind: "openFiles" }
+  | { readonly kind: "openBrowser" }
+  | { readonly kind: "openFeature"; readonly featureSurfaceId: string };
+
+export type ActivityRailSurfaceLike =
+  | {
+      readonly id: string;
+      readonly kind: string;
+      readonly featureSurfaceId?: string | undefined;
+    }
+  | null
+  | undefined;
+
+export function isActivityRailTargetActive(
+  target: Exclude<BotActivityRailTarget, "toggle">,
+  isRightPanelOpen: boolean,
+  activeSurface: ActivityRailSurfaceLike,
+): boolean {
+  if (!isRightPanelOpen || !activeSurface) return false;
+  switch (target) {
+    case "files":
+      return activeSurface.kind === "files" || activeSurface.kind === "file";
+    case "browser":
+      return activeSurface.kind === "preview";
+    case "tasks":
+      return (
+        activeSurface.kind === "feature" && activeSurface.featureSurfaceId === BOT_TASKS_SURFACE_ID
+      );
+    case "schedules":
+      return (
+        activeSurface.kind === "feature" &&
+        activeSurface.featureSurfaceId === BOT_SCHEDULES_SURFACE_ID
+      );
+    case "commands":
+      return (
+        activeSurface.kind === "feature" &&
+        activeSurface.featureSurfaceId === BOT_QUICK_COMMANDS_SURFACE_ID
+      );
+  }
+}
+
+export function resolveActivityRailAction(
+  target: BotActivityRailTarget,
+  isRightPanelOpen: boolean,
+  activeSurface: ActivityRailSurfaceLike,
+): BotActivityRailAction {
+  if (target === "toggle") {
+    return isRightPanelOpen ? { kind: "close" } : { kind: "toggleVisibility" };
+  }
+  if (isActivityRailTargetActive(target, isRightPanelOpen, activeSurface)) {
+    return { kind: "close" };
+  }
+  switch (target) {
+    case "files":
+      return { kind: "openFiles" };
+    case "browser":
+      return { kind: "openBrowser" };
+    case "tasks":
+      return { kind: "openFeature", featureSurfaceId: BOT_TASKS_SURFACE_ID };
+    case "schedules":
+      return { kind: "openFeature", featureSurfaceId: BOT_SCHEDULES_SURFACE_ID };
+    case "commands":
+      return { kind: "openFeature", featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID };
+  }
+}
+
+export function getBotTaskStatusBarTabs(hasBot: boolean): ReadonlyArray<BotTaskStatusBarTab> {
+  return hasBot ? ["tasks", "schedules", "commands"] : ["tasks", "schedules"];
+}
+
+export interface PaginatedTaskSlice<T> {
+  readonly visible: ReadonlyArray<T>;
+  readonly hiddenCount: number;
+}
+
+export function paginateTasks<T>(tasks: ReadonlyArray<T>, limit: number): PaginatedTaskSlice<T> {
+  const safeLimit = Math.max(0, limit);
+  const visible = tasks.slice(0, safeLimit);
+  return {
+    visible,
+    hiddenCount: Math.max(0, tasks.length - visible.length),
+  };
+}
+
+export type TaskSessionTarget =
+  | { readonly kind: "conversation"; readonly conversationId: string }
+  | { readonly kind: "thread"; readonly threadId: string };
+
+export function extractTaskThreadId(task: InboxTask | undefined | null): string | null {
+  const raw = task?.metadata?.threadId;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+export function extractTaskConversationId(task: InboxTask | undefined | null): string | null {
+  const raw = task?.metadata?.targetConversationId;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+export function extractTaskSessionTarget(
+  task: InboxTask | undefined | null,
+): TaskSessionTarget | null {
+  const conversationId = extractTaskConversationId(task);
+  if (conversationId) {
+    return { kind: "conversation", conversationId };
+  }
+  const threadId = extractTaskThreadId(task);
+  if (threadId) {
+    return { kind: "thread", threadId };
+  }
+  return null;
+}
+
+export interface BotTaskStatusSummary {
+  readonly runningCount: number;
+  readonly activeRunningCount: number;
+  readonly queuedCount: number;
+  readonly needsConfirmCount: number;
+  readonly completedCount: number;
+  readonly pendingTasks: ReadonlyArray<InboxTask>;
+  readonly runningTasks: ReadonlyArray<InboxTask>;
+  readonly inProgressTasks: ReadonlyArray<InboxTask>;
+  readonly recentFinishedTasks: ReadonlyArray<InboxTask>;
+  readonly hiddenFinishedCount: number;
+}
+
+export function partitionBotTasksForStatusBar(
+  tasks: ReadonlyArray<InboxTask>,
+  pendingProposalCount = 0,
+  recentFinishedLimit = RECENT_FINISHED_TASKS_LIMIT,
+): BotTaskStatusSummary {
+  const sorted = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  const needsConfirmTasks: InboxTask[] = [];
+  const activeRunningTasks: InboxTask[] = [];
+  const queuedTasks: InboxTask[] = [];
+  const finishedTasks: InboxTask[] = [];
+  let completedCount = 0;
+
+  for (const task of sorted) {
+    if (
+      task.status === "needs_user" ||
+      task.status === "approval" ||
+      (task.status === "failed" && task.needsAction)
+    ) {
+      needsConfirmTasks.push(task);
+    } else if (
+      task.status === "in_progress" ||
+      task.status === "to_verify" ||
+      task.status === "blocked"
+    ) {
+      activeRunningTasks.push(task);
+    } else if (task.status === "queued") {
+      queuedTasks.push(task);
+    } else {
+      if (task.status === "done") completedCount += 1;
+      finishedTasks.push(task);
+    }
+  }
+
+  const runningTasks = [...activeRunningTasks, ...queuedTasks];
+  const inProgressTasks = [...needsConfirmTasks, ...runningTasks];
+  const recentFinishedTasks = finishedTasks.slice(0, recentFinishedLimit);
+
+  return {
+    runningCount: runningTasks.length,
+    activeRunningCount: activeRunningTasks.length,
+    queuedCount: queuedTasks.length,
+    needsConfirmCount: needsConfirmTasks.length + pendingProposalCount,
+    completedCount,
+    pendingTasks: needsConfirmTasks,
+    runningTasks,
+    inProgressTasks,
+    recentFinishedTasks,
+    hiddenFinishedCount: Math.max(0, finishedTasks.length - recentFinishedTasks.length),
+  };
+}
+
+export interface BotScheduleStatusItem {
+  readonly schedule: Schedule;
+  readonly recentOccurrences: ReadonlyArray<ScheduleOccurrence>;
+  readonly totalOccurrenceCount: number;
+}
+
+export function summarizeBotSchedulesForStatusBar(
+  schedules: ReadonlyArray<Schedule>,
+  occurrencesById: ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>>,
+  recentOccurrencesLimit = RECENT_SCHEDULE_OCCURRENCES_LIMIT,
+): ReadonlyArray<BotScheduleStatusItem> {
+  const sorted = [...schedules].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    if (a.nextRunAt && b.nextRunAt) {
+      const cmp = a.nextRunAt.localeCompare(b.nextRunAt);
+      if (cmp !== 0) return cmp;
+    } else if (a.nextRunAt) {
+      return -1;
+    } else if (b.nextRunAt) {
+      return 1;
+    }
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+
+  return sorted.map((schedule) => {
+    const raw = occurrencesById.get(schedule.id) ?? [];
+    const sortedOccurrences = [...raw].sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt));
+    return {
+      schedule,
+      recentOccurrences: sortedOccurrences.slice(0, recentOccurrencesLimit),
+      totalOccurrenceCount: sortedOccurrences.length,
+    };
+  });
+}
+
+export function hasBotScheduleAlert(
+  scheduleItems: ReadonlyArray<BotScheduleStatusItem>,
+  hostTasks: ReadonlyArray<HostScheduledTaskLike>,
+): boolean {
+  for (const item of scheduleItems) {
+    if (item.recentOccurrences[0]?.status === "failed") return true;
+  }
+  for (const task of hostTasks) {
+    if (task.lastRunStatus === "failed") return true;
+  }
+  return false;
+}
+
+export interface BotQuickCommandsStatusSummary {
+  readonly totalCount: number;
+  readonly runningCount: number;
+  readonly sessionBackgroundCount: number;
+  readonly pendingProposalCount: number;
+  readonly badgeCount: number;
+}
+
+export function summarizeBotQuickCommandsStatus(
+  commands: ReadonlyArray<QuickCommand>,
+  activeRuns: ReadonlyArray<QuickCommandRun>,
+  pendingProposals: ReadonlyArray<QuickCommandProposal>,
+  sessionBackgroundCount = 0,
+): BotQuickCommandsStatusSummary {
+  const runningIds = new Set<string>();
+  for (const run of activeRuns) {
+    if (run.status === "running") {
+      runningIds.add(run.commandId);
+    }
+  }
+  for (const cmd of commands) {
+    if (cmd.lastRunStatus === "running") {
+      runningIds.add(cmd.id);
+    }
+  }
+  const safeBgCount = Math.max(0, sessionBackgroundCount);
+  const pendingProposalCount = pendingProposals.filter((p) => p.status === "pending").length;
+  const totalRunningCount = runningIds.size + safeBgCount;
+  return {
+    totalCount: commands.length,
+    runningCount: totalRunningCount,
+    sessionBackgroundCount: safeBgCount,
+    pendingProposalCount,
+    badgeCount: totalRunningCount + pendingProposalCount,
+  };
+}
+
+export interface BotCollapsedRailTabItem {
+  readonly tab: BotTaskStatusBarTab;
+  readonly badgeCount: number | null;
+  readonly badgeTone: "running" | "warning" | "destructive" | "muted";
+  readonly badgePosition: "top-right" | "bottom-right";
+  readonly active: boolean;
+}
+
+export function buildCollapsedRailTabItems(input: {
+  readonly activeTab: BotTaskStatusBarTab | null;
+  readonly hasBot: boolean;
+  readonly taskSummary: BotTaskStatusSummary;
+  readonly totalTasksCount: number;
+  readonly totalScheduleCount: number;
+  readonly hasScheduleAlert?: boolean | undefined;
+  readonly quickCommandSummary: BotQuickCommandsStatusSummary;
+}): ReadonlyArray<BotCollapsedRailTabItem> {
+  // Tasks: show active running or pending confirmation count at top-right with status color.
+  const taskBadgeCount =
+    input.taskSummary.runningCount > 0
+      ? input.taskSummary.runningCount
+      : input.taskSummary.needsConfirmCount > 0
+        ? input.taskSummary.needsConfirmCount
+        : null;
+  const taskBadgeTone: "running" | "warning" | "muted" =
+    input.taskSummary.runningCount > 0
+      ? "running"
+      : input.taskSummary.needsConfirmCount > 0
+        ? "warning"
+        : "muted";
+
+  // Schedules: default to a neutral gray count at bottom-right; reserve red solely for errors.
+  const scheduleHasError = Boolean(input.hasScheduleAlert) && input.totalScheduleCount > 0;
+  const scheduleBadgeTone: "destructive" | "muted" = scheduleHasError ? "destructive" : "muted";
+  const scheduleBadgePosition: "top-right" | "bottom-right" = scheduleHasError
+    ? "top-right"
+    : "bottom-right";
+
+  const items: BotCollapsedRailTabItem[] = [
+    {
+      tab: "tasks",
+      badgeCount: taskBadgeCount,
+      badgeTone: taskBadgeTone,
+      badgePosition: "top-right",
+      active: input.activeTab === "tasks",
+    },
+    {
+      tab: "schedules",
+      badgeCount: input.totalScheduleCount > 0 ? input.totalScheduleCount : null,
+      badgeTone: scheduleBadgeTone,
+      badgePosition: scheduleBadgePosition,
+      active: input.activeTab === "schedules",
+    },
+  ];
+
+  if (input.hasBot) {
+    const qcHasActiveStatus =
+      input.quickCommandSummary.runningCount > 0 ||
+      input.quickCommandSummary.pendingProposalCount > 0;
+    const qcBadgeCount =
+      input.quickCommandSummary.runningCount > 0
+        ? input.quickCommandSummary.runningCount
+        : input.quickCommandSummary.pendingProposalCount > 0
+          ? input.quickCommandSummary.pendingProposalCount
+          : input.quickCommandSummary.totalCount > 0
+            ? input.quickCommandSummary.totalCount
+            : null;
+    const qcBadgeTone: "running" | "warning" | "muted" =
+      input.quickCommandSummary.runningCount > 0
+        ? "running"
+        : input.quickCommandSummary.pendingProposalCount > 0
+          ? "warning"
+          : "muted";
+    items.push({
+      tab: "commands",
+      badgeCount: qcBadgeCount,
+      badgeTone: qcBadgeTone,
+      badgePosition: qcHasActiveStatus ? "top-right" : "bottom-right",
+      active: input.activeTab === "commands",
+    });
+  }
+
+  return items;
+}

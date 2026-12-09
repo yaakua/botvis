@@ -1,5 +1,7 @@
 import type {
+  Conversation,
   DynamicExecutorSpec,
+  ProjectInstance,
   Schedule,
   ScheduleConcurrencyPolicy,
   ScheduleMisfirePolicy,
@@ -7,8 +9,12 @@ import type {
 } from "@botvis/contracts";
 import type { ModelSelection } from "@t3tools/contracts";
 
-import type { ScheduleAiRefinePatch } from "../api.ts";
-import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
+import type { BotRosterItem, ScheduleAiRefinePatch } from "../api.ts";
+import {
+  filterHostScheduledTasksForBot,
+  type HostProjectLike,
+  type HostScheduledTaskLike,
+} from "../scheduledTasksAdapter.ts";
 
 export type ScheduleStatusFilter = "all" | "enabled" | "paused";
 
@@ -168,4 +174,47 @@ export function partitionBatchScheduleKeys(keys: Iterable<string>): {
     }
   }
   return { botvisIds, hostIds };
+}
+
+export function parseSchedulesBotFilterFromSearch(searchStr: string): string | null {
+  if (!searchStr) return null;
+  const params = new URLSearchParams(searchStr.startsWith("?") ? searchStr.slice(1) : searchStr);
+  const raw = params.get("botId")?.trim();
+  return raw ? raw : null;
+}
+
+export function filterSchedulesByBot<THostTask extends HostScheduledTaskLike>(
+  schedules: ReadonlyArray<Schedule>,
+  hostTasks: ReadonlyArray<THostTask>,
+  botFilterId: string | null,
+  context: {
+    readonly bots: ReadonlyArray<BotRosterItem>;
+    readonly conversations: ReadonlyArray<Conversation>;
+    readonly hostProjects?: ReadonlyArray<HostProjectLike> | undefined;
+    readonly botvisProjects?: ReadonlyArray<ProjectInstance> | undefined;
+  },
+): {
+  readonly schedules: ReadonlyArray<Schedule>;
+  readonly hostTasks: ReadonlyArray<THostTask>;
+} {
+  if (!botFilterId) {
+    return { schedules, hostTasks };
+  }
+  const filteredSchedules = schedules.filter((schedule) => schedule.botId === botFilterId);
+  const activeBot = context.bots.find((bot) => bot.id === botFilterId) ?? null;
+  if (!activeBot) {
+    return { schedules: filteredSchedules, hostTasks: [] };
+  }
+  const matchedHostTaskIds = new Set(
+    filterHostScheduledTasksForBot(hostTasks, {
+      bot: activeBot,
+      conversations: context.conversations,
+      hostProjects: context.hostProjects,
+      botvisProjects: context.botvisProjects,
+    }).map((task) => task.id),
+  );
+  return {
+    schedules: filteredSchedules,
+    hostTasks: hostTasks.filter((task) => matchedHostTaskIds.has(task.id)),
+  };
 }

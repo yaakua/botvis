@@ -39,7 +39,7 @@
 
 Botvis는 Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx 및 ACP 에이전트를 수십에서 수백 개의 리포지토리에 걸쳐 통합 운영할 수 있는 오픈소스 로컬 우선 컨트롤 플레인이자 네이티브 데스크톱 앱입니다.
 
-[T3 Code](https://github.com/pingdotgg/t3code)와 [Up.computer](https://github.com/krl-gr/upcomputer)의 오픈소스 기반 위에서 개발된 Botvis는 대규모 멀티 프로젝트 환경에서의 에이전트 협업 방식을 새롭게 정의합니다. 한 번에 하나의 저장소를 열어 스레드를 관리하는 대신, 포트폴리오를 이해하고 계층적 메모리와 지식 온톨로지 그래프를 진화시키며 필요 시 동적 하위 실행자를 생성하고 프로바이더 간 작업을 안전하게 인계하며 로컬 보안 승인을 집행하는 **성장 가능한 Bot**에서 출발합니다.
+[T3 Code](https://github.com/pingdotgg/t3code)의 오픈소스 기반 위에서 개발된 Botvis는 대규모 멀티 프로젝트 환경에서의 에이전트 협업 방식을 새롭게 정의합니다. 한 번에 하나의 저장소를 열어 스레드를 관리하는 대신, 포트폴리오를 이해하고 계층적 메모리와 지식 온톨로지 그래프를 진화시키며 필요 시 동적 하위 실행자를 생성하고 프로바이더 간 작업을 안전하게 인계하며 로컬 보안 승인을 집행하는 **성장 가능한 Bot**에서 출발합니다.
 
 ## 핵심 설계 철학: Botvis가 T3 Code와 다른 점
 
@@ -161,21 +161,21 @@ pnpm run test:desktop:wails
 node scripts/check-branding.ts
 ```
 
-로컬 상태 데이터는 기본적으로 `~/.botvis`에 저장됩니다(`BOTVIS_HOME`으로 변경 가능하며, 하위 호환을 위해 `UPCOMPUTER_*` 및 `T3CODE_*` 환경 변수 별칭도 지원합니다). 자세한 내용은 [개발 런북](../operations/development.md)과 [Wails 데스크톱 아키텍처](../WAILS_DESKTOP_ARCHITECTURE.md)를 참조하세요.
+로컬 상태 데이터는 기본적으로 `~/.botvis`에 저장됩니다(`BOTVIS_HOME`으로 변경 가능하며, 하위 호환을 위해 `T3CODE_*` 환경 변수 별칭도 지원합니다). 자세한 내용은 [개발 런북](../operations/development.md)과 [Wails 데스크톱 아키텍처](../WAILS_DESKTOP_ARCHITECTURE.md)를 참조하세요.
 
 ## 업스트림 출처 표기 및 감사의 글
 
-Botvis는 오픈소스 프로젝트 **[T3 Code](https://github.com/pingdotgg/t3code)**([T3 Tools Inc.](https://github.com/pingdotgg) 제작)와 **[Up.computer](https://github.com/krl-gr/upcomputer)**([Kirill Gurianov](https://github.com/krl-gr) 제작)의 소스 코드를 기반으로 개발되었습니다.
+Botvis는 오픈소스 프로젝트 **[T3 Code](https://github.com/pingdotgg/t3code)**([T3 Tools Inc.](https://github.com/pingdotgg) 제작)의 소스 코드를 기반으로 개발되었습니다.
 
-이벤트 소싱 기반 Effect 오케스트레이션 엔진, 멀티 프로바이더 어댑터 아키텍처, 숨김 Git Ref 체크포인트, 그리고 확장 가능한 플러그인 시스템을 오픈소스로 공개해 주신 **T3 Code** 제작진과 **Up.computer** 메인테이너 및 기여자분들께 깊이 감사드립니다.
+이벤트 소싱 기반 Effect 오케스트레이션 엔진, 멀티 프로바이더 어댑터 아키텍처, 숨김 Git Ref 체크포인트, 그리고 확장 가능한 플러그인 시스템을 오픈소스로 공개해 주신 **T3 Code** 제작진과 오픈소스 기여자분들께 깊이 감사드립니다.
 
 업스트림과의 호환성을 유지하기 위해 내부 패키지 스코프(`@t3tools/*`), 호환 환경 변수 접두사(`T3CODE_*`), 기본 와이어/페어링 프로토콜은 그대로 유지되며, 사용자 대면 브랜딩, 네이티브 Go + Wails v3 런타임, 그리고 Botvis 멀티 프로젝트 컨트롤 플레인(`packages/botvis-*`, `apps/desktop-wails`)은 Botvis에서 독립적으로 개발·유지보수됩니다. 자세한 내용은 [docs/branding.md](../branding.md)를 참고하세요.
 
 ## 라이선스 및 상표 안내
 
-Botvis는 업스트림 T3 Code 및 Up.computer와 동일하게 **MIT License**를 따릅니다. [LICENSE](../../LICENSE)(**T3 Tools Inc.** 및 **Kirill Gurianov**의 저작권 고지 보존 및 **yaakua / Botvis Contributors** 추가)와 [third-party-licenses/](../../third-party-licenses/)를 확인하세요.
+Botvis는 업스트림 T3 Code와 동일하게 **MIT License**를 따릅니다. [LICENSE](../../LICENSE)(모든 업스트림 저작권 고지 보존 및 **yaakua / Botvis Contributors** 추가)와 [third-party-licenses/](../../third-party-licenses/)를 확인하세요.
 
-MIT 라이선스는 소스 코드에 대한 권한만을 부여하며, T3 Code, Up.computer 또는 Botvis의 이름·로고·시각적 아이덴티티에 대한 상표권을 부여하지 않습니다. Botvis는 독립적인 오픈소스 프로젝트이며 T3 Tools Inc. 또는 Up.computer의 보증이나 제휴를 받지 않습니다.
+MIT 라이선스는 소스 코드에 대한 권한만을 부여하며, T3 Code 또는 Botvis의 이름·로고·시각적 아이덴티티에 대한 상표권을 부여하지 않습니다. Botvis는 독립적인 오픈소스 프로젝트이며 T3 Tools Inc.의 보증이나 제휴를 받지 않습니다.
 
 ## 기여 및 피드백
 

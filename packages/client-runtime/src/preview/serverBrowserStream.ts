@@ -9,6 +9,7 @@ import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
+export const PREVIEW_STREAM_RETRYABLE_CLOSE_CODE = 4503;
 
 export interface PreviewStreamViewport {
   readonly width: number;
@@ -205,6 +206,7 @@ export interface PreviewStreamEvents {
   readonly onUnauthorized: () => void;
   readonly onGone?: () => void;
   readonly onHostSetup?: (setup: PreviewStreamHostSetup) => void;
+  readonly onRetryable?: (reason: string) => void;
 }
 
 export interface PreviewStreamClient {
@@ -372,6 +374,11 @@ export function createPreviewStreamClient(
       if (event.code === PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE) {
         stopped = true;
         events.onHostSetup?.(decodeHostSetup(event.reason));
+        return;
+      }
+      if (event.code === PREVIEW_STREAM_RETRYABLE_CLOSE_CODE) {
+        events.onRetryable?.(event.reason);
+        retryTimer = setTimeout(connect, Math.min(2_000 * 2 ** failures++, 10_000));
         return;
       }
       // Rejected upgrades surface as 1006 before open for both cookies and tickets.

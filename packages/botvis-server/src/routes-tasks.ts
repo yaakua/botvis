@@ -27,7 +27,7 @@ import {
   defineHttpRouteContribution,
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
-import { hasBotChatProfile } from "./botChatProfile.ts";
+import { hasBotChatProfile, hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
 import { buildBotOnboardingAiPrompt, buildBotOnboardingPrompt } from "./botOnboarding.ts";
 import {
   cancelBotvisChatTurn,
@@ -41,6 +41,7 @@ import {
   reconcileBotvisTaskStatus,
   reconcileBotvisTasksForConversation,
   retryBotvisChatMessage,
+  retryBotvisTaskSession,
 } from "./chatBridge.ts";
 import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import {
@@ -58,7 +59,14 @@ import { dispatchBotvisBotTask, dispatchBotvisProjectTask } from "./mcpTools.ts"
 import { BotvisControlPlaneService } from "./runtime.ts";
 import { resolveBotvisThreadTarget } from "./turnContext.ts";
 
-const VALID_BATCH_ACTIONS = new Set<string>(["mark_read", "archive", "cancel", "retry", "delete"]);
+const VALID_BATCH_ACTIONS = new Set<string>([
+  "mark_read",
+  "dismiss_attention",
+  "archive",
+  "cancel",
+  "retry",
+  "delete",
+]);
 const decodeChatAttachments = Schema.decodeUnknownOption(Schema.Array(ChatAttachment));
 
 export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
@@ -193,13 +201,74 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     }) as unknown as HttpRouteContribution["handler"],
   }),
 
-  defineBotvisRoute("bots.update", "PATCH", BOTVIS_HTTP_ROUTES.botById, async (ctx) => {
-    const botId = requireParam(ctx.params, "botId");
-    const body = ctx.readBody<Partial<Omit<BotProfile, "id" | "createdAt">>>();
-    return runWithIdempotency(ctx, "bot.update", async () => {
-      const bot = ctx.cp.updateBot(botId, body);
-      return { body: { bot }, status: 200, resourceType: "bot", resourceId: botId };
-    });
+  defineHttpRouteContribution({
+    id: "bots.update",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "PATCH",
+    path: BOTVIS_HTTP_ROUTES.botById,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const idempotencyKey = getIdempotencyKey(request);
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const botId = requireParam(params, "botId");
+        const body = parseJsonString<Partial<Omit<BotProfile, "id" | "createdAt">>>(rawBody);
+        const hostChatAvailable = yield* hasHostChatRuntime;
+        const existingBefore = cp.store.getBot(botId);
+        const responsibilityChanged = Boolean(
+          existingBefore &&
+          body.chatIntro === undefined &&
+          body.starterPrompts === undefined &&
+          hasBotResponsibilityPatchChanged(existingBefore, body),
+        );
+        const scopedKey = idempotencyKey
+          ? `${request.method}:${getPathname(request)}:${idempotencyKey}`
+          : null;
+
+        const idemResult = yield* Effect.tryPromise({
+          try: () =>
+            cp.store.idempotency.withIdempotency(scopedKey, "bot.update", async () => {
+              const bot = cp.updateBot(botId, body);
+              return {
+                response: { bot },
+                statusCode: 200,
+                resourceType: "bot",
+                resourceId: botId,
+              };
+            }),
+          catch: (err) => err,
+        });
+
+        if (!idemResult.replayed && hostChatAvailable && responsibilityChanged) {
+          yield* ensureBotChatProfile({
+            cp,
+            botId,
+            force: true,
+            background: true,
+          });
+        }
+
+        const headers: Record<string, string> = {};
+        if (idemResult.replayed) {
+          headers["x-idempotent-replayed"] = "true";
+        }
+        return jsonResponse(idemResult.response, idemResult.statusCode, headers);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
   }),
 
   defineBotvisRoute("bots.delete", "DELETE", BOTVIS_HTTP_ROUTES.botById, async (ctx) => {
@@ -961,6 +1030,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             if (action === "cancel") {
               yield* cancelBotvisTaskSession(cp, item.taskId).pipe(Effect.ignore);
             }
+            if (action === "retry") {
+              yield* retryBotvisTaskSession(cp, item.taskId).pipe(Effect.ignore);
+            }
             if (action === "delete") {
               cp.publishDomainEvent("task", item.taskId, "task.deleted", { taskId: item.taskId });
               continue;
@@ -1104,7 +1176,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         const conversationId =
           target.kind === "bot"
             ? (target.conversation?.id ??
-              (threadId.startsWith("botvis:conv:") ? threadId.slice("botvis:conv:".length) : null))
+              (threadId.startsWith("botvis:conv:")
+                ? threadId.slice("botvis:conv:".length).split(":")[0] || null
+                : null))
             : null;
 
         if (mode === "bot" && conversationId) {
@@ -1362,7 +1436,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         const convId =
           target.kind === "bot"
             ? (target.conversation?.id ??
-              (threadId.startsWith("botvis:conv:") ? threadId.slice("botvis:conv:".length) : null))
+              (threadId.startsWith("botvis:conv:")
+                ? threadId.slice("botvis:conv:".length).split(":")[0] || null
+                : null))
             : null;
         const convMsg = convId ? cp.store.inbox.getConversationMessage(messageId) : null;
         if (

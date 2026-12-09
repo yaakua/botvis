@@ -298,7 +298,16 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
 ) {
   const { automaticGitFetchInterval, providerHealthRefreshInterval, ...overridesForMerge } =
     overrides;
-  const merged = deepMerge(DEFAULT_SERVER_SETTINGS, overridesForMerge);
+  const explicitlyTestsAutoContinue =
+    overrides.promptInterruptedTasksOnRestart === undefined &&
+    (overrides.continueThreadsAfterServerUpdate === true ||
+      Object.values(overrides.projectSettingsOverrides ?? {}).some(
+        (entry) => entry?.continueThreadsAfterServerUpdate === true,
+      ));
+  const merged = deepMerge(DEFAULT_SERVER_SETTINGS, {
+    ...(explicitlyTestsAutoContinue ? { promptInterruptedTasksOnRestart: false } : {}),
+    ...overridesForMerge,
+  });
   const initialSettings = yield* normalizeServerSettings({
     ...merged,
     ...(automaticGitFetchInterval !== undefined

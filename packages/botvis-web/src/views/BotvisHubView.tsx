@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
@@ -28,8 +29,11 @@ import type {
 
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { useProjects } from "~/state/entities";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 
+import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
 import { BotEditorDialog, BotEditorForm } from "../components/BotEditorDialog.tsx";
@@ -42,28 +46,40 @@ import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
+  isInternalBotvisChatProject,
   normalizeProjectRootPath,
   selectWorkspaceProjectsNeedingSync,
 } from "../components/projectIdentity.logic.ts";
 import {
   isBotCompletionUnread,
+  resolveBotCharacterState,
+  resolveBotSidebarStatus,
   resolveMarkReadTimestamp,
 } from "../components/BotvisSidebarSection.logic.ts";
+import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
 import {
+  bumpBotvisEventVersion,
   closeBotvisCreateDialog,
   consumeBotvisChatReturnTarget,
   markBotvisBotReadOptimistic,
+  openBotvisAttentionDrawer,
   openBotvisCreateDialog,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisChatReturnTarget,
+  setBotvisDraftConversation,
+  setBotvisSettingsOpen,
+  setBotvisSettingsSection,
   setBotvisWorkspaceMode,
   syncBotvisBots,
+  syncBotvisConversations,
+  upsertBotvisConversation,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import {
+  buildBotEditorSyncKey,
   getVisibleBotConversations,
   isScheduleChildConversationId,
   pickConversationForBot,
@@ -71,10 +87,9 @@ import {
   sortBotConversations,
 } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
 import { BotvisInboxContent } from "./BotvisInboxView.tsx";
 import { BotvisPortfolioContent } from "./BotvisPortfolioView.tsx";
-
-type BotSettingsSection = "tasks" | "projects" | "memories" | "skills" | "schedules" | "defaults";
 
 const CLOSED_TABS_STORAGE_KEY = "botvis.closedConversationTabs.v1";
 
@@ -101,7 +116,7 @@ function saveClosedConversationIds(ids: ReadonlySet<string>): void {
 }
 
 function sortBots(list: ReadonlyArray<BotRosterItem>): BotRosterItem[] {
-  return [...list].sort((a, b) => a.name.localeCompare(b.name));
+  return sortBotsByCreatedAt(list);
 }
 
 const ROLE_LABELS: Readonly<Record<BotvisBotRole, readonly [string, string]>> = {
@@ -141,30 +156,43 @@ export function BotvisHubView() {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const locale = useBotvisLocale();
+  const gt = useGT();
   const t = useBotvisText();
   const {
     bots: storeBots,
     localBotReadState,
     selectedBotId,
     selectedConversationByBot,
+    draftConversationByBot,
+    botSettingsOpen: settingsOpen,
+    botSettingsSection: settingsSection,
     chatReturnTarget,
     workspaceMode,
     createBotDialogOpen,
   } = useBotvisStore();
+  const { bots: liveBots, threads: liveThreads } = useLiveBotRoster();
   const workspaceProjects = useProjects();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
 
   const workspaceSyncCandidates = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ readonly name: string; readonly path: string }> = [];
     for (const project of workspaceProjects) {
       if (project.isScratch) continue;
+      if (primaryEnvironmentId && project.environmentId !== primaryEnvironmentId) continue;
       const trimmedPath = project.workspaceRoot.trim();
-      if (!trimmedPath || seen.has(trimmedPath)) continue;
+      if (
+        !trimmedPath ||
+        seen.has(trimmedPath) ||
+        isInternalBotvisChatProject({ id: project.id, name: project.title, path: trimmedPath })
+      ) {
+        continue;
+      }
       seen.add(trimmedPath);
       list.push({ name: project.title, path: trimmedPath });
     }
     return list;
-  }, [workspaceProjects]);
+  }, [primaryEnvironmentId, workspaceProjects]);
 
   const attemptedWorkspaceSyncRef = useRef<Set<string>>(new Set());
 
@@ -175,15 +203,12 @@ export function BotvisHubView() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [tasks, setTasks] = useState<InboxTask[]>([]);
 
-  const [draftConversationByBot, setDraftConversationByBot] = useState<Record<string, boolean>>({});
   const [closedConversationIds, setClosedConversationIds] = useState<Set<string>>(() =>
     loadClosedConversationIds(),
   );
   const [openedChildConversationIds, setOpenedChildConversationIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<BotSettingsSection>("tasks");
   const [composerText, setComposerText] = useState("");
   const [changedFilesOpen, setChangedFilesOpen] = useState(false);
 
@@ -193,6 +218,9 @@ export function BotvisHubView() {
   const [loading, setLoading] = useState(true);
   const [botsLoaded, setBotsLoaded] = useState(() => storeBots.length > 0);
   const [error, setError] = useState<string | null>(null);
+  const [settingsRefreshNonce, setSettingsRefreshNonce] = useState(0);
+  const [lastInlineSavedKey, setLastInlineSavedKey] = useState<string | null>(null);
+  const pendingManualRefreshRef = useRef(false);
 
   const loadHub = useCallback(async () => {
     setLoading(true);
@@ -213,6 +241,11 @@ export function BotvisHubView() {
         setBots(sortedBots);
         syncBotvisBots(sortedBots);
         setBotsLoaded(true);
+      }
+      if (pendingManualRefreshRef.current) {
+        pendingManualRefreshRef.current = false;
+        setLastInlineSavedKey(null);
+        setSettingsRefreshNonce((prev) => prev + 1);
       }
       if (templateList !== null) setTemplates(templateList);
       if (projectList !== null) {
@@ -235,7 +268,10 @@ export function BotvisHubView() {
         setProjects(nextProjects);
       }
       if (rootGroupList !== null) setRootGroups(rootGroupList);
-      if (convList !== null) setConversations(convList);
+      if (convList !== null) {
+        setConversations(convList);
+        syncBotvisConversations(convList);
+      }
       if (inboxList !== null) setTasks(inboxList);
     } catch (err) {
       setError(
@@ -247,6 +283,11 @@ export function BotvisHubView() {
   }, [api, t, workspaceSyncCandidates]);
 
   useBotvisRefreshEffect(loadHub);
+
+  const handleRefreshPage = useCallback(() => {
+    pendingManualRefreshRef.current = true;
+    bumpBotvisEventVersion();
+  }, []);
 
   const activeBot = useMemo(() => {
     if (selectedBotId) {
@@ -262,10 +303,64 @@ export function BotvisHubView() {
 
   const activeBotForReadCheck = useMemo(() => {
     if (!activeBot) return null;
-    return storeBots.find((candidate) => candidate.id === activeBot.id) ?? activeBot;
-  }, [activeBot, storeBots]);
+    return (
+      liveBots.find((candidate) => candidate.id === activeBot.id) ??
+      storeBots.find((candidate) => candidate.id === activeBot.id) ??
+      activeBot
+    );
+  }, [activeBot, liveBots, storeBots]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when browser tab becomes visible
+  const activeBotAttentionStatus = useMemo(() => {
+    if (!activeBotForReadCheck) return null;
+    const status = resolveBotSidebarStatus(activeBotForReadCheck, t);
+    return status.kind === "attention" ? status : null;
+  }, [activeBotForReadCheck, t]);
+
+  const handleOpenActiveBotAttention = useCallback(() => {
+    if (!activeBotForReadCheck) return;
+    if (activeBotForReadCheck.approvals > 0) {
+      const botConvIds = new Set(
+        conversations
+          .filter((conv) => conv.botId === activeBotForReadCheck.id)
+          .map((conv) => conv.id),
+      );
+      const pendingThread = liveThreads.find((thread) => {
+        if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+        if (!thread.hasPendingApprovals && !thread.hasPendingUserInput) return false;
+        const convId = extractConversationIdFromHostThreadId(thread.id);
+        return convId !== null && botConvIds.has(convId);
+      });
+      if (pendingThread) {
+        const convId = extractConversationIdFromHostThreadId(pendingThread.id);
+        if (convId) {
+          setBotvisDraftConversation(activeBotForReadCheck.id, false);
+          selectBotvisConversation(activeBotForReadCheck.id, convId);
+          setBotvisSettingsOpen(false);
+          return;
+        }
+      }
+      openBotvisAttentionDrawer();
+      return;
+    }
+    if (activeBotForReadCheck.needsAction > 0) {
+      setBotvisSettingsSection("tasks");
+      setBotvisSettingsOpen(true);
+    }
+  }, [activeBotForReadCheck, conversations, liveThreads]);
+
+  const markActiveBotReadOnInteraction = useCallback(() => {
+    if (!activeBotForReadCheck) return;
+    const activeBotId = activeBotForReadCheck.id;
+    const override = localBotReadState[activeBotId];
+    const isUnread = isBotCompletionUnread(activeBotForReadCheck, override);
+    const hasUnreadOverride = override?.mode === "unread";
+    if (!isUnread && !hasUnreadOverride) return;
+    const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
+    markBotvisBotReadOptimistic(activeBotId, readAt);
+    void api.markBotRead(activeBotId, { readAt }).catch(() => {});
+  }, [activeBotForReadCheck, api, localBotReadState]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when window is visible and focused
   useEffect(() => {
     if (workspaceMode !== "bot" || settingsOpen || !activeBotForReadCheck) return;
     const activeBotId = activeBotForReadCheck.id;
@@ -273,7 +368,10 @@ export function BotvisHubView() {
     if (override?.mode === "unread") return;
 
     const markVisibleBotRead = () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      if (
+        typeof document !== "undefined" &&
+        (document.visibilityState !== "visible" || !document.hasFocus())
+      ) {
         return;
       }
       if (!isBotCompletionUnread(activeBotForReadCheck, override)) {
@@ -285,11 +383,7 @@ export function BotvisHubView() {
     };
 
     markVisibleBotRead();
-    if (typeof document === "undefined") return;
-    document.addEventListener("visibilitychange", markVisibleBotRead);
-    return () => {
-      document.removeEventListener("visibilitychange", markVisibleBotRead);
-    };
+    return subscribeDocumentReturn(markVisibleBotRead);
   }, [activeBotForReadCheck, api, localBotReadState, settingsOpen, workspaceMode]);
 
   const sortedActiveBotConversations = useMemo(
@@ -400,6 +494,7 @@ export function BotvisHubView() {
       (task) =>
         task.status !== "done" &&
         task.status !== "cancelled" &&
+        !(task.status === "failed" && !task.needsAction) &&
         (task.assignedBotId === activeBot.id ||
           (task.sourceConversationId !== null &&
             task.sourceConversationId !== undefined &&
@@ -425,18 +520,18 @@ export function BotvisHubView() {
     setBots((prev) => {
       const exists = prev.some((b) => b.id === saved.id);
       const next = sortBots(
-        exists ? prev.map((b) => (b.id === saved.id ? saved : b)) : [...prev, saved],
+        exists ? prev.map((b) => (b.id === saved.id ? saved : b)) : [saved, ...prev],
       );
       syncBotvisBots(next);
       return next;
     });
     selectBotvisBot(saved.id);
-    setDraftConversationByBot((prev) => ({
-      ...prev,
-      [saved.id]: false,
-    }));
-    if (!keepSettingsOpen) {
-      setSettingsOpen(false);
+    setBotvisDraftConversation(saved.id, false);
+    if (keepSettingsOpen) {
+      setLastInlineSavedKey(buildBotEditorSyncKey(saved, settingsRefreshNonce));
+    } else {
+      setLastInlineSavedKey(null);
+      setBotvisSettingsOpen(false);
       closeEditorModal();
     }
     void loadHub();
@@ -453,14 +548,14 @@ export function BotvisHubView() {
       selectBotvisBot(next.botId);
       return remaining;
     });
-    setSettingsOpen(false);
+    setBotvisSettingsOpen(false);
     closeEditorModal();
     void loadHub();
   };
 
   const handleChatAboutProject = (project: ProjectInstance) => {
     setComposerText(`@${project.name.replace(/\s+/g, "-")} `);
-    setSettingsOpen(false);
+    setBotvisSettingsOpen(false);
   };
 
   const activeBotRoleLabel = activeBot
@@ -482,15 +577,16 @@ export function BotvisHubView() {
       settingsOpen ? (
         <>
           <div className="flex min-w-0 items-center gap-2.5 [-webkit-app-region:no-drag]">
-            <Button size="xs" variant="ghost" onClick={() => setSettingsOpen(false)}>
+            <Button size="xs" variant="ghost" onClick={() => setBotvisSettingsOpen(false)}>
               <ArrowLeftIcon className="size-3.5" />
-              <span>{t("Back to Chat", "返回对话")}</span>
+              <span>{gt("Back to Chat")}</span>
             </Button>
             <span className="h-3.5 w-px bg-border" aria-hidden="true" />
             <BotvisBotAvatar
               avatar={activeBot.avatar}
               botId={activeBot.id}
-              state="idle"
+              state={resolveBotCharacterState(activeBot)}
+              active
               size={22}
               decorative
             />
@@ -508,6 +604,34 @@ export function BotvisHubView() {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+            {activeBotAttentionStatus ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={
+                        activeBotAttentionStatus.fullLabel ??
+                        activeBotAttentionStatus.compactLabel ??
+                        undefined
+                      }
+                      onClick={handleOpenActiveBotAttention}
+                      className="rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-2 text-[var(--botvis-signal,#e54826)] hover:bg-[var(--botvis-signal,#e54826)]/20 hover:text-[var(--botvis-signal,#e54826)]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                      />
+                      <span className="tabular-nums">{activeBotAttentionStatus.compactLabel}</span>
+                    </Button>
+                  }
+                />
+                <TooltipPopup side="bottom">
+                  {activeBotAttentionStatus.fullLabel} · {t("Click to resolve", "点击处理")}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
             <Button
               size="xs"
               variant="ghost"
@@ -516,18 +640,16 @@ export function BotvisHubView() {
               }}
             >
               <NetworkIcon className="size-3.5" />
-              <span>
-                {t(BOTVIS_V02_LABELS.ontology.navLabel[0], BOTVIS_V02_LABELS.ontology.navLabel[1])}
-              </span>
+              <span>{gt("Ontology & Memory")}</span>
             </Button>
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={t("Refresh", "刷新")}
+              aria-label={gt("Refresh")}
               disabled={loading}
-              onClick={() => void loadHub()}
+              onClick={handleRefreshPage}
             >
-              <RefreshCwIcon className="size-3.5" />
+              <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             </Button>
           </div>
         </>
@@ -535,8 +657,8 @@ export function BotvisHubView() {
         <>
           <div
             role="tablist"
-            aria-label={t("Bot conversations", "Bot 会话标签页")}
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [-webkit-app-region:no-drag]"
+            aria-label={gt("Bot conversations")}
+            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           >
             {activeBotConversations.map((conv, index) => {
               const isActive = !isDraftConversation && conv.id === selectedConversationId;
@@ -545,7 +667,7 @@ export function BotvisHubView() {
               return (
                 <div
                   key={conv.id}
-                  className={`group inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors ${
+                  className={`group inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors [-webkit-app-region:no-drag] ${
                     isActive
                       ? "bg-accent font-medium text-foreground"
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
@@ -556,10 +678,8 @@ export function BotvisHubView() {
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => {
-                      setDraftConversationByBot((prev) => ({
-                        ...prev,
-                        [activeBot.id]: false,
-                      }));
+                      markActiveBotReadOnInteraction();
+                      setBotvisDraftConversation(activeBot.id, false);
                       selectBotvisConversation(activeBot.id, conv.id);
                     }}
                     className={`inline-flex min-w-0 items-center gap-1.5 py-1 pl-2.5 ${
@@ -576,7 +696,7 @@ export function BotvisHubView() {
                   {isClosable ? (
                     <button
                       type="button"
-                      aria-label={t(`Close tab ${conv.title}`, `关闭标签页 ${conv.title}`)}
+                      aria-label={gt("Close tab {title}", { title: conv.title })}
                       onClick={(event) => {
                         event.stopPropagation();
                         closeConversationTab(activeBot.id, conv.id);
@@ -591,7 +711,7 @@ export function BotvisHubView() {
             })}
 
             {isDraftConversation ? (
-              <div className="inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground">
+              <div className="inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground [-webkit-app-region:no-drag]">
                 <button
                   type="button"
                   role="tab"
@@ -601,18 +721,13 @@ export function BotvisHubView() {
                   }`}
                 >
                   <MessageSquareIcon className="size-3 shrink-0 opacity-70" />
-                  <span className="truncate">{t("New Chat", "新对话")}</span>
+                  <span className="truncate">{gt("New Chat")}</span>
                 </button>
                 {activeBotConversations.length > 0 ? (
                   <button
                     type="button"
-                    aria-label={t("Close new chat tab", "关闭新对话标签页")}
-                    onClick={() =>
-                      setDraftConversationByBot((prev) => ({
-                        ...prev,
-                        [activeBot.id]: false,
-                      }))
-                    }
+                    aria-label={gt("Close new chat tab")}
+                    onClick={() => setBotvisDraftConversation(activeBot.id, false)}
                     className="mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
                   >
                     <XIcon className="size-2.5" />
@@ -624,35 +739,54 @@ export function BotvisHubView() {
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={t("New Chat", "新建对话")}
-              title={t("New Chat", "新建对话")}
-              onClick={() =>
-                setDraftConversationByBot((prev) => ({
-                  ...prev,
-                  [activeBot.id]: true,
-                }))
-              }
+              className="shrink-0 [-webkit-app-region:no-drag]"
+              aria-label={gt("New Chat")}
+              title={gt("New Chat")}
+              onClick={() => setBotvisDraftConversation(activeBot.id, true)}
             >
               <PlusIcon className="size-3.5" />
             </Button>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+            {activeBotAttentionStatus ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-label={
+                        activeBotAttentionStatus.fullLabel ??
+                        activeBotAttentionStatus.compactLabel ??
+                        undefined
+                      }
+                      onClick={handleOpenActiveBotAttention}
+                      className="rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-2 text-[var(--botvis-signal,#e54826)] hover:bg-[var(--botvis-signal,#e54826)]/20 hover:text-[var(--botvis-signal,#e54826)]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                      />
+                      <span className="tabular-nums">{activeBotAttentionStatus.compactLabel}</span>
+                    </Button>
+                  }
+                />
+                <TooltipPopup side="bottom">
+                  {activeBotAttentionStatus.fullLabel} · {t("Click to resolve", "点击处理")}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
             <Button
               size="xs"
               variant="ghost"
-              aria-label={t(
-                BOTVIS_V02_LABELS.ontology.navLabel[0],
-                BOTVIS_V02_LABELS.ontology.navLabel[1],
-              )}
+              aria-label={gt("Ontology & Memory")}
               onClick={() => {
                 void navigate({ to: "/$", params: { _splat: "ontology" } });
               }}
             >
               <NetworkIcon className="size-3.5" />
-              <span className="hidden sm:inline">
-                {t(BOTVIS_V02_LABELS.ontology.navLabel[0], BOTVIS_V02_LABELS.ontology.navLabel[1])}
-              </span>
+              <span className="hidden sm:inline">{gt("Ontology & Memory")}</span>
             </Button>
             <Tooltip>
               <TooltipTrigger
@@ -660,26 +794,26 @@ export function BotvisHubView() {
                   <Button
                     size="xs"
                     variant="ghost"
-                    aria-label={t("Changed files", "改动文件")}
+                    aria-label={gt("Changed files")}
                     onClick={() => setChangedFilesOpen(true)}
                   >
                     <FileDiffIcon className="size-3.5" />
-                    <span className="hidden sm:inline">{t("Files", "改动文件")}</span>
+                    <span className="hidden sm:inline">{gt("Changed files")}</span>
                   </Button>
                 }
               />
               <TooltipPopup side="bottom">
-                {t("Inspect changed files in this conversation", "查看当前对话改动文件")}
+                {gt("Inspect changed files in this conversation")}
               </TooltipPopup>
             </Tooltip>
             <Button
               size="xs"
               variant="ghost"
-              aria-label={t("Bot Settings", "Bot 设置")}
-              onClick={() => setSettingsOpen(true)}
+              aria-label={gt("Bot Settings")}
+              onClick={() => setBotvisSettingsOpen(true)}
             >
               <Settings2Icon className="size-3.5" />
-              <span>{t("Settings", "设置")}</span>
+              <span>{gt("Settings")}</span>
               {activeBotActiveTaskCount > 0 ? (
                 <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
                   {activeBotActiveTaskCount}
@@ -730,17 +864,14 @@ export function BotvisHubView() {
               if (targetConvId) {
                 reopenConversationTab(targetConvId);
               }
-              setDraftConversationByBot((prev) => ({
-                ...prev,
-                [targetBotId]: false,
-              }));
+              setBotvisDraftConversation(targetBotId, false);
               selectBotvisConversation(targetBotId, targetConvId);
             }
             setBotvisWorkspaceMode("bot");
           }}
         >
           <ArrowLeftIcon className="size-3.5" />
-          <span>{t("Back to Chat", "返回对话")}</span>
+          <span>{gt("Back to Chat")}</span>
         </Button>
         <span className="h-3.5 w-px bg-border" aria-hidden="true" />
       </div>
@@ -757,7 +888,7 @@ export function BotvisHubView() {
       center={
         <div
           role="tablist"
-          aria-label={t("Workspace view", "工作区视角")}
+          aria-label={gt("Workspace view")}
           className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs"
         >
           <button
@@ -772,9 +903,7 @@ export function BotvisHubView() {
             }`}
           >
             <BotIcon className="size-3.5" />
-            <span className="max-w-[8rem] truncate">
-              {activeBot ? activeBot.name : t("Bot", "Bot")}
-            </span>
+            <span className="max-w-[8rem] truncate">{activeBot ? activeBot.name : gt("Bot")}</span>
           </button>
           <button
             type="button"
@@ -791,7 +920,7 @@ export function BotvisHubView() {
             }`}
           >
             <ListTodoIcon className="size-3.5" />
-            <span>{t("All Tasks", "全部任务")}</span>
+            <span>{gt("All Tasks")}</span>
           </button>
           <button
             type="button"
@@ -805,7 +934,7 @@ export function BotvisHubView() {
             }`}
           >
             <FolderGit2Icon className="size-3.5" />
-            <span>{t("All Projects", "全部项目")}</span>
+            <span>{gt("All Projects")}</span>
           </button>
         </div>
       }
@@ -819,19 +948,17 @@ export function BotvisHubView() {
             }}
           >
             <NetworkIcon className="size-3.5" />
-            <span className="hidden sm:inline">
-              {t(BOTVIS_V02_LABELS.ontology.navLabel[0], BOTVIS_V02_LABELS.ontology.navLabel[1])}
-            </span>
+            <span className="hidden sm:inline">{gt("Ontology & Memory")}</span>
           </Button>
           {workspaceMode === "bot" ? (
             <Button
               size="icon-xs"
               variant="ghost"
-              aria-label={t("Refresh", "刷新")}
+              aria-label={gt("Refresh")}
               disabled={loading}
-              onClick={() => void loadHub()}
+              onClick={handleRefreshPage}
             >
-              <RefreshCwIcon className="size-3.5" />
+              <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             </Button>
           ) : null}
         </>
@@ -973,7 +1100,7 @@ export function BotvisHubView() {
                   <button
                     key={tabItem.id}
                     type="button"
-                    onClick={() => setSettingsSection(tabItem.id)}
+                    onClick={() => setBotvisSettingsSection(tabItem.id)}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
                       isActive
                         ? "bg-accent font-medium text-foreground"
@@ -1001,12 +1128,9 @@ export function BotvisHubView() {
                   projects={projects}
                   onOpenConversation={(convId) => {
                     reopenConversationTab(convId);
-                    setDraftConversationByBot((prev) => ({
-                      ...prev,
-                      [activeBot.id]: false,
-                    }));
+                    setBotvisDraftConversation(activeBot.id, false);
                     selectBotvisConversation(activeBot.id, convId);
-                    setSettingsOpen(false);
+                    setBotvisSettingsOpen(false);
                   }}
                 />
               ) : null}
@@ -1014,7 +1138,7 @@ export function BotvisHubView() {
               {settingsSection === "projects" ? (
                 <BotProjectsTab
                   bot={activeBot}
-                  onEditScope={() => setSettingsSection("defaults")}
+                  onEditScope={() => setBotvisSettingsSection("defaults")}
                   onChatAboutProject={handleChatAboutProject}
                 />
               ) : null}
@@ -1036,16 +1160,22 @@ export function BotvisHubView() {
 
               {settingsSection === "defaults" ? (
                 <div className="p-5">
-                  <BotEditorForm
-                    key={activeBot.id}
-                    inline
-                    bot={activeBot}
-                    templates={templates}
-                    projects={projects}
-                    rootGroups={rootGroups}
-                    onSaved={(saved) => handleBotSaved(saved, true)}
-                    onDeleted={handleBotDeleted}
-                  />
+                  {(() => {
+                    const editorSyncKey = buildBotEditorSyncKey(activeBot, settingsRefreshNonce);
+                    return (
+                      <BotEditorForm
+                        key={editorSyncKey}
+                        inline
+                        initialSavedNotice={lastInlineSavedKey === editorSyncKey}
+                        bot={activeBot}
+                        templates={templates}
+                        projects={projects}
+                        rootGroups={rootGroups}
+                        onSaved={(saved) => handleBotSaved(saved, true)}
+                        onDeleted={handleBotDeleted}
+                      />
+                    );
+                  })()}
                 </div>
               ) : null}
             </div>
@@ -1061,21 +1191,21 @@ export function BotvisHubView() {
           selectedConversationId={selectedConversationId}
           isDraftConversation={isDraftConversation}
           onSelectConversation={(convId) => {
+            markActiveBotReadOnInteraction();
             if (convId) {
               reopenConversationTab(convId);
               if (!conversations.some((existing) => existing.id === convId)) {
                 void loadHub();
               }
             }
-            setDraftConversationByBot((prev) => ({
-              ...prev,
-              [activeBot.id]: convId === null,
-            }));
+            setBotvisDraftConversation(activeBot.id, convId === null);
             selectBotvisConversation(activeBot.id, convId);
           }}
           onConversationCreated={(conv) => {
             reopenConversationTab(conv.id);
+            setBotvisDraftConversation(activeBot.id, false);
             selectBotvisConversation(activeBot.id, conv.id);
+            upsertBotvisConversation(conv);
             setConversations((prev) =>
               prev.some((existing) => existing.id === conv.id) ? prev : [...prev, conv],
             );
@@ -1085,6 +1215,7 @@ export function BotvisHubView() {
           onRefreshHub={loadHub}
           changedFilesOpen={changedFilesOpen}
           onChangedFilesOpenChange={setChangedFilesOpen}
+          onConversationInteract={markActiveBotReadOnInteraction}
         />
       )}
 

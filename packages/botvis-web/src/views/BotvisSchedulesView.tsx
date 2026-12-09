@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BotIcon,
@@ -29,9 +29,15 @@ import type {
   ScheduleProjectScopeMode,
 } from "@botvis/contracts";
 
-import type { ModelSelection } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ScheduledTask,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
 
 import { requestConfirmDialog } from "~/confirmDialog";
+import { ScheduledTaskEditorDialog } from "~/components/settings/ScheduledTasksSettings";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -99,7 +105,9 @@ import {
   applyAiPatchToScheduleDraft,
   createHostTaskEditDraft,
   createScheduleEditDraft,
+  filterSchedulesByBot,
   matchesScheduleFilter,
+  parseSchedulesBotFilterFromSearch,
   partitionBatchScheduleKeys,
   toggleCheckAllVisibleKeys,
   toggleCheckedKey,
@@ -138,19 +146,28 @@ function occurrenceDotClass(status: ScheduleOccurrenceStatus): string {
   }
 }
 
-export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?: boolean }) {
+export function BotvisSchedulesContent({
+  embedded = true,
+  initialEnvironmentId,
+  initialTaskId,
+}: {
+  readonly embedded?: boolean;
+  readonly initialEnvironmentId?: EnvironmentId | undefined;
+  readonly initialTaskId?: ScheduledTaskId | undefined;
+}) {
   const api = useBotvisApi();
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const navigate = useNavigate();
   const { chatReturnTarget } = useBotvisStore();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const activeEnvironmentId = initialEnvironmentId ?? primaryEnvironmentId;
   const hostProjects = useProjects();
   const executorCtx = useScheduleExecutorContext();
 
   const hostTasksQuery = useEnvironmentQuery(
-    primaryEnvironmentId
-      ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnvironmentId, input: {} })
+    activeEnvironmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: activeEnvironmentId, input: {} })
       : null,
   );
   const setHostTaskEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
@@ -170,7 +187,22 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [bots, setBots] = useState<BotRosterItem[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selectedScheduleKey, setSelectedScheduleKey] = useState<string | null>(null);
+  const [selectedScheduleKey, setSelectedScheduleKey] = useState<string | null>(() =>
+    initialTaskId ? `host:${initialTaskId}` : null,
+  );
+  const [editorDialog, setEditorDialog] = useState<
+    | {
+        readonly kind: "bot";
+        readonly environmentId: EnvironmentId;
+        readonly schedule: Schedule | null;
+      }
+    | {
+        readonly kind: "project";
+        readonly environmentId: EnvironmentId;
+        readonly task: ScheduledTask | null;
+      }
+    | null
+  >(null);
   const [occurrences, setOccurrences] = useState<ScheduleOccurrence[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -180,6 +212,28 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [checkedKeys, setCheckedKeys] = useState<Set<string>>(() => new Set());
+  const [embeddedBotFilterId, setEmbeddedBotFilterId] = useState<string | null>(null);
+  const locationSearchStr = useLocation({ select: (location) => location.searchStr });
+  const botFilterId = embedded
+    ? embeddedBotFilterId
+    : parseSchedulesBotFilterFromSearch(locationSearchStr);
+  const handleBotFilterChange = useCallback(
+    (nextBotId: string | null) => {
+      const normalized = nextBotId && nextBotId !== "__all__" ? nextBotId : null;
+      setCheckedKeys(new Set());
+      if (embedded) {
+        setEmbeddedBotFilterId(normalized);
+      } else {
+        void navigate({
+          to: "/$",
+          params: { _splat: "schedules" },
+          search: normalized ? ({ botId: normalized } as never) : ({} as never),
+          replace: true,
+        });
+      }
+    },
+    [embedded, navigate],
+  );
 
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [botvisEditDraft, setBotvisEditDraft] = useState<ScheduleEditDraft | null>(null);
@@ -251,20 +305,31 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   );
   const hostTimeZone = hostTasksQuery.data?.timeZone;
 
+  const { schedules: scopedSchedules, hostTasks: scopedHostTasks } = useMemo(
+    () =>
+      filterSchedulesByBot(schedules, hostTasks, botFilterId, {
+        bots,
+        conversations,
+        hostProjects,
+        botvisProjects: projects,
+      }),
+    [botFilterId, bots, conversations, hostProjects, hostTasks, projects, schedules],
+  );
+
   const effectiveSelectedKey = useMemo(() => {
     if (selectedScheduleKey) {
       if (selectedScheduleKey.startsWith("botvis:")) {
         const id = selectedScheduleKey.slice("botvis:".length);
-        if (schedules.some((s) => s.id === id)) return selectedScheduleKey;
+        if (scopedSchedules.some((s) => s.id === id)) return selectedScheduleKey;
       } else if (selectedScheduleKey.startsWith("host:")) {
         const id = selectedScheduleKey.slice("host:".length);
-        if (hostTasks.some((task) => task.id === id)) return selectedScheduleKey;
+        if (scopedHostTasks.some((task) => task.id === id)) return selectedScheduleKey;
       }
     }
-    if (schedules[0]) return `botvis:${schedules[0].id}`;
-    if (hostTasks[0]) return `host:${hostTasks[0].id}`;
+    if (scopedSchedules[0]) return `botvis:${scopedSchedules[0].id}`;
+    if (scopedHostTasks[0]) return `host:${scopedHostTasks[0].id}`;
     return null;
-  }, [hostTasks, schedules, selectedScheduleKey]);
+  }, [scopedHostTasks, scopedSchedules, selectedScheduleKey]);
 
   const selectedBotvisScheduleId = effectiveSelectedKey?.startsWith("botvis:")
     ? effectiveSelectedKey.slice("botvis:".length)
@@ -854,10 +919,12 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
     ? (hostTasks.find((task) => task.id === selectedHostTaskId) ?? null)
     : null;
   const totalScheduleCount = schedules.length + hostTasks.length;
+  const scopedTotalScheduleCount = scopedSchedules.length + scopedHostTasks.length;
+  const activeFilterBotName = botFilterId ? (botNameById.get(botFilterId) ?? botFilterId) : null;
 
   const filteredBotvisSchedules = useMemo(
     () =>
-      schedules.filter((schedule) =>
+      scopedSchedules.filter((schedule) =>
         matchesScheduleFilter(
           {
             enabled: schedule.enabled,
@@ -870,12 +937,12 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
           searchQuery,
         ),
       ),
-    [botNameById, schedules, searchQuery, statusFilter],
+    [botNameById, scopedSchedules, searchQuery, statusFilter],
   );
 
   const filteredHostTasks = useMemo(
     () =>
-      hostTasks.filter((task) => {
+      scopedHostTasks.filter((task) => {
         const assoc = resolveHostScheduledTaskAssociation(task, {
           bots,
           conversations,
@@ -894,7 +961,16 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
           searchQuery,
         );
       }),
-    [bots, conversations, hostProjects, hostTasks, locale, projects, searchQuery, statusFilter],
+    [
+      bots,
+      conversations,
+      hostProjects,
+      locale,
+      projects,
+      scopedHostTasks,
+      searchQuery,
+      statusFilter,
+    ],
   );
 
   const visibleKeys = useMemo(
@@ -908,10 +984,10 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   const validAllKeySet = useMemo(
     () =>
       new Set([
-        ...schedules.map((s) => `botvis:${s.id}`),
-        ...hostTasks.map((task) => `host:${task.id}`),
+        ...scopedSchedules.map((s) => `botvis:${s.id}`),
+        ...scopedHostTasks.map((task) => `host:${task.id}`),
       ]),
-    [hostTasks, schedules],
+    [scopedHostTasks, scopedSchedules],
   );
 
   const activeCheckedCount = useMemo(
@@ -926,10 +1002,11 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   const someVisibleChecked = visibleCheckedCount > 0 && !allVisibleChecked;
   const enabledCount = useMemo(
     () =>
-      schedules.filter((s) => s.enabled).length + hostTasks.filter((task) => task.enabled).length,
-    [hostTasks, schedules],
+      scopedSchedules.filter((s) => s.enabled).length +
+      scopedHostTasks.filter((task) => task.enabled).length,
+    [scopedHostTasks, scopedSchedules],
   );
-  const pausedCount = totalScheduleCount - enabledCount;
+  const pausedCount = scopedTotalScheduleCount - enabledCount;
 
   const formatScopeMode = (mode: ScheduleProjectScopeMode): string => {
     switch (mode) {
@@ -975,7 +1052,24 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
 
   const headerActions = (
     <div className="flex items-center gap-1.5">
-      <Button size="xs" variant="outline" onClick={() => setShowCreate((prev) => !prev)}>
+      <Button
+        size="xs"
+        variant="outline"
+        onClick={() => {
+          if (activeEnvironmentId) {
+            setEditorDialog({
+              kind: "bot",
+              environmentId: activeEnvironmentId,
+              schedule: null,
+            });
+          } else {
+            if (botFilterId && bots.some((b) => b.id === botFilterId)) {
+              setBotId(botFilterId);
+            }
+            setShowCreate((prev) => !prev);
+          }
+        }}
+      >
         <PlusIcon className="size-3.5" />
         {t("New Schedule", "新建定时任务")}
       </Button>
@@ -995,17 +1089,23 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
   );
 
   const body = (
-    <div className="mx-auto flex max-w-7xl flex-col gap-3.5">
+    <div
+      className={
+        embedded
+          ? "mx-auto flex h-full min-h-0 w-full max-w-7xl flex-1 flex-col gap-3.5"
+          : "mx-auto flex max-w-7xl flex-col gap-3.5"
+      }
+    >
       {embedded ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-foreground">
-              {t("Bot Schedules", "定时任务")}
+              {t("Scheduled Tasks", "定时任务")}
             </h2>
             <p className="text-xs text-muted-foreground">
               {t(
-                "Manage recurring Cron schedules across all Bots.",
-                "集中管理所有 Bot 的 Cron 定时任务与执行记录。",
+                "Manage scheduled tasks across Bots and projects.",
+                "集中管理 Bot 与项目的定时任务及执行记录。",
               )}
             </p>
           </div>
@@ -1319,13 +1419,23 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
       ) : null}
 
       {/* Split Layout: Schedule List + Occurrence History Table */}
-      <div className="grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]">
+      <div
+        className={
+          embedded
+            ? "grid min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]"
+            : "grid overflow-hidden rounded-lg border border-border bg-background lg:grid-cols-[minmax(0,25rem)_minmax(0,1fr)]"
+        }
+      >
         {/* Left Pane: Hairline-Divided Schedule List */}
         <section
           aria-label={t("Schedule list", "定时任务列表")}
-          className="border-b border-border lg:border-r lg:border-b-0"
+          className={
+            embedded
+              ? "flex min-h-0 flex-col border-b border-border lg:border-r lg:border-b-0"
+              : "border-b border-border lg:border-r lg:border-b-0"
+          }
         >
-          <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2 text-xs">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2">
               {totalScheduleCount > 0 ? (
                 <Checkbox
@@ -1349,8 +1459,8 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
             </span>
           </div>
 
-          {totalScheduleCount > 0 ? (
-            <div className="space-y-2 border-b border-border bg-card/40 px-3 py-2 text-xs">
+          {totalScheduleCount > 0 || botFilterId ? (
+            <div className="shrink-0 space-y-2 border-b border-border bg-card/40 px-3 py-2 text-xs">
               <div className="relative">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
@@ -1362,12 +1472,57 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                 />
               </div>
 
+              {bots.length > 0 || botFilterId ? (
+                <div className="flex items-center gap-1.5" data-botvis-schedules-bot-filter="">
+                  <Select
+                    value={botFilterId ?? "__all__"}
+                    onValueChange={(value) => handleBotFilterChange(value)}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="h-7 min-w-0 flex-1 text-[11px]"
+                      aria-label={t("Filter by Bot", "按 Bot 筛选")}
+                    >
+                      <BotIcon className="size-3 shrink-0 text-muted-foreground" />
+                      <SelectValue>
+                        {activeFilterBotName
+                          ? t(`Bot: ${activeFilterBotName}`, `当前 Bot：${activeFilterBotName}`)
+                          : t("All Bots", "全部 Bot")}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="__all__">{t("All Bots", "全部 Bot")}</SelectItem>
+                      {bots.map((bot) => (
+                        <SelectItem key={bot.id} value={bot.id}>
+                          {bot.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {botFilterId ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="shrink-0 text-[11px]"
+                      onClick={() => handleBotFilterChange(null)}
+                    >
+                      <XIcon className="size-3" />
+                      {t("All", "查看全部")}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
                     {
                       id: "all" as const,
-                      label: t(`All (${totalScheduleCount})`, `全部 (${totalScheduleCount})`),
+                      label: t(
+                        `All (${scopedTotalScheduleCount})`,
+                        `全部 (${scopedTotalScheduleCount})`,
+                      ),
                     },
                     {
                       id: "enabled" as const,
@@ -1398,7 +1553,7 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
 
           {activeCheckedCount > 0 ? (
             <div
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/8 px-3 py-2 text-xs"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-primary/25 bg-primary/8 px-3 py-2 text-xs"
               data-botvis-schedules-batch-bar=""
             >
               <div className="flex items-center gap-1.5 font-medium text-foreground">
@@ -1483,7 +1638,13 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
               {t("No schedules match your current filter.", "当前筛选条件下没有匹配的定时任务。")}
             </div>
           ) : (
-            <div className="divide-y divide-border">
+            <div
+              className={
+                embedded
+                  ? "min-h-0 flex-1 divide-y divide-border overflow-y-auto"
+                  : "divide-y divide-border"
+              }
+            >
               {filteredBotvisSchedules.map((schedule) => {
                 const rowKey = `botvis:${schedule.id}`;
                 const selected = effectiveSelectedKey === rowKey;
@@ -1726,7 +1887,11 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
         {/* Right Pane: Schedule Detail + Hairline Occurrence History Table */}
         <section
           aria-label={t("Occurrence history", "执行记录")}
-          className="min-w-0 bg-background text-xs"
+          className={
+            embedded
+              ? "min-h-0 min-w-0 overflow-y-auto bg-background text-xs"
+              : "min-w-0 bg-background text-xs"
+          }
         >
           {!selectedSchedule && !selectedHostTask ? (
             <div className="px-6 py-16 text-center text-muted-foreground">
@@ -1835,17 +2000,20 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
                         ? t("Running...", "执行中...")
                         : t("Run Now", "立即运行")}
                     </Button>
-                    {primaryEnvironmentId ? (
+                    {activeEnvironmentId ? (
                       <Button
                         size="xs"
                         variant="ghost"
                         onClick={() => {
-                          void navigate({
-                            to: "/settings/scheduled-tasks",
-                            search: {
-                              environmentId: primaryEnvironmentId,
-                              taskId: selectedHostTask.id as never,
-                            },
+                          const fullHostTask =
+                            hostTasksQuery.data?.tasks.find(
+                              (entry) => entry.id === selectedHostTask.id,
+                            ) ?? null;
+                          if (!fullHostTask) return;
+                          setEditorDialog({
+                            kind: "project",
+                            environmentId: activeEnvironmentId,
+                            task: fullHostTask,
                           });
                         }}
                       >
@@ -2755,43 +2923,72 @@ export function BotvisSchedulesContent({ embedded = true }: { readonly embedded?
     </div>
   );
 
-  if (embedded) return body;
+  const editorModal = editorDialog ? (
+    <ScheduledTaskEditorDialog
+      key={
+        editorDialog.kind === "bot"
+          ? `bot:${editorDialog.schedule?.id ?? "new"}`
+          : `${editorDialog.environmentId}:${editorDialog.task?.id ?? "new"}`
+      }
+      initialEnvironmentId={editorDialog.environmentId}
+      initialTargetKind={editorDialog.kind}
+      task={editorDialog.kind === "project" ? editorDialog.task : null}
+      botSchedule={editorDialog.kind === "bot" ? editorDialog.schedule : null}
+      onClose={() => {
+        setEditorDialog(null);
+        void loadSchedules();
+        hostTasksQuery.refresh();
+      }}
+    />
+  ) : null;
+
+  if (embedded) {
+    return (
+      <>
+        {body}
+        {editorModal}
+      </>
+    );
+  }
 
   return (
-    <BotvisShell
-      section="schedules"
-      title={t("Schedules", "定时任务")}
-      leading={
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            data-botvis-back-to-chat=""
-            title={
-              chatReturnTarget
-                ? t(
-                    `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                    `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                  )
-                : t("Back to Chat", "返回对话")
-            }
-            onClick={() => {
-              consumeBotvisChatReturnTarget();
-              setBotvisWorkspaceMode("bot");
-              void navigate({ to: "/$", params: { _splat: "botvis" } });
-            }}
-          >
-            <ArrowLeftIcon className="size-3.5" />
-            <span>{t("Back to Chat", "返回对话")}</span>
-          </Button>
-          <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-        </div>
-      }
-      actions={headerActions}
-    >
-      {body}
-    </BotvisShell>
+    <>
+      <BotvisShell
+        section="schedules"
+        title={t("Schedules", "定时任务")}
+        leading={
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-botvis-back-to-chat=""
+              title={
+                chatReturnTarget
+                  ? t(
+                      `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                      `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
+                    )
+                  : t("Back to Chat", "返回对话")
+              }
+              onClick={() => {
+                consumeBotvisChatReturnTarget();
+                setBotvisWorkspaceMode("bot");
+                void navigate({ to: "/$", params: { _splat: "botvis" } });
+              }}
+            >
+              <ArrowLeftIcon className="size-3.5" />
+              <span>{t("Back to Chat", "返回对话")}</span>
+            </Button>
+            <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+          </div>
+        }
+        actions={headerActions}
+      >
+        {body}
+      </BotvisShell>
+      {editorModal}
+    </>
   );
 }
 
@@ -2799,10 +2996,17 @@ export default function BotvisSchedulesView() {
   return <BotvisSchedulesContent embedded={false} />;
 }
 
-export function BotvisSchedulesSettingsPage() {
+export function BotvisSchedulesSettingsPage(props?: {
+  readonly initialEnvironmentId?: EnvironmentId | undefined;
+  readonly initialTaskId?: ScheduledTaskId | undefined;
+}) {
   return (
-    <div className="p-4 sm:p-6">
-      <BotvisSchedulesContent embedded />
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 sm:p-6">
+      <BotvisSchedulesContent
+        embedded
+        initialEnvironmentId={props?.initialEnvironmentId}
+        initialTaskId={props?.initialTaskId}
+      />
     </div>
   );
 }

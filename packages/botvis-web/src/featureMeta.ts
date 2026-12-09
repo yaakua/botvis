@@ -29,12 +29,6 @@ export const BOTVIS_WEB_FEATURE_META = {
       path: "/settings/botvis-vault" as const,
       order: 52,
     },
-    {
-      id: "botvis.schedules",
-      label: "Bot Schedules",
-      path: "/settings/botvis-schedules" as const,
-      order: 54,
-    },
   ],
   rightPanelSurfaces: [
     {
@@ -48,6 +42,18 @@ export const BOTVIS_WEB_FEATURE_META = {
       label: "Quick Commands",
       description: "Project quick script commands, AI command proposals, and live structured logs.",
       shortcut: "Q" as const,
+    },
+    {
+      id: "botvis.bot-tasks",
+      label: "Bot Tasks",
+      description: "Tasks dispatched by this Bot, pending confirmations, and recent completions.",
+      shortcut: "J" as const,
+    },
+    {
+      id: "botvis.bot-schedules",
+      label: "Schedules",
+      description: "Scheduled tasks linked to this Bot and their recent execution history.",
+      shortcut: "C" as const,
     },
   ],
 } as const;

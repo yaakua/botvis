@@ -1,0 +1,31 @@
+# Example Caddy configurations for deploying three public Botvis relay nodes:
+#   - Domestic (cn):   botvis.youidian.com
+#   - Hong Kong (hk):  hk-relay.botvis.dev
+#   - Global (global): global-relay.botvis.dev
+#
+# Deploy one Caddy + botvis-relay pair per server and keep only that server's site block.
+# Caddy automatically provisions Let's Encrypt TLS certificates and supports HTTP/SSE/WebSocket.
+
+# --- Node 1: Domestic (cn) ---
+# RELAY_REGION=cn RELAY_LABEL=中国 RELAY_PUBLIC_URL=https://botvis.youidian.com
+botvis.youidian.com {
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
+
+# --- Node 2: Hong Kong (hk) ---
+# RELAY_REGION=hk RELAY_LABEL=香港 RELAY_PUBLIC_URL=https://hk-relay.botvis.dev
+hk-relay.botvis.dev {
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
+
+# --- Node 3: Global (global) ---
+# RELAY_REGION=global RELAY_LABEL=海外 RELAY_PUBLIC_URL=https://global-relay.botvis.dev
+global-relay.botvis.dev {
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}

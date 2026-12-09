@@ -159,7 +159,7 @@ describe("CommandPalette open intents", () => {
 
     openCommandPalette({});
     await expect
-      .element(page.getByPlaceholder("Search commands, projects, and threads..."))
+      .element(page.getByPlaceholder("Search bots, projects, threads, and commands..."))
       .toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     await expect
@@ -178,7 +178,7 @@ describe("CommandPalette open intents", () => {
 
     openCommandPalette({ query: "acme" });
 
-    const input = page.getByPlaceholder("Search commands, projects, and threads...");
+    const input = page.getByPlaceholder("Search bots, projects, threads, and commands...");
     await expect.element(input).toHaveFocus();
     await expect.element(input).toHaveValue("acme");
   });

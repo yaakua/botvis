@@ -60,6 +60,9 @@ func (m *mockRouter) ResolveBotProjects(ctx context.Context, botID string) (doma
 func (m *mockRouter) ListBotRoster(context.Context) ([]domain.BotRosterItem, error) {
 	return nil, nil
 }
+func (m *mockRouter) MarkBotRead(context.Context, string, domain.MarkBotReadInput) (domain.MarkBotReadResult, error) {
+	return domain.MarkBotReadResult{}, nil
+}
 func (m *mockRouter) GetBotActivity(context.Context, string) (domain.BotActivity, error) {
 	return domain.BotActivity{}, nil
 }

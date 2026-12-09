@@ -92,7 +92,10 @@ it.each(STATES.map((state) => [state.name, state] as const))(
       // A notice that ended is inert while it fades out; only a fading state may have one.
       // The icon column's undo tile portals out of the footer and leaves a hidden anchor.
       const notices = [...footer.children].filter(
-        (child) => child !== row && !(child as HTMLElement).hidden,
+        (child) =>
+          child !== row &&
+          !child.hasAttribute("data-sidebar-host-switcher") &&
+          !(child as HTMLElement).hidden,
       );
       const leaving = notices.filter((notice) => notice.hasAttribute("inert"));
       expect(leaving.length).toBeLessThanOrEqual(state.options.undo === "fading" ? 1 : 0);

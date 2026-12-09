@@ -85,6 +85,8 @@ describe("selectCoreProjectTags", () => {
       { name: "missing-proj", path: "/repos/missing/" },
       { name: "legacy-proj", path: "/repos/legacy" },
       { name: "enriched-proj", path: "/repos/enriched" },
+      { name: "Botvis", path: "/Users/dev/.botvis/botvis-chat" },
+      { name: "Botvis", path: "/Users/dev/workspace/botvis/.botvis-verify/botvis-chat" },
     ];
     const existing = [
       {

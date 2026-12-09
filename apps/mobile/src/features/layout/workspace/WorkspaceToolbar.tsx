@@ -19,14 +19,19 @@ import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardComma
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
-import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
+import {
+  useCompactWorkspaceTabs,
+  useFloatingWorkspaceTabs,
+  useSidebarWorkspaceTabs,
+} from "./useSystemWorkspaceTabBar";
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 
 const SEARCH_LABELS = {
-  threads: msg("Search threads"),
-  pullRequests: msg("Search pull requests"),
-  issues: msg("Search issues"),
+  bots: msg("Search Bots"),
+  projects: msg("Search projects"),
+  threads: msg("Search sessions"),
+  schedules: msg("Search schedules"),
   settings: msg("Search settings"),
 } as const;
 
@@ -39,6 +44,7 @@ export function WorkspaceToolbar(props: {
   const workspace = useWorkspaceTabs()!;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
+  const compactTabs = useCompactWorkspaceTabs();
   const sidebarTabs = useSidebarWorkspaceTabs();
   const floatingTabs = useFloatingWorkspaceTabs();
   const duoSearch = NATIVE_LIQUID_GLASS_SUPPORTED && isDuoDevice(deviceType);
@@ -56,7 +62,7 @@ export function WorkspaceToolbar(props: {
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
-  const searchLabel = m(SEARCH_LABELS[selectedTab === "usage" ? "threads" : selectedTab]);
+  const searchLabel = m(SEARCH_LABELS[selectedTab]);
   const { isTabActive: isListTabActive } = workspace;
   // A retained tab slot stays mounted while another is shown.
   const isTabActive = (tab: typeof selectedTab) =>
@@ -204,7 +210,8 @@ export function WorkspaceToolbar(props: {
           isDuoDevice(deviceType) ||
           (deviceType === "pad" && layout.usesSplitView) ||
           sidebarTabs === "picker" ||
-          floatingTabs ? null : (
+          floatingTabs ||
+          compactTabs ? null : (
             <Toolbar.Button
               accessibilityLabel={compose.label}
               icon="square.and.pencil"

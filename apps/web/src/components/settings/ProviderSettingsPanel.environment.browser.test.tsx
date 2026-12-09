@@ -142,6 +142,7 @@ vi.mock(import("./settingsLayout"), async (original) => ({
     title,
     description,
     status,
+    resetAction,
     control,
     children,
   }: {
@@ -149,11 +150,13 @@ vi.mock(import("./settingsLayout"), async (original) => ({
     title: ReactNode;
     description?: ReactNode;
     status?: ReactNode;
+    resetAction?: ReactNode;
     control?: ReactNode;
     children?: ReactNode;
   }) => (
     <div id={id}>
       <h4>{title}</h4>
+      {resetAction}
       {description}
       {status}
       {control}
@@ -808,5 +811,140 @@ describe("EnvironmentProviderSettings health check interval", () => {
 
     await expect.element(input).toHaveValue("300");
     expect(state.updateSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("EnvironmentProviderSettings default agent", () => {
+  it("shows the default badge on the active agent and lets the user switch agent, account, model, and reset", async () => {
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const claudeWorkId = ProviderInstanceId.make("claudeAgent_work");
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      defaultModelSelection: { instanceId: claudeId, model: "claude-sonnet-4-5" },
+      providerInstances: {
+        [claudeWorkId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude Work",
+          enabled: true,
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        models: [
+          {
+            slug: "claude-sonnet-4-5",
+            name: "Claude Sonnet 4.5",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+          {
+            slug: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: claudeWorkId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude Work",
+        models: [
+          {
+            slug: "claude-sonnet-4-5",
+            name: "Claude Sonnet 4.5",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(panel());
+
+    const claudeGroup = screen.container.querySelector('[data-provider-group="claudeAgent"]');
+    expect(claudeGroup?.textContent).toContain("Default");
+    const codexGroup = screen.container.querySelector('[data-provider-group="codex"]');
+    expect(codexGroup?.textContent).not.toContain("Default");
+
+    const trigger = screen.getByRole("combobox", { name: "Default agent" });
+    await expect.element(trigger).toHaveTextContent("Claude");
+
+    const accountTrigger = screen.getByRole("combobox", { name: "Default account" });
+    await expect.element(accountTrigger).toHaveTextContent("Auto-switch account");
+    await userEvent.click(accountTrigger);
+    await expect
+      .element(page.getByRole("option", { name: /Auto-switch account/ }))
+      .toHaveAttribute("aria-selected", "true");
+    await userEvent.click(page.getByRole("option", { name: "Claude Work" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: { instanceId: claudeWorkId, model: "claude-sonnet-4-5" },
+      autoSwitchProviderAccounts: false,
+    });
+
+    state.updateSettings.mockClear();
+    state.settings = {
+      ...state.settings,
+      defaultModelSelection: { instanceId: claudeWorkId, model: "claude-sonnet-4-5" },
+      autoSwitchProviderAccounts: false,
+    };
+    await screen.rerender(panel());
+    await expect.element(accountTrigger).toHaveTextContent("Claude Work");
+    await userEvent.click(accountTrigger);
+    await userEvent.click(page.getByRole("option", { name: /Auto-switch account/ }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      autoSwitchProviderAccounts: true,
+    });
+
+    state.updateSettings.mockClear();
+    state.settings = {
+      ...state.settings,
+      defaultModelSelection: { instanceId: claudeId, model: "claude-sonnet-4-5" },
+      autoSwitchProviderAccounts: true,
+    };
+    await screen.rerender(panel());
+    const modelTrigger = screen.getByRole("combobox", { name: "Default model" });
+    await expect.element(modelTrigger).toHaveTextContent("Claude Sonnet 4.5");
+    await userEvent.click(modelTrigger);
+    await userEvent.click(page.getByRole("option", { name: "Claude Opus 4.6" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: { instanceId: claudeId, model: "claude-opus-4-6" },
+    });
+
+    state.updateSettings.mockClear();
+    await userEvent.click(trigger);
+    await userEvent.click(page.getByRole("option", { name: "Codex" }));
+
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: { instanceId: codexId, model: "gpt-5.4" },
+    });
+
+    state.updateSettings.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Reset default agent to default" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: null,
+    });
   });
 });

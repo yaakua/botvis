@@ -145,7 +145,11 @@ export function SnapShotSettings() {
   const feedbackUnavailable = snapShotFeedbackUnavailableMessage(state, messages);
   const managedShortcut = state?.linuxBackend === "niri" || state?.linuxBackend === "hyprland";
   const shortcutChanged = !managedShortcut && !sameSnapShotShortcut(candidate, savedShortcut);
-  const displayShortcut = shortcutChanged ? candidate : (state?.shortcut ?? savedShortcut);
+  const displayShortcut = shortcutChanged
+    ? candidate
+    : state?.shortcut && typeof state.shortcut === "object"
+      ? state.shortcut
+      : savedShortcut;
   const candidateConflict = shortcutChanged
     ? snapShotKeybindingConflict(candidate, keybindings)
     : null;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
-import { Trash2Icon } from "lucide-react";
+import { ShuffleIcon, Trash2Icon } from "lucide-react";
 import type {
   BotMemoryPolicy,
   BotProjectScope,
@@ -26,6 +26,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { usePrimarySettings } from "~/hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { providerInstanceEntriesFor } from "~/providerInstances";
@@ -90,6 +91,7 @@ export interface BotEditorDialogProps {
 
 export interface BotEditorFormProps extends Omit<BotEditorDialogProps, "open" | "onClose"> {
   readonly inline?: boolean | undefined;
+  readonly initialSavedNotice?: boolean | undefined;
   readonly onClose?: (() => void) | undefined;
 }
 
@@ -100,6 +102,7 @@ export function BotEditorForm({
   projects,
   rootGroups,
   inline = false,
+  initialSavedNotice = false,
   onClose,
   onSaved,
   onDeleted,
@@ -157,7 +160,7 @@ export function BotEditorForm({
   const [memoryPolicy, setMemoryPolicy] = useState<BotMemoryPolicy>(initialPolicy);
 
   const [submitting, setSubmitting] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(initialSavedNotice);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -307,32 +310,61 @@ export function BotEditorForm({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-4 rounded-lg border border-border bg-background p-3">
-        <div className="flex size-16 shrink-0 items-center justify-center rounded-xl bg-muted/40">
-          {useBrandAvatar ? (
-            <BotvisBrandCharacter state="idle" size={56} decorative />
-          ) : (
-            <ConfigurableBotCharacter
-              appearance={{ shape: avatarShape, color: avatarColor, accessory: "none" }}
-              state="idle"
-              size={56}
-              decorative
+      <div className="flex flex-wrap items-center gap-4 rounded-xl border border-border bg-background p-3.5">
+        <div className="relative flex size-18 shrink-0 items-center justify-center rounded-2xl bg-muted/40">
+          <div
+            key={useBrandAvatar ? "brand" : `${avatarShape}:${avatarColor}`}
+            className="cbc-preview-pop"
+          >
+            {useBrandAvatar ? (
+              <BotvisBrandCharacter state="idle" active size={64} decorative />
+            ) : (
+              <ConfigurableBotCharacter
+                appearance={{ shape: avatarShape, color: avatarColor, accessory: "none" }}
+                state="idle"
+                active
+                phaseSeed={bot?.id ?? "editor-preview"}
+                size={64}
+                decorative
+              />
+            )}
+          </div>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t("Randomize appearance", "随机外观")}
+                  onClick={() => {
+                    const nextShape = botShapes[Math.floor(Math.random() * botShapes.length)]?.id;
+                    const nextColor = botColors[Math.floor(Math.random() * botColors.length)]?.id;
+                    setUseBrandAvatar(false);
+                    if (nextShape) setAvatarShape(nextShape);
+                    if (nextColor) setAvatarColor(nextColor);
+                  }}
+                  className="absolute -right-1.5 -bottom-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs transition-transform hover:scale-105 hover:text-foreground active:scale-95"
+                >
+                  <ShuffleIcon className="size-3" />
+                </button>
+              }
             />
-          )}
+            <TooltipPopup side="bottom">{t("Randomize appearance", "随机外观")}</TooltipPopup>
+          </Tooltip>
         </div>
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap gap-1">
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="flex flex-wrap gap-1.5">
             {isDefaultBot ? (
               <button
                 type="button"
                 aria-label="Botvis"
                 aria-pressed={useBrandAvatar}
+                data-bot-interactive=""
                 onClick={() => setUseBrandAvatar(true)}
-                className={`flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                  useBrandAvatar ? "bg-accent ring-1 ring-foreground/40" : "hover:bg-accent/50"
+                className={`flex size-9 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                  useBrandAvatar ? "bg-accent ring-2 ring-foreground/40" : "hover:bg-accent/55"
                 }`}
               >
-                <BotvisBrandCharacter state="idle" size={26} decorative />
+                <BotvisBrandCharacter state="idle" size={30} decorative />
               </button>
             ) : null}
             {botShapes.map((shape) => {
@@ -343,25 +375,26 @@ export function BotEditorForm({
                   type="button"
                   aria-label={shape.id}
                   aria-pressed={selected}
+                  data-bot-interactive=""
                   onClick={() => {
                     setUseBrandAvatar(false);
                     setAvatarShape(shape.id);
                   }}
-                  className={`flex size-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                    selected ? "bg-accent ring-1 ring-foreground/40" : "hover:bg-accent/50"
+                  className={`flex size-9 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                    selected ? "bg-accent ring-2 ring-foreground/40" : "hover:bg-accent/55"
                   }`}
                 >
                   <ConfigurableBotCharacter
                     appearance={{ shape: shape.id, color: avatarColor, accessory: "none" }}
                     state="idle"
-                    size={26}
+                    size={30}
                     decorative
                   />
                 </button>
               );
             })}
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {botColors.map((color) => {
               const selected = !useBrandAvatar && avatarColor === color.id;
               return (
@@ -374,10 +407,10 @@ export function BotEditorForm({
                     setUseBrandAvatar(false);
                     setAvatarColor(color.id);
                   }}
-                  className={`size-5 cursor-pointer rounded-full transition-transform ${
+                  className={`size-5.5 cursor-pointer rounded-full transition-transform ${
                     selected
                       ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
-                      : "hover:scale-105"
+                      : "hover:scale-110 active:scale-95"
                   }`}
                   style={{ backgroundColor: color.fill }}
                 />
@@ -943,13 +976,37 @@ function BotQuickCreateForm({
         ) : null}
 
         {/* Large centered Bot avatar preview (Grok Bot style) */}
-        <div className="flex flex-col items-center justify-center pt-1">
-          <ConfigurableBotCharacter
-            appearance={{ shape, color, accessory: "none" }}
-            state="idle"
-            size={104}
-            decorative
-          />
+        <div className="relative flex flex-col items-center justify-center pt-1">
+          <div key={`${shape}:${color}`} className="cbc-preview-pop">
+            <ConfigurableBotCharacter
+              appearance={{ shape, color, accessory: "none" }}
+              state="idle"
+              active
+              phaseSeed="quick-create-preview"
+              size={112}
+              decorative
+            />
+          </div>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={t("Randomize appearance", "随机外观")}
+                  onClick={() => {
+                    const nextShape = botShapes[Math.floor(Math.random() * botShapes.length)]?.id;
+                    const nextColor = botColors[Math.floor(Math.random() * botColors.length)]?.id;
+                    if (nextShape) setShape(nextShape);
+                    if (nextColor) setColor(nextColor);
+                  }}
+                  className="absolute right-2 bottom-0 inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background/90 text-muted-foreground transition-transform hover:scale-105 hover:text-foreground active:scale-95"
+                >
+                  <ShuffleIcon className="size-3.5" />
+                </button>
+              }
+            />
+            <TooltipPopup side="bottom">{t("Randomize appearance", "随机外观")}</TooltipPopup>
+          </Tooltip>
         </div>
 
         {/* Single name input */}
@@ -977,15 +1034,16 @@ function BotQuickCreateForm({
                 type="button"
                 aria-label={item.id}
                 aria-pressed={selected}
+                data-bot-interactive=""
                 onClick={() => setShape(item.id)}
-                className={`flex size-11 cursor-pointer items-center justify-center rounded-xl transition-colors ${
-                  selected ? "bg-accent ring-2 ring-foreground/45" : "hover:bg-accent/50"
+                className={`flex size-12 cursor-pointer items-center justify-center rounded-2xl transition-colors ${
+                  selected ? "bg-accent ring-2 ring-foreground/45" : "hover:bg-accent/55"
                 }`}
               >
                 <ConfigurableBotCharacter
                   appearance={{ shape: item.id, color, accessory: "none" }}
                   state="idle"
-                  size={34}
+                  size={38}
                   decorative
                 />
               </button>
@@ -1007,7 +1065,7 @@ function BotQuickCreateForm({
                 className={`size-6.5 cursor-pointer rounded-full transition-transform ${
                   selected
                     ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
-                    : "hover:scale-105"
+                    : "hover:scale-110 active:scale-95"
                 }`}
                 style={{ backgroundColor: item.fill }}
               />

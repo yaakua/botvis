@@ -10,6 +10,10 @@ import type {
   QuickCommandCategory,
   QuickCommandProposalItem,
   QuickCommandScope,
+  Schedule,
+  ScheduleConcurrencyPolicy,
+  ScheduleMisfirePolicy,
+  ScheduleProjectScopeMode,
   Task,
   ThreadTurnEnrichmentPayload,
 } from "@botvis/contracts";
@@ -34,6 +38,7 @@ import {
   safeTransitionTaskStatus,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
+import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 
 export interface BotvisListProjectsArgs {
   readonly query?: string | undefined;
@@ -59,6 +64,29 @@ export interface BotvisListBotsArgs {
   readonly role?: BotvisBotRole | undefined;
   readonly includeDisabled?: boolean | undefined;
   readonly limit?: number | undefined;
+}
+
+export interface BotvisListSchedulesArgs {
+  readonly botId?: string | undefined;
+  readonly query?: string | undefined;
+  readonly includeDisabled?: boolean | undefined;
+  readonly limit?: number | undefined;
+}
+
+export interface BotvisUpdateScheduleArgs {
+  readonly scheduleId: string;
+  readonly name?: string | undefined;
+  readonly promptTemplate?: string | undefined;
+  readonly cron?: string | undefined;
+  readonly timezone?: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly projectScopeMode?: ScheduleProjectScopeMode | undefined;
+  readonly targetProjectIds?: ReadonlyArray<string> | undefined;
+  readonly filterTags?: ReadonlyArray<string> | undefined;
+  readonly concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
+  readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
+  readonly inheritBotMemory?: boolean | undefined;
+  readonly inheritBotSkills?: boolean | undefined;
 }
 
 export interface BotvisDispatchBotTaskArgs {
@@ -1612,6 +1640,381 @@ const PROPOSE_QUICK_COMMANDS_SCHEMA: JsonSchema.JsonSchema = {
   },
 };
 
+const SCHEDULE_PROJECT_SCOPE_MODES = new Set<ScheduleProjectScopeMode>([
+  "none",
+  "inherit_bot",
+  "filter",
+  "explicit",
+]);
+const SCHEDULE_CONCURRENCY_POLICIES = new Set<ScheduleConcurrencyPolicy>([
+  "allow",
+  "queue",
+  "skip",
+]);
+const SCHEDULE_MISFIRE_POLICIES = new Set<ScheduleMisfirePolicy>(["skip", "run_once", "catch_up"]);
+
+function normalizeScheduleLookupToken(raw: string): string {
+  return raw.trim().normalize("NFC").replace(/^botvis-schedule:/i, "").trim().toLowerCase();
+}
+
+function resolveBotIdFilter(
+  cp: BotvisControlPlane,
+  rawBotId: string | undefined,
+  callerBotId: string | null | undefined,
+): string | undefined {
+  const trimmed = rawBotId?.trim();
+  if (trimmed) {
+    if (trimmed.toLowerCase() === "all" || trimmed === "*") {
+      return undefined;
+    }
+    const bots = cp.store.listBots();
+    const lower = trimmed.normalize("NFC").toLowerCase();
+    const matched = bots.find(
+      (b) => b.id.toLowerCase() === lower || b.name.trim().normalize("NFC").toLowerCase() === lower,
+    );
+    return matched ? matched.id : trimmed;
+  }
+  return callerBotId ?? undefined;
+}
+
+function summarizeScheduleForTool(schedule: Schedule) {
+  return {
+    id: schedule.id,
+    name: schedule.name,
+    botId: schedule.botId,
+    enabled: schedule.enabled,
+    cron: schedule.cron,
+    timezone: schedule.timezone,
+    projectScopeMode: schedule.projectScopeMode ?? "inherit_bot",
+    targetProjectIds: schedule.targetProjectIds,
+    filterTags: schedule.filterTags ?? [],
+    concurrencyPolicy: schedule.concurrencyPolicy,
+    misfirePolicy: schedule.misfirePolicy,
+    inheritBotMemory: schedule.inheritBotMemory !== false,
+    inheritBotSkills: schedule.inheritBotSkills !== false,
+    promptTemplate: schedule.promptTemplate,
+    nextRunAt: schedule.nextRunAt,
+    lastRunAt: schedule.lastRunAt,
+    updatedAt: schedule.updatedAt,
+  };
+}
+
+export function queryBotvisSchedules(
+  cp: BotvisControlPlane,
+  args: BotvisListSchedulesArgs,
+  callerBotId?: string | null,
+) {
+  const effectiveBotId = resolveBotIdFilter(cp, args.botId, callerBotId);
+  let schedules = cp.store.schedules.listSchedules(effectiveBotId);
+
+  if (args.includeDisabled === false) {
+    schedules = schedules.filter((s) => s.enabled);
+  }
+
+  const query = args.query?.trim().normalize("NFC").toLowerCase();
+  if (query) {
+    schedules = schedules.filter((s) => {
+      const haystack = `${s.id} ${s.name} ${s.cron} ${s.timezone} ${s.promptTemplate}`
+        .normalize("NFC")
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }
+
+  const limit = Math.max(1, Math.min(args.limit ?? 30, 100));
+  const items = schedules.slice(0, limit).map(summarizeScheduleForTool);
+  return {
+    total: schedules.length,
+    returned: items.length,
+    botId: effectiveBotId ?? null,
+    schedules: items,
+  };
+}
+
+function resolveScheduleByIdOrName(
+  cp: BotvisControlPlane,
+  rawToken: string,
+  callerBotId?: string | null,
+): Schedule | null {
+  const trimmed = rawToken.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.replace(/^botvis-schedule:/i, "").trim();
+  const byExactId = cp.store.schedules.getSchedule(stripped);
+  if (byExactId) return byExactId;
+
+  const normalized = normalizeScheduleLookupToken(trimmed);
+  const compact = normalized.replace(/\s+/g, "");
+  const matchIn = (candidates: ReadonlyArray<Schedule>): Schedule | null =>
+    candidates.find((s) => s.id.toLowerCase() === normalized) ??
+    candidates.find((s) => s.name.trim().normalize("NFC").toLowerCase() === normalized) ??
+    candidates.find(
+      (s) => s.name.trim().normalize("NFC").toLowerCase().replace(/\s+/g, "") === compact,
+    ) ??
+    null;
+
+  if (callerBotId) {
+    const ownMatch = matchIn(cp.store.schedules.listSchedules(callerBotId));
+    if (ownMatch) return ownMatch;
+  }
+  return matchIn(cp.store.schedules.listSchedules());
+}
+
+export function updateBotvisSchedule(
+  cp: BotvisControlPlane,
+  args: BotvisUpdateScheduleArgs,
+  callerBotId?: string | null,
+) {
+  const scheduleToken = args.scheduleId?.trim() ?? "";
+  if (!scheduleToken) {
+    throw new Error("Field 'scheduleId' is required. Call botvis_list_schedules first to inspect schedules.");
+  }
+
+  const existing = resolveScheduleByIdOrName(cp, scheduleToken, callerBotId);
+  if (!existing) {
+    throw new Error(
+      `Unknown schedule "${scheduleToken}". Call botvis_list_schedules first to inspect valid schedule IDs and names.`,
+    );
+  }
+
+  const patch: Partial<Omit<Schedule, "id" | "createdAt">> = {};
+  const changes: Record<string, { readonly before: unknown; readonly after: unknown }> = {};
+
+  const recordChange = <K extends keyof Omit<Schedule, "id" | "createdAt">>(
+    key: K,
+    before: unknown,
+    after: Schedule[K],
+  ) => {
+    const same = Array.isArray(before) && Array.isArray(after)
+      ? before.length === after.length && before.every((v, i) => v === after[i])
+      : before === after;
+    if (!same) {
+      patch[key] = after;
+      changes[String(key)] = { before, after };
+    }
+  };
+
+  if (args.name !== undefined) {
+    const trimmedName = args.name.trim();
+    if (!trimmedName) {
+      throw new Error("Field 'name' cannot be empty.");
+    }
+    recordChange("name", existing.name, trimmedName);
+  }
+
+  if (args.promptTemplate !== undefined) {
+    const trimmedPrompt = args.promptTemplate.trim();
+    if (!trimmedPrompt) {
+      throw new Error("Field 'promptTemplate' cannot be empty.");
+    }
+    recordChange("promptTemplate", existing.promptTemplate, trimmedPrompt);
+  }
+
+  if (args.cron !== undefined) {
+    const trimmedCron = args.cron.trim();
+    if (!isPlausibleFiveFieldCron(trimmedCron)) {
+      throw new Error(
+        `Invalid 5-field cron expression "${trimmedCron}". Expected standard Unix 5-field cron (min hour dom month dow), e.g. "0 10 1 * *".`,
+      );
+    }
+    recordChange("cron", existing.cron, trimmedCron);
+  }
+
+  if (args.timezone !== undefined) {
+    const trimmedTz = args.timezone.trim();
+    if (!trimmedTz) {
+      throw new Error("Field 'timezone' cannot be empty.");
+    }
+    recordChange("timezone", existing.timezone, trimmedTz);
+  }
+
+  if (args.enabled !== undefined) {
+    recordChange("enabled", existing.enabled, Boolean(args.enabled));
+  }
+
+  if (args.projectScopeMode !== undefined) {
+    if (!SCHEDULE_PROJECT_SCOPE_MODES.has(args.projectScopeMode)) {
+      throw new Error(
+        `Invalid projectScopeMode "${String(args.projectScopeMode)}". Allowed: none, inherit_bot, filter, explicit.`,
+      );
+    }
+    recordChange("projectScopeMode", existing.projectScopeMode ?? "inherit_bot", args.projectScopeMode);
+  }
+
+  if (args.targetProjectIds !== undefined) {
+    const allProjects = cp.store.listProjects();
+    const resolvedIds: string[] = [];
+    const missing: string[] = [];
+    for (const rawToken of args.targetProjectIds) {
+      const token = rawToken.trim();
+      if (!token) continue;
+      const lower = token.toLowerCase();
+      const matched = allProjects.find(
+        (p) =>
+          p.id === token ||
+          p.name.trim().toLowerCase() === lower ||
+          (p.aliases ?? []).some((a) => a.trim().toLowerCase() === lower),
+      );
+      if (matched) {
+        if (!resolvedIds.includes(matched.id)) resolvedIds.push(matched.id);
+      } else {
+        missing.push(token);
+      }
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `Unknown project(s) in targetProjectIds: ${missing.join(", ")}. Call botvis_list_projects first to inspect valid project IDs.`,
+      );
+    }
+    recordChange("targetProjectIds", existing.targetProjectIds, resolvedIds);
+  }
+
+  if (args.filterTags !== undefined) {
+    const normalizedTags = Array.from(
+      new Set(args.filterTags.map((t) => t.trim()).filter(Boolean)),
+    );
+    recordChange("filterTags", existing.filterTags ?? [], normalizedTags);
+  }
+
+  if (args.concurrencyPolicy !== undefined) {
+    if (!SCHEDULE_CONCURRENCY_POLICIES.has(args.concurrencyPolicy)) {
+      throw new Error(
+        `Invalid concurrencyPolicy "${String(args.concurrencyPolicy)}". Allowed: allow, queue, skip.`,
+      );
+    }
+    recordChange("concurrencyPolicy", existing.concurrencyPolicy, args.concurrencyPolicy);
+  }
+
+  if (args.misfirePolicy !== undefined) {
+    if (!SCHEDULE_MISFIRE_POLICIES.has(args.misfirePolicy)) {
+      throw new Error(
+        `Invalid misfirePolicy "${String(args.misfirePolicy)}". Allowed: skip, run_once, catch_up.`,
+      );
+    }
+    recordChange("misfirePolicy", existing.misfirePolicy, args.misfirePolicy);
+  }
+
+  if (args.inheritBotMemory !== undefined) {
+    recordChange("inheritBotMemory", existing.inheritBotMemory !== false, Boolean(args.inheritBotMemory));
+  }
+
+  if (args.inheritBotSkills !== undefined) {
+    recordChange("inheritBotSkills", existing.inheritBotSkills !== false, Boolean(args.inheritBotSkills));
+  }
+
+  const changedFields = Object.keys(changes);
+  if (changedFields.length === 0) {
+    return {
+      ok: true,
+      changedFields: [],
+      changes: {},
+      schedule: summarizeScheduleForTool(existing),
+    };
+  }
+
+  const updated = cp.store.schedules.updateSchedule(existing.id, patch);
+  cp.publishDomainEvent("schedule", updated.id, "schedule.updated", { schedule: updated });
+  return {
+    ok: true,
+    changedFields,
+    changes,
+    schedule: summarizeScheduleForTool(updated),
+  };
+}
+
+const LIST_SCHEDULES_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    botId: {
+      type: "string",
+      description:
+        "Optional Bot ID or name to filter schedules. Defaults to the current Bot when called inside a Bot conversation; pass 'all' to list schedules across all Bots.",
+    },
+    query: {
+      type: "string",
+      description: "Optional keyword filter matching schedule id, name, cron, or promptTemplate.",
+    },
+    includeDisabled: {
+      type: "boolean",
+      description: "Include paused/disabled schedules (defaults to true).",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 100,
+      description: "Maximum number of schedules to return (default 30).",
+    },
+  },
+};
+
+const UPDATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["scheduleId"],
+  properties: {
+    scheduleId: {
+      type: "string",
+      description:
+        "Target schedule ID or exact schedule name (obtain via botvis_list_schedules or from [Mentioned Schedule Context]).",
+    },
+    name: {
+      type: "string",
+      description: "Updated schedule display name.",
+    },
+    promptTemplate: {
+      type: "string",
+      description:
+        "Complete revised prompt template executed when the schedule triggers. Preserve existing steps/constraints the user did not ask to remove.",
+    },
+    cron: {
+      type: "string",
+      description:
+        "Standard 5-field Unix cron expression (min hour dom month dow), e.g. '0 10 1 * *' or '30 9 * * 1-5'.",
+    },
+    timezone: {
+      type: "string",
+      description: "IANA timezone string, e.g. 'Asia/Shanghai' or 'UTC'.",
+    },
+    enabled: {
+      type: "boolean",
+      description: "Set true to enable the schedule or false to pause it.",
+    },
+    projectScopeMode: {
+      type: "string",
+      enum: ["none", "inherit_bot", "filter", "explicit"],
+      description: "How target projects are selected when the schedule runs.",
+    },
+    targetProjectIds: {
+      type: "array",
+      items: { type: "string" },
+      description: "Explicit project IDs or exact names (used when projectScopeMode is 'explicit').",
+    },
+    filterTags: {
+      type: "array",
+      items: { type: "string" },
+      description: "Project tag filters (used when projectScopeMode is 'filter').",
+    },
+    concurrencyPolicy: {
+      type: "string",
+      enum: ["allow", "queue", "skip"],
+      description: "Behavior when a previous occurrence is still active.",
+    },
+    misfirePolicy: {
+      type: "string",
+      enum: ["skip", "run_once", "catch_up"],
+      description: "Behavior for missed runs while offline.",
+    },
+    inheritBotMemory: {
+      type: "boolean",
+      description: "Whether scheduled runs inherit the owning Bot's memory.",
+    },
+    inheritBotSkills: {
+      type: "boolean",
+      description: "Whether scheduled runs inherit the owning Bot's skills.",
+    },
+  },
+};
+
 const LIST_BOTS_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   additionalProperties: false,
@@ -1733,6 +2136,28 @@ const BotvisProposeQuickCommandsTool = Tool.dynamic("botvis_propose_quick_comman
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisListSchedulesTool = Tool.dynamic("botvis_list_schedules", {
+  description:
+    "List Botvis scheduled tasks (defaults to the current Bot's schedules in Bot View, including paused ones) to inspect their cron, timezone, scope, and promptTemplate.",
+  parameters: LIST_SCHEDULES_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisUpdateScheduleTool = Tool.dynamic("botvis_update_schedule", {
+  description:
+    "Directly update a Botvis scheduled task's configuration or promptTemplate (takes effect immediately). Returns changedFields and before/after diffs so you can clearly report what changed.",
+  parameters: UPDATE_SCHEDULE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   BotvisListProjectsTool,
   BotvisDispatchProjectTaskTool,
@@ -1740,6 +2165,8 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisDispatchBotTaskTool,
   BotvisListQuickCommandsTool,
   BotvisProposeQuickCommandsTool,
+  BotvisListSchedulesTool,
+  BotvisUpdateScheduleTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -1915,6 +2342,89 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 new McpSchema.CallToolResult({
                   isError: false,
                   content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_list_schedules: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisListSchedulesArgs = {
+            botId: typeof raw.botId === "string" ? raw.botId : undefined,
+            query: typeof raw.query === "string" ? raw.query : undefined,
+            includeDisabled:
+              typeof raw.includeDisabled === "boolean" ? raw.includeDisabled : undefined,
+            limit: typeof raw.limit === "number" ? raw.limit : undefined,
+          };
+          const result = queryBotvisSchedules(cp, args, caller.botId);
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          });
+        }),
+      ),
+      botvis_update_schedule: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisUpdateScheduleArgs = {
+            scheduleId: typeof raw.scheduleId === "string" ? raw.scheduleId : "",
+            name: typeof raw.name === "string" ? raw.name : undefined,
+            promptTemplate:
+              typeof raw.promptTemplate === "string" ? raw.promptTemplate : undefined,
+            cron: typeof raw.cron === "string" ? raw.cron : undefined,
+            timezone: typeof raw.timezone === "string" ? raw.timezone : undefined,
+            enabled: typeof raw.enabled === "boolean" ? raw.enabled : undefined,
+            projectScopeMode:
+              typeof raw.projectScopeMode === "string"
+                ? (raw.projectScopeMode as ScheduleProjectScopeMode)
+                : undefined,
+            targetProjectIds: Array.isArray(raw.targetProjectIds)
+              ? raw.targetProjectIds.filter((item): item is string => typeof item === "string")
+              : undefined,
+            filterTags: Array.isArray(raw.filterTags)
+              ? raw.filterTags.filter((item): item is string => typeof item === "string")
+              : undefined,
+            concurrencyPolicy:
+              typeof raw.concurrencyPolicy === "string"
+                ? (raw.concurrencyPolicy as ScheduleConcurrencyPolicy)
+                : undefined,
+            misfirePolicy:
+              typeof raw.misfirePolicy === "string"
+                ? (raw.misfirePolicy as ScheduleMisfirePolicy)
+                : undefined,
+            inheritBotMemory:
+              typeof raw.inheritBotMemory === "boolean" ? raw.inheritBotMemory : undefined,
+            inheritBotSkills:
+              typeof raw.inheritBotSkills === "boolean" ? raw.inheritBotSkills : undefined,
+          };
+          return yield* Effect.try({
+            try: () => updateBotvisSchedule(cp, args, caller.botId),
+            catch: (err) => ({
+              _tag: "BotvisScheduleUpdateError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
                 }),
               onFailure: (err) =>
                 new McpSchema.CallToolResult({

@@ -909,6 +909,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
               project: {
                 ...project,
                 repositoryIdentity: enrichment.repositoryIdentity,
+                ...(enrichment.derivedTags && enrichment.derivedTags.length > 0
+                  ? { derivedTags: enrichment.derivedTags }
+                  : {}),
               },
               repositoryIdentityResolved: enrichment.repositoryIdentityResolved,
             })),
@@ -1306,22 +1309,29 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       );
 
     const enrichmentRefreshes = Stream.fromSubscription(enrichmentChanges).pipe(
-      Stream.filter((change) => change.repositoryIdentityResolved),
+      Stream.filter(
+        (change) => change.repositoryIdentityResolved || change.derivedTagsResolved === true,
+      ),
       Stream.groupedWithin(64, Duration.millis(25)),
       Stream.mapEffect((changes) =>
         Effect.gen(function* () {
-          const identities = new Map(
-            Array.from(changes, (change) => [
-              change.workspaceRoot,
-              change.enrichment.repositoryIdentity,
-            ]),
+          const enrichments = new Map(
+            Array.from(changes, (change) => [change.workspaceRoot, change.enrichment]),
           );
           const snapshotSequence = yield* applicationEvents.latestApplicationSequence;
-          const changedProjects = (yield* projects.listShells()).flatMap((project) =>
-            identities.has(project.workspaceRoot)
-              ? [{ ...project, repositoryIdentity: identities.get(project.workspaceRoot) ?? null }]
-              : [],
-          );
+          const changedProjects = (yield* projects.listShells()).flatMap((project) => {
+            const enrichment = enrichments.get(project.workspaceRoot);
+            if (!enrichment) return [];
+            return [
+              {
+                ...project,
+                repositoryIdentity: enrichment.repositoryIdentity,
+                ...(enrichment.derivedTags && enrichment.derivedTags.length > 0
+                  ? { derivedTags: enrichment.derivedTags }
+                  : {}),
+              },
+            ];
+          });
           return shellStreamItemFromEnrichmentRefresh({
             snapshot: {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -2576,29 +2586,99 @@ export const layerWsRpc = (
                   : providerRegistry.refresh();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
-              for (const instance of instances) {
-                if (
-                  !instance.refreshModels ||
-                  (input.instanceId !== undefined && input.instanceId !== instance.instanceId) ||
-                  !providers.some(
-                    (provider) =>
-                      provider.instanceId === instance.instanceId &&
-                      provider.enabled &&
-                      provider.installed,
-                  )
-                )
-                  continue;
-                yield* instance.refreshModels().pipe(
-                  Effect.mapError(
-                    (error) =>
-                      new ProviderSetupError({
-                        instanceId: instance.instanceId,
-                        operation: "refresh-models",
-                        detail: error.detail,
-                      }),
-                  ),
+              const providersById = new Map(
+                providers.map((provider) => [provider.instanceId, provider] as const),
+              );
+              if (input.instanceId !== undefined) {
+                const instance = instances.find(
+                  (candidate) => candidate.instanceId === input.instanceId,
                 );
-                providers = yield* providerRegistry.refreshInstance(instance.instanceId);
+                const provider = providersById.get(input.instanceId);
+                if (instance?.refreshModels && provider?.enabled && provider.installed) {
+                  yield* instance.refreshModels().pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new ProviderSetupError({
+                          instanceId: instance.instanceId,
+                          operation: "refresh-models",
+                          detail: error.detail,
+                        }),
+                    ),
+                  );
+                  providers = yield* providerRegistry.refreshInstance(instance.instanceId);
+                }
+              } else {
+                const eligibleGroups = new Map<string, Array<(typeof instances)[number]>>();
+                for (const instance of instances) {
+                  if (!instance.refreshModels) continue;
+                  const provider = providersById.get(instance.instanceId);
+                  if (
+                    !provider?.enabled ||
+                    !provider.installed ||
+                    provider.auth.status === "unauthenticated"
+                  ) {
+                    continue;
+                  }
+                  const groupKey = instance.modelRefreshGroupKey
+                    ? `${instance.driverKind}:${instance.modelRefreshGroupKey}`
+                    : instance.instanceId;
+                  const group = eligibleGroups.get(groupKey) ?? [];
+                  group.push(instance);
+                  eligibleGroups.set(groupKey, group);
+                }
+                if (eligibleGroups.size > 0) {
+                  yield* Effect.forEach(
+                    Array.from(eligibleGroups.values()),
+                    (group) =>
+                      Effect.gen(function* () {
+                        const ordered = [...group].sort((left, right) => {
+                          const leftAuth =
+                            providersById.get(left.instanceId)?.auth.status === "authenticated"
+                              ? 0
+                              : 1;
+                          const rightAuth =
+                            providersById.get(right.instanceId)?.auth.status === "authenticated"
+                              ? 0
+                              : 1;
+                          return leftAuth - rightAuth;
+                        });
+                        for (const leader of ordered) {
+                          const refreshed = yield* leader.refreshModels!().pipe(
+                            Effect.as(true),
+                            Effect.catch((error) =>
+                              Effect.logWarning("Skipping failed provider model refresh.", {
+                                instanceId: leader.instanceId,
+                                detail: error.detail,
+                              }).pipe(Effect.as(false)),
+                            ),
+                          );
+                          if (!refreshed) continue;
+                          const latestProviders = yield* providerRegistry.refreshInstance(
+                            leader.instanceId,
+                          );
+                          const leaderModels =
+                            latestProviders.find(
+                              (candidate) => candidate.instanceId === leader.instanceId,
+                            )?.models ?? [];
+                          if (leaderModels.length > 0) {
+                            for (const sibling of ordered) {
+                              if (
+                                sibling.instanceId === leader.instanceId ||
+                                !sibling.applySharedModels
+                              ) {
+                                continue;
+                              }
+                              yield* sibling.applySharedModels(leaderModels);
+                              yield* providerRegistry.refreshInstance(sibling.instanceId);
+                            }
+                          }
+                          break;
+                        }
+                      }),
+                    { concurrency: "unbounded", discard: true },
+                  );
+                  providers = yield* providerRegistry.getProviders;
+                }
               }
             }
             const { instanceId, cwd } = input;

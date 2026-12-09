@@ -1,12 +1,12 @@
 name: Triage report
-description: Filed by Up.computer triage (`up triage` or Triage an issue), where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
+description: Filed by Botvis triage (`botvis triage` or Triage an issue), where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
 labels:
   - via-triage
 body:
   - type: markdown
     attributes:
       value: |
-        This structure is what Up.computer triage agents follow. Keep one problem per issue
+        This structure is what Botvis triage agents follow. Keep one problem per issue
         and redact secrets and home directory paths from anything you paste.
 
   - type: textarea

@@ -1,4 +1,4 @@
-name: Release Botvis Desktop
+name: Release Botvis (Desktop & Mobile)
 
 on:
   push:
@@ -24,8 +24,13 @@ on:
         required: false
         default: false
         type: boolean
+      skip_android:
+        description: "Skip Android APK build"
+        required: false
+        default: false
+        type: boolean
       dry_run:
-        description: "Dry run (build, sign, notarize, and upload workflow artifacts without creating a GitHub Release)"
+        description: "Dry run (build, sign, notarize, and upload workflow artifacts without creating a GitHub Release or uploading to R2)"
         required: false
         default: false
         type: boolean
@@ -124,11 +129,22 @@ jobs:
       - name: Build web frontend
         run: vp run --filter @t3tools/web build
 
+      - name: Build upstream server bundle
+        run: vp run --filter t3 build:bundle
+
       - name: Upload web dist artifact
         uses: actions/upload-artifact@v4
         with:
           name: botvis-web-dist
           path: apps/web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload server dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: botvis-server-dist
+          path: apps/server/dist
           retention-days: 1
           if-no-files-found: error
 
@@ -165,9 +181,18 @@ jobs:
           name: botvis-web-dist
           path: apps/web/dist
 
+      - name: Download prebuilt server bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: botvis-server-dist
+          path: apps/server/dist
+
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+
+      - name: Enable pnpm via Corepack
+        run: corepack enable
 
       - uses: actions/setup-go@v5
         with:
@@ -427,9 +452,110 @@ jobs:
           path: release-out/*
           if-no-files-found: error
 
+  build-android:
+    needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.skip_android != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and workspace dependencies
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: true
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Generate native Android project via Expo Prebuild
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+          EXPO_NO_GIT_STATUS: "1"
+          EXPO_NO_TYPESCRIPT_SETUP: "1"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: |
+          set -euo pipefail
+          pnpm exec expo prebuild --clean --platform android
+
+      - name: Build Android universal APK
+        working-directory: apps/mobile/android
+        env:
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: "armeabi-v7a,arm64-v8a"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          GRADLE_ARGS=(
+            :app:assembleRelease
+            -x lintVitalAnalyzeRelease
+            -x lintVitalRelease
+            --no-daemon
+          )
+
+          KEYSTORE_PATH="$RUNNER_TEMP/botvis-android-release.keystore"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            GRADLE_ARGS+=(
+              "-Pandroid.injected.signing.store.file=${KEYSTORE_PATH}"
+              "-Pandroid.injected.signing.store.password=${ANDROID_KEYSTORE_PASSWORD}"
+              "-Pandroid.injected.signing.key.alias=${ANDROID_KEY_ALIAS}"
+              "-Pandroid.injected.signing.key.password=${ANDROID_KEY_PASSWORD}"
+            )
+            echo "Building release APK with configured production keystore."
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets are not configured; APK will be signed with the Gradle debug keystore."
+          fi
+
+          ./gradlew "${GRADLE_ARGS[@]}"
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Package Android APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          APK_SRC="$(find apps/mobile/android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "::error::No release APK found under apps/mobile/android/app/build/outputs/apk/release"
+            exit 1
+          fi
+          mkdir -p release-out
+          APK_DEST="release-out/Botvis-${VERSION}-android-universal.apk"
+          cp "$APK_SRC" "$APK_DEST"
+          ls -lh "$APK_DEST"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: botvis-android-universal
+          path: release-out/*
+          if-no-files-found: error
+
   release:
-    needs: [prepare, build]
-    if: needs.prepare.outputs.dry_run != 'true'
+    needs: [prepare, build, build-android]
+    if: always() && needs.prepare.outputs.dry_run != 'true' && needs.build.result == 'success' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -490,6 +616,79 @@ jobs:
           generate_release_notes: true
           files: release-artifacts/*
 
+      - name: Upload release artifacts and latest.json to Cloudflare R2
+        id: upload-r2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          IOS_APP_STORE_URL: ${{ vars.IOS_APP_STORE_URL || '' }}
+          IOS_TESTFLIGHT_URL: ${{ vars.IOS_TESTFLIGHT_URL || '' }}
+          BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::warning::R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY secrets are not configured; skipping Cloudflare R2 upload."
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VERSION="${{ needs.prepare.outputs.version }}"
+          CHANNEL="${{ needs.prepare.outputs.channel }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          API_URL="${BOTVIS_RELEASE_API_URL:-https://api.botvis.dev}"
+          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
+          R2_VERSION_BASE="${R2_BASE}/v${VERSION}"
+          GITHUB_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
+          export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
+          export AWS_DEFAULT_REGION="auto"
+
+          echo "Uploading release artifacts to s3://${R2_BUCKET}/v${VERSION}/ ..."
+          for file in release-artifacts/*; do
+            [ -f "$file" ] || continue
+            fname="$(basename "$file")"
+            aws s3 cp "$file" "s3://${R2_BUCKET}/v${VERSION}/${fname}" \
+              --endpoint-url "${ENDPOINT}" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          MANIFEST_FILE="release-manifest-${CHANNEL}.json"
+          MANIFEST_KEY="latest.json"
+          if [ "$CHANNEL" = "nightly" ]; then
+            MANIFEST_KEY="nightly.json"
+          fi
+
+          node scripts/publish-release-manifest.mjs \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --release-url "${RELEASE_URL}" \
+            --notes-file "release-notes.md" \
+            --artifacts-dir "release-artifacts" \
+            --base-download-url "${R2_VERSION_BASE}" \
+            --fallback-download-url "${GITHUB_BASE}" \
+            --r2-base-url "${R2_BASE}" \
+            --ios-app-store-url "${IOS_APP_STORE_URL}" \
+            --ios-testflight-url "${IOS_TESTFLIGHT_URL}" \
+            --api-url "${API_URL}" \
+            --output-manifest "${MANIFEST_FILE}" \
+            --skip-api
+
+          aws s3 cp "${MANIFEST_FILE}" "s3://${R2_BUCKET}/${MANIFEST_KEY}" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60, must-revalidate"
+
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          echo "base_download_url=${R2_VERSION_BASE}" >> "$GITHUB_OUTPUT"
+          echo "R2 upload complete: ${R2_BASE}/${MANIFEST_KEY}"
+
       - name: Publish release manifest to Botvis Update API
         env:
           BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
@@ -505,7 +704,11 @@ jobs:
           API_URL="${BOTVIS_RELEASE_API_URL:-https://api.botvis.dev}"
           TAG="${{ needs.prepare.outputs.tag }}"
           RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          BASE_DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          if [ "${{ steps.upload-r2.outputs.uploaded }}" = "true" ] && [ -n "${{ steps.upload-r2.outputs.base_download_url }}" ]; then
+            BASE_DOWNLOAD_URL="${{ steps.upload-r2.outputs.base_download_url }}"
+          else
+            BASE_DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          fi
 
           ARGS=(
             --version "${{ needs.prepare.outputs.version }}"

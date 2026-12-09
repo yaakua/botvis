@@ -121,3 +121,46 @@ export function resolveHubSelection(
 
   return { botId: nextBotId, conversationId: nextConversationId };
 }
+
+/**
+ * Produces a stable React key for `BotEditorForm` that stays unchanged across unrelated
+ * hub refreshes (preserving in-progress edits), yet updates immediately whenever the
+ * Bot's persisted fields change in the database or the user explicitly clicks Refresh.
+ */
+export function buildBotEditorSyncKey(
+  bot: Pick<
+    BotRosterItem,
+    | "id"
+    | "name"
+    | "avatar"
+    | "description"
+    | "instructions"
+    | "customRoleLabel"
+    | "defaultProvider"
+    | "provider"
+    | "defaultModel"
+    | "model"
+    | "permissionMode"
+    | "projectScope"
+    | "memoryPolicy"
+    | "enabled"
+  > & { readonly updatedAt?: string | undefined },
+  manualRefreshNonce = 0,
+): string {
+  return JSON.stringify([
+    bot.id,
+    manualRefreshNonce,
+    bot.updatedAt ?? "",
+    bot.name,
+    bot.avatar ?? "",
+    bot.description ?? "",
+    bot.instructions ?? "",
+    bot.customRoleLabel ?? "",
+    bot.defaultProvider ?? bot.provider ?? "",
+    bot.defaultModel ?? bot.model ?? "",
+    bot.permissionMode ?? "",
+    bot.enabled,
+    bot.projectScope ?? null,
+    bot.memoryPolicy ?? null,
+  ]);
+}

@@ -463,9 +463,13 @@ export class BotvisProjectionsStore {
     const rows = (
       status
         ? this.sqliteHandle
-            .prepare("SELECT * FROM projects WHERE status = ? ORDER BY name ASC")
+            .prepare(
+              "SELECT * FROM projects WHERE status = ? ORDER BY created_at DESC, rowid DESC, name ASC",
+            )
             .all(status)
-        : this.sqliteHandle.prepare("SELECT * FROM projects ORDER BY name ASC").all()
+        : this.sqliteHandle
+            .prepare("SELECT * FROM projects ORDER BY created_at DESC, rowid DESC, name ASC")
+            .all()
     ) as Array<Record<string, unknown>>;
     return rows.map(rowToProject);
   }
@@ -680,10 +684,21 @@ export class BotvisProjectionsStore {
   }
 
   listBots(): BotProfile[] {
-    const rows = this.sqliteHandle.prepare("SELECT * FROM bots ORDER BY name ASC").all() as Array<
-      Record<string, unknown>
-    >;
+    const rows = this.sqliteHandle
+      .prepare("SELECT * FROM bots ORDER BY created_at DESC, rowid DESC, name ASC")
+      .all() as Array<Record<string, unknown>>;
     return rows.map(rowToBot);
+  }
+
+  private isInternalBotvisChatProjectRecord(project: ProjectInstance): boolean {
+    if (project.id === "botvis-chat-project") return true;
+    const rawPath = (project.workspaceRoot || project.realPath || "").trim().replace(/[\\/]+$/, "");
+    if (!rawPath) return false;
+    const segments = rawPath.split(/[\\/]+/).filter(Boolean);
+    const basename = segments.at(-1)?.toLowerCase();
+    if (basename !== "botvis-chat") return false;
+    const parent = segments.at(-2)?.toLowerCase() ?? "";
+    return project.name.trim().toLowerCase() === "botvis" || parent.includes("botvis");
   }
 
   resolveBotManagedProjects(botOrId: string | BotProfile): ProjectInstance[] {
@@ -695,7 +710,9 @@ export class BotvisProjectionsStore {
       bot.allowedTags,
     );
     const excluded = new Set(scope.excludeProjectIds ?? []);
-    const active = this.listProjects("active").filter((p) => !excluded.has(p.id));
+    const active = this.listProjects("active").filter(
+      (p) => !excluded.has(p.id) && !this.isInternalBotvisChatProjectRecord(p),
+    );
     if (scope.mode === "explicit") {
       const explicitSet = new Set(scope.projectIds ?? []);
       return active.filter((p) => explicitSet.has(p.id));

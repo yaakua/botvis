@@ -595,6 +595,8 @@ export function filterCommandPaletteGroups(
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
+    /** Feature-contributed groups (e.g. Bots, Bot conversations, Botvis pages). */
+    featureSearchGroups?: ReadonlyArray<CommandPaletteGroup>;
     /** Threads whose messages match, best first; threads already listed are skipped. */
     threadMessageItems?: ReadonlyArray<CommandPaletteActionItem>;
     now?: number;
@@ -627,10 +629,15 @@ export function filterCommandPaletteGroups(
   }
 
   let baseGroups = [...input.activeGroups];
+  const featureSearchGroupIds = new Set(
+    (input.featureSearchGroups ?? []).map((group) => group.value),
+  );
   if (isActionsFilter) {
     baseGroups = baseGroups.filter((group) => group.value === "actions");
   } else if (!input.isInSubmenu) {
-    baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
+    baseGroups = baseGroups.filter(
+      (group) => group.value !== "recent-threads" && !featureSearchGroupIds.has(group.value),
+    );
   }
 
   const searchableGroups = [...baseGroups];
@@ -644,6 +651,11 @@ export function filterCommandPaletteGroups(
         label: resolve(msg("Suggestions")),
         items: input.allOptions.nestedItems,
       });
+    }
+    for (const featureGroup of input.featureSearchGroups ?? []) {
+      if (featureGroup.items.length > 0) {
+        searchableGroups.push(featureGroup);
+      }
     }
     if (input.threadSearchItems.length > 0) {
       searchableGroups.push({
@@ -822,10 +834,16 @@ export function buildRootGroups(
   input: {
     actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
+    featureRootGroups?: ReadonlyArray<CommandPaletteGroup>;
   },
   resolve: MessageResolver = m,
 ): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
+  for (const featureGroup of input.featureRootGroups ?? []) {
+    if (featureGroup.items.length > 0) {
+      groups.push(featureGroup);
+    }
+  }
   if (input.actionItems.length > 0) {
     groups.push({ value: "actions", label: resolve(msg("Actions")), items: input.actionItems });
   }
@@ -845,7 +863,7 @@ export function getCommandPaletteInputPlaceholder(
 ): string {
   switch (mode) {
     case "root":
-      return resolve(msg("Search commands, projects, and threads..."));
+      return resolve(msg("Search bots, projects, threads, and commands..."));
     case "root-browse":
       return resolve(msg("Enter project path (e.g. ~/projects/my-app)"));
     case "submenu":

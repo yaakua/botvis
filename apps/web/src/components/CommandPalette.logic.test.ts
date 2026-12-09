@@ -6,6 +6,7 @@ import { makeThreadFixture } from "../test-fixtures";
 import {
   newThreadNoProjectIndex,
   buildNestedSearchItems,
+  buildRootGroups,
   resolveCommandPaletteProject,
   buildThreadActionItems,
   buildLinkedThreadActionItems,
@@ -985,5 +986,49 @@ describe("newThreadNoProjectIndex", () => {
   it("keeps a pinned or current scratch project in its own place", () => {
     expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
     expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
+  });
+});
+
+describe("feature search groups", () => {
+  it("shows root feature groups before actions and replaces them with full search groups when querying", () => {
+    const bot1 = {
+      kind: "action" as const,
+      value: "botvis:bot:bot-1",
+      title: "Ops Bot",
+      searchTerms: ["Ops Bot", "bot"],
+      run: async () => {},
+    };
+    const bot2 = {
+      kind: "action" as const,
+      value: "botvis:bot:bot-2",
+      title: "Release Bot",
+      searchTerms: ["Release Bot", "bot", "deploy"],
+      run: async () => {},
+    };
+    const actionItem = {
+      kind: "action" as const,
+      value: "action:settings",
+      title: "Open settings",
+      searchTerms: ["settings"],
+      run: async () => {},
+    };
+
+    const rootGroups = buildRootGroups({
+      actionItems: [actionItem],
+      recentThreadItems: [],
+      featureRootGroups: [{ value: "botvis:bots", label: "Bots", items: [bot1] }],
+    });
+    expect(rootGroups.map((group) => group.value)).toEqual(["botvis:bots", "actions"]);
+
+    const searched = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: "release",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: [],
+      featureSearchGroups: [{ value: "botvis:bots", label: "Bots", items: [bot1, bot2] }],
+    });
+    expect(searched.map((group) => group.value)).toEqual(["botvis:bots"]);
+    expect(searched[0]?.items.map((item) => item.value)).toEqual(["botvis:bot:bot-2"]);
   });
 });

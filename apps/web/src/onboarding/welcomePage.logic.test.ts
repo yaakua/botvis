@@ -13,7 +13,10 @@ import {
   cliTerminalStep,
   codexCardProvider,
   codexNeedsSetup,
+  DEFAULT_WELCOME_SETTINGS_RETURN_PATH,
   groupWelcomeAgents,
+  parseWelcomeReturnTo,
+  resolveWelcomeBackTarget,
   turnedOnInstance,
   welcomeOffersPhone,
 } from "./welcomePage.logic";
@@ -261,5 +264,39 @@ describe("welcomeOffersPhone", () => {
     expect(offers({ policy: policy({ connect: false }) })).toBe(false);
     expect(offers({ policy: policy({ clients: ["desktop"] }) })).toBe(false);
     expect(offers({ isPrimary: false })).toBe(false);
+  });
+
+  it("validates internal Settings return paths and resolves the back target", () => {
+    expect(parseWelcomeReturnTo("/settings")).toBe("/settings");
+    expect(parseWelcomeReturnTo("/settings/providers?machine=env-1")).toBe(
+      "/settings/providers?machine=env-1",
+    );
+    expect(parseWelcomeReturnTo("/settings/about#welcome-page")).toBe(
+      "/settings/about#welcome-page",
+    );
+    expect(parseWelcomeReturnTo("https://evil.example/settings")).toBeUndefined();
+    expect(parseWelcomeReturnTo("//settings/general")).toBeUndefined();
+    expect(parseWelcomeReturnTo("/settings-other")).toBeUndefined();
+    expect(parseWelcomeReturnTo("/settings\\general")).toBeUndefined();
+    expect(parseWelcomeReturnTo("/")).toBeUndefined();
+
+    expect(
+      resolveWelcomeBackTarget({
+        returnTo: "/settings/providers?machine=env-1",
+        onboardingCompleted: false,
+      }),
+    ).toBe("/settings/providers?machine=env-1");
+    expect(
+      resolveWelcomeBackTarget({
+        returnTo: undefined,
+        onboardingCompleted: true,
+      }),
+    ).toBe(DEFAULT_WELCOME_SETTINGS_RETURN_PATH);
+    expect(
+      resolveWelcomeBackTarget({
+        returnTo: undefined,
+        onboardingCompleted: false,
+      }),
+    ).toBeUndefined();
   });
 });

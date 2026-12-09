@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -73,11 +74,17 @@ func RunHeadless(ctx context.Context, opts AppOptions) error {
 		_ = opts.AssetHandler.SetGatewayEndpoints(boundURL)
 	}
 
+	// Request contexts must end before Shutdown: it waits for active connections, and an open
+	// SSE stream (/api/extensions/botvis.core/events/stream) never ends on its own.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+
 	srv := &http.Server{
 		Handler:           opts.AssetHandler,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Zero WriteTimeout so long-lived SSE streams (/api/extensions/botvis.core/events/stream) never time out.
 		WriteTimeout: 0,
+		BaseContext:  func(net.Listener) context.Context { return reqCtx },
 	}
 
 	if opts.OnReady != nil {
@@ -97,6 +104,7 @@ func RunHeadless(ctx context.Context, opts AppOptions) error {
 	select {
 	case <-ctx.Done():
 		opts.AssetHandler.Close()
+		cancelRequests()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
@@ -143,8 +151,27 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 
 	var mainWin *application.WebviewWindow
 	var tray *application.SystemTray
+	var trayMu sync.Mutex
+	trayUnreadManaged := false
+	lastTrayStatus := trayStatusIdle
 
-	app := application.New(application.Options{
+	var runningTasksMu sync.RWMutex
+	var runningTasksState RunningTasksState
+	var quitConfirmed atomic.Bool
+	var quitDialogOpen atomic.Bool
+
+	snapshotRunningTasks := func() RunningTasksState {
+		runningTasksMu.RLock()
+		defer runningTasksMu.RUnlock()
+		copied := runningTasksState
+		if len(runningTasksState.Tasks) > 0 {
+			copied.Tasks = append([]RunningTaskItem(nil), runningTasksState.Tasks...)
+		}
+		return copied
+	}
+
+	var app *application.App
+	app = application.New(application.Options{
 		Name:        "Botvis",
 		Description: "Bot-first multi-agent project management console",
 		Icon:        assets.AppIcon,
@@ -165,6 +192,44 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			Handler:        opts.AssetHandler,
 			DisableLogging: true,
 		},
+		ShouldQuit: func() bool {
+			if quitConfirmed.Load() {
+				return true
+			}
+			state := snapshotRunningTasks()
+			prompt, shouldPrompt := resolveQuitPromptDialog(state)
+			if !shouldPrompt {
+				return true
+			}
+			if !quitDialogOpen.CompareAndSwap(false, true) {
+				return false
+			}
+			// Present the confirmation dialog asynchronously so applicationShouldTerminate:
+			// returns false immediately without blocking AppKit's main thread.
+			go func() {
+				dlg := app.Dialog.Question().
+					SetTitle(prompt.Title).
+					SetMessage(prompt.Message)
+				if mainWin != nil && mainWin.IsVisible() {
+					dlg.AttachToWindow(mainWin)
+				}
+				cancelBtn := dlg.AddButton(prompt.Cancel).OnClick(func() {
+					quitDialogOpen.Store(false)
+				})
+				dlg.AddButton(prompt.Quit).OnClick(func() {
+					if err := opts.AssetHandler.SaveInterruptedTasks(state.Tasks); err != nil {
+						logger.Warn("failed to persist interrupted tasks on quit", "error", err)
+					}
+					quitConfirmed.Store(true)
+					quitDialogOpen.Store(false)
+					app.Quit()
+				})
+				dlg.SetDefaultButton(cancelBtn)
+				dlg.SetCancelButton(cancelBtn)
+				dlg.Show()
+			}()
+			return false
+		},
 		OnShutdown: runShutdown,
 	})
 
@@ -179,12 +244,30 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitMenuAction(%s);", string(encoded)))
 	}
 
+	showMainWindow := func() {
+		if mainWin != nil {
+			mainWin.Show()
+			mainWin.Focus()
+		}
+	}
+
+	openTrayUnreadItem := func(item TrayUnreadItem) {
+		showMainWindow()
+		if mainWin == nil {
+			return
+		}
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return
+		}
+		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.openTrayUnreadItem(%s);", string(encoded)))
+	}
+
 	navigateRoute := func(routePath string) {
 		if mainWin == nil {
 			return
 		}
-		mainWin.Show()
-		mainWin.Focus()
+		showMainWindow()
 		encoded, err := json.Marshal(routePath)
 		if err != nil {
 			return
@@ -239,6 +322,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				mainWin.Focus()
 			}
 		},
+		ToggleWindowMaximise: func() {
+			if mainWin != nil && !mainWin.IsFullscreen() {
+				mainWin.ToggleMaximise()
+			}
+		},
 		SetTheme: func(theme string) {
 			if mainWin == nil {
 				return
@@ -254,16 +342,52 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			}
 		},
 		SetNotificationBadge: func(count int, _ string) {
-			if tray == nil {
+			trayMu.Lock()
+			managed := trayUnreadManaged
+			currentTray := tray
+			prevStatus := lastTrayStatus
+			nextStatus := trayStatusIdle
+			if count > 0 {
+				nextStatus = trayStatusCompleted
+			}
+			if !managed && currentTray != nil {
+				lastTrayStatus = nextStatus
+			}
+			trayMu.Unlock()
+			if managed || currentTray == nil {
 				return
 			}
-			if count > 0 {
-				tray.SetLabel(fmt.Sprintf(" %d", count))
-				tray.SetTooltip(fmt.Sprintf("Botvis — %d unread", count))
-			} else {
-				tray.SetLabel("")
-				tray.SetTooltip("Botvis")
+			if nextStatus != prevStatus {
+				applyTrayIconForStatus(currentTray, nextStatus, runtime.GOOS, app.Env.IsDarkMode())
 			}
+			currentTray.SetLabel(formatTrayUnreadBadgeLabel(count))
+			if count > 0 {
+				currentTray.SetTooltip(fmt.Sprintf("Botvis: %d unread", count))
+			} else {
+				currentTray.SetTooltip("Botvis")
+			}
+		},
+		SetTrayUnreadState: func(state TrayUnreadState) {
+			trayMu.Lock()
+			trayUnreadManaged = true
+			currentTray := tray
+			prevStatus := lastTrayStatus
+			trayMu.Unlock()
+			nextStatus := applyTrayUnreadState(app, currentTray, state, showMainWindow, openTrayUnreadItem, app.Quit)
+			if currentTray != nil && nextStatus != prevStatus {
+				trayMu.Lock()
+				lastTrayStatus = nextStatus
+				trayMu.Unlock()
+				applyTrayIconForStatus(currentTray, nextStatus, runtime.GOOS, app.Env.IsDarkMode())
+			}
+		},
+		SetRunningTasksState: func(state RunningTasksState) {
+			runningTasksMu.Lock()
+			runningTasksState = state
+			if len(state.Tasks) > 0 {
+				runningTasksState.Tasks = append([]RunningTaskItem(nil), state.Tasks...)
+			}
+			runningTasksMu.Unlock()
 		},
 		OpenExternal: func(targetURL string) error {
 			return app.Browser.OpenURL(targetURL)
@@ -308,18 +432,32 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	mainWin.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
 		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(false);")
 	})
-	app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(_ *application.ApplicationEvent) {
+	app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(evt *application.ApplicationEvent) {
 		// Re-evaluate system theme background on OS dark/light change if user preference is system.
 		if opts.AssetHandler.loadDesktopSettings().Theme == "system" {
 			mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
 		}
+		if runtime.GOOS == "darwin" {
+			trayMu.Lock()
+			currentTray := tray
+			currentStatus := lastTrayStatus
+			trayMu.Unlock()
+			if currentTray != nil {
+				applyTrayIconForStatus(currentTray, currentStatus, runtime.GOOS, evt.Context().IsDarkMode())
+			}
+		}
 	})
 
-	tray = setupSystemTray(app, mainWin, navigateRoute)
+	tray = setupSystemTray(app, showMainWindow, openTrayUnreadItem)
 	app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, emitMenuAction, navigateRoute))
 
 	go func() {
 		<-ctx.Done()
+		state := snapshotRunningTasks()
+		if state.ConfirmQuitWithRunningTasks && len(state.Tasks) > 0 {
+			_ = opts.AssetHandler.SaveInterruptedTasks(state.Tasks)
+		}
+		quitConfirmed.Store(true)
 		app.Quit()
 	}()
 
@@ -328,39 +466,37 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	return err
 }
 
+type systemTrayIconSetter interface {
+	SetIcon(icon []byte) *application.SystemTray
+	SetDarkModeIcon(icon []byte) *application.SystemTray
+	SetTemplateIcon(icon []byte) *application.SystemTray
+}
+
+// configureSystemTrayIcon configures the initial idle system tray icon so it
+// adapts to OS light and dark appearances without locking macOS into template
+// mode (which would prevent switching to colored status icons later).
+func configureSystemTrayIcon(tray systemTrayIconSetter, goos string, isDarkMode bool) {
+	applyTrayIconForStatus(tray, trayStatusIdle, goos, isDarkMode)
+}
+
 func setupSystemTray(
 	app *application.App,
-	win *application.WebviewWindow,
-	navigateRoute func(string),
+	onShow func(),
+	onOpenItem func(TrayUnreadItem),
 ) *application.SystemTray {
 	tray := app.SystemTray.New()
-	tray.SetIcon(assets.TrayIcon)
+	configureSystemTrayIcon(tray, runtime.GOOS, app.Env.IsDarkMode())
 	tray.SetTooltip("Botvis")
-
-	menu := app.Menu.New()
-	menu.Add("Show Botvis").OnClick(func(_ *application.Context) {
-		if win != nil {
-			win.Show()
-			win.Focus()
-		}
-	})
-	menu.AddSeparator()
-	menu.Add("Bots").OnClick(func(_ *application.Context) { navigateRoute("/botvis") })
-	menu.Add("Inbox").OnClick(func(_ *application.Context) { navigateRoute("/inbox") })
-	menu.Add("Projects").OnClick(func(_ *application.Context) { navigateRoute("/portfolio") })
-	menu.Add("Schedules").OnClick(func(_ *application.Context) { navigateRoute("/schedules") })
-	menu.Add("Settings...").OnClick(func(_ *application.Context) { navigateRoute("/settings") })
-	menu.AddSeparator()
-	menu.Add("Quit Botvis").OnClick(func(_ *application.Context) {
-		app.Quit()
-	})
-	tray.SetMenu(menu)
-	tray.OnClick(func() {
-		if win != nil {
-			win.Show()
-			win.Focus()
-		}
-	})
+	tray.SetMenu(buildTrayMenu(app, TrayUnreadState{}, onShow, onOpenItem, app.Quit))
+	// On macOS, leave clickHandler nil so left-clicking the menu bar icon opens the native
+	// dropdown menu (Wails' systrayPreClick only opens the menu on left-click when clickHandler == nil).
+	if runtime.GOOS != "darwin" {
+		tray.OnClick(func() {
+			if onShow != nil {
+				onShow()
+			}
+		})
+	}
 	return tray
 }
 
@@ -494,13 +630,44 @@ func buildApplicationMenu(
 	navMenu.AddSeparator()
 	navMenu.Add("Settings").OnClick(func(_ *application.Context) { navigateRoute("/settings") })
 
-	winMenu := root.AddSubmenu("Window")
-	winMenu.AddRole(application.Minimise)
-	winMenu.AddRole(application.Zoom)
-	if runtime.GOOS == "darwin" {
-		winMenu.AddSeparator()
-		winMenu.AddRole(application.Front)
-	}
+	// Use the built-in WindowMenu role so Wails registers [NSApp setWindowsMenu:]
+	// on macOS, enabling native tiling, Move to Display, and window list items.
+	root.AddRole(application.WindowMenu)
 
 	return root
+}
+
+type quitPromptDialogConfig struct {
+	Title   string
+	Message string
+	Cancel  string
+	Quit    string
+}
+
+func resolveQuitPromptDialog(state RunningTasksState) (quitPromptDialogConfig, bool) {
+	if !state.ConfirmQuitWithRunningTasks || len(state.Tasks) == 0 {
+		return quitPromptDialogConfig{}, false
+	}
+	count := len(state.Tasks)
+	cfg := quitPromptDialogConfig{
+		Title:   "Quit Botvis?",
+		Message: fmt.Sprintf("%d task(s) are still running. Force quitting will interrupt them. Next time you launch Botvis, you can choose which ones to restart.", count),
+		Cancel:  "Cancel",
+		Quit:    "Force Quit",
+	}
+	if state.Labels != nil {
+		if v := strings.TrimSpace(state.Labels.Title); v != "" {
+			cfg.Title = v
+		}
+		if v := strings.TrimSpace(state.Labels.Message); v != "" {
+			cfg.Message = v
+		}
+		if v := strings.TrimSpace(state.Labels.Cancel); v != "" {
+			cfg.Cancel = v
+		}
+		if v := strings.TrimSpace(state.Labels.Quit); v != "" {
+			cfg.Quit = v
+		}
+	}
+	return cfg, true
 }

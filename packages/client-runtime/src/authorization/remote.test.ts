@@ -346,4 +346,30 @@ describe("remote environment authorization", () => {
       expect(url.toString()).not.toContain("device-1");
     }),
   );
+
+  it.effect(
+    "preserves path-routed relay prefixes when issuing tickets and building rpc ws urls",
+    () =>
+      Effect.gen(function* () {
+        const fetch = recordedFetch(
+          Response.json({ ticket: "relay-ws-ticket", expiresAt: "2026-05-01T12:05:00.000Z" }),
+        );
+
+        const url = yield* resolveRemoteWebSocketConnectionUrl({
+          wsBaseUrl: "wss://hk-relay.botvis.dev/m/bv-87383af72af4/",
+          httpBaseUrl: "https://hk-relay.botvis.dev/m/bv-87383af72af4/",
+          bearerToken: "bearer-token",
+          connectionMethod: "direct",
+        }).pipe(provideRemoteHttp(fetch.fetchFn));
+
+        expectFetchCall(fetch.calls, 1, {
+          url: "https://hk-relay.botvis.dev/m/bv-87383af72af4/api/auth/websocket-ticket/rpc",
+          method: "POST",
+          headers: { authorization: "Bearer bearer-token" },
+        });
+        expect(url).toBe(
+          "wss://hk-relay.botvis.dev/m/bv-87383af72af4/ws?wsTicket=relay-ws-ticket&connectionMethod=direct",
+        );
+      }),
+  );
 });

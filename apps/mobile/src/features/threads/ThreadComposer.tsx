@@ -109,6 +109,11 @@ import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+import { botvisMobileApi } from "../botvis/api";
+import { parseMobileRecipientRerouteMessage } from "../botvis/composerRecipients.logic";
+import { useBotvisMobileText } from "../botvis/i18n";
+import { bumpBotvisMobileRefresh } from "../botvis/state";
+import { useMobileBotvisComposerRecipients } from "../botvis/use-botvis-composer-recipients";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -412,6 +417,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     return report !== null;
   };
 
+  const tBotvis = useBotvisMobileText();
+  const botvisComposerRecipients = useMobileBotvisComposerRecipients({
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    currentProjectId: project?.id ?? null,
+    currentProjectWorkspaceRoot: props.projectCwd,
+  });
   const mentionableEnvironments = useMentionableEnvironments();
   // Mentions name any model for the agent, so they aren't limited to models this thread can switch to.
   const mentionModelOptions = buildModelOptions(
@@ -446,6 +458,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     modelProviders: props.serverConfig?.providers,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     offersSideChat: props.offersSideChat === true,
+    recipients: botvisComposerRecipients.recipients,
+    disableWorkspacePathSearch: botvisComposerRecipients.isBotMode,
   });
   const voiceInput = useVoiceInputController({
     ownerKey: composerDraftKey,
@@ -560,6 +574,73 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     inFlightThreadIdsRef.current.add(threadKey);
     await inputRef.current?.flushPendingInput();
     const draftAtSend = getComposerDraftSnapshot(composerDraftKey);
+    if (
+      !botvisComposerRecipients.isBotMode &&
+      props.environmentId !== null &&
+      !props.redirectsApproval &&
+      queuedEdit === null
+    ) {
+      const rerouteMessage = parseMobileRecipientRerouteMessage(
+        draftAtSend.text,
+        botvisComposerRecipients.recipients,
+      );
+      if (rerouteMessage !== null && "recipient" in rerouteMessage) {
+        const mention = `@${rerouteMessage.recipient.name}`;
+        if (
+          draftAtSend.attachments.length > 0 ||
+          (draftAtSend.context?.records.length ?? 0) > 0
+        ) {
+          inFlightThreadIdsRef.current.delete(threadKey);
+          Dialog.alert(
+            tBotvis(`Messages to ${mention} take text only`, `发给 ${mention} 的消息仅支持纯文本`),
+            tBotvis(
+              "Remove the attachments and context, then send it again.",
+              "请先移除附件和上下文后再发送。",
+            ),
+          );
+          return;
+        }
+        if (rerouteMessage.text.length === 0) {
+          inFlightThreadIdsRef.current.delete(threadKey);
+          Dialog.alert(
+            tBotvis(`Write a message after ${mention}`, `请在 ${mention} 后输入任务内容`),
+          );
+          return;
+        }
+        try {
+          const targetThreadId = props.isDraft
+            ? `botvis:project:${rerouteMessage.recipient.targetId}`
+            : String(props.selectedThread.id);
+          const result = await botvisMobileApi.dispatchThreadMention(
+            props.environmentId,
+            targetThreadId,
+            {
+              targetType: "project",
+              projectId: rerouteMessage.recipient.targetId,
+              prompt: rerouteMessage.text,
+            },
+          );
+          bumpBotvisMobileRefresh();
+          if (getComposerDraftSnapshot(composerDraftKey).text === draftAtSend.text) {
+            onChangeDraftMessage("");
+          }
+          if (!result.awaitingConfirmation) {
+            Dialog.alert(
+              tBotvis(`Dispatched to ${mention}`, `已派发到 ${mention}`),
+              tBotvis("Cross-project task has been created.", "跨项目任务已创建。"),
+            );
+          }
+        } catch (error) {
+          Dialog.alert(
+            tBotvis(`Couldn't send to ${mention}`, `发送到 ${mention} 失败`),
+            error instanceof Error ? error.message : String(error),
+          );
+        } finally {
+          inFlightThreadIdsRef.current.delete(threadKey);
+        }
+        return;
+      }
+    }
     const stillSendable = () => {
       const draft = getComposerDraftSnapshot(composerDraftKey);
       return (
@@ -583,7 +664,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     armAgentAwarenessLiveActivityForLocalWork({
       environmentId: props.environmentId,
       threadTitle: props.selectedThread.title,
-      projectTitle: props.environmentLabel ?? "T3 Code",
+      projectTitle: props.environmentLabel ?? "Botvis",
     });
   };
 

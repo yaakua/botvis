@@ -9,6 +9,10 @@ export function isAppModalPage(pathname: string) {
   return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/usage";
 }
 
+export function isUsagePathname(pathname: string) {
+  return pathname === "/usage" || pathname === "/settings/usage";
+}
+
 export function isSidebarUtilityPage(pathname: string) {
   return (
     pathname.startsWith("/projects/") || pathname === "/pull-requests" || pathname === "/issues"

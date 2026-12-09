@@ -54,18 +54,34 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
     expect(BOTVIS_WEB_FEATURE_META.settings.map((page) => page.path)).toEqual([
       "/settings/botvis",
       "/settings/botvis-vault",
-      "/settings/botvis-schedules",
     ]);
     for (const page of BOTVIS_WEB_FEATURE_META.settings) {
       expect(STABLE_ID.test(page.id)).toBe(true);
       expect(SETTINGS_ROUTE_PATH.test(page.path)).toBe(true);
     }
 
+    const seenSurfaceIds = new Set<string>();
+    const seenSurfaceShortcuts = new Set<string>();
     for (const surface of BOTVIS_WEB_FEATURE_META.rightPanelSurfaces) {
       expect(STABLE_ID.test(surface.id)).toBe(true);
       expect(/^[A-Z]$/.test(surface.shortcut)).toBe(true);
       expect(TAKEN_SHORTCUTS.has(surface.shortcut)).toBe(false);
+      expect(seenSurfaceIds.has(surface.id)).toBe(false);
+      expect(seenSurfaceShortcuts.has(surface.shortcut)).toBe(false);
+      seenSurfaceIds.add(surface.id);
+      seenSurfaceShortcuts.add(surface.shortcut);
     }
+    expect(
+      BOTVIS_WEB_FEATURE_META.rightPanelSurfaces.map((surface) => ({
+        id: surface.id,
+        shortcut: surface.shortcut,
+      })),
+    ).toEqual([
+      { id: "botvis.handoff", shortcut: "H" },
+      { id: "botvis.quick-commands", shortcut: "Q" },
+      { id: "botvis.bot-tasks", shortcut: "J" },
+      { id: "botvis.bot-schedules", shortcut: "C" },
+    ]);
 
     expect(BOTVIS_EVENTS_STREAM_PATH).toBe(`${BOTVIS_HTTP_BASE_PATH}/events/stream`);
 

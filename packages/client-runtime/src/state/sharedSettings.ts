@@ -6,6 +6,7 @@ import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
 const SHARED_SERVER_SETTING_KEYS = [
   "continueThreadsAfterServerUpdate",
+  "promptInterruptedTasksOnRestart",
   "sidebarAutoSettleAfterDays",
   "sidebarAutoSettleOnMerge",
   "autoResumeLimitedThreads",
@@ -62,7 +63,9 @@ export function filterSharedServerPatch(
   ) {
     patch = Struct.omit(patch, ["textGenerationModelSelection"]);
   }
-  return settings ? patch : Struct.omit(patch, ["continueThreadsAfterServerUpdate"]);
+  return settings
+    ? patch
+    : Struct.omit(patch, ["continueThreadsAfterServerUpdate", "promptInterruptedTasksOnRestart"]);
 }
 
 export function supportsSharedSettingsSync(environment: {

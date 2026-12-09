@@ -1,9 +1,5 @@
 import { useGT, useMessages } from "gt-react-native";
-import {
-  WORKSPACE_TAB_LABELS,
-  NAVIGATION_TAB_ICONS,
-  useEnabledNavigationTabs,
-} from "./navigation-tabs";
+import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
 import {
   useEffect,
   useLayoutEffect,
@@ -38,11 +34,7 @@ import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
-import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
-import { useWorkspaceCompose } from "./useWorkspaceCompose";
-
-const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
-const ISSUE_ICON = require("../../../../assets/icons/issue.png");
+import { useSelectWorkspaceTab, useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -155,6 +147,7 @@ export function WorkspaceNativeTabs(props: {
   const primaryTabs = order.slice(0, 4);
   const overflow = order[4];
   const selectTab = useSelectWorkspaceTab();
+  useWorkspaceTabDeepLink();
   const [provenance, setProvenance] = useState(0);
   const systemTabBar = useSystemWorkspaceTabBar();
   const deviceType = useDeviceType();
@@ -244,15 +237,21 @@ export function WorkspaceNativeTabs(props: {
                   contentReady: mountedSlots.has(slot),
                   icon: settings
                     ? { type: "sfSymbol", name: "gearshape" }
-                    : tab === "pullRequests"
-                      ? { type: "templateSource", templateSource: PULL_REQUEST_ICON }
-                      : tab === "issues"
-                        ? { type: "templateSource", templateSource: ISSUE_ICON }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                    : tab === "bots"
+                      ? { type: "sfSymbol", name: "cpu" }
+                      : tab === "projects"
+                        ? { type: "sfSymbol", name: "folder" }
+                        : tab === "schedules"
+                          ? { type: "sfSymbol", name: "calendar.badge.clock" }
+                          : { type: "sfSymbol", name: "text.bubble" },
                   selectedIcon:
-                    !settings && tab === "threads"
-                      ? { type: "sfSymbol", name: "text.bubble.fill" }
-                      : undefined,
+                    !settings && tab === "bots"
+                      ? { type: "sfSymbol", name: "cpu.fill" }
+                      : !settings && tab === "threads"
+                        ? { type: "sfSymbol", name: "text.bubble.fill" }
+                        : !settings && tab === "projects"
+                          ? { type: "sfSymbol", name: "folder.fill" }
+                          : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >
@@ -301,13 +300,6 @@ export function WorkspaceNativeTabs(props: {
 
 /** The workspace tabs at the foot of the sidebar. */
 export function WorkspaceSidebarTabsFooter() {
-  const compose = useWorkspaceCompose();
   const compact = useFloatingWorkspaceTabs();
-  return (
-    <WorkspaceSidebarTabs
-      compact={compact}
-      reserveComposeSpace={compact}
-      onNewTask={compact ? compose?.onPress : undefined}
-    />
-  );
+  return <WorkspaceSidebarTabs compact={compact} reserveComposeSpace={false} />;
 }

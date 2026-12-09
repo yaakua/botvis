@@ -350,4 +350,28 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 	if got := doReq("GET", "/api/extensions/botvis.core/tasks?wsTicket=fake", nil, ""); got != http.StatusUnauthorized {
 		t.Fatalf("control-plane route with wsTicket must remain 401, got %d", got)
 	}
+
+	// Upstream-owned signed URL routes (attachment uploads and signed asset reads) pass through
+	// without bearer/cookie auth so the upstream Node server validates the path signature.
+	if got := doReq("POST", "/api/attachments/upload/payload.signature", nil, ""); got != http.StatusOK {
+		t.Fatalf("POST /api/attachments/upload/<token>: got %d, want 200", got)
+	}
+	if got := doReq("GET", "/api/attachments/upload/payload.signature", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("GET /api/attachments/upload/<token> must remain 401, got %d", got)
+	}
+	if got := doReq("POST", "/api/attachments/upload/", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("POST /api/attachments/upload/ without token must remain 401, got %d", got)
+	}
+	if got := doReq("GET", "/api/assets/payload.signature/image.png", nil, ""); got != http.StatusOK {
+		t.Fatalf("GET /api/assets/<token>/<name>: got %d, want 200", got)
+	}
+	if got := doReq("HEAD", "/api/assets/payload.signature/image.png", nil, ""); got != http.StatusOK {
+		t.Fatalf("HEAD /api/assets/<token>/<name>: got %d, want 200", got)
+	}
+	if got := doReq("POST", "/api/assets/payload.signature/image.png", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("POST /api/assets/<token>/<name> must remain 401, got %d", got)
+	}
+	if got := doReq("GET", "/api/assets/", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("GET /api/assets/ without token must remain 401, got %d", got)
+	}
 }

@@ -121,7 +121,7 @@ export function ThreadAutomationsPanel(props: {
     });
     setBusyTaskId(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      reportFailure(gt("Could not update scheduled prompt"), squashAtomCommandFailure(result));
+      reportFailure(gt("Could not update scheduled task"), squashAtomCommandFailure(result));
     }
   };
 
@@ -138,14 +138,14 @@ export function ThreadAutomationsPanel(props: {
     });
     setBusyTaskId(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      reportFailure(gt("Could not run scheduled prompt"), squashAtomCommandFailure(result));
+      reportFailure(gt("Could not run scheduled task"), squashAtomCommandFailure(result));
     }
   };
 
   return (
     <ThreadDetailsSection
       headingId="thread-details-automations-heading"
-      title={gt("Scheduled prompts")}
+      title={gt("Scheduled tasks")}
       data-thread-automations-panel
       actions={
         <Tooltip>
@@ -155,7 +155,7 @@ export function ThreadAutomationsPanel(props: {
                 size="icon-xs"
                 variant="ghost"
                 part="icon"
-                aria-label={gt("Manage scheduled prompts")}
+                aria-label={gt("Manage scheduled tasks")}
                 onClick={() =>
                   void navigate({
                     to: "/settings/scheduled-tasks",
@@ -168,7 +168,7 @@ export function ThreadAutomationsPanel(props: {
             }
           />
           <TooltipPopup>
-            <T>Manage scheduled prompts</T>
+            <T>Manage scheduled tasks</T>
           </TooltipPopup>
         </Tooltip>
       }
@@ -228,7 +228,7 @@ export function ThreadAutomationsPanel(props: {
                 }
               />
               <TooltipPopup>
-                <T>Edit scheduled prompt</T>
+                <T>Edit scheduled task</T>
               </TooltipPopup>
             </Tooltip>
             {/* Webhook tasks need a request from their URL. */}

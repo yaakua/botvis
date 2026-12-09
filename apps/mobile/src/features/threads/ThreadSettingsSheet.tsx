@@ -6,7 +6,11 @@ import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
@@ -98,6 +102,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
@@ -117,21 +122,25 @@ import {
   selectableChoices,
 } from "./thread-settings-options";
 import {
+  FAVORITES_AGENT_KEY,
+  agentSupportsAutoSwitch,
   canCommitPendingModel,
   favoritesFirst,
+  findMatchingModelInAccount,
+  groupProviderGroupsByAgent,
   modelFavoriteKey,
   modelMatchesCatalogQuery,
   pendingModelAfterPress,
   providerSectionIsCollapsed,
+  resolveActiveAccountForAgent,
+  resolveActiveAgentKey,
+  resolveAutoSwitchAccountForAgent,
+  type AgentAccountEntry,
+  type AgentGroup,
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 
-const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
-  "claudeAgent",
-  "codex",
-  "antigravity",
-]);
 /** Keep measured size changes stable; let catalog mutations return underflowing filtered lists to the top. */
 const THREAD_SETTINGS_MAINTAIN_VISIBLE_CONTENT_POSITION = {
   data: false,
@@ -147,7 +156,6 @@ const EMPTY_MODEL_FAVORITES: ReadonlyArray<{
   readonly provider: ProviderInstanceId;
   readonly model: string;
 }> = [];
-const FAVORITES_PROVIDER_FILTER = "@favorites";
 // Servers that predate `migrateModelPreferences` drop it and keep reporting null favorites.
 const attemptedMigrationGenerations = new Map<EnvironmentId, number>();
 function ProviderHeader(props: {
@@ -285,7 +293,8 @@ function SwitchRow(props: {
 
 type ThreadSettingsSubmenuPage =
   | { readonly kind: "descriptor"; readonly id: string }
-  | { readonly kind: "runtime" };
+  | { readonly kind: "runtime" }
+  | { readonly kind: "account"; readonly agentKey: string };
 
 type ThreadSettingsSessionProps = {
   readonly environmentId: EnvironmentId | null;
@@ -317,6 +326,16 @@ type ThreadSettingsSessionValue = {
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
+  readonly agentGroups: ReadonlyArray<AgentGroup>;
+  readonly activeAgentKey: string | null;
+  readonly activeAgent: AgentGroup | null;
+  readonly activeAccount: AgentAccountEntry | null;
+  readonly autoSwitchEnabled: boolean;
+  readonly canWriteSettings: boolean;
+  readonly activeAgentAutoSelected: boolean;
+  readonly selectAgent: (agentKey: string) => void;
+  readonly selectAccount: (agentKey: string, providerKey: string) => void;
+  readonly selectAutoAccount: (agentKey: string) => void;
   readonly favoriteKeys: ReadonlySet<string>;
   readonly favoritesLoaded: boolean;
   readonly toggleFavorite: (option: ModelOption) => void;
@@ -334,7 +353,6 @@ type ThreadSettingsSessionValue = {
   readonly providerExpansionOverrides: ReadonlySet<string>;
   readonly hasLegacyModels: boolean;
   readonly pendingModel: ModelOption | null;
-  readonly providerFilter: string | null;
   readonly searchQuery: string;
   readonly showLegacy: boolean;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
@@ -342,7 +360,6 @@ type ThreadSettingsSessionValue = {
   readonly isApplied: (option: ModelOption) => boolean;
   readonly isDisplayed: (option: ModelOption) => boolean;
   readonly pressModel: (option: ModelOption) => void;
-  readonly setProviderFilter: (providerKey: string | null) => void;
   readonly setSearchQuery: (query: string) => void;
   readonly setShowLegacy: (showLegacy: boolean) => void;
   readonly toggleProvider: (providerKey: string) => void;
@@ -362,6 +379,8 @@ function ThreadSettingsSessionProvider(
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = props.environmentId ? configs.get(props.environmentId) : undefined;
   const settings = config?.settings;
+  const autoSwitchEnabled = (settings ?? DEFAULT_SERVER_SETTINGS).autoSwitchProviderAccounts;
+  const canWriteSettings = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const connection = useEnvironmentQuery(
     props.environmentId ? environmentCatalog.stateAtom(props.environmentId) : null,
   ).data;
@@ -507,8 +526,12 @@ function ThreadSettingsSessionProvider(
       setPendingHiddenKeys(new Set(pendingHidden.current));
     });
   };
+  const [now] = useState(() => Date.now());
   const [showLegacyToggle, setShowLegacyToggle] = useState(false);
-  const [providerFilter, setProviderFilter] = useState<string | null>(null);
+  const [selectedAgentKey, setSelectedAgentKey] = useState<string | null>(null);
+  const [selectedAccountByAgent, setSelectedAccountByAgent] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [providerExpansionOverrides, setProviderExpansionOverrides] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -516,6 +539,28 @@ function ThreadSettingsSessionProvider(
   const [pendingModel, setPendingModel] = useState<ModelOption | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const displayedPrompt = pendingModel ? (pendingPrompt ?? props.prompt) : props.prompt;
+  const displayedModelSelection = pendingModel?.selection ?? props.selectedModel;
+
+  const agentGroups = groupProviderGroupsByAgent(providerGroups, config, now);
+  const activeAgentKey = resolveActiveAgentKey({
+    agentGroups,
+    selectedAgentKey,
+    displayedModelSelection,
+    allowFavorites: true,
+  });
+  const activeAgent =
+    activeAgentKey !== null && activeAgentKey !== FAVORITES_AGENT_KEY
+      ? (agentGroups.find((agent) => agent.key === activeAgentKey) ?? null)
+      : null;
+  const activeAccount = activeAgent
+    ? resolveActiveAccountForAgent({
+        agent: activeAgent,
+        preferredProviderKey: selectedAccountByAgent.get(activeAgent.key),
+        displayedModelSelection,
+      })
+    : null;
+  const activeAgentAutoSelected =
+    props.environmentId !== null && agentSupportsAutoSwitch(activeAgent) && autoSwitchEnabled;
 
   const isApplied = (option: ModelOption) =>
     option.selection.instanceId === props.selectedModel?.instanceId &&
@@ -628,12 +673,79 @@ function ThreadSettingsSessionProvider(
     );
   };
 
+  const selectAgent = (agentKey: string) => {
+    void Haptics.selectionAsync();
+    setSelectedAgentKey(agentKey);
+  };
+
+  const switchAccountSelection = (agentKey: string, providerKey: string) => {
+    setSelectedAccountByAgent((current) => {
+      if (current.get(agentKey) === providerKey) return current;
+      const next = new Map(current);
+      next.set(agentKey, providerKey);
+      return next;
+    });
+    const agent = agentGroups.find((candidate) => candidate.key === agentKey);
+    const nextAccount = agent?.accounts.find((account) => account.providerKey === providerKey);
+    if (!agent || !nextAccount || !displayedModelSelection) {
+      return;
+    }
+    const displayedBelongsToAgent = agent.accounts.some(
+      (account) => account.providerKey === displayedModelSelection.instanceId,
+    );
+    if (displayedBelongsToAgent && displayedModelSelection.instanceId !== nextAccount.providerKey) {
+      const matching = findMatchingModelInAccount(nextAccount, displayedModelSelection);
+      if (matching) {
+        pressModel(matching);
+      }
+    }
+  };
+
+  const selectAccount = (agentKey: string, providerKey: string) => {
+    const agent = agentGroups.find((candidate) => candidate.key === agentKey) ?? null;
+    if (
+      props.environmentId &&
+      canWriteSettings &&
+      autoSwitchEnabled &&
+      agentSupportsAutoSwitch(agent)
+    ) {
+      void saveSettings({
+        environmentId: props.environmentId,
+        input: { patch: { autoSwitchProviderAccounts: false } },
+      });
+    }
+    switchAccountSelection(agentKey, providerKey);
+  };
+
+  const selectAutoAccount = (agentKey: string) => {
+    if (!props.environmentId || !canWriteSettings) return;
+    if (!autoSwitchEnabled) {
+      void saveSettings({
+        environmentId: props.environmentId,
+        input: { patch: { autoSwitchProviderAccounts: true } },
+      });
+    }
+    const agent = agentGroups.find((candidate) => candidate.key === agentKey);
+    if (!agent) return;
+    const currentAccount = resolveActiveAccountForAgent({
+      agent,
+      preferredProviderKey: selectedAccountByAgent.get(agent.key),
+      displayedModelSelection,
+    });
+    const bestAccount = resolveAutoSwitchAccountForAgent({
+      agent,
+      currentAccount,
+    });
+    if (bestAccount && bestAccount.providerKey !== currentAccount?.providerKey) {
+      switchAccountSelection(agentKey, bestAccount.providerKey);
+    }
+  };
+
   const environmentId = props.environmentId;
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
-  const scannedInstanceId =
-    providerFilter !== null && providerFilter !== FAVORITES_PROVIDER_FILTER
-      ? ProviderInstanceId.make(providerFilter)
-      : props.providerInstanceId;
+  const scannedInstanceId = activeAccount
+    ? ProviderInstanceId.make(activeAccount.providerKey)
+    : props.providerInstanceId;
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
@@ -641,6 +753,16 @@ function ThreadSettingsSessionProvider(
     environmentId,
     providerInstanceId: props.providerInstanceId,
     providerGroups,
+    agentGroups,
+    activeAgentKey,
+    activeAgent,
+    activeAccount,
+    autoSwitchEnabled,
+    canWriteSettings,
+    activeAgentAutoSelected,
+    selectAgent,
+    selectAccount,
+    selectAutoAccount,
     manageHidden,
     setManageHidden,
     toggleHidden,
@@ -650,14 +772,13 @@ function ThreadSettingsSessionProvider(
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
     displayedDescriptors,
     promptTraits,
-    displayedModelSelection: pendingModel?.selection ?? props.selectedModel,
+    displayedModelSelection,
     reportedModelSelection: pendingModel ? null : (props.reportedModelSelection ?? null),
     favoriteKeys,
     favoritesLoaded,
     providerExpansionOverrides,
     hasLegacyModels,
     pendingModel,
-    providerFilter,
     searchQuery,
     showLegacy: showLegacyToggle,
     applyOptionChange,
@@ -665,7 +786,6 @@ function ThreadSettingsSessionProvider(
     isApplied,
     isDisplayed,
     pressModel,
-    setProviderFilter,
     setSearchQuery,
     setShowLegacy: setShowLegacyToggle,
     toggleProvider,
@@ -719,6 +839,16 @@ type ThreadSettingsProviderCatalog = {
 
 type ThreadSettingsCatalogItem =
   | {
+      readonly kind: "agentSelector";
+      readonly key: "agent-selector";
+    }
+  | {
+      readonly kind: "accountSwitcher";
+      readonly key: string;
+      readonly agent: AgentGroup;
+      readonly account: AgentAccountEntry;
+    }
+  | {
       readonly kind: "provider";
       readonly key: string;
       readonly provider: ThreadSettingsProviderCatalog;
@@ -752,6 +882,175 @@ type ThreadSettingsCatalogItem =
       readonly kind: "options";
       readonly key: "options";
     };
+
+function accountStatusDotClass(account: AgentAccountEntry): string {
+  if (account.status === "error" || account.status === "disabled") return "bg-foreground-muted/40";
+  if (account.quotaExhausted || account.status === "warning") return "bg-amber-500";
+  return "bg-emerald-500";
+}
+
+function AgentSelectorBar() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const showFavoritesPill =
+    session.favoriteKeys.size > 0 || session.activeAgentKey === FAVORITES_AGENT_KEY;
+  const displayedInstanceId = session.displayedModelSelection?.instanceId ?? null;
+
+  return (
+    <ScrollView
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingTop: 6,
+        paddingBottom: 12,
+      }}
+    >
+      {showFavoritesPill ? (
+        <Pressable
+          accessibilityLabel={gt("Favorites")}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: session.activeAgentKey === FAVORITES_AGENT_KEY }}
+          onPress={() => session.selectAgent(FAVORITES_AGENT_KEY)}
+          className={cn(
+            "min-h-9 flex-row items-center gap-1.5 rounded-full border px-3.5 py-1.5 active:opacity-75",
+            session.activeAgentKey === FAVORITES_AGENT_KEY
+              ? "border-foreground/30 bg-grouped-card"
+              : "border-border-subtle bg-subtle/60",
+          )}
+        >
+          <SymbolView
+            name={session.activeAgentKey === FAVORITES_AGENT_KEY ? "star.fill" : "star"}
+            size={14}
+            tintColorClassName={
+              session.activeAgentKey === FAVORITES_AGENT_KEY ? "accent-icon" : "accent-icon-subtle"
+            }
+            type="monochrome"
+          />
+          <Text
+            className={cn(
+              "text-sm",
+              session.activeAgentKey === FAVORITES_AGENT_KEY
+                ? "font-t3-semibold text-foreground"
+                : "font-t3-medium text-foreground-muted",
+            )}
+          >
+            {gt("Favorites")}
+          </Text>
+        </Pressable>
+      ) : null}
+      {session.agentGroups.map((agent) => {
+        const selected = session.activeAgentKey === agent.key;
+        const containsDisplayedModel =
+          displayedInstanceId !== null &&
+          agent.accounts.some((account) => account.providerKey === displayedInstanceId);
+        return (
+          <Pressable
+            key={agent.key}
+            accessibilityLabel={agent.label}
+            accessibilityRole="tab"
+            accessibilityState={{ selected }}
+            onPress={() => session.selectAgent(agent.key)}
+            className={cn(
+              "min-h-9 flex-row items-center gap-2 rounded-full border px-3.5 py-1.5 active:opacity-75",
+              selected
+                ? "border-foreground/30 bg-grouped-card"
+                : "border-border-subtle bg-subtle/60",
+            )}
+          >
+            <ProviderIcon iconUrl={agent.iconUrl} provider={agent.driver} size={15} />
+            <Text
+              className={cn(
+                "text-sm",
+                selected
+                  ? "font-t3-semibold text-foreground"
+                  : "font-t3-medium text-foreground-muted",
+              )}
+              numberOfLines={1}
+            >
+              {agent.label}
+            </Text>
+            {containsDisplayedModel && !selected ? (
+              <View className="h-1.5 w-1.5 rounded-full bg-foreground-muted" />
+            ) : null}
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function AccountSwitcherCard(props: {
+  readonly agent: AgentGroup;
+  readonly account: AgentAccountEntry;
+  readonly autoSelected: boolean;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const quotaText = props.account.quotaExhausted ? gt("Limit reached") : props.account.quotaTag;
+  const autoLabel = gt("Auto", { $context: "short label for automatic account switching" });
+  const accessibilityValue = props.autoSelected
+    ? `${autoLabel}, ${props.account.shortLabel}`
+    : props.account.shortLabel;
+
+  return (
+    <View className="mx-4 mb-3 overflow-hidden rounded-2xl bg-grouped-card">
+      <Pressable
+        accessibilityLabel={`${gt("Account")}: ${accessibilityValue}`}
+        accessibilityRole="button"
+        onPress={props.onPress}
+        className="flex-row items-center gap-2 px-4 py-2.5 active:bg-subtle"
+        style={{ minHeight: ROW_MIN_HEIGHT.item }}
+      >
+        <Text className="text-sm font-t3-medium text-foreground">{gt("Account")}</Text>
+        <View className="flex-1" />
+        {props.autoSelected ? (
+          <View className="flex-row items-center gap-1 rounded-md bg-subtle-strong px-1.5 py-0.5">
+            <SymbolView
+              name="arrow.clockwise"
+              size={11}
+              tintColorClassName="accent-foreground"
+              type="monochrome"
+            />
+            <Text className="text-xs font-t3-semibold text-foreground" numberOfLines={1}>
+              {autoLabel}
+            </Text>
+          </View>
+        ) : null}
+        <View className={cn("h-2 w-2 rounded-full", accountStatusDotClass(props.account))} />
+        <Text
+          className={cn(
+            "max-w-[45%] text-sm font-t3-medium",
+            props.autoSelected ? "text-foreground-muted" : "text-foreground",
+          )}
+          numberOfLines={1}
+        >
+          {props.account.shortLabel}
+        </Text>
+        {quotaText ? (
+          <Text
+            className={cn(
+              "text-xs",
+              props.account.quotaExhausted ? "text-amber-500" : "text-foreground-muted",
+            )}
+            numberOfLines={1}
+          >
+            {quotaText}
+          </Text>
+        ) : null}
+        <SymbolView
+          name="chevron.right"
+          size={12}
+          tintColorClassName="accent-icon-subtle"
+          type="monochrome"
+        />
+      </Pressable>
+    </View>
+  );
+}
 
 function ThreadSettingsModelListRow(props: {
   readonly option: ModelOption;
@@ -843,7 +1142,7 @@ function subProviderCatalogItems(
   if (
     !group.subProviders?.length ||
     session.searchQuery.trim().length > 0 ||
-    session.providerFilter === FAVORITES_PROVIDER_FILTER
+    session.activeAgentKey === FAVORITES_AGENT_KEY
   ) {
     return null;
   }
@@ -882,92 +1181,159 @@ function subProviderCatalogItems(
   ];
 }
 
+function buildGroupCatalogItems(input: {
+  readonly session: ThreadSettingsSessionValue;
+  readonly group: ProviderGroup;
+  readonly resolve: MessageResolver;
+  readonly locale: string;
+  readonly favoritesOnly: boolean;
+  readonly showProviderHeader: boolean;
+}): ReadonlyArray<ThreadSettingsCatalogItem> {
+  const { session, group } = input;
+  const driver = group.models[0]?.providerDriver ?? group.providerKey;
+  const catalogModels =
+    session.manageHidden || session.showLegacy || input.favoritesOnly
+      ? group.models
+      : group.models.filter(
+          (model) =>
+            !model.isLegacy || session.isDisplayed(model) || session.favoriteKeys.has(model.key),
+        );
+  const visibleModels = favoritesFirst(
+    catalogModels.filter(
+      (model) =>
+        (!input.favoritesOnly || session.favoriteKeys.has(model.key)) &&
+        modelMatchesCatalogQuery({
+          model,
+          providerLabel: group.providerLabel,
+          query: session.searchQuery,
+        }),
+    ),
+    session.favoriteKeys,
+  );
+  const updateRequiredNotice =
+    group.updateRequired && !input.favoritesOnly
+      ? formatProviderUpdateRequiredNotice(
+          group.updateRequired,
+          session.searchQuery,
+          input.resolve,
+          input.locale,
+        )
+      : null;
+  if (visibleModels.length === 0 && !updateRequiredNotice) {
+    return [];
+  }
+  const provider: ThreadSettingsProviderCatalog = {
+    key: group.providerKey,
+    driver,
+    iconUrl: group.models[0]?.providerIconUrl,
+    label: group.providerLabel,
+    collapsible: false,
+    collapsed: false,
+    modelCount: visibleModels.length,
+    models: visibleModels,
+  };
+  return [
+    ...(input.showProviderHeader
+      ? [
+          {
+            kind: "provider" as const,
+            key: `provider:${group.providerKey}`,
+            provider,
+          },
+        ]
+      : []),
+    ...(subProviderCatalogItems(session, group, provider.models) ?? modelItems(provider.models)),
+    ...(updateRequiredNotice
+      ? [
+          {
+            kind: "notice" as const,
+            key: `notice:${group.providerKey}`,
+            text: updateRequiredNotice,
+          },
+        ]
+      : []),
+  ];
+}
+
 function buildThreadSettingsCatalogItems(
   session: ThreadSettingsSessionValue,
   resolve: MessageResolver,
   locale: string,
 ): ReadonlyArray<ThreadSettingsCatalogItem> {
-  return session.providerGroups.flatMap((group) => {
-    if (
-      session.providerFilter !== null &&
-      session.providerFilter !== FAVORITES_PROVIDER_FILTER &&
-      group.providerKey !== session.providerFilter
-    ) {
-      return [];
-    }
-    const driver = group.models[0]?.providerDriver ?? group.providerKey;
-    const catalogModels =
-      session.manageHidden ||
-      session.showLegacy ||
-      session.providerFilter === FAVORITES_PROVIDER_FILTER
-        ? group.models
-        : group.models.filter(
-            (model) =>
-              !model.isLegacy || session.isDisplayed(model) || session.favoriteKeys.has(model.key),
-          );
-    const visibleModels = favoritesFirst(
-      catalogModels.filter(
-        (model) =>
-          (session.providerFilter !== FAVORITES_PROVIDER_FILTER ||
-            session.favoriteKeys.has(model.key)) &&
-          modelMatchesCatalogQuery({
-            model,
-            providerLabel: group.providerLabel,
-            query: session.searchQuery,
-          }),
-      ),
-      session.favoriteKeys,
+  const isSearching = session.searchQuery.trim().length > 0;
+  if (isSearching) {
+    const searchItems = session.providerGroups.flatMap((group) =>
+      buildGroupCatalogItems({
+        session,
+        group,
+        resolve,
+        locale,
+        favoritesOnly: false,
+        showProviderHeader: true,
+      }),
     );
-    const updateRequiredNotice =
-      group.updateRequired && session.providerFilter !== FAVORITES_PROVIDER_FILTER
-        ? formatProviderUpdateRequiredNotice(
-            group.updateRequired,
-            session.searchQuery,
-            resolve,
-            locale,
-          )
-        : null;
-    if (visibleModels.length === 0 && !updateRequiredNotice) {
-      return [];
-    }
-    const isPrimary = driver !== undefined && PRIMARY_PROVIDER_DRIVERS.has(driver);
-    const containsAppliedSelection = group.models.some(session.isApplied);
-    const isNarrowed = session.providerFilter !== null || session.searchQuery.trim().length > 0;
-    const collapsible = !isNarrowed;
-    const collapsed = providerSectionIsCollapsed({
-      defaultExpanded: isPrimary || containsAppliedSelection,
-      hasExpansionOverride: session.providerExpansionOverrides.has(group.providerKey),
-      isNarrowed,
-    });
-    const provider: ThreadSettingsProviderCatalog = {
-      key: group.providerKey,
-      driver,
-      iconUrl: group.models[0]?.providerIconUrl,
-      label: group.providerLabel,
-      collapsible,
-      collapsed,
-      modelCount: visibleModels.length,
-      models: collapsed ? [] : visibleModels,
-    };
+    return searchItems.length === 0 ? [{ kind: "empty", key: "empty" }] : searchItems;
+  }
+
+  const showAgentSelector =
+    session.agentGroups.length > 1 ||
+    session.favoriteKeys.size > 0 ||
+    session.activeAgentKey === FAVORITES_AGENT_KEY;
+
+  const headerItems: ThreadSettingsCatalogItem[] = [];
+  if (showAgentSelector) {
+    headerItems.push({ kind: "agentSelector", key: "agent-selector" });
+  }
+
+  if (session.activeAgentKey === FAVORITES_AGENT_KEY) {
+    const favoriteItems = session.providerGroups.flatMap((group) =>
+      buildGroupCatalogItems({
+        session,
+        group,
+        resolve,
+        locale,
+        favoritesOnly: true,
+        showProviderHeader: true,
+      }),
+    );
     return [
-      {
-        kind: "provider" as const,
-        key: `provider:${group.providerKey}`,
-        provider,
-      },
-      ...((collapsed ? null : subProviderCatalogItems(session, group, provider.models)) ??
-        modelItems(provider.models)),
-      ...(!collapsed && updateRequiredNotice
-        ? [
-            {
-              kind: "notice" as const,
-              key: `notice:${group.providerKey}`,
-              text: updateRequiredNotice,
-            },
-          ]
-        : []),
+      ...headerItems,
+      ...(favoriteItems.length === 0
+        ? ([{ kind: "empty", key: "empty" }] as const)
+        : favoriteItems),
     ];
+  }
+
+  const activeAgent = session.activeAgent;
+  const activeAccount = session.activeAccount;
+  if (!activeAgent || !activeAccount) {
+    return [...headerItems, { kind: "empty", key: "empty" }];
+  }
+
+  if (activeAgent.accounts.length > 1) {
+    headerItems.push({
+      kind: "accountSwitcher",
+      key: `account-switcher:${activeAgent.key}`,
+      agent: activeAgent,
+      account: activeAccount,
+    });
+  }
+
+  const modelSectionItems = buildGroupCatalogItems({
+    session,
+    group: activeAccount.group,
+    resolve,
+    locale,
+    favoritesOnly: false,
+    showProviderHeader: !showAgentSelector,
   });
+
+  return [
+    ...headerItems,
+    ...(modelSectionItems.length === 0
+      ? ([{ kind: "empty", key: "empty" }] as const)
+      : modelSectionItems),
+  ];
 }
 
 function ThreadSettingsOptionsItem(props: {
@@ -1124,17 +1490,27 @@ function ThreadSettingsMainContent(props: {
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
   const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
-  const hasActiveCatalogFilter =
-    session.providerFilter !== null || session.searchQuery.trim().length > 0;
+  const hasActiveSearch = session.searchQuery.trim().length > 0;
   const listItems = [
-    ...(catalogItems.length === 0 ? ([{ kind: "empty", key: "empty" }] as const) : catalogItems),
+    ...catalogItems,
     { kind: "options", key: "options" },
   ] satisfies ReadonlyArray<ThreadSettingsCatalogItem>;
   const renderCatalogItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
     const item = itemProps.item;
     let content: ReactNode;
 
-    if (item.kind === "provider") {
+    if (item.kind === "agentSelector") {
+      content = <AgentSelectorBar />;
+    } else if (item.kind === "accountSwitcher") {
+      content = (
+        <AccountSwitcherCard
+          agent={item.agent}
+          account={item.account}
+          autoSelected={session.activeAgentAutoSelected}
+          onPress={() => props.onOpenSubmenu({ kind: "account", agentKey: item.agent.key })}
+        />
+      );
+    } else if (item.kind === "provider") {
       content = <ThreadSettingsProviderListHeader provider={item.provider} />;
     } else if (item.kind === "subProvider") {
       content = <ThreadSettingsSubProviderListHeader item={item} />;
@@ -1152,10 +1528,9 @@ function ThreadSettingsMainContent(props: {
       content = (
         <View className="items-center px-8 py-14">
           <Text className="text-center text-sm text-foreground-muted">
-            {session.providerFilter === FAVORITES_PROVIDER_FILTER &&
-            session.searchQuery.trim().length === 0
+            {session.activeAgentKey === FAVORITES_AGENT_KEY && !hasActiveSearch
               ? gt("No favorite models")
-              : hasActiveCatalogFilter
+              : hasActiveSearch
                 ? gt("No matching models")
                 : gt("No available models")}
           </Text>
@@ -1230,59 +1605,120 @@ function ThreadSettingsChoiceContent(props: {
         )
       : undefined;
 
+  const accountAgentKey = props.submenu.kind === "account" ? props.submenu.agentKey : null;
+  const accountAgent =
+    accountAgentKey !== null
+      ? session.agentGroups.find((agent) => agent.key === accountAgentKey)
+      : undefined;
+
+  const accountSupportsAutoSwitch =
+    session.environmentId !== null && agentSupportsAutoSwitch(accountAgent ?? null);
+  const accountAutoSelected = accountSupportsAutoSwitch && session.autoSwitchEnabled;
+
   const submenuContent =
-    props.submenu.kind === "runtime"
+    props.submenu.kind === "account" && accountAgent
       ? {
-          rows: session.runtimeModeChoices.map((choice) => ({
-            id: choice.mode,
-            label: m(choice.label),
-            description: choice.disabledReason ?? m(choice.description),
-            disabled: choice.disabledReason !== undefined,
-            selected: choice.mode === session.runtimeMode,
-            onPress: () => {
-              void Haptics.selectionAsync();
-              session.onUpdateRuntimeMode(choice.mode);
-              props.onSelected();
-            },
-          })),
+          rows: [
+            ...(accountSupportsAutoSwitch
+              ? [
+                  {
+                    id: "__auto_switch__",
+                    label: gt("Auto-switch account"),
+                    description: gt("Switch to another account when limited"),
+                    disabled: !session.canWriteSettings,
+                    selected: accountAutoSelected,
+                    onPress: () => {
+                      void Haptics.selectionAsync();
+                      session.selectAutoAccount(accountAgent.key);
+                      props.onSelected();
+                    },
+                  },
+                ]
+              : []),
+            ...accountAgent.accounts.map((account) => {
+              const quotaText = account.quotaExhausted ? gt("Limit reached") : account.quotaTag;
+              const isActiveUnderAuto =
+                accountAutoSelected && session.activeAccount?.providerKey === account.providerKey;
+              const description = [
+                isActiveUnderAuto
+                  ? gt("Active", {
+                      $context: "label for the account currently active under automatic switching",
+                    })
+                  : null,
+                account.secondaryLabel,
+                quotaText,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return {
+                id: account.providerKey,
+                label: account.shortLabel,
+                description: description || undefined,
+                disabled: false,
+                selected:
+                  !accountAutoSelected &&
+                  session.activeAccount?.providerKey === account.providerKey,
+                onPress: () => {
+                  void Haptics.selectionAsync();
+                  session.selectAccount(accountAgent.key, account.providerKey);
+                  props.onSelected();
+                },
+              };
+            }),
+          ],
         }
-      : activeDescriptor?.type === "select"
+      : props.submenu.kind === "runtime"
         ? {
-            rows: selectableChoices(activeDescriptor).map((choice) => ({
-              id: choice.id,
-              label: choice.label,
-              description: choice.description,
-              disabled: false,
-              selected:
-                choice.id ===
-                (session.promptTraits.ultrathinkPromptControlled &&
-                activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                  ? "ultrathink"
-                  : getProviderOptionCurrentValue(
-                      activeDescriptor,
-                      session.displayedModelSelection,
-                      session.reportedModelSelection,
-                    )),
+            rows: session.runtimeModeChoices.map((choice) => ({
+              id: choice.mode,
+              label: m(choice.label),
+              description: choice.disabledReason ?? m(choice.description),
+              disabled: choice.disabledReason !== undefined,
+              selected: choice.mode === session.runtimeMode,
               onPress: () => {
                 void Haptics.selectionAsync();
-                if (
-                  session.promptTraits.ultrathinkInBodyText &&
-                  activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
-                ) {
-                  Dialog.alert(
-                    gt("Reasoning controlled by prompt"),
-                    gt(
-                      'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
-                    ),
-                  );
-                  return;
-                }
-                session.applyOptionChange(activeDescriptor.id, choice.id);
+                session.onUpdateRuntimeMode(choice.mode);
                 props.onSelected();
               },
             })),
           }
-        : null;
+        : activeDescriptor?.type === "select"
+          ? {
+              rows: selectableChoices(activeDescriptor).map((choice) => ({
+                id: choice.id,
+                label: choice.label,
+                description: choice.description,
+                disabled: false,
+                selected:
+                  choice.id ===
+                  (session.promptTraits.ultrathinkPromptControlled &&
+                  activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
+                    ? "ultrathink"
+                    : getProviderOptionCurrentValue(
+                        activeDescriptor,
+                        session.displayedModelSelection,
+                        session.reportedModelSelection,
+                      )),
+                onPress: () => {
+                  void Haptics.selectionAsync();
+                  if (
+                    session.promptTraits.ultrathinkInBodyText &&
+                    activeDescriptor.id === session.promptTraits.primarySelectDescriptor?.id
+                  ) {
+                    Dialog.alert(
+                      gt("Reasoning controlled by prompt"),
+                      gt(
+                        'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
+                      ),
+                    );
+                    return;
+                  }
+                  session.applyOptionChange(activeDescriptor.id, choice.id);
+                  props.onSelected();
+                },
+              })),
+            }
+          : null;
 
   if (!submenuContent) {
     return <View className="flex-1 bg-sheet" />;
@@ -1345,7 +1781,8 @@ function ThreadSettingsModelsScreen() {
   const session = useThreadSettingsSession();
   const presentation = useThreadSettingsPickerPresentation();
   const navigation = useNavigation<NativeStackNavigationProp<ThreadSettingsPickerStackParams>>();
-  const hasCustomCatalogFilter = session.providerFilter !== null || session.showLegacy;
+  const hasCustomCatalogFilter =
+    session.activeAgentKey === FAVORITES_AGENT_KEY || session.showLegacy;
   const commitAndClose = useEffectEvent(() => {
     if (!session.commitPendingModel()) return;
     presentation.onClose();
@@ -1359,13 +1796,12 @@ function ThreadSettingsModelsScreen() {
     compactToolbar: true,
   };
   const searchToolbarInset = useSearchToolbarInset(search);
-  const providerFilters = [
-    { id: "all-providers", title: gt("All providers"), value: null },
-    { id: "favorites", title: gt("Favorites"), value: FAVORITES_PROVIDER_FILTER },
-    ...session.providerGroups.map((group) => ({
-      id: `provider:${group.providerKey}`,
-      title: group.providerLabel,
-      value: group.providerKey,
+  const agentFilters = [
+    { id: "favorites", title: gt("Favorites"), value: FAVORITES_AGENT_KEY },
+    ...session.agentGroups.map((agent) => ({
+      id: `agent:${agent.key}`,
+      title: agent.label,
+      value: agent.key,
     })),
   ];
 
@@ -1386,11 +1822,11 @@ function ThreadSettingsModelsScreen() {
               {
                 id: "provider",
                 title: gt("Provider"),
-                items: providerFilters.map((filter) => ({
+                items: agentFilters.map((filter) => ({
                   id: filter.id,
                   title: filter.title,
-                  selected: session.providerFilter === filter.value,
-                  onPress: () => session.setProviderFilter(filter.value),
+                  selected: session.activeAgentKey === filter.value,
+                  onPress: () => session.selectAgent(filter.value),
                 })),
               },
               ...(session.hasLegacyModels
@@ -1407,8 +1843,8 @@ function ThreadSettingsModelsScreen() {
           },
         ]}
         optionsVersion={[
-          session.providerFilter,
-          session.providerGroups.map((group) => group.providerKey),
+          session.activeAgentKey,
+          session.agentGroups.map((agent) => agent.key),
           session.showLegacy,
           session.hasLegacyModels,
         ]}
@@ -1425,11 +1861,13 @@ function ThreadSettingsModelsScreen() {
           bottomInset={searchToolbarInset}
           onOpenSubmenu={(submenu) => {
             const title =
-              submenu.kind === "runtime"
-                ? gt("Runtime", { $context: "agent permission mode setting" })
-                : (session.displayedDescriptors.find(
-                    (descriptor) => descriptor.type === "select" && descriptor.id === submenu.id,
-                  )?.label ?? gt("Option"));
+              submenu.kind === "account"
+                ? gt("Account")
+                : submenu.kind === "runtime"
+                  ? gt("Runtime", { $context: "agent permission mode setting" })
+                  : (session.displayedDescriptors.find(
+                      (descriptor) => descriptor.type === "select" && descriptor.id === submenu.id,
+                    )?.label ?? gt("Option"));
             navigation.navigate("ThreadSettingsChoice", { ...submenu, title });
           }}
         />

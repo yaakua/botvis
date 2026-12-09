@@ -210,7 +210,7 @@ var allowedTaskTransitions = map[string]map[string]bool{
 	"failed":      {"queued": true, "cancelled": true},
 	"to_verify":   {"done": true, "queued": true, "failed": true, "cancelled": true},
 	"done":        {},
-	"cancelled":   {},
+	"cancelled":   {"queued": true},
 }
 
 func canTransitionTask(from, to string) bool {
@@ -1594,7 +1594,7 @@ func (s *Service) MarkTasksRead(ctx context.Context, taskIDs []string, userID st
 func (s *Service) BatchTaskAction(ctx context.Context, input domain.BatchTaskActionInput) (domain.BatchTaskResult, error) {
 	action := strings.TrimSpace(input.Action)
 	switch action {
-	case "mark_read", "archive", "cancel", "retry", "delete":
+	case "mark_read", "dismiss_attention", "archive", "cancel", "retry", "delete":
 	default:
 		return domain.BatchTaskResult{}, domain.NewValidationError("invalid batch action %q", input.Action)
 	}
@@ -1715,6 +1715,76 @@ func (s *Service) executeBatchTaskAction(
 			}
 
 			switch action {
+			case "dismiss_attention":
+				if task.Status == "approval" || hasPendingApproval {
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "invalid_state",
+						Reason:     "Task has pending approval; approve or reject it instead",
+						TaskStatus: &taskStatus,
+					})
+				} else if task.Status == "blocked" {
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "invalid_state",
+						Reason:     "Cannot dismiss blocked task without resolving blocker",
+						TaskStatus: &taskStatus,
+					})
+				} else if !task.NeedsAction {
+					if _, err := tx.ExecContext(
+						ctx,
+						`INSERT INTO read_receipts (task_id, user_id, read_at)
+						 VALUES (?, ?, ?)
+						 ON CONFLICT(task_id, user_id) DO UPDATE SET read_at = excluded.read_at`,
+						taskID, userID, nowISO,
+					); err != nil {
+						return fmt.Errorf("upsert read receipt: %w", err)
+					}
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "skipped",
+						Reason:     "Task has no pending reminder",
+						TaskStatus: &taskStatus,
+					})
+				} else {
+					if _, err := tx.ExecContext(
+						ctx,
+						"UPDATE tasks SET needs_action = 0, updated_at = ? WHERE id = ?",
+						nowISO, taskID,
+					); err != nil {
+						return fmt.Errorf("dismiss task attention: %w", err)
+					}
+					if _, err := tx.ExecContext(
+						ctx,
+						`INSERT INTO read_receipts (task_id, user_id, read_at)
+						 VALUES (?, ?, ?)
+						 ON CONFLICT(task_id, user_id) DO UPDATE SET read_at = excluded.read_at`,
+						taskID, userID, nowISO,
+					); err != nil {
+						return fmt.Errorf("upsert read receipt: %w", err)
+					}
+					reason := strings.TrimSpace(input.Reason)
+					if reason == "" {
+						reason = "dismiss_attention"
+					}
+					ev, err := s.st.Events().AppendTx(ctx, tx, "task", taskID, "task.status_changed", map[string]any{
+						"taskId":      taskID,
+						"from":        task.Status,
+						"to":          task.Status,
+						"needsAction": false,
+						"reason":      reason,
+					}, nowTS)
+					if err != nil {
+						return err
+					}
+					pendingEvents = append(pendingEvents, ev)
+					items = append(items, domain.BatchTaskItemResult{
+						TaskID:     taskID,
+						Status:     "succeeded",
+						TaskStatus: &taskStatus,
+					})
+				}
+
 			case "archive":
 				if task.ArchivedAt != nil {
 					items = append(items, domain.BatchTaskItemResult{
@@ -1837,11 +1907,11 @@ func (s *Service) executeBatchTaskAction(
 						Reason:     "Cannot retry task with pending approval",
 						TaskStatus: &taskStatus,
 					})
-				} else if task.Status != "failed" {
+				} else if task.Status != "failed" && task.Status != "cancelled" {
 					items = append(items, domain.BatchTaskItemResult{
 						TaskID:     taskID,
 						Status:     "invalid_state",
-						Reason:     fmt.Sprintf("Only failed tasks can be retried (current status: %s)", task.Status),
+						Reason:     fmt.Sprintf("Only failed or cancelled tasks can be retried (current status: %s)", task.Status),
 						TaskStatus: &taskStatus,
 					})
 				} else {

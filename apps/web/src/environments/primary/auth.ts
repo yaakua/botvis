@@ -201,9 +201,22 @@ function readHttpApiStatus(error: unknown): number | null {
   if (isEnvironmentHttpCommonError(error)) {
     return readEnvironmentHttpErrorStatus(error);
   }
-  return HttpClientError.isHttpClientError(error) && error.response !== undefined
-    ? error.response.status
-    : null;
+  if (HttpClientError.isHttpClientError(error) && error.response !== undefined) {
+    return error.response.status;
+  }
+  if (typeof error === "object" && error !== null) {
+    const candidate = error as {
+      readonly response?: { readonly status?: unknown };
+      readonly cause?: unknown;
+    };
+    if (typeof candidate.response?.status === "number") {
+      return candidate.response.status;
+    }
+    if (candidate.cause !== undefined && candidate.cause !== error) {
+      return readHttpApiStatus(candidate.cause);
+    }
+  }
+  return null;
 }
 
 function readEnvironmentHttpErrorStatus(error: EnvironmentHttpCommonErrorType): number {

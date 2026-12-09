@@ -4,6 +4,8 @@ import { useId } from "react";
 import {
   BotStatusProps,
   botStatusDetail,
+  resolveBotLiveMotion,
+  resolveBotMotionStyle,
   usePausedWhenHidden,
   useStateChanged,
   type BotHandColors,
@@ -12,11 +14,13 @@ import { botStates, type BotCharacterState } from "./catalog";
 import "./ConfigurableBotCharacter.css";
 
 const BRAND_BODY_CENTER_Y = 74;
-const BRAND_HAND: BotHandColors = { fill: "#2A2A2E", shade: "#161618" };
+const BRAND_HAND: BotHandColors = { fill: "#F7F5EE", shade: "#DFDCD1" };
 
 export interface BotvisBrandCharacterProps {
   readonly state: BotCharacterState;
   readonly size: number;
+  readonly active?: boolean | undefined;
+  readonly phaseSeed?: string | undefined;
   readonly className?: string | undefined;
   readonly decorative?: boolean | undefined;
   readonly label?: string | undefined;
@@ -39,6 +43,8 @@ function BotvisBrandCharacterTitle({
 export function BotvisBrandCharacter({
   state,
   size,
+  active,
+  phaseSeed,
   className,
   decorative = false,
   label,
@@ -49,6 +55,8 @@ export function BotvisBrandCharacter({
   const pixels = Number.isFinite(size) ? Math.max(24, size) : 64;
   const compact = botStatusDetail(pixels) === "compact";
   const framesBody = compact && state !== "limited";
+  const liveMode = resolveBotLiveMotion(state, active);
+  const motionStyle = resolveBotMotionStyle(phaseSeed, liveMode);
 
   return (
     <svg
@@ -58,7 +66,9 @@ export function BotvisBrandCharacter({
       viewBox={framesBody ? `0 ${BRAND_BODY_CENTER_Y - 64} 128 128` : "0 0 128 128"}
       width={pixels}
       height={pixels}
+      style={motionStyle}
       data-state={state}
+      data-live={liveMode}
       data-changed={changed ? "" : undefined}
       data-detail={botStatusDetail(pixels)}
       data-brand="botvis"
@@ -67,45 +77,55 @@ export function BotvisBrandCharacter({
       aria-labelledby={decorative ? undefined : `${id}-title`}
       focusable="false"
     >
-      {!decorative && (
-        <BotvisBrandCharacterTitle id={`${id}-title`} label={label} state={state} />
-      )}
+      {!decorative && <BotvisBrandCharacterTitle id={`${id}-title`} label={label} state={state} />}
       <defs>
         <linearGradient
           id={`${id}-body`}
-          x1="64"
-          y1="34"
-          x2="64"
-          y2="114"
+          x1="28"
+          y1="20"
+          x2="104"
+          y2="116"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#2A2A2E" />
-          <stop offset="100%" stopColor="#161618" />
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="65%" stopColor="#F5F3EC" />
+          <stop offset="100%" stopColor="#E4E0D4" />
         </linearGradient>
         <linearGradient
           id={`${id}-visor`}
           x1="64"
-          y1="60"
+          y1="54"
           x2="64"
           y2="88"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#F7F6F1" />
-          <stop offset="100%" stopColor="#ECEAE2" />
+          <stop offset="0%" stopColor="#262830" />
+          <stop offset="100%" stopColor="#14151A" />
         </linearGradient>
         <linearGradient
           id={`${id}-signal`}
-          x1="74.3"
-          y1="64.4"
-          x2="74.3"
-          y2="83.6"
+          x1="76"
+          y1="61"
+          x2="76"
+          y2="83"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#FF5A36" />
-          <stop offset="100%" stopColor="#F3451B" />
+          <stop offset="0%" stopColor="#FF643D" />
+          <stop offset="100%" stopColor="#F04318" />
+        </linearGradient>
+        <linearGradient
+          id={`${id}-badge`}
+          x1="92"
+          y1="88"
+          x2="114"
+          y2="114"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#FFB830" />
+          <stop offset="100%" stopColor="#F5820D" />
         </linearGradient>
         <clipPath id={`${id}-lid`}>
-          <rect className="cbc-lid" x="36" y="73" width="56" height="80" />
+          <rect className="cbc-lid" x="30" y="72" width="68" height="80" />
         </clipPath>
       </defs>
       <g aria-hidden="true">
@@ -113,39 +133,63 @@ export function BotvisBrandCharacter({
         <g className="cbc-pose">
           <rect
             className="cbc-brand-body"
-            x="24"
-            y="34"
-            width="80"
-            height="80"
-            rx="20"
+            x="16"
+            y="24"
+            width="96"
+            height="94"
+            rx="38"
             fill={`url(#${id}-body)`}
-            stroke="#3A3A40"
-            strokeWidth="2.4"
+            stroke="#D6D2C7"
+            strokeWidth="1.5"
           />
           <g className="cbc-eyes">
-            <rect
-              className="cbc-brand-visor"
-              x="36"
-              y="60"
-              width="56"
-              height="28"
-              rx="14"
-              fill={`url(#${id}-visor)`}
-              stroke="#E4E2DA"
-              strokeWidth="1.2"
-            />
-            <g className="cbc-blink" clipPath={`url(#${id}-lid)`}>
-              <circle className="cbc-brand-dot" cx="53.6" cy="74" r="5.8" fill="#171719" />
+            <g transform="rotate(-4 64 71)">
               <rect
-                className="cbc-brand-pill"
-                x="69.4"
-                y="64.4"
-                width="9.8"
-                height="19.2"
-                rx="4.9"
-                fill={`url(#${id}-signal)`}
+                className="cbc-brand-visor"
+                x="32"
+                y="54"
+                width="64"
+                height="34"
+                rx="17"
+                fill={`url(#${id}-visor)`}
+                stroke="#111216"
+                strokeWidth="1.2"
               />
+              <g className="cbc-gaze">
+                <g className="cbc-blink" clipPath={`url(#${id}-lid)`}>
+                  <circle
+                    className="cbc-eye cbc-eye-left cbc-brand-dot"
+                    cx="52"
+                    cy="71"
+                    r="6.2"
+                    fill="#FAF9F5"
+                  />
+                  <rect
+                    className="cbc-eye cbc-eye-right cbc-brand-pill"
+                    x="70.5"
+                    y="60.5"
+                    width="11"
+                    height="21"
+                    rx="5.5"
+                    fill={`url(#${id}-signal)`}
+                  />
+                </g>
+              </g>
             </g>
+          </g>
+          <g className="cbc-brand-badge">
+            <circle
+              cx="102"
+              cy="101"
+              r="14.5"
+              fill={`url(#${id}-badge)`}
+              stroke="#1A1B20"
+              strokeWidth="2.6"
+            />
+            <path
+              d="M102 93.4L104.2 98.1L109.4 98.7L105.5 102.2L106.6 107.3L102 104.7L97.4 107.3L98.5 102.2L94.6 98.7L99.8 98.1Z"
+              fill="#FFFFFF"
+            />
           </g>
         </g>
         <BotStatusProps hand={BRAND_HAND} />

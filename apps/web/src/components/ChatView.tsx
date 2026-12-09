@@ -4,7 +4,7 @@ import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { resolveNewThreadModelSelectionWithAutoSwitch } from "@t3tools/shared/providerAccountSwitch";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
@@ -423,6 +423,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { hiddenFeatureSurfaceIdsForMode } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow } from "./chat/ThreadNow";
@@ -462,6 +463,7 @@ export interface ChatViewBotModeConfig {
   readonly conversationId: string | null;
   readonly botName: string;
   readonly hideHeader?: boolean | undefined;
+  readonly hideRightPanelTitlebarToggle?: boolean | undefined;
   readonly hideSingleRepoControls?: boolean | undefined;
   readonly customEmptyState?: ReactNode | undefined;
   readonly leadingEntries?: ReadonlyArray<TimelineEntry> | null | undefined;
@@ -520,6 +522,8 @@ export default function ChatView(props: ChatViewProps) {
   } = props;
   const embedded = parentPanel !== undefined;
   const hideSingleRepoControls = botMode?.hideSingleRepoControls === true;
+  const hideRightPanelTitlebarToggle =
+    botMode?.hideRightPanelTitlebarToggle ?? botMode?.hideHeader === true;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -576,7 +580,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const draftThread: DraftSessionState | null =
     storeDraftThread ??
-    (routeKind === "draft" && botMode
+    (botMode
       ? {
           threadId,
           environmentId,
@@ -594,7 +598,7 @@ export default function ChatView(props: ChatViewProps) {
   const serverThreadShell = useQuietThreadShell(routeThreadRef);
   const routeThreadDetailRef = resolveThreadDetailRef(routeThreadRef, {
     shellExists: serverThreadShell !== null,
-    waitForShell: draftThread !== null,
+    waitForShell: storeDraftThread !== null || (routeKind === "draft" && draftThread !== null),
   });
   const serverThreadProjection = useQuietThreadProjection(routeThreadDetailRef);
   const serverProjection = serverThreadProjection?.projection ?? null;
@@ -868,15 +872,17 @@ export default function ChatView(props: ChatViewProps) {
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
     : null;
   const fallbackDraftProject = useProject(fallbackDraftProjectRef);
+  const localDraftErrorKey = draftId ?? threadId;
   const localDraftError = serverThread
     ? null
-    : ((draftId ? localDraftErrorsByDraftId[draftId]?.message : null) ?? null);
+    : (localDraftErrorsByDraftId[localDraftErrorKey]?.message ?? null);
   const localServerError = localServerErrorsByThreadKey[routeThreadKey]?.message ?? null;
-  const promotedDraftError =
-    serverThread && draftId ? localDraftErrorsByDraftId[draftId] : undefined;
-  if (promotedDraftError !== undefined && draftId) {
+  const promotedDraftError = serverThread
+    ? localDraftErrorsByDraftId[localDraftErrorKey]
+    : undefined;
+  if (promotedDraftError !== undefined) {
     const remainingDraftErrors = { ...localDraftErrorsByDraftId };
-    delete remainingDraftErrors[draftId];
+    delete remainingDraftErrors[localDraftErrorKey];
     setLocalDraftErrorsByDraftId(remainingDraftErrors);
     const currentEntry = localServerErrorsByThreadKey[routeThreadKey];
     if (
@@ -899,7 +905,7 @@ export default function ChatView(props: ChatViewProps) {
       ).settings.defaultModelSelection
     : null;
   const draftModelResolution = draftThread
-    ? resolveNewThreadModelSelection({
+    ? resolveNewThreadModelSelectionWithAutoSwitch({
         defaultSelection:
           draftDefaultModelSelection ??
           resolveProjectDefaultProviderModelSelection(
@@ -3616,7 +3622,7 @@ export default function ChatView(props: ChatViewProps) {
     threadPanelPresentation,
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
-    rightPanelAvailable: activeProject !== null,
+    rightPanelAvailable: activeProject !== null || botMode !== undefined,
     rightPanelOpen,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
@@ -3663,7 +3669,9 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {rightPanelControlsAtRoot && !embedded && !hideRightPanelTitlebarToggle
+        ? panelLayoutControls
+        : null}
       <div
         className={cn(
           "group/chat-column flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -3701,7 +3709,11 @@ export default function ChatView(props: ChatViewProps) {
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+            {!rightPanelControlsAtRoot &&
+            !rightPanelControlsInPanel &&
+            !hideRightPanelTitlebarToggle
+              ? panelLayoutControls
+              : null}
             {threadDetailsTogglePlacement === "header-overlay" ? threadPanelHeaderControl : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
@@ -3828,6 +3840,8 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  providerInstanceEntries={providerInstanceEntries}
+                  contextWindow={activeContextWindow}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(
@@ -4457,6 +4471,16 @@ export default function ChatView(props: ChatViewProps) {
               </div>
             ) : null
           }
+          inlineLayoutControls={
+            hideRightPanelTitlebarToggle && rightPanelOpen ? (
+              <div className="mr-px flex items-center gap-1">
+                <RightPanelMaximizeControl
+                  maximized={rightPanelMaximized}
+                  onToggle={toggleRightPanelMaximizedStable}
+                />
+              </div>
+            ) : undefined
+          }
           surfaces={renderedRightPanelSurfaces}
           environmentId={activeThreadRef.environmentId}
           activeSurfaceId={renderedRightPanelSurface?.id ?? null}
@@ -4488,6 +4512,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddFeatureSurface={addFeatureSurfaceStable}
+          hiddenFeatureSurfaceIds={hiddenFeatureSurfaceIdsForMode(botMode !== undefined)}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={

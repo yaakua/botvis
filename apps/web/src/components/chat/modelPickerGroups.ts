@@ -147,6 +147,38 @@ export function resolveGroupSelectedInstance(
   return group.entries[0]!.instanceId;
 }
 
+export function resolveAutoSwitchAccountInstance(
+  group: ModelPickerProviderGroup,
+  input: {
+    readonly currentInstanceId: ProviderInstanceId;
+    readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+    readonly selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+    readonly now?: number | undefined;
+  },
+): ProviderInstanceId {
+  const now = input.now ?? Date.now();
+  const canPick = (entry: ProviderInstanceEntry) =>
+    isModelPickerEntrySelectable(
+      entry,
+      input.disabledInstanceIds,
+      input.selectableUnavailableInstanceIds,
+    );
+  const current = group.entries.find((entry) => entry.instanceId === input.currentInstanceId);
+  if (
+    current &&
+    canPick(current) &&
+    isProviderInstancePickerReady(current) &&
+    summarizeProviderAccountQuota(current.snapshot, now)?.exhausted !== true
+  ) {
+    return current.instanceId;
+  }
+  return resolveGroupSelectedInstance(group, {
+    disabledInstanceIds: input.disabledInstanceIds,
+    selectableUnavailableInstanceIds: input.selectableUnavailableInstanceIds,
+    now,
+  });
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

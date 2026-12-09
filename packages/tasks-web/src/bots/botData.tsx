@@ -451,20 +451,32 @@ export function BotAvatar({
   id,
   appearance,
   state,
+  active,
   size,
 }: {
   readonly id: string;
   readonly appearance: BotAppearance | null | undefined;
   readonly state: BotCharacterState;
+  readonly active?: boolean | undefined;
   readonly size: number;
 }) {
   if (id === DEFAULT_BOT_ID && !appearance) {
-    return <BotvisBrandCharacter state={state} size={Math.round(size * 1.2)} decorative />;
+    return (
+      <BotvisBrandCharacter
+        state={state}
+        active={active}
+        phaseSeed={id}
+        size={Math.round(size * 1.2)}
+        decorative
+      />
+    );
   }
   return (
     <ConfigurableBotCharacter
       appearance={appearance ?? defaultBotAppearance(id)}
       state={state}
+      active={active}
+      phaseSeed={id}
       // The character leaves more room around its body than a portrait does, so it is
       // drawn a fifth larger to look the same size.
       size={Math.round(size * 1.2)}

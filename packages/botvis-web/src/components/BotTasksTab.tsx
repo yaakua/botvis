@@ -43,7 +43,9 @@ export function BotTasksTab({
   const primaryEnvironment = usePrimaryEnvironment();
 
   const [activityTaskIds, setActivityTaskIds] = useState<Set<string>>(new Set());
-  const [filter, setFilter] = useState<TaskFilter>("all");
+  const [filter, setFilter] = useState<TaskFilter>(() =>
+    bot.needsAction > 0 ? "needs_action" : "all",
+  );
   const [loading, setLoading] = useState(true);
 
   const loadActivity = useCallback(async () => {

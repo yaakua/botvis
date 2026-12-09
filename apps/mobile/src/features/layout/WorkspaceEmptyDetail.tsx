@@ -15,10 +15,10 @@ export function WorkspaceEmptyDetail(props: {
   readonly onAddConnection?: () => void;
 }) {
   const gt = useGT();
-  const pullRequests = props.tab === "pullRequests";
-  const issues = props.tab === "issues";
+  const bots = props.tab === "bots";
+  const projects = props.tab === "projects";
+  const schedules = props.tab === "schedules";
   const settings = props.tab === "settings";
-  if (props.tab === "usage") return <View className="flex-1 bg-screen" />;
   return (
     <ScreenContent surface="screen">
       <View
@@ -56,24 +56,28 @@ export function WorkspaceEmptyDetail(props: {
             <Text className="text-center text-xl font-t3-bold">
               {settings
                 ? gt("Select a setting")
-                : pullRequests
-                  ? gt("Select a pull request")
-                  : issues
-                    ? gt("Select an issue")
-                    : gt("Select a thread")}
+                : bots
+                  ? gt("Select a Bot")
+                  : projects
+                    ? gt("Select a project")
+                    : schedules
+                      ? gt("Select a schedule")
+                      : gt("Select a session")}
             </Text>
             <Text className="text-center text-base text-foreground-muted">
               {settings
                 ? gt("Choose a page from the sidebar.")
-                : pullRequests
-                  ? gt("Choose a pull request from the sidebar to review it.")
-                  : issues
-                    ? gt("Choose an issue from the sidebar to read it.")
-                    : Platform.OS === "android"
-                      ? gt("Choose a thread from the sidebar or start a new thread.")
-                      : gt("Choose a thread from the sidebar or start a new task.")}
+                : bots
+                  ? gt("Choose a Bot from the sidebar to start or continue a conversation.")
+                  : projects
+                    ? gt("Choose a project from the sidebar to inspect or start a session.")
+                    : schedules
+                      ? gt("Choose a scheduled task from the sidebar to view execution records.")
+                      : Platform.OS === "android"
+                        ? gt("Choose a session from the sidebar or start a new session.")
+                        : gt("Choose a session from the sidebar or start a new task.")}
             </Text>
-            {props.onStartNewTask && !pullRequests && !issues && !settings ? (
+            {props.onStartNewTask && !bots && !schedules && !settings ? (
               Platform.OS === "android" ? (
                 <NewThreadButton extended className="mt-2" onPress={props.onStartNewTask} />
               ) : (

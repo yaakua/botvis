@@ -5,6 +5,8 @@ import { EyeAccessories, FaceAccessories, Headwear } from "./Accessories";
 import {
   BotStatusProps,
   botStatusDetail,
+  resolveBotLiveMotion,
+  resolveBotMotionStyle,
   usePausedWhenHidden,
   useStateChanged,
 } from "./BotStatusProps";
@@ -25,30 +27,54 @@ export interface ConfigurableBotCharacterProps {
   state: BotCharacterState;
   size: number;
   appearance: BotAppearance;
+  active?: boolean | undefined;
+  phaseSeed?: string | undefined;
   className?: string;
   decorative?: boolean;
   label?: string;
+}
+
+function ConfigurableBotCharacterTitle({
+  id,
+  label,
+  state,
+}: {
+  readonly id: string;
+  readonly label?: string | undefined;
+  readonly state: BotCharacterState;
+}) {
+  const m = useMessages();
+  const stateLabel = m(botStates.find((entry) => entry.id === state)?.label ?? botStates[0].label);
+  return <title id={id}>{label ? `${label}: ${stateLabel}` : stateLabel}</title>;
 }
 
 export function ConfigurableBotCharacter({
   state,
   size,
   appearance,
+  active,
+  phaseSeed,
   className,
   decorative = false,
   label,
 }: ConfigurableBotCharacterProps) {
-  const m = useMessages();
   const id = `cbc-${useId().replace(/:/g, "")}`;
   const root = usePausedWhenHidden();
   const changed = useStateChanged(state);
   const shape = botShapes.find((entry) => entry.id === appearance.shape) ?? botShapes[4];
   const color = botColors.find((entry) => entry.id === appearance.color) ?? botColors[4];
-  const stateLabel = m(botStates.find((entry) => entry.id === state)?.label ?? botStates[0].label);
   const pixels = Number.isFinite(size) ? Math.max(24, size) : 64;
   const compact = botStatusDetail(pixels) === "compact";
   // The cage is the whole limited picture, so a small avatar frames the cage, not the body.
   const framesBody = compact && state !== "limited";
+  const liveMode = resolveBotLiveMotion(state, active);
+  const motionStyle = resolveBotMotionStyle(phaseSeed, liveMode);
+  const eyeFill = color.darkBody ? "#FAF9F5" : "#17181D";
+  const glintFill = color.darkBody ? "#17181D" : "#FFFFFF";
+  const glintOpacity = color.darkBody ? 0.28 : 0.88;
+  const faceDx = shape.face.x - 64;
+  const faceDy = shape.face.y - 73;
+  const faceTransform = `translate(${faceDx} ${faceDy}) rotate(${shape.face.tilt} 64 73)`;
 
   return (
     <svg
@@ -58,7 +84,9 @@ export function ConfigurableBotCharacter({
       viewBox={framesBody ? `0 ${shape.centerY - 64} 128 128` : "0 0 128 128"}
       width={pixels}
       height={pixels}
+      style={motionStyle}
       data-state={state}
+      data-live={liveMode}
       data-changed={changed ? "" : undefined}
       data-detail={botStatusDetail(pixels)}
       data-shape={appearance.shape}
@@ -70,42 +98,56 @@ export function ConfigurableBotCharacter({
       focusable="false"
     >
       {!decorative && (
-        <title id={`${id}-title`}>{label ? `${label}: ${stateLabel}` : stateLabel}</title>
+        <ConfigurableBotCharacterTitle id={`${id}-title`} label={label} state={state} />
       )}
       <defs>
-        <linearGradient id={`${id}-body`} x1="0" y1="0" x2=".85" y2="1">
-          <stop stopColor={color.fill} />
-          <stop offset="1" stopColor={color.shade} />
+        <linearGradient id={`${id}-body`} x1="0.15" y1="0" x2="0.88" y2="1">
+          <stop offset="0%" stopColor={color.fill} />
+          <stop offset="100%" stopColor={color.shade} />
         </linearGradient>
+        <radialGradient id={`${id}-sheen`} cx="0.3" cy="0.22" r="0.62">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.26" />
+          <stop offset="55%" stopColor="#FFFFFF" stopOpacity="0.06" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </radialGradient>
         {/* Open, it clears both eyes; the limit state slides it down to tired, half-shut lids. */}
         <clipPath id={`${id}-lid`}>
-          <rect className="cbc-lid" x="40" y="73" width="50" height="80" />
+          <rect className="cbc-lid" x="34" y="73" width="60" height="80" />
         </clipPath>
       </defs>
       <g aria-hidden="true">
         <ellipse className="cbc-shadow" cx="64" cy="119" rx="39" ry="3" />
         <g className="cbc-pose">
           <path className="cbc-body" d={shape.path} fill={`url(#${id}-body)`} />
+          <path className="cbc-body-sheen" d={shape.path} fill={`url(#${id}-sheen)`} />
           <g className="cbc-eyes">
-            <g className="cbc-blink" clipPath={`url(#${id}-lid)`}>
-              <rect
-                className="cbc-eye cbc-eye-left"
-                x="49"
-                y="61"
-                width="10"
-                height="24"
-                rx="5"
-                fill="#fff"
-              />
-              <rect
-                className="cbc-eye cbc-eye-right"
-                x="70"
-                y="61"
-                width="10"
-                height="24"
-                rx="5"
-                fill="#fff"
-              />
+            <g className="cbc-face-anchor" transform={faceTransform}>
+              <g className="cbc-gaze">
+                <g className="cbc-blink" clipPath={`url(#${id}-lid)`}>
+                  <g className="cbc-eye cbc-eye-left">
+                    <rect x="47.5" y="62.5" width="10.5" height="21" rx="5.25" fill={eyeFill} />
+                    <circle
+                      className="cbc-eye-glint"
+                      cx="51.2"
+                      cy="67.8"
+                      r="2.1"
+                      fill={glintFill}
+                      fillOpacity={glintOpacity}
+                    />
+                  </g>
+                  <g className="cbc-eye cbc-eye-right">
+                    <rect x="70" y="62" width="10.5" height="22" rx="5.25" fill={eyeFill} />
+                    <circle
+                      className="cbc-eye-glint"
+                      cx="73.7"
+                      cy="67.4"
+                      r="2.1"
+                      fill={glintFill}
+                      fillOpacity={glintOpacity}
+                    />
+                  </g>
+                </g>
+              </g>
             </g>
             <g className="cbc-eyewear">
               <EyeAccessories accessory={appearance.accessory} />

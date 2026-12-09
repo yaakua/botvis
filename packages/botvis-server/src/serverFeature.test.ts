@@ -421,6 +421,36 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(chatProfileSecondRes.status).toBe(200);
     expect(chatProfileSecondRes.json.generated).toBe(false);
 
+    // Updating responsibilities invalidates the cached chat profile so it regenerates with the new scope
+    const patchScopeRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web`, {
+      method: "PATCH",
+      body: {
+        description: "CDN & SSL edge monitor",
+        instructions: "Track certificate expirations and cache hit ratios",
+      },
+    });
+    expect(patchScopeRes.status).toBe(200);
+    const invalidatedBot = patchScopeRes.json.bot as {
+      chatIntro: string | null;
+      starterPrompts: Array<{ label: string; prompt: string }>;
+    };
+    expect(invalidatedBot.chatIntro).toBeNull();
+    expect(invalidatedBot.starterPrompts).toHaveLength(0);
+
+    const chatProfileRegenRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/chat-profile`, {
+      method: "POST",
+      body: { locale: "en" },
+    });
+    expect(chatProfileRegenRes.status).toBe(200);
+    expect(chatProfileRegenRes.json.generated).toBe(true);
+    const regenBot = chatProfileRegenRes.json.bot as {
+      chatIntro: string;
+      starterPrompts: Array<{ label: string; prompt: string }>;
+    };
+    expect(regenBot.chatIntro).toContain("CDN & SSL edge monitor");
+    expect(regenBot.chatIntro).toContain("Track certificate expirations");
+    expect(regenBot.starterPrompts).toHaveLength(2);
+
     const managedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/projects`);
     expect(managedRes.status).toBe(200);
     expect((managedRes.json.projects as Array<{ name: string }>).map((p) => p.name)).toEqual(

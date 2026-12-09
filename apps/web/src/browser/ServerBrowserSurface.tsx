@@ -208,6 +208,7 @@ export function ServerBrowserSurface(props: {
   const [accessDenied, setAccessDenied] = useState(false);
   const access = usePreviewStreamAccess(environmentId, { retry: visible && !accessDenied });
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
+  const [retryStatus, setRetryStatus] = useState<string | null>(null);
   const pendingMoveRef = useRef<MouseInput | null>(null);
   const pendingWheelRef = useRef<WheelInput | null>(null);
   const inputFrameRef = useRef<number | null>(null);
@@ -428,6 +429,7 @@ export function ServerBrowserSurface(props: {
           const previous = controlRef.current;
           controlRef.current = next;
           setControl(next);
+          setRetryStatus(null);
           controlChanged(next);
           if (
             next.dialog?.message !== previous?.dialog?.message ||
@@ -458,6 +460,9 @@ export function ServerBrowserSurface(props: {
           clearInput();
         },
         onHostSetup: setHostSetup,
+        onRetryable: (reason) => {
+          setRetryStatus(reason.trim() || null);
+        },
         onUnauthorized: () => {
           const refusals = ++unauthorizedRef.current;
           if (refusals >= MAX_UNAUTHORIZED_REFUSALS) {
@@ -782,7 +787,7 @@ export function ServerBrowserSurface(props: {
         )}
       >
         <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
+          {retryStatus ?? previewStreamControlLabel(control, resolve)}
         </span>
         {control?.canOperate ? (
           <Button

@@ -1,0 +1,532 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  executeConnectedEnvironmentJsonRequest,
+  type ExecuteConnectedEnvironmentJsonRequestInput,
+} from "@t3tools/client-runtime/state/environmentHttpAuth";
+import {
+  createEnvironmentCommand,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { msg } from "gt-react-native";
+
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { m } from "../../i18n/messages";
+import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  getDemoBots,
+  getDemoConversations,
+  getDemoProjects,
+  getDemoScheduleOccurrences,
+  getDemoSchedules,
+  isBotvisDemoEnvironmentId,
+  triggerDemoSchedule,
+  updateDemoSchedule,
+} from "./demoWorkspace";
+import type {
+  BotMemoryPolicy,
+  BotProfile,
+  BotProjectsResponse,
+  BotProjectScope,
+  BotRosterItem,
+  BotStarterPrompt,
+  Conversation,
+  EnsureConversationThreadResponse,
+  ProjectInstance,
+  Schedule,
+  ScheduleOccurrence,
+} from "./types";
+
+const BOTVIS_HTTP_BASE_PATH = "/api/extensions/botvis.core";
+
+const DEFAULT_MEMORY_POLICY: BotMemoryPolicy = {
+  autoRecordRoutineFacts: true,
+  confirmOnConflictUpdate: true,
+  confirmOnForget: true,
+  confirmOnCrossProjectPromote: true,
+  inheritGlobalMemory: true,
+  shareProjectMemory: true,
+};
+
+const executeJsonCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "botvisJsonRequest",
+  execute: (input: ExecuteConnectedEnvironmentJsonRequestInput) =>
+    executeConnectedEnvironmentJsonRequest(input),
+});
+
+async function requestEnvironmentJson<T = unknown>(
+  environmentId: EnvironmentId,
+  input: ExecuteConnectedEnvironmentJsonRequestInput,
+): Promise<T> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    executeJsonCommand,
+    { environmentId, input },
+    { reportFailure: false },
+  );
+  if (result._tag !== "Success") {
+    const failure = squashAtomCommandFailure(result);
+    if (failure instanceof Error) {
+      throw failure;
+    }
+    throw new Error(errorDisplayMessage(failure, m) ?? m(msg("Request failed")));
+  }
+  return result.value as T;
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
+function unwrapArray<T>(raw: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(raw)) {
+    return raw as T[];
+  }
+  const rec = asRecord(raw);
+  for (const key of keys) {
+    const candidate = rec[key];
+    if (Array.isArray(candidate)) {
+      return candidate as T[];
+    }
+  }
+  return [];
+}
+
+function withQuery(
+  path: string,
+  params: Readonly<Record<string, string | number | undefined>>,
+): string {
+  const entries = Object.entries(params).filter(
+    (entry): entry is [string, string | number] =>
+      entry[1] !== undefined && String(entry[1]).trim().length > 0,
+  );
+  if (entries.length === 0) {
+    return path;
+  }
+  const query = entries
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
+    .join("&");
+  return `${path}?${query}`;
+}
+
+function normalizeProjectScope(raw: unknown): BotProjectScope {
+  const obj = asRecord(raw);
+  const mode =
+    obj.mode === "all" || obj.mode === "filter" || obj.mode === "explicit" ? obj.mode : "all";
+  return {
+    mode,
+    rootGroupIds: Array.isArray(obj.rootGroupIds) ? obj.rootGroupIds.map(String) : undefined,
+    tags: Array.isArray(obj.tags) ? obj.tags.map(String) : undefined,
+    projectIds: Array.isArray(obj.projectIds) ? obj.projectIds.map(String) : undefined,
+    excludeProjectIds: Array.isArray(obj.excludeProjectIds)
+      ? obj.excludeProjectIds.map(String)
+      : undefined,
+  };
+}
+
+function normalizeMemoryPolicy(raw: unknown): BotMemoryPolicy {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...DEFAULT_MEMORY_POLICY };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    autoRecordRoutineFacts:
+      obj.autoRecordRoutineFacts === undefined ? true : Boolean(obj.autoRecordRoutineFacts),
+    confirmOnConflictUpdate:
+      obj.confirmOnConflictUpdate === undefined ? true : Boolean(obj.confirmOnConflictUpdate),
+    confirmOnForget: obj.confirmOnForget === undefined ? true : Boolean(obj.confirmOnForget),
+    confirmOnCrossProjectPromote:
+      obj.confirmOnCrossProjectPromote === undefined
+        ? true
+        : Boolean(obj.confirmOnCrossProjectPromote),
+    inheritGlobalMemory:
+      obj.inheritGlobalMemory === undefined ? true : Boolean(obj.inheritGlobalMemory),
+    shareProjectMemory:
+      obj.shareProjectMemory === undefined ? true : Boolean(obj.shareProjectMemory),
+  };
+}
+
+function normalizeBotStarterPrompts(raw: unknown): BotStarterPrompt[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const prompts: BotStarterPrompt[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const label = typeof rec.label === "string" ? rec.label.trim() : "";
+    const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+    if (!label || !prompt) continue;
+    prompts.push({ label, prompt });
+    if (prompts.length >= 4) break;
+  }
+  return prompts;
+}
+
+function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRosterItem {
+  const roleCandidate = typeof raw.role === "string" ? raw.role : undefined;
+  const role: BotProfile["role"] =
+    roleCandidate === "supervisor" ||
+    roleCandidate === "domain" ||
+    roleCandidate === "worker" ||
+    roleCandidate === "reviewer" ||
+    roleCandidate === "observer"
+      ? roleCandidate
+      : undefined;
+
+  const defaultProvider =
+    typeof raw.defaultProvider === "string"
+      ? raw.defaultProvider
+      : typeof raw.provider === "string"
+        ? raw.provider
+        : undefined;
+  const defaultModel =
+    typeof raw.defaultModel === "string"
+      ? raw.defaultModel
+      : typeof raw.model === "string"
+        ? raw.model
+        : undefined;
+
+  return {
+    id: String(raw.id ?? `bot-${idx}`),
+    name: String(raw.name ?? raw.id ?? "Bot"),
+    role,
+    enabled: raw.enabled === undefined ? true : Boolean(raw.enabled),
+    avatar: typeof raw.avatar === "string" ? raw.avatar : null,
+    description: typeof raw.description === "string" ? raw.description : undefined,
+    instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    chatIntro:
+      typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
+    starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
+    customRoleLabel: typeof raw.customRoleLabel === "string" ? raw.customRoleLabel : null,
+    projectScope: normalizeProjectScope(raw.projectScope),
+    skillIds: Array.isArray(raw.skillIds) ? raw.skillIds.map(String) : [],
+    memoryPolicy: normalizeMemoryPolicy(raw.memoryPolicy),
+    defaultProvider,
+    defaultModel,
+    provider: defaultProvider,
+    model: defaultModel,
+    toolWhitelist: Array.isArray(raw.toolWhitelist) ? raw.toolWhitelist.map(String) : undefined,
+    tags: Array.isArray(raw.tags) ? raw.tags.map(String) : undefined,
+    capabilities: Array.isArray(raw.capabilities) ? raw.capabilities.map(String) : undefined,
+    permissionMode:
+      typeof raw.permissionMode === "string"
+        ? (raw.permissionMode as BotProfile["permissionMode"])
+        : undefined,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : undefined,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : undefined,
+    unread: Number(raw.unread ?? raw.unreadCount ?? 0),
+    needsAction: Number(raw.needsAction ?? raw.needsActionCount ?? 0),
+    approvals: Number(raw.approvals ?? raw.approvalCount ?? 0),
+    running: Number(raw.running ?? raw.runningCount ?? 0),
+    waiting: Number(raw.waiting ?? raw.waitingCount ?? 0),
+    lastRunStatus: typeof raw.lastRunStatus === "string" ? raw.lastRunStatus : null,
+    lastMessagePreview: typeof raw.lastMessagePreview === "string" ? raw.lastMessagePreview : null,
+    lastMessageAt: typeof raw.lastMessageAt === "string" ? raw.lastMessageAt : null,
+    lastCompletedAt: typeof raw.lastCompletedAt === "string" ? raw.lastCompletedAt : null,
+    lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : null,
+    hasUnreadCompletion:
+      typeof raw.hasUnreadCompletion === "boolean" ? raw.hasUnreadCompletion : false,
+  };
+}
+
+export const botvisMobileApi = {
+  async listBots(environmentId: EnvironmentId): Promise<BotRosterItem[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return getDemoBots();
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bots`,
+      method: "GET",
+    });
+    return unwrapArray<Record<string, unknown>>(raw, "bots").map((item, idx) =>
+      normalizeBotRosterItem(item, idx),
+    );
+  },
+
+  async markBotRead(
+    environmentId: EnvironmentId,
+    botId: string,
+    opts?: { readonly readAt?: string | undefined; readonly unread?: boolean | undefined },
+  ): Promise<{
+    readonly botId: string;
+    readonly lastReadAt: string | null;
+    readonly hasUnreadCompletion: boolean;
+  }> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return {
+        botId,
+        lastReadAt: opts?.unread ? null : (opts?.readAt ?? new Date().toISOString()),
+        hasUnreadCompletion: Boolean(opts?.unread),
+      };
+    }
+    const body: Record<string, unknown> = {};
+    if (opts?.readAt) {
+      body.readAt = opts.readAt;
+    }
+    if (opts?.unread) {
+      body.unread = true;
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}/read`,
+        method: "POST",
+        body,
+      }),
+    );
+    return {
+      botId: typeof raw.botId === "string" ? raw.botId : botId,
+      lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : null,
+      hasUnreadCompletion: Boolean(raw.hasUnreadCompletion),
+    };
+  },
+
+  async ensureBotChatProfile(
+    environmentId: EnvironmentId,
+    botId: string,
+    opts?: { readonly locale?: "zh" | "en" | undefined },
+  ): Promise<{ bot: BotRosterItem; generated: boolean }> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}/chat-profile`,
+        method: "POST",
+        body: opts?.locale ? { locale: opts.locale } : {},
+      }),
+    );
+    return {
+      bot: normalizeBotRosterItem(asRecord(raw.bot ?? raw)),
+      generated: Boolean(raw.generated),
+    };
+  },
+
+  async listBotProjects(environmentId: EnvironmentId, botId: string): Promise<BotProjectsResponse> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return {
+        botId,
+        projectScope: { mode: "all" },
+        projects: getDemoProjects(),
+      };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}/projects`,
+        method: "GET",
+      }),
+    );
+    return {
+      botId: String(raw.botId ?? botId),
+      projectScope: normalizeProjectScope(raw.projectScope),
+      projects: unwrapArray<ProjectInstance>(raw.projects ?? raw, "projects"),
+    };
+  },
+
+  async listProjects(environmentId: EnvironmentId): Promise<ProjectInstance[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return getDemoProjects();
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/projects/search`,
+      method: "GET",
+    });
+    return unwrapArray<ProjectInstance>(raw, "projects");
+  },
+
+  async syncWorkspaceProjects(
+    environmentId: EnvironmentId,
+    projects: ReadonlyArray<{ readonly name: string; readonly path: string }>,
+  ): Promise<ProjectInstance[]> {
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/projects/sync`,
+      method: "POST",
+      body: { projects },
+    });
+    return unwrapArray<ProjectInstance>(raw, "projects");
+  },
+
+  async listConversations(
+    environmentId: EnvironmentId,
+    opts?: { readonly botId?: string | undefined; readonly limit?: number | undefined },
+  ): Promise<Conversation[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      const all = getDemoConversations();
+      const filtered = opts?.botId ? all.filter((c) => c.botId === opts.botId) : all;
+      return typeof opts?.limit === "number" && opts.limit > 0
+        ? filtered.slice(0, Math.floor(opts.limit))
+        : filtered;
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/conversations`, {
+        botId: opts?.botId,
+        limit:
+          typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
+            ? Math.floor(opts.limit)
+            : undefined,
+      }),
+      method: "GET",
+    });
+    const list = unwrapArray<Conversation>(raw, "conversations");
+    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0) {
+      return list.slice(0, Math.floor(opts.limit));
+    }
+    return list;
+  },
+
+  async createConversation(
+    environmentId: EnvironmentId,
+    input: {
+      readonly botId: string;
+      readonly title?: string | undefined;
+      readonly scope?: "bot" | "project" | "portfolio" | undefined;
+    },
+  ): Promise<Conversation> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/conversations`,
+        method: "POST",
+        body: {
+          botId: input.botId,
+          title: input.title?.trim() || m(msg("New conversation")),
+          scope: input.scope ?? "bot",
+        },
+      }),
+    );
+    return (raw.conversation ?? raw) as unknown as Conversation;
+  },
+
+  async ensureConversationThread(
+    environmentId: EnvironmentId,
+    conversationId: string,
+  ): Promise<EnsureConversationThreadResponse> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/conversations/${encodeURIComponent(conversationId)}/ensure-thread`,
+        method: "POST",
+        body: {},
+      }),
+    );
+    return {
+      conversationId: String(raw.conversationId ?? conversationId),
+      projectId: String(raw.projectId ?? ""),
+      threadId: String(raw.threadId ?? ""),
+      created: Boolean(raw.created),
+    };
+  },
+
+  async listSchedules(
+    environmentId: EnvironmentId,
+    opts?: { readonly botId?: string | undefined },
+  ): Promise<Schedule[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      const all = getDemoSchedules();
+      return opts?.botId ? all.filter((s) => s.botId === opts.botId) : all;
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/schedules`, {
+        botId: opts?.botId,
+      }),
+      method: "GET",
+    });
+    return unwrapArray<Schedule>(raw, "schedules");
+  },
+
+  async listScheduleOccurrences(
+    environmentId: EnvironmentId,
+    scheduleId: string,
+    limit?: number,
+  ): Promise<ScheduleOccurrence[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      const rows = getDemoScheduleOccurrences(scheduleId);
+      return typeof limit === "number" && limit > 0 ? rows.slice(0, Math.floor(limit)) : rows;
+    }
+    const normalizedLimit =
+      typeof limit === "number" && Number.isFinite(limit) && limit > 0
+        ? Math.floor(limit)
+        : undefined;
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: withQuery(
+        `${BOTVIS_HTTP_BASE_PATH}/schedules/${encodeURIComponent(scheduleId)}/occurrences`,
+        { limit: normalizedLimit },
+      ),
+      method: "GET",
+    });
+    const list = unwrapArray<ScheduleOccurrence>(raw, "occurrences");
+    return normalizedLimit === undefined ? list : list.slice(0, normalizedLimit);
+  },
+
+  async triggerSchedule(
+    environmentId: EnvironmentId,
+    scheduleId: string,
+  ): Promise<{ ok: boolean; occurrence?: ScheduleOccurrence | null }> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return { ok: true, occurrence: triggerDemoSchedule(scheduleId) };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/schedules/${encodeURIComponent(scheduleId)}/trigger`,
+        method: "POST",
+        body: {},
+      }),
+    );
+    const ok = typeof raw.ok === "boolean" ? raw.ok : raw.skipped !== true;
+    const occurrence =
+      raw.occurrence && typeof raw.occurrence === "object" && !Array.isArray(raw.occurrence)
+        ? (raw.occurrence as ScheduleOccurrence)
+        : null;
+    return { ok, occurrence };
+  },
+
+  async patchSchedule(
+    environmentId: EnvironmentId,
+    scheduleId: string,
+    patch: { readonly enabled?: boolean | undefined },
+  ): Promise<Schedule> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return updateDemoSchedule(scheduleId, patch);
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/schedules/${encodeURIComponent(scheduleId)}`,
+        method: "PATCH",
+        body: patch,
+      }),
+    );
+    return (raw.schedule ?? raw) as unknown as Schedule;
+  },
+
+  async dispatchThreadMention(
+    environmentId: EnvironmentId,
+    threadId: string,
+    input: {
+      readonly targetType: "bot" | "project";
+      readonly botId?: string | undefined;
+      readonly projectId?: string | undefined;
+      readonly prompt: string;
+    },
+  ): Promise<{
+    readonly kind: "bot" | "project";
+    readonly awaitingConfirmation?: boolean | undefined;
+    readonly taskId?: string | undefined;
+  }> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/threads/${encodeURIComponent(threadId)}/dispatch-mention`,
+        method: "POST",
+        body: {
+          targetType: input.targetType,
+          ...(input.botId !== undefined ? { botId: input.botId } : {}),
+          ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+          prompt: input.prompt,
+        },
+      }),
+    );
+    return {
+      kind: raw.kind === "bot" ? "bot" : "project",
+      awaitingConfirmation:
+        typeof raw.awaitingConfirmation === "boolean" ? raw.awaitingConfirmation : undefined,
+      taskId: typeof raw.taskId === "string" ? raw.taskId : undefined,
+    };
+  },
+};

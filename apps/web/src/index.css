@@ -1832,15 +1832,18 @@ code {
   --pele-critical: var(--destructive);
 }
 
-/* Window drag region (frameless titlebar) */
+/* Window drag region (frameless titlebar: Electron + Wails v3) */
 .drag-region {
   -webkit-app-region: drag;
+  --wails-draggable: drag;
 }
 
 /* Electron 44 inherits app-region. Reset children to the initial value so they
    do not add drag rectangles over fixed controls. Explicit `none` is treated
    as `no-drag` and breaks titlebar dragging; `initial` emits no rectangle.
-   The base layer lets explicit drag/no-drag utilities take precedence. */
+   The base layer lets explicit drag/no-drag utilities take precedence.
+   Wails v3 checks the inherited `--wails-draggable` custom property on the event
+   target, so children must inherit `drag` unless marked `no-drag`. */
 @layer base {
   .drag-region > * {
     -webkit-app-region: initial;
@@ -1853,6 +1856,16 @@ code {
 .drag-region select,
 .drag-region a {
   -webkit-app-region: no-drag;
+  --wails-draggable: no-drag;
+}
+
+/* Keep Wails v3 drag hit-testing in sync with explicit no-drag / drag utilities. */
+.\[-webkit-app-region\:no-drag\] {
+  --wails-draggable: no-drag;
+}
+
+.\[-webkit-app-region\:drag\] {
+  --wails-draggable: drag;
 }
 
 /* Keep parent scrollbar styles off iframe owners to avoid WebKit resize loops: https://webkit.org/b/324485 */

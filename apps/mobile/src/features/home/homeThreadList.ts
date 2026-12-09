@@ -22,6 +22,7 @@ import * as Order from "effect/Order";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { scopedProjectKey } from "../../lib/scopedEntities";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 
 export type HomeProjectSortOrder = Exclude<SidebarProjectSortOrder, "manual">;
@@ -56,7 +57,13 @@ export function buildHomeProjectScopes(
   resolve: MessageResolver = m,
 ): ReadonlyArray<HomeProjectScope> {
   const projects = input.projects.filter(
-    (project) => input.environmentId === null || project.environmentId === input.environmentId,
+    (project) =>
+      (input.environmentId === null || project.environmentId === input.environmentId) &&
+      !isInternalBotvisChatProject({
+        id: project.id,
+        title: project.title,
+        workspaceRoot: project.workspaceRoot,
+      }),
   );
   return buildProjectGroups(
     {

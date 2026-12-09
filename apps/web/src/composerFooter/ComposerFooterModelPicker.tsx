@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { useGT } from "gt-react";
 
+import { ProviderInstanceIcon, providerTextColor } from "../components/chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
 import { productSurface } from "../product/productFlags";
 import { cn } from "../lib/utils";
@@ -13,30 +14,60 @@ import {
 
 /**
  * Upstream's model picker for the composer. With the UpComputer footer its
- * trigger reads "Provider · Model" in V1's text style, as V1's did; a
- * multi-model selection keeps upstream's label. Upstream's composer pulls the
- * picker to its row's edge (`-ms-2.5`); in our row a separator comes first,
- * so the margin goes and the separator keeps its gap.
+ * trigger shows the provider icon, provider name, model name, and optional
+ * account label in a clean inline layout; a multi-model selection keeps
+ * upstream's label.
  */
 export function ComposerFooterModelPicker(props: ComponentProps<typeof ProviderModelPicker>) {
   const gt = useGT();
   if (productSurface("composerFooter") !== "upcomputer") return <ProviderModelPicker {...props} />;
   const parts = props.selectedModels === undefined ? composerModelPickerParts(props, gt) : null;
+  const activeEntry =
+    parts !== null
+      ? (props.instanceEntries.find((entry) => entry.instanceId === props.activeInstanceId) ?? null)
+      : null;
   const hasAccountBadge = parts !== null && parts.accountLabel !== null;
-  const triggerContent = hasAccountBadge ? (
-    <>
-      <span className="shrink-0">{parts.providerLabel}</span>
-      <span
-        data-composer-account-badge="true"
-        className={COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS}
-      >
-        {parts.accountLabel}
-      </span>
-      {parts.modelLabel !== null ? (
-        <span className="min-w-12 shrink truncate">· {parts.modelLabel}</span>
-      ) : null}
-    </>
-  ) : undefined;
+  const triggerContent =
+    parts !== null ? (
+      <>
+        {activeEntry ? (
+          <span
+            data-chat-provider-model-picker-icon="true"
+            className="inline-flex shrink-0 items-center"
+            aria-hidden="true"
+          >
+            <ProviderInstanceIcon
+              driverKind={activeEntry.driverKind}
+              displayName={activeEntry.displayName}
+              accentColor={activeEntry.accentColor}
+              acpRegistryAgentId={activeEntry.acpRegistryAgentId}
+              acpRegistryIconUrl={activeEntry.acpRegistryIconUrl}
+              className="size-4"
+              iconClassName={cn(
+                "size-4",
+                providerTextColor(activeEntry.driverKind),
+                props.activeProviderIconClassName,
+              )}
+              indicatorBackground={props.instanceIndicatorBackground ?? "var(--contrast-input)"}
+            />
+          </span>
+        ) : null}
+        <span className="shrink-0 font-medium text-foreground">{parts.providerLabel}</span>
+        {parts.modelLabel !== null ? (
+          <span className="min-w-10 shrink truncate text-(--composer-muted)">
+            {parts.modelLabel}
+          </span>
+        ) : null}
+        {parts.accountLabel !== null ? (
+          <span
+            data-composer-account-badge="true"
+            className={COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS}
+          >
+            {parts.accountLabel}
+          </span>
+        ) : null}
+      </>
+    ) : undefined;
   return (
     <ProviderModelPicker
       {...props}

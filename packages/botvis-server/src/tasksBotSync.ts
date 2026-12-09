@@ -132,15 +132,23 @@ export function syncExternalBotsToBotvis(
     updated += 1;
   }
 
-  for (const bot of cp.store.listBots()) {
-    if (bot.id === DEFAULT_BOT_ID) continue;
-    if (!bot.tags?.includes(TASKS_BOT_SOURCE_TAG)) continue;
-    if (activeExternalIds.has(bot.id)) continue;
-    try {
-      cp.deleteBot(bot.id);
-      deleted += 1;
-    } catch {
-      // Ignore already-deleted bots.
+  const existingSyncedBots = cp.store
+    .listBots()
+    .filter((bot) => bot.id !== DEFAULT_BOT_ID && bot.tags?.includes(TASKS_BOT_SOURCE_TAG));
+  // Guard against mass-deleting all previously synced bots when a fresh/mismatched
+  // tasks-server database emits a default-only snapshot against a shared botvis.db.
+  const shouldPruneMissingSyncedBots =
+    activeExternalIds.size > 0 || existingSyncedBots.length <= 1;
+
+  if (shouldPruneMissingSyncedBots) {
+    for (const bot of existingSyncedBots) {
+      if (activeExternalIds.has(bot.id)) continue;
+      try {
+        cp.deleteBot(bot.id);
+        deleted += 1;
+      } catch {
+        // Ignore already-deleted bots.
+      }
     }
   }
 

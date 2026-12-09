@@ -2,11 +2,26 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BotRosterItem } from "../api.ts";
 import {
+  buildBotContextMenuItems,
+  buildBotGroupContextMenuItems,
+  buildSidebarPanelContextMenuItems,
+  createBotGroup,
+  deleteBotGroup,
+  EMPTY_BOT_SIDEBAR_LAYOUT,
+  getBotGroupDepth,
   isBotCompletionUnread,
+  moveBotToGroup,
+  normalizeBotSidebarLayout,
+  orderBotsStably,
+  renameBotGroup,
+  reorderBotGroup,
+  reorderBotInLayout,
+  reorderPinnedBotIds,
   resolveBotCharacterState,
   resolveBotSidebarPreview,
   resolveBotSidebarStatus,
   sortBotsByRecentActivity,
+  toggleBotGroupCollapsed,
 } from "./BotvisSidebarSection.logic.ts";
 
 const zh = (_en: string, text: string) => text;
@@ -144,6 +159,22 @@ describe("BotvisSidebarSection.logic", () => {
       ),
     ).toBe(true);
 
+    // Newer completion arriving while an optimistic mark-unread override is present stays unread.
+    expect(
+      isBotCompletionUnread(
+        {
+          ...baseBot,
+          lastCompletedAt: "2026-12-07T08:15:00.000Z",
+          lastReadAt: "2026-12-07T08:01:00.000Z",
+          hasUnreadCompletion: true,
+        },
+        {
+          mode: "unread",
+          targetCompletedAt: "2026-12-07T08:00:00.000Z",
+        },
+      ),
+    ).toBe(true);
+
     // Running or waiting bots do not downgrade into unread status.
     expect(isBotCompletionUnread({ ...baseBot, running: 1 })).toBe(false);
 
@@ -156,5 +187,261 @@ describe("BotvisSidebarSection.logic", () => {
       isUnread: true,
     });
     expect(attentionOverUnread.kind).toBe("attention");
+    expect(attentionOverUnread.compactLabel).toBe("1 待审批");
+    expect(attentionOverUnread.fullLabel).toBe("1 项待审批或待确认");
+
+    const needsActionStatus = resolveBotSidebarStatus({ ...baseBot, needsAction: 2 }, zh);
+    expect(needsActionStatus.kind).toBe("attention");
+    expect(needsActionStatus.compactLabel).toBe("2 待处理");
+    expect(needsActionStatus.fullLabel).toBe("2 项待处理任务");
+
+    const combinedAttentionStatus = resolveBotSidebarStatus(
+      { ...baseBot, approvals: 1, needsAction: 2 },
+      zh,
+    );
+    expect(combinedAttentionStatus.kind).toBe("attention");
+    expect(combinedAttentionStatus.compactLabel).toBe("3 待处理");
+    expect(combinedAttentionStatus.fullLabel).toBe("1 项待审批，2 项待处理任务");
+  });
+
+  it("builds context menu actions for regular, pinned, unread, and default bots", () => {
+    const unpinnedRead = buildBotContextMenuItems({
+      isDefaultBot: false,
+      isPinned: false,
+      isUnread: false,
+      canMarkUnread: true,
+      t: zh,
+    });
+    expect(unpinnedRead.map((item) => item.id)).toEqual([
+      "new-chat",
+      "pin",
+      "mark-unread",
+      "settings",
+      "schedules",
+      "tasks",
+      "projects",
+      "memories",
+      "skills",
+      "delete",
+    ]);
+    expect(unpinnedRead.find((item) => item.id === "delete")?.destructive).toBe(true);
+
+    const pinnedUnread = buildBotContextMenuItems({
+      isDefaultBot: false,
+      isPinned: true,
+      isUnread: true,
+      canMarkUnread: false,
+      t: zh,
+    });
+    expect(pinnedUnread.map((item) => item.id)).toEqual([
+      "new-chat",
+      "unpin",
+      "mark-read",
+      "settings",
+      "schedules",
+      "tasks",
+      "projects",
+      "memories",
+      "skills",
+      "delete",
+    ]);
+
+    const defaultBot = buildBotContextMenuItems({
+      isDefaultBot: true,
+      isPinned: true,
+      isUnread: false,
+      canMarkUnread: false,
+      t: zh,
+    });
+    expect(defaultBot.map((item) => item.id)).toEqual([
+      "new-chat",
+      "settings",
+      "schedules",
+      "tasks",
+      "projects",
+      "memories",
+      "skills",
+    ]);
+
+    const groupedBot = buildBotContextMenuItems({
+      isDefaultBot: false,
+      isPinned: false,
+      isUnread: false,
+      canMarkUnread: false,
+      hasGroups: true,
+      inGroup: true,
+      t: zh,
+    });
+    expect(groupedBot.map((item) => item.id)).toContain("move-to-group");
+    expect(groupedBot.map((item) => item.id)).toContain("remove-from-group");
+
+    expect(buildSidebarPanelContextMenuItems(zh).map((item) => item.id)).toEqual([
+      "new-group",
+      "new-bot",
+    ]);
+
+    expect(
+      buildBotGroupContextMenuItems({ depth: 1, collapsed: false, t: zh }).map((item) => item.id),
+    ).toEqual(["new-subgroup", "rename-group", "toggle-collapse", "delete-group"]);
+
+    expect(
+      buildBotGroupContextMenuItems({ depth: 2, collapsed: true, t: zh }).map((item) => item.id),
+    ).toEqual(["rename-group", "toggle-collapse", "delete-group"]);
+  });
+
+  it("sorts bots by createdAt descending by default and puts newly added bots first while preserving manual order", () => {
+    const bots = [
+      makeBot({
+        id: "b1",
+        name: "Alpha",
+        createdAt: "2026-05-01T08:00:00.000Z",
+        hasUnreadCompletion: true,
+      }),
+      makeBot({
+        id: "b2",
+        name: "Beta",
+        createdAt: "2026-05-01T09:00:00.000Z",
+        running: 1,
+      }),
+      makeBot({
+        id: "b3",
+        name: "Gamma",
+        createdAt: "2026-05-01T10:00:00.000Z",
+      }),
+    ];
+
+    // Without custom order, sorts by createdAt descending (newest first), ignoring unread/running.
+    expect(orderBotsStably(bots, []).map((b) => b.id)).toEqual(["b3", "b2", "b1"]);
+
+    // Drag b1 before b3 -> ["b1", "b3", "b2"].
+    const afterDrag = reorderBotInLayout(EMPTY_BOT_SIDEBAR_LAYOUT, {
+      allBotIds: ["b3", "b2", "b1"],
+      draggedBotId: "b1",
+      targetBotId: "b3",
+      position: "before",
+      targetGroupId: null,
+    });
+    expect(orderBotsStably(bots, afterDrag.botOrder).map((b) => b.id)).toEqual(["b1", "b3", "b2"]);
+
+    // Adding new bots puts them at the very front sorted by createdAt DESC,
+    // while keeping the manually reordered bots intact underneath.
+    const nextBots = [
+      makeBot({
+        id: "b1",
+        name: "Alpha",
+        createdAt: "2026-05-01T08:00:00.000Z",
+        hasUnreadCompletion: false,
+      }),
+      makeBot({
+        id: "b2",
+        name: "Beta",
+        createdAt: "2026-05-01T09:00:00.000Z",
+        running: 0,
+      }),
+      makeBot({
+        id: "b3",
+        name: "Gamma",
+        createdAt: "2026-05-01T10:00:00.000Z",
+      }),
+      makeBot({
+        id: "b4",
+        name: "Delta",
+        createdAt: "2026-05-01T11:00:00.000Z",
+      }),
+      makeBot({
+        id: "b5",
+        name: "Epsilon",
+        createdAt: "2026-05-01T12:00:00.000Z",
+      }),
+    ];
+    expect(orderBotsStably(nextBots, afterDrag.botOrder).map((b) => b.id)).toEqual([
+      "b5",
+      "b4",
+      "b1",
+      "b3",
+      "b2",
+    ]);
+
+    // Dragging a newly added bot into a manual position matches the visible order.
+    const afterDraggingNew = reorderBotInLayout(afterDrag, {
+      allBotIds: ["b5", "b4", "b3", "b2", "b1"],
+      draggedBotId: "b5",
+      targetBotId: "b3",
+      position: "after",
+      targetGroupId: null,
+    });
+    expect(orderBotsStably(nextBots, afterDraggingNew.botOrder).map((b) => b.id)).toEqual([
+      "b4",
+      "b1",
+      "b3",
+      "b5",
+      "b2",
+    ]);
+
+    // Pinned bot drag reordering keeps default bot first.
+    expect(
+      reorderPinnedBotIds(["bot-default", "b1", "b2", "b3"], {
+        defaultBotId: "bot-default",
+        draggedBotId: "b3",
+        targetBotId: "b1",
+        position: "before",
+      }),
+    ).toEqual(["bot-default", "b3", "b1", "b2"]);
+  });
+
+  it("enforces max 2 group levels and handles group CRUD and bot assignment safely", () => {
+    let layout = EMPTY_BOT_SIDEBAR_LAYOUT;
+    layout = createBotGroup(layout, { id: "g1", name: "运营" });
+    layout = createBotGroup(layout, { id: "g2", name: "SEO", parentId: "g1" });
+    // Level 3 creation is rejected.
+    layout = createBotGroup(layout, { id: "g3", name: "子子分组", parentId: "g2" });
+    expect(layout.groups.map((g) => g.id)).toEqual(["g1", "g2"]);
+    expect(getBotGroupDepth(layout.groups, "g1")).toBe(1);
+    expect(getBotGroupDepth(layout.groups, "g2")).toBe(2);
+
+    // Rename & collapse
+    layout = renameBotGroup(layout, "g2", "外链与SEO");
+    expect(layout.groups.find((g) => g.id === "g2")?.name).toBe("外链与SEO");
+    layout = toggleBotGroupCollapsed(layout, "g2");
+    expect(layout.groups.find((g) => g.id === "g2")?.collapsed).toBe(true);
+
+    // Moving a bot into a collapsed group expands it.
+    layout = moveBotToGroup(layout, "bot-a", "g2");
+    expect(layout.botGroupById["bot-a"]).toBe("g2");
+    expect(layout.groups.find((g) => g.id === "g2")?.collapsed).toBe(false);
+
+    // Deleting a level-2 group moves its bots up to the parent level-1 group.
+    const afterDeleteChild = deleteBotGroup(layout, "g2");
+    expect(afterDeleteChild.groups.map((g) => g.id)).toEqual(["g1"]);
+    expect(afterDeleteChild.botGroupById["bot-a"]).toBe("g1");
+
+    // Deleting a level-1 group removes its children and moves bots back to ungrouped.
+    const afterDeleteParent = deleteBotGroup(layout, "g1");
+    expect(afterDeleteParent.groups).toEqual([]);
+    expect(afterDeleteParent.botGroupById["bot-a"]).toBeUndefined();
+
+    // Sibling group reordering works only among siblings.
+    let siblingLayout = createBotGroup(EMPTY_BOT_SIDEBAR_LAYOUT, { id: "a", name: "A" });
+    siblingLayout = createBotGroup(siblingLayout, { id: "b", name: "B" });
+    siblingLayout = reorderBotGroup(siblingLayout, {
+      draggedGroupId: "b",
+      targetGroupId: "a",
+      position: "before",
+    });
+    expect(siblingLayout.groups.map((g) => g.id)).toEqual(["b", "a"]);
+
+    // Normalization strips invalid level-3 groups and dangling bot assignments.
+    const normalized = normalizeBotSidebarLayout({
+      groups: [
+        { id: "l1", name: "L1", parentId: null, collapsed: false },
+        { id: "l2", name: "L2", parentId: "l1", collapsed: false },
+        { id: "l3", name: "L3", parentId: "l2", collapsed: false },
+      ],
+      botGroupById: { b1: "l2", b2: "l3" },
+      botOrder: ["b1", "b1", "b2"],
+    });
+    expect(normalized.groups.map((g) => g.id)).toEqual(["l1", "l2"]);
+    expect(normalized.botGroupById).toEqual({ b1: "l2" });
+    expect(normalized.botOrder).toEqual(["b1", "b2"]);
   });
 });

@@ -22,6 +22,7 @@ import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-na
 import { getCompactBrandHeaderOptions } from "./features/layout/workspace/brand-header-options";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
+import { ScheduleDetailRouteScreen } from "./features/botvis/ScheduleDetailRouteScreen";
 import {
   recordHomeFocus,
   recordHomeTransitionEnd,
@@ -207,8 +208,9 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   NewTaskBranch: msg("Branch"),
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
+  ScheduleDetail: msg("Schedule details"),
   SettingsLegal: msg("Legal"),
-  ConnectOnboarding: msg("Set up {product}", { product: "T3 Connect" }),
+  ConnectOnboarding: msg("Set up {product}", { product: "Botvis Connect" }),
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
 };
@@ -652,6 +654,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
+    }),
+    ScheduleDetail: createNativeStackScreen({
+      screen: ScheduleDetailRouteScreen,
+      linking: "schedules/:environmentId/:kind/:scheduleId",
+      options: pageRoute({ itemStyle: "standard" }),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,

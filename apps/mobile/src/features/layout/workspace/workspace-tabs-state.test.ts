@@ -55,35 +55,36 @@ describe("Duo list clearance", () => {
 });
 
 describe("workspace root navigation", () => {
-  it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
-    expect(workspaceUsesColumns("usage")).toBe(false);
-    expect(workspaceUsesColumns("usage", true)).toBe(true);
+  it("supports detail columns across all four workspace tabs", () => {
+    expect(workspaceUsesColumns("bots")).toBe(true);
+    expect(workspaceUsesColumns("projects")).toBe(true);
     expect(workspaceUsesColumns("threads")).toBe(true);
-    expect(workspaceUsesColumns("pullRequests")).toBe(true);
+    expect(workspaceUsesColumns("schedules")).toBe(true);
+    expect(workspaceUsesColumns("schedules", true)).toBe(true);
   });
 
   it("keeps the registered defaults while customization is unavailable", () => {
     expect(resolveWorkspaceTabOrder(undefined)).toEqual([
+      "bots",
+      "projects",
       "threads",
-      "pullRequests",
-      "issues",
-      "usage",
+      "schedules",
     ]);
-    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
+    expect(resolveWorkspaceTabOrder(["home", "schedules", "projects", "threads"])).toEqual(
       resolveWorkspaceTabOrder(undefined),
     );
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 640 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 160 });
     state = workspaceTabsReducer(state, { type: "expand" });
-    state = workspaceTabsReducer(state, { type: "select", tab: "pullRequests" });
-    expect(state.tabs.pullRequests.query).toBe("");
-    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 240 });
+    state = workspaceTabsReducer(state, { type: "select", tab: "projects" });
+    expect(state.tabs.projects.query).toBe("");
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "projects", offset: 240 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "navigation" });
     state = workspaceTabsReducer(state, { type: "select", tab: "threads" });
@@ -98,7 +99,7 @@ describe("workspace root navigation", () => {
       scrollOffset: 640,
       searchMode: "resting",
     });
-    expect(state.tabs.pullRequests).toMatchObject({
+    expect(state.tabs.projects).toMatchObject({
       query: "navigation",
       scrollOffset: 240,
       searchMode: "active",
@@ -106,7 +107,7 @@ describe("workspace root navigation", () => {
   });
 
   it("clear keeps search active without losing the position cancel restores", () => {
-    let state = initialWorkspaceTabsState();
+    let state = initialWorkspaceTabsState("threads");
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 500 });
     state = workspaceTabsReducer(state, { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "diff" });
@@ -122,7 +123,7 @@ describe("workspace root navigation", () => {
   });
 
   it("keeps the Settings search apart from the tab Settings opened over", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), {
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), {
       type: "query",
       query: "diff",
       tab: "threads",
@@ -136,13 +137,13 @@ describe("workspace root navigation", () => {
   });
 
   it("applying an empty-query view resets the position that search cancellation restores", () => {
-    let state = initialWorkspaceTabsState();
-    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 640 });
-    state = workspaceTabsReducer(state, { type: "search", tab: "pullRequests" });
-    state = workspaceTabsReducer(state, { type: "query", tab: "pullRequests", query: "old query" });
-    state = workspaceTabsReducer(state, { type: "scroll", tab: "pullRequests", offset: 80 });
-    state = workspaceTabsReducer(state, { type: "cancel", tab: "pullRequests", scrollToTop: true });
-    expect(state.tabs.pullRequests).toEqual({
+    let state = initialWorkspaceTabsState("threads");
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "projects", offset: 640 });
+    state = workspaceTabsReducer(state, { type: "search", tab: "projects" });
+    state = workspaceTabsReducer(state, { type: "query", tab: "projects", query: "old query" });
+    state = workspaceTabsReducer(state, { type: "scroll", tab: "projects", offset: 80 });
+    state = workspaceTabsReducer(state, { type: "cancel", tab: "projects", scrollToTop: true });
+    expect(state.tabs.projects).toEqual({
       query: "",
       searchMode: "resting",
       scrollOffset: 0,
@@ -151,23 +152,23 @@ describe("workspace root navigation", () => {
   });
 
   it("a late native blur cannot reopen a cancelled search", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "cancel" });
     expect(workspaceTabsReducer(state, { type: "expand" })).toBe(state);
   });
 
   it("a blur from the previous native tab cannot open search in the selected tab", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     state = workspaceTabsReducer(state, { type: "query", query: "keyboard" });
-    state = workspaceTabsReducer(state, { type: "select", tab: "pullRequests" });
+    state = workspaceTabsReducer(state, { type: "select", tab: "projects" });
     state = workspaceTabsReducer(state, { type: "expand", tab: "threads" });
     expect(state.tabs.threads).toMatchObject({ query: "keyboard", searchMode: "expanded" });
-    expect(state.tabs.pullRequests.searchMode).toBe("resting");
-    expect(workspaceTabsReducer(state, { type: "select", tab: "pullRequests" })).toBe(state);
+    expect(state.tabs.projects.searchMode).toBe("resting");
+    expect(workspaceTabsReducer(state, { type: "select", tab: "projects" })).toBe(state);
   });
 
   it("keeps an empty search closed after iOS closes it with only a blur", () => {
-    const opened = workspaceTabsReducer(initialWorkspaceTabsState(), { type: "search" });
+    const opened = workspaceTabsReducer(initialWorkspaceTabsState("threads"), { type: "search" });
     const closed = workspaceTabsReducer(opened, { type: "expand" });
     const filtered = workspaceTabsReducer(closed, { type: "query", query: "skia" });
 
@@ -175,28 +176,30 @@ describe("workspace root navigation", () => {
     expect(shouldRestoreNativeSearch(closed.tabs.threads, true)).toBe(true);
     expect(shouldRestoreNativeSearch(filtered.tabs.threads, false)).toBe(true);
     expect(shouldRestoreNativeSearch(opened.tabs.threads, false)).toBe(true);
-    expect(shouldRestoreNativeSearch(initialWorkspaceTabsState().tabs.threads, true)).toBe(false);
+    expect(shouldRestoreNativeSearch(initialWorkspaceTabsState("threads").tabs.threads, true)).toBe(
+      false,
+    );
   });
 
-  it("returns from Usage without losing list state", () => {
-    let state = workspaceTabsReducer(initialWorkspaceTabsState(), {
+  it("switches across tabs without losing list state", () => {
+    let state = workspaceTabsReducer(initialWorkspaceTabsState("threads"), {
       type: "query",
       query: "retained",
       tab: "threads",
     });
-    for (const tab of ["usage"] as const) {
+    for (const tab of ["bots", "projects", "schedules"] as const) {
       state = workspaceTabsReducer(state, { type: "select", tab });
       expect(state.selectedTab).toBe(tab);
-      expect(workspaceTabsReducer(state, { type: "search" })).toBe(state);
     }
     state = workspaceTabsReducer(state, { type: "select", tab: "threads" });
     expect(state.tabs.threads.query).toBe("retained");
   });
   it("opens Settings on native reselection instead of selecting its overflow section", () => {
-    const order = ["threads", "pullRequests", "usage"] as const;
+    const order = ["bots", "projects", "threads", "schedules"] as const;
     expect(workspaceTabForNativeSlot(order, "settings")).toBe("settings");
-    expect(workspaceTabForNativeSlot(order, "first")).toBe("threads");
-    expect(workspaceTabForNativeSlot(order, "third")).toBe("usage");
+    expect(workspaceTabForNativeSlot(order, "first")).toBe("bots");
+    expect(workspaceTabForNativeSlot(order, "third")).toBe("threads");
+    expect(workspaceTabForNativeSlot(order, "fourth")).toBe("schedules");
     expect(workspaceTabForNativeSlot(order, "removed")).toBeNull();
   });
 });
@@ -220,6 +223,10 @@ vi.mock("react-native", () => ({
     },
   },
   Keyboard: { dismiss: () => undefined },
+  Linking: {
+    getInitialURL: () => Promise.resolve(null),
+    addEventListener: () => ({ remove: () => undefined }),
+  },
   useWindowDimensions: () => ({ width: 400, height: 800 }),
   View: ({ children }: { children: ReactNode }) => createElement("div", null, children),
 }));
@@ -238,16 +245,22 @@ vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["bots", "projects", "threads", "schedules"],
 }));
 vi.mock("./WorkspaceTabsContext", () => ({
   WorkspaceTabsContext: createContext(null),
   useWorkspaceTabs: () => ({ state: mocks.state, dispatch: () => undefined }),
 }));
-vi.mock("./WorkspaceExtraTab", () => ({
-  WorkspaceExtraTab: function UsageProbe() {
-    const [tab, setTab] = useState("Limits");
-    return createElement("button", { onClick: () => setTab("Usage") }, tab);
+vi.mock("../../botvis/BotsTabScreen", () => ({
+  BotsTabScreen: () => null,
+}));
+vi.mock("../../botvis/ProjectsTabScreen", () => ({
+  ProjectsTabScreen: () => null,
+}));
+vi.mock("../../botvis/SchedulesTabScreen", () => ({
+  SchedulesTabScreen: function SchedulesProbe() {
+    const [tab, setTab] = useState("Schedules");
+    return createElement("button", { onClick: () => setTab("History") }, tab);
   },
 }));
 vi.mock("../../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
@@ -260,13 +273,6 @@ vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 64, scale: 1, fabSize: 56 }),
 }));
 vi.mock("../../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
-vi.mock("../../pull-requests/PullRequestFilterMenuContext", () => ({
-  PullRequestFilterMenuProvider: ({ children }: { children: ReactNode }) =>
-    createElement("div", null, children),
-}));
-vi.mock("../../pull-requests/PullRequestsScreen", () => ({ PullRequestsScreen: () => null }));
-vi.mock("../../issues/IssuesScreen", () => ({ IssuesScreen: () => null }));
-vi.mock("./ListSearchToolbar.android", () => ({ ListSearchToolbar: () => null }));
 vi.mock("./AndroidWorkspaceNavigation", () => ({
   AndroidWorkspaceNavigation: () => null,
   FloatingWorkspaceTabs: () => null,
@@ -278,7 +284,7 @@ vi.mock("../../../components/ui/WorkspaceAppBar.android", () => ({
   WorkspaceAppBarScope: ({ children }: { children: ReactNode }) => children,
 }));
 
-function setup(split: boolean, floating: boolean, state = selected("usage")) {
+function setup(split: boolean, floating: boolean, state = selected("schedules")) {
   mocks.split = split;
   mocks.floating = floating;
   mocks.state = state;
@@ -297,8 +303,8 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-it("Back from the Pulls tab returns to Threads instead of leaving the app", async () => {
-  using _actEnvironment = setup(false, false, selected("pullRequests"));
+it("Back from the Projects tab returns to Bots instead of leaving the app", async () => {
+  using _actEnvironment = setup(false, false, selected("projects"));
   const opened: string[] = [];
   mocks.openWorkspaceTab = (tab) => opened.push(tab);
   const root = createRoot(document.createElement("div"));
@@ -306,18 +312,13 @@ it("Back from the Pulls tab returns to Threads instead of leaving the app", asyn
   await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
   expect(pressBack()).toBe(true);
-  expect(opened).toEqual(["threads"]);
+  expect(opened).toEqual(["bots"]);
 });
 
-it.each([
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
-])(
-  "keeps the Usage page mounted through layout transitions (split: %s, floating: %s)",
-  async (split, floating) => {
-    using _actEnvironment = setup(split, floating);
+it.each([false, true])(
+  "keeps the Schedules page mounted through navigation bar transitions (floating: %s)",
+  async (floating) => {
+    using _actEnvironment = setup(false, floating);
     const container = document.createElement("div");
     const root = createRoot(container);
     using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
@@ -325,12 +326,12 @@ it.each([
 
     const button = container.querySelector("button")!;
     await act(async () => button.click());
-    expect(button.textContent).toBe("Usage");
+    expect(button.textContent).toBe("History");
 
-    for (const nextSplit of [!split, split, !split, split]) {
-      mocks.split = nextSplit;
+    for (const nextFloating of [!floating, floating, !floating, floating]) {
+      mocks.floating = nextFloating;
       await act(async () => root.render(createElement(WorkspaceRootScreen)));
-      expect(container.querySelector("button")?.textContent).toBe("Usage");
+      expect(container.querySelector("button")?.textContent).toBe("History");
       expect(container.querySelector("button")).toBe(button);
     }
   },

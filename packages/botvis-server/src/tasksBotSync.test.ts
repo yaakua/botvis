@@ -105,6 +105,28 @@ describe("tasksBotSync", () => {
     }
   });
 
+  it("refuses to mass-delete multiple synced bots when a default-only snapshot arrives", () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-tasks-bot-guard-"));
+    const cp = new BotvisControlPlane({ dataDir: tmpDir });
+    try {
+      syncExternalBotsToBotvis(cp, [
+        makeExternalBot({ id: "botvis-default", name: "Botvis", isDefault: true }),
+        makeExternalBot({ id: "youtube-ops", name: "YouTube与内容推广运营" }),
+        makeExternalBot({ id: "reddit-nurture", name: "reddit养号" }),
+      ]);
+
+      const defaultOnly = syncExternalBotsToBotvis(cp, [
+        makeExternalBot({ id: "botvis-default", name: "Botvis", isDefault: true }),
+      ]);
+      expect(defaultOnly).toEqual({ created: 0, updated: 0, deleted: 0, unchanged: 0 });
+      expect(cp.store.getBot("youtube-ops")?.name).toBe("YouTube与内容推广运营");
+      expect(cp.store.getBot("reddit-nurture")?.name).toBe("reddit养号");
+    } finally {
+      cp.close();
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it.effect("replays the latest published snapshot when a listener registers later and unsubscribes on scope exit", () =>
     Effect.gen(function* () {
       const received: Array<number> = [];

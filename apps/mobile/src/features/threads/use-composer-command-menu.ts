@@ -67,8 +67,16 @@ import {
 } from "../../state/queries";
 import type { ModelOption } from "../../lib/modelOptions";
 import { m, type MessageResolver } from "../../i18n/messages";
+import {
+  formatComposerRecipientMention,
+  matchMobileComposerRecipients,
+  withoutBotvisInternalThreads,
+  type MobileComposerRecipient,
+} from "../botvis/composerRecipients.logic";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
 import { matchesSlashSkillQuery } from "./composerSlashSkillSearch";
+
+const EMPTY_RECIPIENTS: ReadonlyArray<MobileComposerRecipient> = [];
 
 const idleWorkspaceSnapshotRefreshAtom: Atom.Atom<unknown> = Atom.make<void>(undefined).pipe(
   Atom.withLabel("mobile:provider-workspace-snapshot-refresh:idle"),
@@ -244,6 +252,8 @@ export function resolveComposerCommandSelection(input: {
     replacement = `/${item.command.name} `;
   } else if (item.type === "model") {
     replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
+  } else if (item.type === "recipient") {
+    replacement = formatComposerRecipientMention(item.recipientId);
   }
   return replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, replacement);
 }
@@ -272,6 +282,8 @@ export function useComposerCommandMenu({
   modelProviders,
   onFreshSession,
   offersSideChat = false,
+  recipients = EMPTY_RECIPIENTS,
+  disableWorkspacePathSearch = false,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -299,6 +311,8 @@ export function useComposerCommandMenu({
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
+  readonly recipients?: ReadonlyArray<MobileComposerRecipient>;
+  readonly disableWorkspacePathSearch?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -353,14 +367,16 @@ export function useComposerCommandMenu({
   })();
   const pathSearch = useComposerPathSearch({
     environmentId,
-    cwd: trigger?.kind === "path" ? projectCwd : null,
-    query: trigger?.kind === "path" ? trigger.query : null,
+    cwd: trigger?.kind === "path" && !disableWorkspacePathSearch ? projectCwd : null,
+    query: trigger?.kind === "path" && !disableWorkspacePathSearch ? trigger.query : null,
   });
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
-    trigger?.kind === "path" && environmentId ? [environmentId, ...linkedEnvironments.keys()] : [],
-    trigger?.kind === "path" ? trigger.query : "",
+    trigger?.kind === "path" && !disableWorkspacePathSearch && environmentId
+      ? [environmentId, ...linkedEnvironments.keys()]
+      : [],
+    trigger?.kind === "path" && !disableWorkspacePathSearch ? trigger.query : "",
     { titlesOnly: true },
   );
   const pullRequestSearch = useComposerPullRequestSearch({
@@ -518,10 +534,27 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "path") {
+      const recipientItems: ComposerCommandItem[] = matchMobileComposerRecipients(
+        recipients,
+        trigger.query,
+      ).map((recipient) => ({
+        id: `recipient:${recipient.id}`,
+        type: "recipient" as const,
+        recipientId: recipient.name,
+        name: recipient.name,
+        group: recipient.group,
+        label: recipient.name,
+        description: recipient.description,
+        ...(recipient.disabled ? { disabled: true } : {}),
+        ...(recipient.disabledReason ? { disabledReason: recipient.disabledReason } : {}),
+      }));
+      if (disableWorkspacePathSearch) {
+        return recipientItems;
+      }
       const threadItems = environmentId
         ? matchComposerThreadItems(
             {
-              shells: threadShells,
+              shells: withoutBotvisInternalThreads(threadShells, environmentId),
               environmentId,
               linkedEnvironments,
               excludeThreadId: currentThreadId,
@@ -542,6 +575,7 @@ export function useComposerCommandMenu({
           ? buildComposerModelItems(modelOptions, trigger.query, modelProviders)
           : [];
       return [
+        ...recipientItems,
         ...threadItems,
         ...environmentItems,
         ...modelItems,
@@ -564,6 +598,7 @@ export function useComposerCommandMenu({
 
   const onSelect = (item: ComposerCommandItem) => {
     if (!trigger) return;
+    if (item.type === "recipient" && item.disabled) return;
     if (item.type === "environment") {
       if (!ownerKey || trigger.kind !== "path") return;
       const record = environmentComposerContext(item.environmentId, item.label);
@@ -697,7 +732,9 @@ export function useComposerCommandMenu({
     items,
     skills,
     isLoading:
-      trigger?.kind === "pull-request" ? pullRequestSearch.isPending : pathSearch.isPending,
+      trigger?.kind === "pull-request"
+        ? pullRequestSearch.isPending
+        : !disableWorkspacePathSearch && pathSearch.isPending,
     error:
       trigger?.kind === "pull-request"
         ? pullRequestProjectId === null || pullRequestRepository === null

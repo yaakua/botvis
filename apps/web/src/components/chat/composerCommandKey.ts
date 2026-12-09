@@ -251,7 +251,11 @@ export function composerCommandKeyHandler(input: {
     }
     if (menuIsActive && (submissionIntent === null || submissionIntent === "foreground")) {
       const currentItems = composerMenuItemsRef.current;
-      const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
+      const isSelectable = (item: ComposerCommandItem | null | undefined) =>
+        Boolean(item) && !(item?.type === "recipient" && item.disabled);
+      const selectedItem = isSelectable(activeComposerMenuItemRef.current)
+        ? activeComposerMenuItemRef.current
+        : currentItems.find((item) => isSelectable(item));
       if (key === "ArrowDown" && currentItems.length > 0) {
         nudgeComposerMenuHighlight("ArrowDown");
         return true;
@@ -260,8 +264,10 @@ export function composerCommandKeyHandler(input: {
         nudgeComposerMenuHighlight("ArrowUp");
         return true;
       }
-      if ((key === "Enter" || key === "Tab") && selectedItem) {
-        onSelectComposerItem(selectedItem);
+      if ((key === "Enter" || key === "Tab") && currentItems.length > 0) {
+        if (selectedItem) {
+          onSelectComposerItem(selectedItem);
+        }
         return true;
       }
     }

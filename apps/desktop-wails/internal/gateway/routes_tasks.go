@@ -11,11 +11,12 @@ import (
 )
 
 var validBatchTaskActions = map[string]bool{
-	"mark_read": true,
-	"archive":   true,
-	"cancel":    true,
-	"retry":     true,
-	"delete":    true,
+	"mark_read":         true,
+	"dismiss_attention": true,
+	"archive":           true,
+	"cancel":            true,
+	"retry":             true,
+	"delete":            true,
 }
 
 func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
@@ -24,6 +25,7 @@ func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+botvisBasePath+"/bots", s.handleCreateBot)
 	mux.HandleFunc("PATCH "+botvisBasePath+"/bots/{botId}", s.handleUpdateBot)
 	mux.HandleFunc("DELETE "+botvisBasePath+"/bots/{botId}", s.handleDeleteBot)
+	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/read", s.handleMarkBotRead)
 	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/activity", s.handleGetBotActivity)
 	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/projects", s.handleGetBotProjects)
 	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/chat-profile", s.handleEnsureBotChatProfile)
@@ -143,6 +145,27 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleMarkBotRead(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("botId"))
+	if botID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':botId'"))
+		return
+	}
+	var body domain.MarkBotReadInput
+	if !decodeJSONObject(w, r, &body) {
+		return
+	}
+	res, err := s.cp.MarkBotRead(r.Context(), botID, body)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGetBotProjects(w http.ResponseWriter, r *http.Request) {
 	if !s.requireControlPlane(w) {
 		return
@@ -197,14 +220,21 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 	if name == "" {
 		name = "Bot"
 	}
-	var intro string
+	var managedProjectNames []string
+	if res, pErr := s.cp.ResolveBotProjects(r.Context(), botID); pErr == nil {
+		for _, proj := range res.Projects {
+			if pName := strings.TrimSpace(proj.Name); pName != "" {
+				managedProjectNames = append(managedProjectNames, pName)
+				if len(managedProjectNames) >= 4 {
+					break
+				}
+			}
+		}
+	}
+
+	intro := buildFallbackBotChatIntro(bot, name, managedProjectNames, isZh)
 	var prompts []domain.BotStarterPrompt
 	if isZh {
-		if strings.TrimSpace(bot.Description) != "" {
-			intro = strings.TrimSpace(bot.Description)
-		} else {
-			intro = "我是「" + name + "」，可以围绕你的目标提供分析建议、方案整理与具体任务执行。"
-		}
 		prompts = []domain.BotStarterPrompt{
 			{
 				Label:  "梳理「" + name + "」当前重点事项",
@@ -216,11 +246,6 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 			},
 		}
 	} else {
-		if strings.TrimSpace(bot.Description) != "" {
-			intro = strings.TrimSpace(bot.Description)
-		} else {
-			intro = "I am " + name + ", ready to help you plan, investigate, and execute tasks tailored to your goals."
-		}
 		prompts = []domain.BotStarterPrompt{
 			{
 				Label:  "Outline priorities for " + name,
@@ -242,6 +267,129 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bot": updated, "generated": true})
+}
+
+func buildFallbackBotChatIntro(bot *domain.BotProfile, name string, projectNames []string, isZh bool) string {
+	roleLabel := ""
+	if bot.CustomRoleLabel != nil {
+		roleLabel = strings.TrimSpace(*bot.CustomRoleLabel)
+	}
+	descSummary := summarizeBotText(bot.Description, map[bool]int{true: 110, false: 180}[isZh])
+	instrSummary := summarizeBotText(bot.Instructions, map[bool]int{true: 110, false: 180}[isZh])
+	distinctInstr := ""
+	if instrSummary != "" {
+		lowerDesc := strings.ToLower(descSummary)
+		lowerInstr := strings.ToLower(instrSummary)
+		if descSummary == "" || (!strings.Contains(lowerDesc, lowerInstr) && !strings.Contains(lowerInstr, lowerDesc)) {
+			distinctInstr = instrSummary
+		}
+	}
+
+	var capNames []string
+	for _, c := range bot.Capabilities {
+		if t := strings.TrimSpace(c); t != "" {
+			capNames = append(capNames, t)
+			if len(capNames) >= 5 {
+				break
+			}
+		}
+	}
+
+	var parts []string
+	if isZh {
+		if descSummary != "" {
+			parts = append(parts, ensureBotSentenceEnding(descSummary, true))
+		} else if roleLabel != "" {
+			parts = append(parts, "我是「"+name+"」（"+roleLabel+"），专注于该领域的日常分析、排查与执行支持。")
+		} else {
+			parts = append(parts, "我是「"+name+"」，专注于围绕你的目标提供分析建议、方案整理与具体任务执行。")
+		}
+		if distinctInstr != "" {
+			parts = append(parts, "重点覆盖："+ensureBotSentenceEnding(distinctInstr, true))
+		}
+		var scopeDetails []string
+		if len(capNames) > 0 {
+			scopeDetails = append(scopeDetails, "能力范围涵盖 "+strings.Join(capNames, "、"))
+		}
+		if len(projectNames) > 0 {
+			scopeDetails = append(scopeDetails, "关联项目覆盖 "+strings.Join(projectNames, "、"))
+		}
+		if len(scopeDetails) > 0 {
+			parts = append(parts, strings.Join(scopeDetails, "，")+"。")
+		} else if len(parts) == 1 {
+			parts = append(parts, "可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。")
+		}
+		return truncateRunes(strings.Join(parts, ""), 320)
+	}
+
+	if descSummary != "" {
+		parts = append(parts, ensureBotSentenceEnding(descSummary, false))
+	} else if roleLabel != "" {
+		parts = append(parts, "I am "+name+" ("+roleLabel+"), focused on analysis, troubleshooting, and execution in this domain.")
+	} else {
+		parts = append(parts, "I am "+name+", focused on helping you plan, investigate, and execute tasks tailored to your goals.")
+	}
+	if distinctInstr != "" {
+		parts = append(parts, "Core focus: "+ensureBotSentenceEnding(distinctInstr, false))
+	}
+	var scopeDetails []string
+	if len(capNames) > 0 {
+		scopeDetails = append(scopeDetails, "capabilities cover "+strings.Join(capNames, ", "))
+	}
+	if len(projectNames) > 0 {
+		scopeDetails = append(scopeDetails, "managed projects include "+strings.Join(projectNames, ", "))
+	}
+	if len(scopeDetails) > 0 {
+		joined := strings.Join(scopeDetails, "; ")
+		parts = append(parts, strings.ToUpper(joined[:1])+joined[1:]+".")
+	} else if len(parts) == 1 {
+		parts = append(parts, "I can help review current status, diagnose risks or blockers, and propose concrete next steps and improvements.")
+	}
+	return truncateRunes(strings.Join(parts, " "), 420)
+}
+
+func summarizeBotText(raw string, maxRunes int) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var cleaned []string
+	for _, line := range lines {
+		t := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "-*• "))
+		if t != "" {
+			cleaned = append(cleaned, t)
+		}
+	}
+	joined := strings.Join(cleaned, " ")
+	if joined == "" {
+		return ""
+	}
+	runes := []rune(joined)
+	if len(runes) <= maxRunes {
+		return joined
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
+func ensureBotSentenceEnding(s string, isZh bool) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	runes := []rune(trimmed)
+	last := runes[len(runes)-1]
+	if last == '。' || last == '.' || last == '!' || last == '?' || last == '！' || last == '？' || last == '…' {
+		return trimmed
+	}
+	if isZh {
+		return trimmed + "。"
+	}
+	return trimmed + "."
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func containsCJK(s string) bool {

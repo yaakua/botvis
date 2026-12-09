@@ -1,3 +1,4 @@
+import { ProjectDiscovery } from "@botvis/discovery";
 import type { RepositoryIdentity } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -26,6 +27,7 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
   readonly faviconPath: string | null;
+  readonly derivedTags?: ReadonlyArray<string>;
   readonly repositoryIdentityResolved: boolean;
 }
 
@@ -33,12 +35,14 @@ export interface ProjectEnrichmentChange {
   readonly workspaceRoot: string;
   readonly enrichment: ProjectEnrichment;
   readonly repositoryIdentityResolved: boolean;
+  readonly derivedTagsResolved?: boolean;
 }
 
 export interface ProjectEnrichmentServiceOptions {
   readonly cacheCapacity?: number;
   readonly maxPending?: number;
   readonly concurrency?: number;
+  readonly resolveDerivedTags?: (workspaceRoot: string) => Effect.Effect<ReadonlyArray<string>>;
 }
 
 export class ProjectEnrichmentService extends Context.Service<
@@ -149,6 +153,25 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       }),
     },
   );
+  const defaultResolveDerivedTags = (workspaceRoot: string) =>
+    Effect.tryPromise({
+      try: async () => {
+        const inspected = await ProjectDiscovery.inspectDirectory(workspaceRoot);
+        return inspected.derivedTags;
+      },
+      catch: () => [] as ReadonlyArray<string>,
+    }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+  const resolveDerivedTagsFn = options.resolveDerivedTags ?? defaultResolveDerivedTags;
+  const derivedTagsCache = yield* Cache.makeWith(
+    (workspaceRoot: string) => Effect.exit(resolveDerivedTagsFn(workspaceRoot)),
+    {
+      capacity: cacheCapacity,
+      timeToLive: Exit.match({
+        onFailure: () => DEFAULT_FAILURE_TTL,
+        onSuccess: (result) => (Exit.isSuccess(result) ? DEFAULT_FAVICON_TTL : DEFAULT_FAILURE_TTL),
+      }),
+    },
+  );
   const makeWorkLane = Effect.gen(function* () {
     const pendingRoots = yield* Ref.make<ReadonlySet<string>>(new Set());
     const queue = yield* Effect.acquireRelease(Queue.dropping<string>(maxPending), (queue) =>
@@ -158,6 +181,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   });
   const repositoryIdentityLane = yield* makeWorkLane;
   const faviconLane = yield* makeWorkLane;
+  const derivedTagsLane = yield* makeWorkLane;
   const changes = yield* Effect.acquireRelease(
     PubSub.sliding<ProjectEnrichmentChange>(256),
     (pubsub) => PubSub.shutdown(pubsub),
@@ -183,7 +207,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const logFailure = <A, E>(
     workspaceRoot: string,
-    field: "repositoryIdentity" | "faviconPath",
+    field: "repositoryIdentity" | "faviconPath" | "derivedTags",
     result: Exit.Exit<A, E>,
   ) =>
     Exit.isFailure(result)
@@ -198,7 +222,14 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     function* (workspaceRoot: string) {
       const repositoryIdentity = yield* Cache.get(repositoryIdentityCache, workspaceRoot);
       yield* logFailure(workspaceRoot, "repositoryIdentity", repositoryIdentity);
-      const faviconPath = yield* Cache.getSuccess(faviconCache, workspaceRoot);
+      const [faviconPath, derivedTags] = yield* Effect.all(
+        [
+          Cache.getSuccess(faviconCache, workspaceRoot),
+          Cache.getSuccess(derivedTagsCache, workspaceRoot),
+        ] as const,
+        { concurrency: "unbounded" },
+      );
+      const resolvedDerivedTags = availableValue(derivedTags) ?? [];
       const repositoryIdentityResolved = Exit.isSuccess(repositoryIdentity);
       yield* PubSub.publish(changes, {
         workspaceRoot,
@@ -206,6 +237,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
         enrichment: {
           repositoryIdentity: availableValue(Option.some(repositoryIdentity)),
           faviconPath: availableValue(faviconPath),
+          ...(resolvedDerivedTags.length > 0 ? { derivedTags: resolvedDerivedTags } : {}),
           repositoryIdentityResolved,
         },
       });
@@ -226,6 +258,37 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     yield* logFailure(workspaceRoot, "faviconPath", faviconPath);
   });
 
+  const resolveDerivedTags = Effect.fn("ProjectEnrichmentService.resolveDerivedTags")(function* (
+    workspaceRoot: string,
+  ) {
+    const derivedTagsExit = yield* Cache.get(derivedTagsCache, workspaceRoot);
+    const resolvedDerivedTags = availableValue(Option.some(derivedTagsExit)) ?? [];
+    if (resolvedDerivedTags.length === 0) {
+      return;
+    }
+    const [repositoryIdentity, faviconPath] = yield* Effect.all(
+      [
+        Cache.getSuccess(repositoryIdentityCache, workspaceRoot),
+        Cache.getSuccess(faviconCache, workspaceRoot),
+      ] as const,
+      { concurrency: "unbounded" },
+    );
+    const repositoryIdentityResolved = isSuccessfullyResolved(repositoryIdentity);
+    yield* PubSub.publish(changes, {
+      workspaceRoot,
+      repositoryIdentityResolved,
+      derivedTagsResolved: true,
+      enrichment: {
+        repositoryIdentity: repositoryIdentityResolved
+          ? availableValue(repositoryIdentity)
+          : (lastRepositoryIdentities.get(workspaceRoot) ?? null),
+        faviconPath: availableValue(faviconPath),
+        derivedTags: resolvedDerivedTags,
+        repositoryIdentityResolved,
+      },
+    });
+  });
+
   const startWorkers = (
     lane: EnrichmentWorkLane,
     resolve: (workspaceRoot: string) => Effect.Effect<void>,
@@ -244,6 +307,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     [
       startWorkers(repositoryIdentityLane, resolveRepositoryIdentity),
       startWorkers(faviconLane, resolveFavicon),
+      startWorkers(derivedTagsLane, resolveDerivedTags),
     ],
     { concurrency: "unbounded", discard: true },
   );
@@ -252,7 +316,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   const requestLane = Effect.fnUntraced(function* (
     lane: EnrichmentWorkLane,
     workspaceRoot: string,
-    field: "repositoryIdentity" | "faviconPath",
+    field: "repositoryIdentity" | "faviconPath" | "derivedTags",
   ) {
     if (!(yield* reservePending(lane, workspaceRoot))) return;
     yield* Effect.gen(function* () {
@@ -269,19 +333,22 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
   // peek/request/getAvailable run per project on every shell read, inside the caller's span; own spans were ~0ms noise.
   const peek: ProjectEnrichmentService["Service"]["peek"] = Effect.fnUntraced(
     function* (workspaceRoot) {
-      const [repositoryIdentity, faviconPath] = yield* Effect.all(
+      const [repositoryIdentity, faviconPath, derivedTags] = yield* Effect.all(
         [
           Cache.getSuccess(repositoryIdentityCache, workspaceRoot),
           Cache.getSuccess(faviconCache, workspaceRoot),
+          Cache.getSuccess(derivedTagsCache, workspaceRoot),
         ] as const,
         { concurrency: "unbounded" },
       );
       const repositoryIdentityResolved = isSuccessfullyResolved(repositoryIdentity);
+      const resolvedDerivedTags = availableValue(derivedTags) ?? [];
       return {
         repositoryIdentity: repositoryIdentityResolved
           ? availableValue(repositoryIdentity)
           : (lastRepositoryIdentities.get(workspaceRoot) ?? null),
         faviconPath: availableValue(faviconPath),
+        ...(resolvedDerivedTags.length > 0 ? { derivedTags: resolvedDerivedTags } : {}),
         repositoryIdentityResolved,
       };
     },
@@ -289,8 +356,12 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
 
   const request: ProjectEnrichmentService["Service"]["request"] = Effect.fnUntraced(
     function* (workspaceRoot) {
-      const [hasRepositoryIdentity, hasFaviconPath] = yield* Effect.all(
-        [Cache.has(repositoryIdentityCache, workspaceRoot), Cache.has(faviconCache, workspaceRoot)],
+      const [hasRepositoryIdentity, hasFaviconPath, hasDerivedTags] = yield* Effect.all(
+        [
+          Cache.has(repositoryIdentityCache, workspaceRoot),
+          Cache.has(faviconCache, workspaceRoot),
+          Cache.has(derivedTagsCache, workspaceRoot),
+        ],
         { concurrency: "unbounded" },
       );
       yield* Effect.all(
@@ -299,6 +370,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
             ? Effect.void
             : requestLane(repositoryIdentityLane, workspaceRoot, "repositoryIdentity"),
           hasFaviconPath ? Effect.void : requestLane(faviconLane, workspaceRoot, "faviconPath"),
+          hasDerivedTags ? Effect.void : requestLane(derivedTagsLane, workspaceRoot, "derivedTags"),
         ],
         { concurrency: "unbounded", discard: true },
       );
@@ -333,6 +405,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
               lastRepositoryIdentities.delete(workspaceRoot);
             }),
             Cache.invalidate(faviconCache, workspaceRoot),
+            Cache.invalidate(derivedTagsCache, workspaceRoot),
             // The resolver keeps its own misses, which would outlive a clone filling the folder.
             faviconResolver.invalidate(workspaceRoot),
           ],

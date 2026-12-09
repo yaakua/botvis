@@ -8,6 +8,7 @@ import {
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   ShieldAlertIcon,
   SquareIcon,
   XCircleIcon,
@@ -39,7 +40,14 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
-import { abandonTask, canAbandonTask } from "../taskActions.ts";
+import {
+  abandonTask,
+  canAbandonTask,
+  canDismissTaskAttention,
+  canRetryTask,
+  dismissTasksAttention,
+  retryTask,
+} from "../taskActions.ts";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.tsx";
 import {
   ApprovalStatusBadge,
@@ -71,6 +79,21 @@ export function TaskDetailDrawer() {
       setSelectedHandoffId((prev) =>
         prev && next.handoffs.some((h) => h.id === prev) ? prev : (next.handoffs[0]?.id ?? null),
       );
+      if (next.task.status === "failed" && canDismissTaskAttention(next.task)) {
+        void dismissTasksAttention(api, [activeTaskId], "viewed_failed_task")
+          .then(() => {
+            setDetail((current) =>
+              current && current.task.id === activeTaskId
+                ? {
+                    ...current,
+                    task: { ...current.task, needsAction: false, isRead: true },
+                  }
+                : current,
+            );
+            bumpBotvisEventVersion();
+          })
+          .catch(() => undefined);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load task details", "加载任务详情失败"),
@@ -148,6 +171,21 @@ export function TaskDetailDrawer() {
     detail?.handoffs.find((h) => h.id === selectedHandoffId) ?? detail?.handoffs[0] ?? null;
 
   const taskSessionTarget = detail ? extractTaskSessionTarget(detail.task) : null;
+
+  const handleRetryTask = async () => {
+    if (!detail) return;
+    setBusyAction("retry");
+    setError(null);
+    try {
+      await retryTask(api, detail.task.id);
+      bumpBotvisEventVersion();
+      await loadDetail();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to retry task", "重试任务失败"));
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleOpenTaskSession = () => {
     if (!detail || !taskSessionTarget || taskSessionTarget.kind !== "conversation") return;
@@ -230,21 +268,17 @@ export function TaskDetailDrawer() {
                   {t("Mark Read", "标记已读")}
                 </Button>
               ) : null}
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() =>
-                  openBotvisHandoffModal({
-                    taskId: detail.task.id,
-                    sourceRunId: detail.runs[0]?.id ?? null,
-                    conversationId: detail.task.sourceConversationId,
-                    defaultGoal: detail.task.title,
-                  })
-                }
-              >
-                <ArrowLeftRightIcon className="size-3.5" />
-                {t("Hand off to another Agent", "交接给其他 Agent")}
-              </Button>
+              {canRetryTask(detail.task) ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleRetryTask()}
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  {busyAction === "retry" ? t("Retrying...", "重试中...") : t("Retry", "重试")}
+                </Button>
+              ) : null}
               {canAbandonTask(detail.task) ? (
                 <Button
                   size="xs"

@@ -1,6 +1,6 @@
 # Botvis branding
 
-Botvis (`botvis.dev`) is built on top of upstream T3 Code (`pingdotgg/t3code`) and Up.computer (`krl-gr/upcomputer`). Only what users see, plus the desktop identifiers that belong to Botvis, says Botvis. Everything internal stays upstream's, so merges from `upstream` stay cheap and wire protocols stay compatible.
+Botvis (`botvis.dev`) is built on top of upstream T3 Code (`pingdotgg/t3code`) as a standalone product fork. Only what users see, plus the desktop identifiers that belong to Botvis, says Botvis. Internal identifiers stay stable so wire protocols remain compatible.
 
 **Stays upstream:** the `@t3tools/*` package scope, `T3CODE_*` internal variable names, existing type/file/function names (including `UPCOMPUTER_*` exported symbol names, re-exported alongside `BOTVIS_*` aliases), the `t3` server package and runtime file names, and the pairing and Connect protocol (`/.well-known/t3/environment`, `urn:t3:...`, JWT `typ` values, the `t3-code` MCP server key, Codex `clientInfo`, and relay resource names).
 
@@ -49,5 +49,5 @@ Entry points call `applyUpcomputerEnvAliases` (aliased as `applyBotvisEnvAliases
 
 ## License and trademark notices
 
-- Preserve the root `LICENSE` (MIT, `Copyright (c) 2026 T3 Tools Inc.`, `Copyright (c) 2026 Kirill Gurianov`, and `Copyright (c) 2026 yaakua (Botvis Contributors)`) and `third-party-licenses/`.
-- Do not present Botvis builds as official Up.computer or T3 Code releases; all user-facing names, app IDs, URL schemes, and repository links belong to **Botvis** (`botvis.dev` / `yaakua/botvis`).
+- Preserve the root `LICENSE` (MIT, preserving all upstream copyright notices alongside `Copyright (c) 2026 yaakua (Botvis Contributors)`) and `third-party-licenses/`.
+- Do not present Botvis builds as official T3 Code releases; all user-facing names, app IDs, URL schemes, and repository links belong to **Botvis** (`botvis.dev` / `yaakua/botvis`).

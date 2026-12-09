@@ -3,6 +3,7 @@ import {
   ArrowLeftRightIcon,
   CalendarClockIcon,
   KeyRoundIcon,
+  ListTodoIcon,
   ShieldCheckIcon,
   TerminalIcon,
 } from "lucide-react";
@@ -14,6 +15,8 @@ import {
   defineExperimentalWebFeature,
   type ExperimentalWebChatComposerAccessoryProps,
   type ExperimentalWebChatMessageFooterProps,
+  type ExperimentalWebCommandPaletteContext,
+  type ExperimentalWebCommandPaletteItem,
   type ExperimentalWebComposerRecipient,
   type ExperimentalWebComposerRecipientContext,
   type ExperimentalWebRightPanelSurfaceProps,
@@ -55,9 +58,21 @@ const LazyBotvisRightPanel = lazy(() =>
   })),
 );
 
-const LazyProjectQuickCommandsSurface = lazy(() =>
-  import("./components/ProjectQuickCommandsSurface.tsx").then((module) => ({
-    default: module.ProjectQuickCommandsSurface,
+const LazyUnifiedQuickCommandsSurface = lazy(() =>
+  import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
+    default: module.UnifiedQuickCommandsRightPanelSurface,
+  })),
+);
+
+const LazyBotTasksRightPanelSurface = lazy(() =>
+  import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
+    default: module.BotTasksRightPanelSurface,
+  })),
+);
+
+const LazyBotSchedulesRightPanelSurface = lazy(() =>
+  import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
+    default: module.BotSchedulesRightPanelSurface,
   })),
 );
 
@@ -109,10 +124,26 @@ function BotvisRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProp
   );
 }
 
-function ProjectQuickCommandsSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
+function UnifiedQuickCommandsSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
   return (
     <Suspense fallback={null}>
-      <LazyProjectQuickCommandsSurface {...props} />
+      <LazyUnifiedQuickCommandsSurface {...props} />
+    </Suspense>
+  );
+}
+
+function BotTasksRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotTasksRightPanelSurface {...props} />
+    </Suspense>
+  );
+}
+
+function BotSchedulesRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotSchedulesRightPanelSurface {...props} />
     </Suspense>
   );
 }
@@ -184,6 +215,57 @@ function subscribeBotvisComposerRecipientsLazy(
   };
 }
 
+type BotvisCommandPaletteModule = typeof import("./components/BotvisCommandPaletteItems.tsx");
+let commandPaletteModulePromise: Promise<BotvisCommandPaletteModule> | null = null;
+let loadedCommandPaletteModule: BotvisCommandPaletteModule | null = null;
+
+function loadCommandPaletteModule(): Promise<BotvisCommandPaletteModule> {
+  if (!commandPaletteModulePromise) {
+    commandPaletteModulePromise = import("./components/BotvisCommandPaletteItems.tsx").then(
+      (module) => {
+        loadedCommandPaletteModule = module;
+        return module;
+      },
+    );
+  }
+  return commandPaletteModulePromise;
+}
+
+function botvisCommandPaletteItemsLazy(
+  context: ExperimentalWebCommandPaletteContext,
+): ReadonlyArray<ExperimentalWebCommandPaletteItem> {
+  if (!loadedCommandPaletteModule) {
+    void loadCommandPaletteModule();
+    return [];
+  }
+  return loadedCommandPaletteModule.buildBotvisCommandPaletteItems(context);
+}
+
+function subscribeBotvisCommandPaletteItemsLazy(
+  context: ExperimentalWebCommandPaletteContext,
+  onChange: () => void,
+): () => void {
+  let cancelled = false;
+  let unsubscribeInner: (() => void) | undefined;
+
+  const subscribeWithModule = (module: BotvisCommandPaletteModule) => {
+    if (cancelled) return;
+    unsubscribeInner = module.subscribeBotvisCommandPaletteItems(context, onChange);
+    onChange();
+  };
+
+  if (loadedCommandPaletteModule) {
+    subscribeWithModule(loadedCommandPaletteModule);
+  } else {
+    void loadCommandPaletteModule().then(subscribeWithModule);
+  }
+
+  return () => {
+    cancelled = true;
+    unsubscribeInner?.();
+  };
+}
+
 /**
  * Trusted build-time registration for the Botvis Control Plane web feature.
  * Uses Botvis's official ExperimentalWebFeature APIs for routes, Bot-first
@@ -200,6 +282,8 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
   chatMessageFooter: BotvisThreadMessageFooterSlot,
   composerRecipients: botvisComposerRecipientsLazy,
   subscribeComposerRecipients: subscribeBotvisComposerRecipientsLazy,
+  commandPaletteItems: botvisCommandPaletteItemsLazy,
+  subscribeCommandPaletteItems: subscribeBotvisCommandPaletteItemsLazy,
   routes: [
     { ...BOTVIS_WEB_FEATURE_META.routes[0], load: () => import("./views/BotvisHubRoute.tsx") },
     { ...BOTVIS_WEB_FEATURE_META.routes[1], load: () => import("./views/BotvisInboxView.tsx") },
@@ -229,15 +313,6 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
           default: module.BotvisVaultSettingsPage,
         })),
     },
-    {
-      ...BOTVIS_WEB_FEATURE_META.settings[2],
-      label: msg("Bot Schedules"),
-      icon: CalendarClockIcon,
-      load: () =>
-        import("./views/BotvisSchedulesView.tsx").then((module) => ({
-          default: module.BotvisSchedulesSettingsPage,
-        })),
-    },
   ],
   rightPanelSurfaces: [
     {
@@ -254,7 +329,23 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
         "Project quick script commands, AI command proposals, and live structured logs.",
       ),
       icon: TerminalIcon,
-      load: () => Promise.resolve({ default: ProjectQuickCommandsSurfaceSlot }),
+      load: () => Promise.resolve({ default: UnifiedQuickCommandsSurfaceSlot }),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.rightPanelSurfaces[2],
+      label: msg("Bot Tasks"),
+      description: msg(
+        "Tasks dispatched by this Bot, pending confirmations, and recent completions.",
+      ),
+      icon: ListTodoIcon,
+      load: () => Promise.resolve({ default: BotTasksRightPanelSurfaceSlot }),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.rightPanelSurfaces[3],
+      label: msg("Schedules"),
+      description: msg("Scheduled tasks linked to this Bot and their recent execution history."),
+      icon: CalendarClockIcon,
+      load: () => Promise.resolve({ default: BotSchedulesRightPanelSurfaceSlot }),
     },
   ],
 });

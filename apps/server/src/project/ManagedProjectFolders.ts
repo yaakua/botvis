@@ -199,7 +199,7 @@ function namedProjectReadme(name: string): string {
     "",
     `# ${name}`,
     "",
-    "Created in [Botvis](https://up.computer).",
+    "Created in [Botvis](https://botvis.dev).",
     "",
   ].join("\n");
 }

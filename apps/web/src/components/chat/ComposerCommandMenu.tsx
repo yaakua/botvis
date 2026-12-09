@@ -113,6 +113,8 @@ export type ComposerCommandItem =
       icon: ComponentType<{ readonly className?: string }> | undefined;
       label: string;
       description: string;
+      disabled?: boolean | undefined;
+      disabledReason?: string | undefined;
     };
 
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
@@ -226,20 +228,28 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
     );
   }, [props.isActive]);
 
-  return (
+  const isDisabled = props.item.type === "recipient" && props.item.disabled === true;
+  const disabledReason =
+    props.item.type === "recipient" && props.item.disabled ? props.item.disabledReason : undefined;
+
+  const itemNode = (
     <CommandItem
       render={<div id={props.optionId} />}
-      aria-selected={props.isActive}
+      aria-selected={!isDisabled && props.isActive}
+      aria-disabled={isDisabled || undefined}
       value={props.item.id}
       data-composer-item-id={props.item.id}
-      active={props.isActive}
+      data-disabled={isDisabled || undefined}
+      active={!isDisabled && props.isActive}
+      className={cn(isDisabled && "cursor-not-allowed opacity-50")}
       onMouseMove={() => {
-        if (!props.isActive) props.onHighlight(props.item.id);
+        if (!isDisabled && !props.isActive) props.onHighlight(props.item.id);
       }}
       onMouseDown={(event) => {
         event.preventDefault();
       }}
       onClick={() => {
+        if (isDisabled) return;
         props.onSelect(props.item);
       }}
     >
@@ -291,7 +301,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             props.item.label
           )}
         </span>
-        <Tooltip open={descriptionTruncated}>
+        <Tooltip open={!isDisabled && descriptionTruncated}>
           <TooltipTrigger
             tabIndex={-1}
             render={
@@ -314,6 +324,17 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       </span>
     </CommandItem>
   );
+
+  if (isDisabled && disabledReason) {
+    return (
+      <Tooltip>
+        <TooltipTrigger render={<div className="w-full" />}>{itemNode}</TooltipTrigger>
+        <TooltipPopup>{disabledReason}</TooltipPopup>
+      </Tooltip>
+    );
+  }
+
+  return itemNode;
 });
 
 export function composerSuggestionOptionId(listId: string, itemId: string): string {

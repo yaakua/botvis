@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/yaakua/botvis/apps/desktop-wails/assets"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
 )
 
@@ -71,18 +74,25 @@ func TestBridgeInjectionAtTopOfHead(t *testing.T) {
 			}
 			body := rec.Body.String()
 			bridgeIdx := strings.Index(body, `<script src="/__botvis_wails_bridge.js"></script>`)
+			runtimeIdx := strings.Index(body, `<script type="module" src="/wails/runtime.js"></script>`)
 			titleIdx := strings.Index(body, `<title>`)
 			if bridgeIdx < 0 {
 				t.Fatalf("expected bridge script tag in HTML, got: %s", body)
 			}
-			if titleIdx < 0 || bridgeIdx > titleIdx {
-				t.Fatalf("expected bridge script before <title> (bridgeIdx=%d, titleIdx=%d)", bridgeIdx, titleIdx)
+			if runtimeIdx < 0 {
+				t.Fatalf("expected Wails runtime script tag in HTML, got: %s", body)
+			}
+			if titleIdx < 0 || bridgeIdx > titleIdx || runtimeIdx > titleIdx {
+				t.Fatalf("expected bridge and runtime scripts before <title> (bridgeIdx=%d, runtimeIdx=%d, titleIdx=%d)", bridgeIdx, runtimeIdx, titleIdx)
 			}
 
 			// Verify idempotency: calling InjectBridgeScript twice does not duplicate.
 			again := string(InjectBridgeScript([]byte(body)))
 			if strings.Count(again, BridgePath) != 1 {
 				t.Fatalf("expected exactly 1 bridge script injection, got %d", strings.Count(again, BridgePath))
+			}
+			if strings.Count(again, WailsRuntimePath) != 1 {
+				t.Fatalf("expected exactly 1 Wails runtime script injection, got %d", strings.Count(again, WailsRuntimePath))
 			}
 		})
 	}
@@ -869,5 +879,155 @@ func TestUpdateIPCAndSSEStream(t *testing.T) {
 	chResp.Body.Close()
 	if chState.Channel != "nightly" || chState.AvailableVersion == nil || *chState.AvailableVersion != "0.2.0-nightly.1" {
 		t.Fatalf("unexpected setUpdateChannel state: %+v", chState)
+	}
+}
+
+type fakeTrayIconSetter struct {
+	icon         []byte
+	darkModeIcon []byte
+	templateIcon []byte
+}
+
+func (f *fakeTrayIconSetter) SetIcon(icon []byte) *application.SystemTray {
+	f.icon = icon
+	return nil
+}
+
+func (f *fakeTrayIconSetter) SetDarkModeIcon(icon []byte) *application.SystemTray {
+	f.darkModeIcon = icon
+	return nil
+}
+
+func (f *fakeTrayIconSetter) SetTemplateIcon(icon []byte) *application.SystemTray {
+	f.templateIcon = icon
+	return nil
+}
+
+func TestConfigureSystemTrayIcon(t *testing.T) {
+	t.Run("darwin idle uses light/dark monochrome icons without locking template mode", func(t *testing.T) {
+		lightTray := &fakeTrayIconSetter{}
+		configureSystemTrayIcon(lightTray, "darwin", false)
+		if !bytes.Equal(lightTray.icon, assets.TrayIcon) {
+			t.Fatalf("expected darwin light mode idle icon to be assets.TrayIcon")
+		}
+		if lightTray.templateIcon != nil || lightTray.darkModeIcon != nil {
+			t.Fatalf("expected darwin light mode not to call SetTemplateIcon or SetDarkModeIcon")
+		}
+
+		darkTray := &fakeTrayIconSetter{}
+		configureSystemTrayIcon(darkTray, "darwin", true)
+		if !bytes.Equal(darkTray.icon, assets.TrayIconDark) {
+			t.Fatalf("expected darwin dark mode idle icon to be assets.TrayIconDark")
+		}
+		if darkTray.templateIcon != nil || darkTray.darkModeIcon != nil {
+			t.Fatalf("expected darwin dark mode not to call SetTemplateIcon or SetDarkModeIcon")
+		}
+	})
+
+	t.Run("status icons apply light/dark tuned tinted bitmaps on darwin and windows", func(t *testing.T) {
+		darwinLightTray := &fakeTrayIconSetter{}
+		applyTrayIconForStatus(darwinLightTray, trayStatusRunning, "darwin", false)
+		if !bytes.Equal(darwinLightTray.icon, tintedTrayIconForStatus(trayStatusRunning, false)) {
+			t.Fatalf("expected darwin light running icon to use light-tuned running bitmap")
+		}
+		if darwinLightTray.templateIcon != nil {
+			t.Fatalf("expected darwin running icon not to use template mode")
+		}
+
+		darwinDarkTray := &fakeTrayIconSetter{}
+		applyTrayIconForStatus(darwinDarkTray, trayStatusRunning, "darwin", true)
+		if !bytes.Equal(darwinDarkTray.icon, tintedTrayIconForStatus(trayStatusRunning, true)) {
+			t.Fatalf("expected darwin dark running icon to use dark-tuned running bitmap")
+		}
+		if bytes.Equal(darwinLightTray.icon, darwinDarkTray.icon) {
+			t.Fatalf("expected light and dark running bitmaps to differ")
+		}
+
+		winTray := &fakeTrayIconSetter{}
+		applyTrayIconForStatus(winTray, trayStatusFailed, "windows", false)
+		if !bytes.Equal(winTray.icon, tintedTrayIconForStatus(trayStatusFailed, false)) ||
+			!bytes.Equal(winTray.darkModeIcon, tintedTrayIconForStatus(trayStatusFailed, true)) {
+			t.Fatalf("expected windows failed icon to set distinct light and dark tuned bitmaps")
+		}
+	})
+
+	t.Run("windows sets light and dark mode icons", func(t *testing.T) {
+		tray := &fakeTrayIconSetter{}
+		configureSystemTrayIcon(tray, "windows", false)
+		if !bytes.Equal(tray.icon, assets.TrayIcon) {
+			t.Fatalf("expected windows light icon to be assets.TrayIcon")
+		}
+		if !bytes.Equal(tray.darkModeIcon, assets.TrayIconDark) {
+			t.Fatalf("expected windows dark icon to be assets.TrayIconDark")
+		}
+		if tray.templateIcon != nil {
+			t.Fatalf("expected windows not to call SetTemplateIcon")
+		}
+	})
+
+	t.Run("light and dark tray assets are inverted monochrome PNGs with matching alpha", func(t *testing.T) {
+		lightImg, err := png.Decode(bytes.NewReader(assets.TrayIcon))
+		if err != nil {
+			t.Fatalf("decode TrayIcon: %v", err)
+		}
+		darkImg, err := png.Decode(bytes.NewReader(assets.TrayIconDark))
+		if err != nil {
+			t.Fatalf("decode TrayIconDark: %v", err)
+		}
+		if lightImg.Bounds() != darkImg.Bounds() {
+			t.Fatalf("bounds mismatch: light=%v dark=%v", lightImg.Bounds(), darkImg.Bounds())
+		}
+		b := lightImg.Bounds()
+		opaqueCount := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				lr, lg, lb, la := lightImg.At(x, y).RGBA()
+				dr, dg, db, da := darkImg.At(x, y).RGBA()
+				if la != da {
+					t.Fatalf("alpha mismatch at (%d,%d): light=%d dark=%d", x, y, la, da)
+				}
+				if la > 0 {
+					opaqueCount++
+					if lr != 0 || lg != 0 || lb != 0 {
+						t.Fatalf("expected black pixel in TrayIcon at (%d,%d), got (%d,%d,%d)", x, y, lr, lg, lb)
+					}
+					if dr != la || dg != la || db != la {
+						t.Fatalf("expected white pixel in TrayIconDark at (%d,%d), got (%d,%d,%d) alpha=%d", x, y, dr, dg, db, la)
+					}
+				}
+			}
+		}
+		if opaqueCount == 0 {
+			t.Fatal("expected non-empty tray icon alpha mask")
+		}
+	})
+}
+
+func TestToggleWindowMaximiseIPC(t *testing.T) {
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         t.TempDir(),
+		DesktopStateDir: filepath.Join(t.TempDir(), "desktop-state"),
+		BridgeNonce:     "nonce-toggle-max",
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+	var toggled atomic.Int32
+	h.SetNativeHooks(NativeShellHooks{
+		ToggleWindowMaximise: func() {
+			toggled.Add(1)
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"toggleWindowMaximise", strings.NewReader("{}"))
+	req.Header.Set(BridgeNonceHeader, "nonce-toggle-max")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if toggled.Load() != 1 {
+		t.Fatalf("expected ToggleWindowMaximise hook to be called once, got %d", toggled.Load())
 	}
 }

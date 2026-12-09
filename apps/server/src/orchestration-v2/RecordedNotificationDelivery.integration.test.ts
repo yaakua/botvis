@@ -275,14 +275,16 @@ it.effect(
     Effect.scoped(
       Effect.gen(function* () {
         const harness = yield* makeHarness("onboarding-turn-note");
-        setUserInstructions(DEFAULT_CUSTOM_INSTRUCTIONS);
+        setUserInstructions(
+          `${DEFAULT_CUSTOM_INSTRUCTIONS}\n\n<!-- onboarding: remove after setup -->\nOffer once.\n<!-- /onboarding -->`,
+        );
         yield* Effect.gen(function* () {
           const { send } = yield* scenario(harness.cwd);
           yield* send("hi");
           assert.strictEqual(harness.prompts[0], "hi");
           assert.isTrue(
             harness.turnInstructions[0]?.startsWith(
-              "[UpComputer onboarding note: this is the user's first conversation",
+              "[Botvis onboarding note: this is the user's first conversation",
             ),
           );
           yield* send("second");
@@ -294,7 +296,7 @@ it.effect(
           assert.strictEqual(harness.prompts[2], "hello again");
           assert.isTrue(
             harness.turnInstructions[2]?.startsWith(
-              "[UpComputer onboarding note: this is not the user's first conversation",
+              "[Botvis onboarding note: this is not the user's first conversation",
             ),
           );
         }).pipe(

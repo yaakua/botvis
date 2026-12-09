@@ -1,9 +1,11 @@
 import type { AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import type { WorkspaceTab } from "./workspace-tabs-state";
 
 /** The header of the workspace thread list, on Home and in the sidebar column. */
 export interface WorkspaceListHeaderProps {
-  /** Spoken for the brand title, such as "T3 Code, Threads". */
+  /** Spoken for the brand title, such as "Botvis, Bots". */
   readonly accessibilityLabel: string;
+  readonly tab?: WorkspaceTab;
   /** The connection status beside the brand opens environment settings. */
   readonly onOpenEnvironments: () => void;
   readonly search: {

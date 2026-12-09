@@ -5,6 +5,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import type { HomeProjectScope } from "../home/homeThreadList";
 
 type ProjectRef = { readonly environmentId: string; readonly projectId: string };
@@ -218,19 +219,37 @@ export function newTaskDestination(options: {
   readonly filteredProject: ProjectRef | undefined;
   readonly lastProject: ProjectRef | undefined;
 }) {
-  const find = (ref: ProjectRef | undefined) =>
-    ref &&
-    options.projects.find(
+  const isRealOpenProject = (project: EnvironmentProject) =>
+    project.archivedAt == null &&
+    !isInternalBotvisChatProject({
+      id: project.id,
+      title: project.title,
+      workspaceRoot: project.workspaceRoot,
+    });
+  const realOpenProjects = options.projects.filter(isRealOpenProject);
+  const find = (ref: ProjectRef | undefined) => {
+    if (!ref) return undefined;
+    const match = options.projects.find(
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
     );
-  // A remembered project that was archived since opens the picker; the current one still wins.
+    if (!match) return undefined;
+    return isInternalBotvisChatProject({
+      id: match.id,
+      title: match.title,
+      workspaceRoot: match.workspaceRoot,
+    })
+      ? undefined
+      : match;
+  };
+  // A remembered project that was archived since falls back to multi-project draft or opens the picker; the current one still wins.
   const last = find(options.lastProject);
   const project =
     options.useLastProject === false
       ? undefined
       : (find(options.currentProject) ??
         find(options.filteredProject) ??
-        (last?.archivedAt == null ? last : undefined));
+        (last?.archivedAt == null ? last : undefined) ??
+        (realOpenProjects.length >= 2 ? realOpenProjects[0] : undefined));
   return project
     ? {
         draft: {

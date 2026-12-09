@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +107,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 
 	cfg.FillDerivedPaths()
 	cfg.WebDistDir = ResolveWebDistDir(cfg.WebDistDir)
+	cfg.UpstreamEntry = ResolveUpstreamEntry(cfg.UpstreamEntry)
 	if err := cfg.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("ensure runtime directories: %w", err)
 	}
@@ -141,9 +144,11 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	upstreamSup := upstream.NewSupervisor(upstream.Options{
 		Standalone:      cfg.Standalone,
 		ExternalURL:     externalURL,
+		NodeBinary:      ResolveNodeBinary(""),
 		EntryPath:       cfg.UpstreamEntry,
 		RepoRoot:        cfg.RepoRoot,
 		BaseDir:         cfg.BaseDir,
+		DataDir:         cfg.DataDir,
 		Host:            config.DefaultHost,
 		Port:            cfg.UpstreamPort,
 		BootstrapToken:  authSvc.CurrentBootstrapToken(),
@@ -303,6 +308,98 @@ func hasIndexHTML(dir string) bool {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !info.IsDir()
+}
+
+// ResolveUpstreamEntry returns configuredEntry if it exists on disk, otherwise checks
+// packaged macOS Resources/server/dist/bin.mjs and sibling server/dist/bin.mjs beside the executable.
+func ResolveUpstreamEntry(configuredEntry string) string {
+	execDir := ""
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		execDir = filepath.Dir(exe)
+	}
+	return resolveUpstreamEntryFromExecDir(configuredEntry, execDir)
+}
+
+func resolveUpstreamEntryFromExecDir(configuredEntry string, execDir string) string {
+	candidates := []string{}
+	if trimmed := strings.TrimSpace(configuredEntry); trimmed != "" {
+		candidates = append(candidates, trimmed)
+	}
+	if strings.TrimSpace(execDir) != "" {
+		candidates = append(candidates,
+			filepath.Join(execDir, "..", "Resources", "server", "dist", "bin.mjs"),
+			filepath.Join(execDir, "server", "dist", "bin.mjs"),
+		)
+	}
+	for _, candidate := range candidates {
+		if isRegularFile(candidate) {
+			return candidate
+		}
+	}
+	return strings.TrimSpace(configuredEntry)
+}
+
+// ResolveNodeBinary resolves the Node.js executable for launching the bundled upstream server.
+// Precedence: explicit override / BOTVIS_NODE_BIN, bundled node inside the app package,
+// PATH lookup, and common macOS/Linux install paths when launched from Finder/GUI.
+func ResolveNodeBinary(configuredNode string) string {
+	execDir := ""
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		execDir = filepath.Dir(exe)
+	}
+	return resolveNodeBinaryFromExecDir(configuredNode, execDir)
+}
+
+func resolveNodeBinaryFromExecDir(configuredNode string, execDir string) string {
+	for _, candidate := range []string{
+		strings.TrimSpace(configuredNode),
+		strings.TrimSpace(os.Getenv("BOTVIS_NODE_BIN")),
+	} {
+		if candidate != "" {
+			return candidate
+		}
+	}
+
+	nodeName := "node"
+	if runtime.GOOS == "windows" {
+		nodeName = "node.exe"
+	}
+	if strings.TrimSpace(execDir) != "" {
+		for _, candidate := range []string{
+			filepath.Join(execDir, "..", "Resources", "server", "bin", nodeName),
+			filepath.Join(execDir, "server", "bin", nodeName),
+		} {
+			if isRegularFile(candidate) {
+				return candidate
+			}
+		}
+	}
+
+	if found, err := exec.LookPath(nodeName); err == nil && strings.TrimSpace(found) != "" {
+		return found
+	}
+
+	if runtime.GOOS != "windows" {
+		for _, candidate := range []string{
+			"/opt/homebrew/bin/node",
+			"/usr/local/bin/node",
+			"/usr/bin/node",
+		} {
+			if isRegularFile(candidate) {
+				return candidate
+			}
+		}
+	}
+
+	return nodeName
+}
+
+func isRegularFile(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }
 

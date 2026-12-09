@@ -55,6 +55,12 @@ export interface ProviderInstance {
    */
   readonly workspaceRescans?: Stream.Stream<string>;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
+  /**
+   * Instances with the same driverKind and modelRefreshGroupKey share a remote model catalog,
+   * so a bulk model refresh probes one account in the group and propagates its models to siblings.
+   */
+  readonly modelRefreshGroupKey?: string | undefined;
+  readonly applySharedModels?: (models: ServerProvider["models"]) => Effect.Effect<void>;
   readonly invalidateCaches?: Effect.Effect<void>;
   /** Moves a long-lived service onto a newly updated binary before its version is read back. */
   readonly afterUpdate?: Effect.Effect<void, ProviderDriverError>;

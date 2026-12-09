@@ -2486,6 +2486,105 @@ describe("Botvis chatBridge", () => {
   );
 
   it.effect(
+    "ensureBotvisConversationThread recreates missing shells despite stale receipts and allocates a recovery thread when tombstoned",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-ensure-recover-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-recover",
+            name: "Recover Bot",
+            enabled: true,
+            defaultProvider: "codex",
+            defaultModel: "gpt-5.4",
+          });
+          const convStale = cp.store.inbox.createConversation({
+            title: "Stale Receipt Conv",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const convTombstone = cp.store.inbox.createConversation({
+            title: "Tombstoned Conv",
+            scope: "bot",
+            botId: bot.id,
+          });
+
+          const receipts = new Set<string>([
+            `botvis:thread:create:${convStale.id}`,
+            `botvis:thread:create:${convTombstone.id}`,
+          ]);
+          const liveShells = new Set<string>();
+          const tombstoned = new Set<string>([`botvis:conv:${convTombstone.id}`]);
+          const dispatched: Array<{ commandId: string; threadId: string }> = [];
+
+          const fakeProviders = Layer.succeed(ProviderRegistry, {
+            getProviders: Effect.succeed([
+              makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+            ]),
+          } as never);
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({
+                project: {
+                  id: input.projectId,
+                  title: input.title,
+                  workspaceRoot: input.workspaceRoot,
+                },
+                created: false,
+              } as never),
+          });
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: (cmdId) => Effect.succeed(receipts.has(String(cmdId))),
+            getThreadShell: (tid) =>
+              Effect.succeed(liveShells.has(String(tid)) ? ({ id: tid } as never) : null),
+            dispatch: (cmd) => {
+              if (cmd.type === "thread.create") {
+                const tid = String(cmd.threadId);
+                if (tombstoned.has(tid)) {
+                  return Effect.fail({
+                    _tag: "OrchestratorThreadAlreadyExistsError",
+                    message: `Thread ${tid} already exists`,
+                  } as never);
+                }
+                receipts.add(String(cmd.commandId));
+                liveShells.add(tid);
+                dispatched.push({ commandId: String(cmd.commandId), threadId: tid });
+              }
+              return Effect.succeed({ sequence: dispatched.length } as never);
+            },
+          });
+
+          const baseLayers = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+
+          // 1. Stale receipt with no live shell must recreate with a fresh commandId.
+          const recreated = yield* ensureBotvisConversationThread(cp, convStale.id).pipe(
+            Effect.provide(baseLayers),
+          );
+          expect(recreated).toEqual({
+            projectId: "botvis-chat-project",
+            threadId: `botvis:conv:${convStale.id}`,
+            created: true,
+          });
+          expect(dispatched[0]?.commandId).not.toBe(`botvis:thread:create:${convStale.id}`);
+          expect(dispatched[0]?.threadId).toBe(`botvis:conv:${convStale.id}`);
+
+          // 2. Tombstoned original thread must allocate a recovery threadId with :r<hex> suffix.
+          const recovered = yield* ensureBotvisConversationThread(cp, convTombstone.id).pipe(
+            Effect.provide(baseLayers),
+          );
+          expect(recovered.created).toBe(true);
+          expect(recovered.threadId).toMatch(
+            new RegExp(`^botvis:conv:${convTombstone.id}:r[0-9a-f]+$`),
+          );
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
     "watchBotvisHostThreads mirrors user messages, auto-titles untitled conversations, and parses structured enrichments on completion",
     () =>
       Effect.gen(function* () {

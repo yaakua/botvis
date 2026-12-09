@@ -958,6 +958,73 @@ export function orderItemsByPreferredIds<TItem, TId>(input: {
   return [...ordered, ...remaining];
 }
 
+/**
+ * Orders projects for manual mode: newly added / unordered projects appear at the front
+ * (newest `createdAt` first), while projects with a saved manual order keep that order below.
+ */
+export function orderProjectsByManualPreference<
+  TItem extends {
+    readonly createdAt?: string | undefined;
+    readonly updatedAt?: string | undefined;
+  },
+  TId,
+>(input: {
+  items: readonly TItem[];
+  preferredIds: readonly TId[];
+  getId: (item: TItem) => TId;
+  getPreferenceIds?: (item: TItem) => readonly TId[];
+}): TItem[] {
+  const { getId, getPreferenceIds, items, preferredIds } = input;
+  const sortUnorderedNewestFirst = (entries: ReadonlyArray<{ item: TItem; index: number }>) =>
+    [...entries]
+      .sort((left, right) => {
+        const leftTs =
+          toSortableTimestamp(left.item.createdAt ?? left.item.updatedAt) ??
+          Number.NEGATIVE_INFINITY;
+        const rightTs =
+          toSortableTimestamp(right.item.createdAt ?? right.item.updatedAt) ??
+          Number.NEGATIVE_INFINITY;
+        if (leftTs !== rightTs) {
+          return rightTs > leftTs ? 1 : -1;
+        }
+        return left.index - right.index;
+      })
+      .map(({ item }) => item);
+
+  if (preferredIds.length === 0) {
+    return sortUnorderedNewestFirst(items.map((item, index) => ({ item, index })));
+  }
+
+  const indexesByPreferenceId = new Map<TId, number[]>();
+  for (const [index, item] of items.entries()) {
+    const preferenceIds = getPreferenceIds?.(item) ?? [getId(item)];
+    for (const preferenceId of new Set(preferenceIds)) {
+      const indexes = indexesByPreferenceId.get(preferenceId);
+      if (indexes) {
+        indexes.push(index);
+      } else {
+        indexesByPreferenceId.set(preferenceId, [index]);
+      }
+    }
+  }
+
+  const emittedIndexes = new Set<number>();
+  const ordered = preferredIds.flatMap((id) => {
+    const index = indexesByPreferenceId
+      .get(id)
+      ?.find((candidate) => !emittedIndexes.has(candidate));
+    if (index === undefined) {
+      return [];
+    }
+    emittedIndexes.add(index);
+    return [items[index]!];
+  });
+  const unordered = sortUnorderedNewestFirst(
+    items.flatMap((item, index) => (emittedIndexes.has(index) ? [] : [{ item, index }])),
+  );
+  return [...unordered, ...ordered];
+}
+
 export function resolveAdjacentThreadId<T>(input: {
   threadIds: readonly T[];
   currentThreadId: T | null;

@@ -31,6 +31,7 @@ import {
 import { Link, useBlocker } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import {
+  ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -131,9 +132,11 @@ const SCAN_LIMIT_MESSAGE = msg(
  */
 export function WelcomePage({
   environmentId,
+  onBack,
   onDone,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly onBack?: () => void;
   readonly onDone: (projectRef?: ScopedProjectRef) => void | Promise<void>;
 }) {
   const { environments } = useEnvironments();
@@ -288,6 +291,21 @@ export function WelcomePage({
         {isElectron ? <WorkspacePageHeader electron /> : null}
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 pt-12 pb-8 sm:pt-20">
+            {onBack ? (
+              <div className="mb-4">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
+                  className="-ms-2"
+                  disabled={isImporting}
+                  onClick={onBack}
+                >
+                  <ArrowLeftIcon aria-hidden />
+                  <T>Back to Settings</T>
+                </Button>
+              </div>
+            ) : null}
             <h1 className="text-2xl font-semibold tracking-tight text-foreground">
               <T>
                 Welcome to <Var>{APP_BASE_NAME}</Var>
