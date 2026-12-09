@@ -19,6 +19,15 @@ on:
         options:
           - latest
           - nightly
+      release_mode:
+        description: "Release mode (auto detects OTA vs full shell from git diff)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - ota
+          - shell
       mandatory:
         description: "Mark this release as mandatory"
         required: false
@@ -52,9 +61,12 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       mandatory: ${{ steps.meta.outputs.mandatory }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      desktop_mode: ${{ steps.mode.outputs.desktop_mode }}
+      mobile_mode: ${{ steps.mode.outputs.mobile_mode }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           sparse-checkout: |
             /*
             !/.repos/
@@ -108,8 +120,20 @@ jobs:
           echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=${TAG} version=${VERSION} channel=${CHANNEL} prerelease=${PRERELEASE} dry_run=${DRY_RUN}"
 
+      - name: Detect release mode (OTA vs Shell)
+        id: mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODE="auto"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_mode }}" ]; then
+            MODE="${{ inputs.release_mode }}"
+          fi
+          node scripts/detect-release-mode.mjs --mode "$MODE" --github-output "$GITHUB_OUTPUT"
+
   build-web:
     needs: prepare
+    if: needs.prepare.outputs.desktop_mode != 'none'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -150,6 +174,7 @@ jobs:
 
   build:
     needs: [prepare, build-web]
+    if: needs.prepare.outputs.desktop_mode == 'shell'
     strategy:
       fail-fast: false
       matrix:
@@ -454,7 +479,7 @@ jobs:
 
   build-android:
     needs: prepare
-    if: github.event_name != 'workflow_dispatch' || inputs.skip_android != true
+    if: needs.prepare.outputs.mobile_mode == 'shell' && (github.event_name != 'workflow_dispatch' || inputs.skip_android != true)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -498,6 +523,7 @@ jobs:
         env:
           APP_VARIANT: production
           T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+          T3CODE_RELAY_URL: ${{ vars.BOTVIS_DEFAULT_RELAY_URL || 'https://botvis.youidian.com' }}
           EXPO_NO_GIT_STATUS: "1"
           EXPO_NO_TYPESCRIPT_SETUP: "1"
           NODE_OPTIONS: "--max-old-space-size=4096"
@@ -565,9 +591,126 @@ jobs:
           path: release-out/*
           if-no-files-found: error
 
+  publish-ota-r2:
+    needs: [prepare, build-web]
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode != 'none' || needs.prepare.outputs.mobile_mode != 'none') && (needs.build-web.result == 'success' || needs.build-web.result == 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Download built web dist
+        if: needs.prepare.outputs.desktop_mode != 'none'
+        uses: actions/download-artifact@v4
+        with:
+          name: botvis-web-dist
+          path: apps/web/dist
+
+      - name: Setup Vite+ and workspace dependencies for mobile OTA export
+        if: needs.prepare.outputs.mobile_mode != 'none'
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: true
+
+      - name: Package Desktop Web OTA archive and manifest
+        if: needs.prepare.outputs.desktop_mode != 'none'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ota-stage/desktop
+          ARCHIVE="ota-stage/desktop/web-dist-${VERSION}.tar.gz"
+          tar -czf "$ARCHIVE" -C apps/web/dist .
+          SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
+          cat > ota-stage/desktop/manifest.json <<EOF
+          {
+            "version": "${VERSION}",
+            "channel": "${CHANNEL}",
+            "url": "${R2_BASE}/ota/desktop/${CHANNEL}/web-dist-${VERSION}.tar.gz",
+            "sha256": "${SHA}",
+            "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cat ota-stage/desktop/manifest.json
+
+      - name: Export Mobile Expo OTA bundle (iOS + Android)
+        if: needs.prepare.outputs.mobile_mode != 'none'
+        working-directory: apps/mobile
+        env:
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+          T3CODE_RELAY_URL: ${{ vars.BOTVIS_DEFAULT_RELAY_URL || 'https://botvis.youidian.com' }}
+          EXPO_NO_TYPESCRIPT_SETUP: "1"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: |
+          set -euo pipefail
+          node scripts/publish-relay-ota.mjs \
+            --out ../../ota-stage/mobile \
+            --platform all \
+            --release "${{ needs.prepare.outputs.version }}"
+
+      - name: Sync Desktop & Mobile OTA bundles to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::warning::R2 credentials are not configured; skipping OTA R2 upload."
+            exit 0
+          fi
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
+          export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
+          export AWS_DEFAULT_REGION="auto"
+
+          if [ -f "ota-stage/desktop/web-dist-${VERSION}.tar.gz" ]; then
+            aws s3 cp "ota-stage/desktop/web-dist-${VERSION}.tar.gz" \
+              "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/web-dist-${VERSION}.tar.gz" \
+              --endpoint-url "${ENDPOINT}" \
+              --cache-control "public, max-age=31536000, immutable"
+            aws s3 cp "ota-stage/desktop/manifest.json" \
+              "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/manifest.json" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60, must-revalidate"
+          fi
+
+          if [ -d "ota-stage/mobile" ]; then
+            aws s3 sync "ota-stage/mobile" \
+              "s3://${R2_BUCKET}/ota/mobile" \
+              --endpoint-url "${ENDPOINT}" \
+              --cache-control "public, max-age=31536000, immutable" \
+              --exclude "*/current"
+            find ota-stage/mobile -name current -type f | while read -r current_file; do
+              rel_path="${current_file#ota-stage/mobile/}"
+              aws s3 cp "$current_file" \
+                "s3://${R2_BUCKET}/ota/mobile/${rel_path}" \
+                --endpoint-url "${ENDPOINT}" \
+                --content-type "text/plain; charset=utf-8" \
+                --cache-control "public, max-age=60, must-revalidate"
+            done
+          fi
+
   release:
     needs: [prepare, build, build-android]
-    if: always() && needs.prepare.outputs.dry_run != 'true' && needs.build.result == 'success' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
+    if: always() && needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode == 'shell' || needs.prepare.outputs.mobile_mode == 'shell') && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

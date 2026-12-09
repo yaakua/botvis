@@ -539,3 +539,32 @@ func TestSupervisorCreatePairingCredentialAndRelayEnvironmentRewrite(t *testing.
 		t.Fatalf("expected relay accessTokenRenewal=false, got %v", relayCaps["accessTokenRenewal"])
 	}
 }
+
+func TestBootstrapPipeStrategyAndWindowsPayload(t *testing.T) {
+	useExtra, bootFd, telFd := bootstrapPipeStrategy("windows")
+	if useExtra || bootFd != 0 || telFd != 0 {
+		t.Fatalf("windows strategy: got useExtra=%v bootFd=%d telFd=%d, want false/0/0", useExtra, bootFd, telFd)
+	}
+
+	payload := DesktopBackendBootstrap{
+		Mode:               "desktop",
+		NoBrowser:          true,
+		Port:               3774,
+		Host:               "127.0.0.1",
+		DesktopTelemetryFd: telFd,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal bootstrap payload: %v", err)
+	}
+	if strings.Contains(string(raw), "desktopTelemetryFd") {
+		t.Fatalf("expected windows bootstrap JSON to omit desktopTelemetryFd, got %s", string(raw))
+	}
+
+	for _, unixOS := range []string{"darwin", "linux"} {
+		uExtra, uBoot, uTel := bootstrapPipeStrategy(unixOS)
+		if !uExtra || uBoot != 3 || uTel != 4 {
+			t.Fatalf("%s strategy: got useExtra=%v bootFd=%d telFd=%d, want true/3/4", unixOS, uExtra, uBoot, uTel)
+		}
+	}
+}

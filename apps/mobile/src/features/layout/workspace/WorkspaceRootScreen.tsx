@@ -4,7 +4,7 @@ import { WorkspaceSettingsList } from "../../settings/SettingsRouteScreen";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { use } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Pressable, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -26,6 +26,8 @@ import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
+import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
+import { openQuickSettingsDrawer } from "../../botvis/state";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
@@ -56,17 +58,27 @@ function WorkspaceRootTitle(props: {
   const { state, settingsOpen } = useWorkspaceTabs()!;
   const headerItemsWidth = use(HeaderItemsWidthContext);
   const enabled = useEnabledNavigationTabs();
-  const isBotsHeader = state.selectedTab === "bots" && !settingsOpen && enabled.length > 0;
-  const maxWidth = Math.max(0, props.columnWidth - (headerItemsWidth ?? (isBotsHeader ? 96 : 160)));
+  const isBotvisWorkspaceHeader =
+    (state.selectedTab === "bots" || state.selectedTab === "projects") &&
+    !settingsOpen &&
+    enabled.length > 0;
+  const maxWidth = Math.max(
+    0,
+    props.columnWidth - (headerItemsWidth ?? (isBotvisWorkspaceHeader ? 96 : 160)),
+  );
   const tabTitle = settingsOpen
     ? gt("Settings")
     : enabled.length
       ? m(TAB_TITLES[state.selectedTab])
       : gt("Navigation", { $context: "screen title when every navigation tab is hidden" });
-  if (isBotsHeader) {
+  if (isBotvisWorkspaceHeader) {
     return (
       <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
-        <BotsHeaderControls maxWidth={maxWidth} onOpenEnvironments={props.onOpenEnvironments} />
+        <BotsHeaderControls
+          mode={state.selectedTab === "projects" ? "projects" : "bots"}
+          maxWidth={maxWidth}
+          onOpenEnvironments={props.onOpenEnvironments}
+        />
       </View>
     );
   }
@@ -74,10 +86,18 @@ function WorkspaceRootTitle(props: {
     <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
       <WorkspaceConnectionTitle
         brand={
-          <CompactBrandTitle
-            accessibilityLabel={gt("{product}, {title}", { product: "Botvis", title: tabTitle })}
-            fit
-          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Open quick settings")}
+            hitSlop={6}
+            onPress={openQuickSettingsDrawer}
+            className="active:opacity-70"
+          >
+            <CompactBrandTitle
+              accessibilityLabel={gt("{product}, {title}", { product: "Botvis", title: tabTitle })}
+              fit
+            />
+          </Pressable>
         }
         maxWidth={maxWidth}
         onPress={props.onOpenEnvironments}
@@ -190,6 +210,7 @@ function WorkspaceRootContent() {
         {enabled.length === 0 && !settingsOpen ? null : (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         )}
+        <QuickSettingsDrawer />
       </View>
     </WorkspaceTabsContext>
   );

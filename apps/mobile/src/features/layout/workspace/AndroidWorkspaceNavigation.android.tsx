@@ -32,6 +32,9 @@ import {
 } from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
+import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileText } from "../../botvis/i18n";
+import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 
 // Matches RAIL_WIDTH in the native rail.
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
@@ -41,6 +44,9 @@ interface NativeNavigationProps extends ViewProps {
   readonly floating: boolean;
   readonly tabs: readonly string[];
   readonly tabLabels: Readonly<Record<string, string>>;
+  readonly tabBadgeTexts: Readonly<Record<string, string>>;
+  readonly tabBadgeColors: Readonly<Record<string, number>>;
+  readonly tabAccessibilityLabels: Readonly<Record<string, string>>;
   readonly newThreadLabel: string;
   readonly selectedTab: AndroidWorkspaceNavigationTab;
   readonly dark: boolean;
@@ -81,7 +87,9 @@ export function AndroidWorkspaceNavigation(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
+  const tabBadges = useWorkspaceTabStatusBadges();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const root = useAndroidWorkspaceRoot();
@@ -96,7 +104,7 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings"];
+  const tabs = visibleNavigationTabs(order, hidden, 3).filter((tab) => tab !== "schedules");
   const tabLabels = {
     bots: m(WORKSPACE_TAB_LABELS.bots),
     projects: m(WORKSPACE_TAB_LABELS.projects),
@@ -104,6 +112,23 @@ export function AndroidWorkspaceNavigation(props: {
     schedules: m(WORKSPACE_TAB_LABELS.schedules),
     settings: gt("Settings"),
   } as const;
+  const tabAccessibilityLabels = {
+    bots: formatTabBadgeAccessibilityLabel(tabLabels.bots, tabBadges.bots, t),
+    projects: formatTabBadgeAccessibilityLabel(tabLabels.projects, tabBadges.projects, t),
+    threads: tabLabels.threads,
+    schedules: tabLabels.schedules,
+    settings: tabLabels.settings,
+  } as const;
+  const tabBadgeTexts: Record<string, string> = {};
+  const tabBadgeColors: Record<string, number> = {};
+  if (tabBadges.bots.badgeText && tabBadges.bots.badgeColor) {
+    tabBadgeTexts.bots = tabBadges.bots.badgeText;
+    tabBadgeColors.bots = nativeColor(tabBadges.bots.badgeColor);
+  }
+  if (tabBadges.projects.badgeText && tabBadges.projects.badgeColor) {
+    tabBadgeTexts.projects = tabBadges.projects.badgeText;
+    tabBadgeColors.projects = nativeColor(tabBadges.projects.badgeColor);
+  }
   const newThreadLabel = gt("New session", { $context: "button to start a new session" });
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
@@ -138,6 +163,9 @@ export function AndroidWorkspaceNavigation(props: {
         floating={floating}
         tabs={tabs}
         tabLabels={tabLabels}
+        tabBadgeTexts={tabBadgeTexts}
+        tabBadgeColors={tabBadgeColors}
+        tabAccessibilityLabels={tabAccessibilityLabels}
         newThreadLabel={newThreadLabel}
         selectedTab={selectedTab}
         dark={themeAppearance === "dark"}

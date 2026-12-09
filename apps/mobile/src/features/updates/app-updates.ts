@@ -33,6 +33,12 @@ export interface AppUpdateClient {
     readonly isRollBackToEmbedded: boolean;
   }>;
   readonly reloadAsync: () => Promise<void>;
+  readonly setUpdateURLAndRequestHeadersOverride?: (
+    configOverride: {
+      readonly updateUrl: string;
+      readonly requestHeaders: Record<string, string>;
+    } | null,
+  ) => void;
 }
 
 export interface AppUpdateEnvironment {
@@ -89,6 +95,72 @@ const UPDATE_CHECK_UNAVAILABLE_ERROR_CODES = new Set([
   "ERR_UPDATES_DISABLED",
 ]);
 let appUpdateCheckInFlight: AppUpdateCheckInFlight | undefined;
+let lastAppliedUpdateUrlOverride: string | null = null;
+
+/** Extracts the relay origin from a Botvis relay environment URL (e.g. `https://botvis.youidian.com/m/<id>`). */
+export function extractRelayOriginFromEnvironmentUrl(
+  rawUrl: string | null | undefined,
+  knownRelayOrigins: ReadonlyArray<string> = [],
+): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+    if (normalizedPath.startsWith("/m/") && normalizedPath.length > 3) {
+      return parsed.origin;
+    }
+    const lowerOrigin = parsed.origin.toLowerCase();
+    for (const candidate of knownRelayOrigins) {
+      try {
+        if (new URL(candidate).origin.toLowerCase() === lowerOrigin) {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore malformed configured origin.
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildRelayUpdateManifestUrl(relayOrigin: string): string {
+  return `${relayOrigin.trim().replace(/\/+$/, "")}/v1/mobile/updates/manifest`;
+}
+
+/**
+ * Points `expo-updates` at the user's active Botvis Relay server so OTA manifests
+ * and assets download over the same region/network path the user already selected.
+ */
+export function applyRelayUpdateUrlOverride(
+  relayOrigin: string | null | undefined,
+  client: Pick<AppUpdateClient, "isEnabled" | "setUpdateURLAndRequestHeadersOverride"> = Updates,
+): string | null {
+  if (!relayOrigin || !isAppUpdateCheckAvailable(client)) return null;
+  if (typeof client.setUpdateURLAndRequestHeadersOverride !== "function") return null;
+
+  const updateUrl = buildRelayUpdateManifestUrl(relayOrigin);
+  if (lastAppliedUpdateUrlOverride === updateUrl) return updateUrl;
+
+  try {
+    client.setUpdateURLAndRequestHeadersOverride({
+      updateUrl,
+      requestHeaders: {},
+    });
+    lastAppliedUpdateUrlOverride = updateUrl;
+    return updateUrl;
+  } catch {
+    // Older binaries built without `disableAntiBrickingMeasures` throw; fall back to build-time URL.
+    return null;
+  }
+}
+
+export function resetAppliedRelayUpdateUrlForTests(): void {
+  lastAppliedUpdateUrlOverride = null;
+}
 
 /** Expo's development launcher reports updates as enabled even though its OTA APIs reject. */
 export function isAppUpdateCheckAvailable(client: Pick<AppUpdateClient, "isEnabled"> = Updates) {

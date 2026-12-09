@@ -11,11 +11,16 @@ import {
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
+import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileText } from "../../botvis/i18n";
+import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 
 const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     tabLabels?: Readonly<Record<string, string>>;
+    tabBadgeTexts?: Readonly<Record<string, string>>;
+    tabBadgeColors?: Readonly<Record<string, string>>;
     selectedTab: string;
     selectedColor: string;
     appearance: string;
@@ -33,18 +38,36 @@ export function WorkspaceSidebarTabs(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
+  const tabBadges = useWorkspaceTabStatusBadges();
   const { layout } = useAdaptiveWorkspaceLayout();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
+  const tabs = visibleNavigationTabs(order, hidden)
+    .filter((tab) => tab !== "schedules")
+    .slice(0, 3);
   const tabLabels = {
-    bots: m(WORKSPACE_TAB_LABELS.bots),
-    projects: m(WORKSPACE_TAB_LABELS.projects),
+    bots: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.bots), tabBadges.bots, t),
+    projects: formatTabBadgeAccessibilityLabel(
+      m(WORKSPACE_TAB_LABELS.projects),
+      tabBadges.projects,
+      t,
+    ),
     threads: m(WORKSPACE_TAB_LABELS.threads),
     schedules: m(WORKSPACE_TAB_LABELS.schedules),
     settings: gt("Settings"),
   } as const;
+  const tabBadgeTexts: Record<string, string> = {};
+  const tabBadgeColors: Record<string, string> = {};
+  if (tabBadges.bots.badgeText && tabBadges.bots.badgeColor) {
+    tabBadgeTexts.bots = tabBadges.bots.badgeText;
+    tabBadgeColors.bots = tabBadges.bots.badgeColor;
+  }
+  if (tabBadges.projects.badgeText && tabBadges.projects.badgeColor) {
+    tabBadgeTexts.projects = tabBadges.projects.badgeText;
+    tabBadgeColors.projects = tabBadges.projects.badgeColor;
+  }
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
   // UIKit loses accessible names when updating nil-titled items in place.
@@ -54,6 +77,8 @@ export function WorkspaceSidebarTabs(props: {
       key={tabBarKey}
       tabs={tabs}
       tabLabels={tabLabels}
+      tabBadgeTexts={tabBadgeTexts}
+      tabBadgeColors={tabBadgeColors}
       selectedTab={selectedNavigationTab(
         order,
         workspace.state.selectedTab,
@@ -67,8 +92,7 @@ export function WorkspaceSidebarTabs(props: {
       onCompose={() => props.onNewTask?.()}
       onSelectionChange={({ nativeEvent }) => {
         const tab = tabs.find((candidate) => candidate === nativeEvent.tab);
-        if (tab === "settings") selectTab("settings");
-        else if (tab) selectTab(tab);
+        if (tab) selectTab(tab);
       }}
       // Keep the host stable while UIKit updates the bars' intrinsic size and safe area together.
       style={{

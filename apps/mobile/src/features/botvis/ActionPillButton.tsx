@@ -21,7 +21,7 @@ export function ActionPillButton(props: ActionPillButtonProps) {
   const tone = props.tone ?? "secondary";
   const size = props.size ?? "sm";
   const isDisabled = Boolean(props.disabled || props.loading);
-  const iconSize = size === "md" ? 14 : 13;
+  const iconSize = size === "md" ? 14 : 12;
 
   const containerClass =
     tone === "primary"
@@ -29,8 +29,8 @@ export function ActionPillButton(props: ActionPillButtonProps) {
         ? "bg-subtle-strong"
         : "bg-primary"
       : isDisabled
-        ? "border border-border bg-grouped-card opacity-50"
-        : "border border-border bg-grouped-card";
+        ? "border border-border bg-subtle opacity-50"
+        : "border border-border bg-subtle";
 
   const textClass =
     tone === "primary"
@@ -48,7 +48,7 @@ export function ActionPillButton(props: ActionPillButtonProps) {
         : "accent-primary-foreground"
       : isDisabled
         ? "accent-foreground-muted"
-        : "accent-icon-muted";
+        : "accent-icon";
 
   return (
     <Pressable
@@ -59,8 +59,10 @@ export function ActionPillButton(props: ActionPillButtonProps) {
       hitSlop={4}
       onPress={props.onPress}
       className={cn(
-        "shrink-0 flex-row items-center justify-center gap-1.5 rounded-full active:opacity-75",
-        size === "md" ? "min-h-[38px] px-4 py-2" : "min-h-[34px] px-3.5 py-1.5",
+        "shrink-0 flex-row items-center justify-center gap-1 active:opacity-75",
+        size === "md"
+          ? "min-h-[36px] rounded-full px-3.5 py-1.5"
+          : "min-h-[28px] rounded-[8px] px-2.5 py-1",
         containerClass,
       )}
     >

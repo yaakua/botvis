@@ -27,6 +27,7 @@ import (
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/router"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/scheduler"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/updater"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/upstream"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/vault"
 )
@@ -106,7 +107,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 	}
 
 	cfg.FillDerivedPaths()
-	cfg.WebDistDir = ResolveWebDistDir(cfg.WebDistDir)
+	cfg.WebDistDir = ResolveWebDistDirForHome(cfg.WebDistDir, cfg.BaseDir, opts.DesktopVersion)
 	cfg.UpstreamEntry = ResolveUpstreamEntry(cfg.UpstreamEntry)
 	if err := cfg.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("ensure runtime directories: %w", err)
@@ -235,6 +236,33 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		logger.Warn("relay startup failed; continuing without relay", "error", err)
 	}
 
+	if strings.TrimSpace(opts.DesktopVersion) != "" &&
+		strings.TrimSpace(cfg.DevURL) == "" &&
+		strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
+		webOTA := &updater.WebOTAManager{
+			BaseDir:      cfg.BaseDir,
+			ShellVersion: opts.DesktopVersion,
+			Channel:      strings.TrimSpace(os.Getenv("BOTVIS_UPDATE_CHANNEL")),
+		}
+		go func() {
+			timer := time.NewTimer(updater.DefaultInitialDelay)
+			defer timer.Stop()
+			select {
+			case <-runCtx.Done():
+				return
+			case <-timer.C:
+			}
+			applied, ver, otaErr := webOTA.CheckAndApply(runCtx)
+			if otaErr != nil {
+				logger.Debug("desktop web OTA check skipped", "error", otaErr)
+				return
+			}
+			if applied {
+				logger.Info("desktop web OTA staged for next launch", "version", ver)
+			}
+		}()
+	}
+
 	return rt, nil
 }
 
@@ -279,6 +307,17 @@ func (r *Runtime) Stop(ctx context.Context) error {
 		}
 	})
 	return errors.Join(errs...)
+}
+
+// ResolveWebDistDirForHome prefers a verified Web OTA bundle staged for shellVersion
+// when no explicit WebDistDir override is configured, then falls back to ResolveWebDistDir.
+func ResolveWebDistDirForHome(configuredDir string, baseDir string, shellVersion string) string {
+	if strings.TrimSpace(configuredDir) == "" {
+		if otaDir := updater.ResolveActiveWebOTADir(baseDir, shellVersion); hasIndexHTML(otaDir) {
+			return otaDir
+		}
+	}
+	return ResolveWebDistDir(configuredDir)
 }
 
 // ResolveWebDistDir returns configuredDir if it contains index.html, otherwise checks

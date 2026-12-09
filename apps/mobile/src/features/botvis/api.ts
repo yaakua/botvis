@@ -15,6 +15,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
+  createDemoBot,
   getDemoBots,
   getDemoConversations,
   getDemoProjects,
@@ -233,6 +234,18 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
   };
 }
 
+export interface CreateBotInput {
+  readonly name: string;
+  readonly customRoleLabel?: string | undefined;
+  readonly description?: string | undefined;
+  readonly instructions?: string | undefined;
+  readonly projectScope?: BotProjectScope | undefined;
+  readonly defaultProvider?: string | undefined;
+  readonly defaultModel?: string | undefined;
+  readonly autoOnboard?: boolean | undefined;
+  readonly locale?: "zh" | "en" | undefined;
+}
+
 export const botvisMobileApi = {
   async listBots(environmentId: EnvironmentId): Promise<BotRosterItem[]> {
     if (isBotvisDemoEnvironmentId(environmentId)) {
@@ -245,6 +258,58 @@ export const botvisMobileApi = {
     return unwrapArray<Record<string, unknown>>(raw, "bots").map((item, idx) =>
       normalizeBotRosterItem(item, idx),
     );
+  },
+
+  async createBot(environmentId: EnvironmentId, input: CreateBotInput): Promise<BotRosterItem> {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new Error(m(msg("Bot name is required")));
+    }
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return createDemoBot({
+        name: trimmedName,
+        customRoleLabel: input.customRoleLabel,
+        description: input.description,
+        instructions: input.instructions,
+        projectScope: input.projectScope,
+      });
+    }
+    const body: Record<string, unknown> = {
+      name: trimmedName,
+      enabled: true,
+    };
+    if (input.customRoleLabel?.trim()) {
+      body.customRoleLabel = input.customRoleLabel.trim();
+    }
+    if (input.description?.trim()) {
+      body.description = input.description.trim();
+    }
+    if (input.instructions?.trim()) {
+      body.instructions = input.instructions.trim();
+    }
+    if (input.projectScope) {
+      body.projectScope = input.projectScope;
+    }
+    if (input.defaultProvider?.trim()) {
+      body.defaultProvider = input.defaultProvider.trim();
+    }
+    if (input.defaultModel?.trim()) {
+      body.defaultModel = input.defaultModel.trim();
+    }
+    if (input.autoOnboard !== undefined) {
+      body.autoOnboard = input.autoOnboard;
+    }
+    if (input.locale) {
+      body.locale = input.locale;
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bots`,
+        method: "POST",
+        body,
+      }),
+    );
+    return normalizeBotRosterItem(asRecord(raw.bot ?? raw));
   },
 
   async markBotRead(

@@ -34,7 +34,25 @@ import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
+import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileText } from "../../botvis/i18n";
+import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 import { useSelectWorkspaceTab, useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
+
+const TAB_ICON_SOURCES = {
+  bots: {
+    inactive: require("../../../../assets/tab-icons/tab-bots-inactive.png"),
+    active: require("../../../../assets/tab-icons/tab-bots-active.png"),
+  },
+  projects: {
+    inactive: require("../../../../assets/tab-icons/tab-projects-inactive.png"),
+    active: require("../../../../assets/tab-icons/tab-projects-active.png"),
+  },
+  threads: {
+    inactive: require("../../../../assets/tab-icons/tab-sessions-inactive.png"),
+    active: require("../../../../assets/tab-icons/tab-sessions-active.png"),
+  },
+} as const;
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -142,10 +160,13 @@ export function WorkspaceNativeTabs(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
+  const tabBadges = useWorkspaceTabStatusBadges();
   const order = useEnabledNavigationTabs();
-  const primaryTabs = order.slice(0, 4);
-  const overflow = order[4];
+  const primaryTabs: readonly NavigationTab[] = order
+    .filter((tab) => tab !== "schedules")
+    .slice(0, 3);
   const selectTab = useSelectWorkspaceTab();
   useWorkspaceTabDeepLink();
   const [provenance, setProvenance] = useState(0);
@@ -164,9 +185,9 @@ export function WorkspaceNativeTabs(props: {
   const { width } = useWindowDimensions();
   const { colors } = useControlTheme();
   const selectedTab = workspace.state.selectedTab;
-  const selectedSlot = workspace.settingsOpen ? -1 : primaryTabs.indexOf(selectedTab);
+  const selectedSlot = primaryTabs.indexOf(selectedTab);
   const selectedScreenKey =
-    selectedSlot === -1 ? "settings" : NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot]!;
+    selectedSlot >= 0 ? NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot]! : NATIVE_WORKSPACE_TAB_SLOTS[0]!;
   // A slot renders its body the first time it's selected. Until it has, UIKit keeps the last
   // tab's snapshot over it, so the switch never shows a half-built tab.
   const [mountedSlots, setMountedSlots] = useState<ReadonlySet<string>>(() => new Set());
@@ -220,38 +241,63 @@ export function WorkspaceNativeTabs(props: {
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {
-            const settings = slot === "settings";
-            const tab = settings ? (overflow ?? selectedTab) : primaryTabs[index];
+            if (slot === "settings") return null;
+            const tab = primaryTabs[index];
             if (!tab) return null;
+            const badge = tab === "bots" || tab === "projects" ? tabBadges[tab] : null;
+            const baseLabel = m(WORKSPACE_TAB_LABELS[tab]);
+            const accessibilityLabel = badge
+              ? formatTabBadgeAccessibilityLabel(baseLabel, badge, t)
+              : baseLabel;
+            const badgeAppearance = badge?.badgeColor
+              ? {
+                  stacked: {
+                    normal: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                    selected: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                  },
+                  inline: {
+                    normal: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                    selected: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                  },
+                  compactInline: {
+                    normal: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                    selected: { tabBarItemBadgeBackgroundColor: badge.badgeColor },
+                  },
+                }
+              : undefined;
             return (
               <Tabs.Screen
-                // Stable slot controllers keep UIKit's stacks attached when a section moves into Settings.
+                // Stable slot controllers keep UIKit's stacks attached across tab switches.
                 key={slot}
                 screenKey={slot}
                 title=""
-                tabBarItemAccessibilityLabel={
-                  settings ? gt("Settings") : m(WORKSPACE_TAB_LABELS[tab])
-                }
+                badgeValue={badge?.badgeText ?? undefined}
+                tabBarItemAccessibilityLabel={accessibilityLabel}
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
                   contentReady: mountedSlots.has(slot),
-                  icon: settings
-                    ? { type: "sfSymbol", name: "gearshape" }
-                    : tab === "bots"
-                      ? { type: "sfSymbol", name: "cpu" }
-                      : tab === "projects"
-                        ? { type: "sfSymbol", name: "folder" }
-                        : tab === "schedules"
-                          ? { type: "sfSymbol", name: "calendar.badge.clock" }
-                          : { type: "sfSymbol", name: "text.bubble" },
+                  ...(badgeAppearance
+                    ? {
+                        standardAppearance: badgeAppearance,
+                        scrollEdgeAppearance: badgeAppearance,
+                      }
+                    : {}),
+                  icon:
+                    tab === "bots" || tab === "projects" || tab === "threads"
+                      ? {
+                          type: "imageSource",
+                          imageSource: TAB_ICON_SOURCES[tab].inactive,
+                          renderingMode: "template",
+                        }
+                      : { type: "sfSymbol", name: "text.bubble" },
                   selectedIcon:
-                    !settings && tab === "bots"
-                      ? { type: "sfSymbol", name: "cpu.fill" }
-                      : !settings && tab === "threads"
-                        ? { type: "sfSymbol", name: "text.bubble.fill" }
-                        : !settings && tab === "projects"
-                          ? { type: "sfSymbol", name: "folder.fill" }
-                          : undefined,
+                    tab === "bots" || tab === "projects" || tab === "threads"
+                      ? {
+                          type: "imageSource",
+                          imageSource: TAB_ICON_SOURCES[tab].active,
+                          renderingMode: "original",
+                        }
+                      : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >
@@ -261,7 +307,7 @@ export function WorkspaceNativeTabs(props: {
                   prewarm={prewarm}
                   setMountedSlots={setMountedSlots}
                   setPrewarmRequests={setPrewarmRequests}
-                  active={settings ? selectedSlot === -1 : selectedSlot === index}
+                  active={selectedSlot === index}
                 >
                   {props.children}
                 </RetainedWorkspaceTab>

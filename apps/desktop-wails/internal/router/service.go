@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -680,6 +681,11 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		return nil, err
 	}
 
+	convStatsByBot, err := s.loadBotConversationRosterStats(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	roster := make([]domain.BotRosterItem, 0, len(bots))
 	for _, bot := range bots {
 		botTasks := tasksByBot[bot.ID]
@@ -723,8 +729,24 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 			}
 		}
 
+		var waitingCount int
+		var lastMessagePreview *string
+		var lastMessageAt *string
+		if stats, ok := convStatsByBot[bot.ID]; ok {
+			if stats.streamingCount > runningCount {
+				runningCount = stats.streamingCount
+			}
+			waitingCount = stats.waitingCount
+			lastMessagePreview = stats.lastMessagePreview
+			lastMessageAt = stats.lastMessageAt
+			if stats.lastCompletedAt != nil {
+				lastCompletedAt = pickLaterISOTimestamp(lastCompletedAt, stats.lastCompletedAt)
+			}
+		}
+
 		effectiveReadAt := effectiveBotReadAt(watermarks, bot.ID)
 		hasUnreadCompletion := runningCount == 0 &&
+			waitingCount == 0 &&
 			lastCompletedAt != nil &&
 			isISOTimestampAfter(*lastCompletedAt, effectiveReadAt)
 
@@ -734,7 +756,10 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 			NeedsAction:         needsAction,
 			Approvals:           approvalsCount,
 			Running:             runningCount,
+			Waiting:             waitingCount,
 			LastRunStatus:       lastRunStatus,
+			LastMessagePreview:  lastMessagePreview,
+			LastMessageAt:       lastMessageAt,
 			LastCompletedAt:     lastCompletedAt,
 			LastReadAt:          effectiveReadAt,
 			HasUnreadCompletion: hasUnreadCompletion,
@@ -742,6 +767,260 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	}
 
 	return roster, nil
+}
+
+type botConversationRosterStats struct {
+	streamingCount     int
+	waitingCount       int
+	lastMessagePreview *string
+	lastMessageAt      *string
+	lastCompletedAt    *string
+}
+
+var (
+	rePreviewPrefix     = regexp.MustCompile(`(?m)^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)`)
+	rePreviewFormatting = regexp.MustCompile("(?s)\\*\\*|__|~~|`")
+	rePreviewWhitespace = regexp.MustCompile(`\s+`)
+)
+
+func formatBotRosterPreview(raw string, maxRunes int) string {
+	cleaned := rePreviewPrefix.ReplaceAllString(raw, "")
+	cleaned = rePreviewFormatting.ReplaceAllString(cleaned, "")
+	cleaned = strings.TrimSpace(rePreviewWhitespace.ReplaceAllString(cleaned, " "))
+	if cleaned == "" {
+		return ""
+	}
+	if maxRunes > 0 {
+		runes := []rune(cleaned)
+		if len(runes) > maxRunes {
+			return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+		}
+	}
+	return cleaned
+}
+
+func extractProcessStepPreviewFromMeta(meta map[string]any) string {
+	rawProcess, ok := meta["process"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	rawSteps, ok := rawProcess["steps"].([]any)
+	if !ok || len(rawSteps) == 0 {
+		return ""
+	}
+	formatStep := func(step any) string {
+		rec, ok := step.(map[string]any)
+		if !ok {
+			return ""
+		}
+		if title, ok := rec["title"].(string); ok {
+			if formatted := formatBotRosterPreview(title, 96); formatted != "" {
+				return formatted
+			}
+		}
+		if detail, ok := rec["detail"].(string); ok {
+			if formatted := formatBotRosterPreview(detail, 96); formatted != "" {
+				return formatted
+			}
+		}
+		return ""
+	}
+	for i := len(rawSteps) - 1; i >= 0; i-- {
+		rec, ok := rawSteps[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		status, _ := rec["status"].(string)
+		if status != "running" && status != "pending" {
+			continue
+		}
+		if preview := formatStep(rec); preview != "" {
+			return preview
+		}
+	}
+	for i := len(rawSteps) - 1; i >= 0; i-- {
+		if preview := formatStep(rawSteps[i]); preview != "" {
+			return preview
+		}
+	}
+	return ""
+}
+
+func (s *Service) loadBotConversationRosterStats(ctx context.Context) (map[string]*botConversationRosterStats, error) {
+	result := map[string]*botConversationRosterStats{}
+	type convRow struct {
+		id        string
+		botID     string
+		updatedAt string
+	}
+	cRows, err := s.st.DB().QueryContext(
+		ctx,
+		`SELECT id, bot_id, updated_at
+		 FROM conversations
+		 WHERE bot_id IS NOT NULL AND bot_id != ''
+		 ORDER BY updated_at DESC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query conversations for bot roster: %w", err)
+	}
+	convsByBot := map[string][]convRow{}
+	for cRows.Next() {
+		var c convRow
+		if err := cRows.Scan(&c.id, &c.botID, &c.updatedAt); err != nil {
+			cRows.Close()
+			return nil, err
+		}
+		if len(convsByBot[c.botID]) < 20 {
+			convsByBot[c.botID] = append(convsByBot[c.botID], c)
+		}
+	}
+	if err := cRows.Err(); err != nil {
+		cRows.Close()
+		return nil, err
+	}
+	cRows.Close()
+
+	type msgRow struct {
+		senderType string
+		kind       string
+		content    string
+		metadata   string
+		createdAt  string
+	}
+
+	for botID, botConvs := range convsByBot {
+		stats := &botConversationRosterStats{}
+		streamingConvs := map[string]struct{}{}
+		pendingConvs := map[string]struct{}{}
+		msgsByConv := make(map[string][]msgRow, len(botConvs))
+
+		for _, conv := range botConvs {
+			mRows, err := s.st.DB().QueryContext(
+				ctx,
+				`SELECT sender_type, kind, COALESCE(content, ''), COALESCE(metadata, '{}'), created_at
+				 FROM conversation_messages
+				 WHERE conversation_id = ?
+				 ORDER BY sequence DESC
+				 LIMIT 20`,
+				conv.id,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("query conversation messages for bot roster: %w", err)
+			}
+			var msgs []msgRow
+			for mRows.Next() {
+				var m msgRow
+				if err := mRows.Scan(&m.senderType, &m.kind, &m.content, &m.metadata, &m.createdAt); err != nil {
+					mRows.Close()
+					return nil, err
+				}
+				msgs = append(msgs, m)
+			}
+			if err := mRows.Err(); err != nil {
+				mRows.Close()
+				return nil, err
+			}
+			mRows.Close()
+			if len(msgs) == 0 {
+				continue
+			}
+			msgsByConv[conv.id] = msgs
+
+			for _, m := range msgs {
+				var meta map[string]any
+				_ = json.Unmarshal([]byte(m.metadata), &meta)
+				status, _ := meta["status"].(string)
+				switch status {
+				case "streaming":
+					streamingConvs[conv.id] = struct{}{}
+				case "pending", "queued":
+					pendingConvs[conv.id] = struct{}{}
+				}
+			}
+		}
+
+		stats.streamingCount = len(streamingConvs)
+		for convID := range pendingConvs {
+			if _, isStreaming := streamingConvs[convID]; !isStreaming {
+				stats.waitingCount++
+			}
+		}
+
+		orderedConvs := make([]convRow, 0, len(botConvs))
+		if len(streamingConvs) > 0 {
+			for _, conv := range botConvs {
+				if _, ok := streamingConvs[conv.id]; ok {
+					orderedConvs = append(orderedConvs, conv)
+				}
+			}
+			for _, conv := range botConvs {
+				if _, ok := streamingConvs[conv.id]; !ok {
+					orderedConvs = append(orderedConvs, conv)
+				}
+			}
+		} else {
+			orderedConvs = botConvs
+		}
+
+		for _, conv := range orderedConvs {
+			msgs := msgsByConv[conv.id]
+			if len(msgs) == 0 {
+				continue
+			}
+			for _, m := range msgs {
+				var meta map[string]any
+				_ = json.Unmarshal([]byte(m.metadata), &meta)
+				status, _ := meta["status"].(string)
+
+				if stats.lastMessagePreview == nil &&
+					m.senderType != "system" &&
+					m.kind != "status" &&
+					m.kind != "event" &&
+					status != "cancelled" &&
+					status != "steered" &&
+					status != "queued" {
+					preview := formatBotRosterPreview(m.content, 96)
+					if preview == "" && m.senderType != "user" {
+						preview = extractProcessStepPreviewFromMeta(meta)
+					}
+					if preview != "" {
+						p := preview
+						stats.lastMessagePreview = &p
+						if isValidISOTimestamp(m.createdAt) {
+							ts := m.createdAt
+							stats.lastMessageAt = &ts
+						}
+					}
+				}
+
+				if m.senderType != "user" &&
+					m.senderType != "system" &&
+					m.kind != "status" &&
+					status != "pending" &&
+					status != "queued" &&
+					status != "streaming" &&
+					status != "cancelled" &&
+					status != "steered" {
+					if formatBotRosterPreview(m.content, 96) != "" || status == "failed" {
+						completedAt := m.createdAt
+						if proc, ok := meta["process"].(map[string]any); ok {
+							if procDone, ok := proc["completedAt"].(string); ok && isValidISOTimestamp(procDone) {
+								completedAt = procDone
+							}
+						}
+						if isValidISOTimestamp(completedAt) {
+							ts := completedAt
+							stats.lastCompletedAt = pickLaterISOTimestamp(stats.lastCompletedAt, &ts)
+						}
+					}
+				}
+			}
+		}
+
+		result[botID] = stats
+	}
+
+	return result, nil
 }
 
 const botReadWatermarksMetaKey = "botvis:bot-read-watermarks:v1"

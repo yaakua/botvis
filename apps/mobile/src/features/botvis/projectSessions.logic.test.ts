@@ -5,6 +5,7 @@ import {
   MAX_INLINE_PROJECT_SESSIONS,
   buildProjectInlineSessionsSummary,
   classifyProjectSession,
+  resolveProjectSessionDotClassName,
   resolveProjectSessionStatusTone,
 } from "./projectSessions.logic";
 
@@ -181,8 +182,12 @@ describe("projectSessions.logic", () => {
     expect(summary.hiddenPriorityCount).toBe(0);
   });
 
-  it("resolves distinct status tones including unread", () => {
+  it("resolves distinct status tones and semantic dot classes", () => {
     const t = (_en: string, zh: string) => zh;
+    const running = makeThread("running", {
+      runtime: { status: "running", activeRunId: "r-1" } as EnvironmentThreadShell["runtime"],
+    });
+    const approval = makeThread("approval", { hasPendingApprovals: true });
     const unread = makeThread("unread", {
       latestRun: {
         runId: "r-u",
@@ -191,6 +196,22 @@ describe("projectSessions.logic", () => {
       } as EnvironmentThreadShell["latestRun"],
       lastVisitedAt: "2026-12-09T11:00:00.000Z",
     });
-    expect(resolveProjectSessionStatusTone(unread, t, { now: NOW }).label).toBe("未读");
+
+    expect(resolveProjectSessionStatusTone(running, t, { now: NOW })).toMatchObject({
+      label: "运行中",
+      textClassName: "text-emerald-500",
+    });
+    expect(resolveProjectSessionStatusTone(approval, t, { now: NOW })).toMatchObject({
+      label: "待审批",
+      textClassName: "text-[#e54826]",
+    });
+    expect(resolveProjectSessionStatusTone(unread, t, { now: NOW })).toMatchObject({
+      label: "未读",
+      textClassName: "text-sky-500",
+    });
+
+    expect(resolveProjectSessionDotClassName(running, { now: NOW })).toBe("bg-emerald-500");
+    expect(resolveProjectSessionDotClassName(approval, { now: NOW })).toBe("bg-[#e54826]");
+    expect(resolveProjectSessionDotClassName(unread, { now: NOW })).toBe("bg-sky-500");
   });
 });

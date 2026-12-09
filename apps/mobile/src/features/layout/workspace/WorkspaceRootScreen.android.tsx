@@ -11,6 +11,7 @@ import { AppBar } from "../../../components/ui/AppBar";
 import { WorkspaceEmptyDetail } from "../WorkspaceEmptyDetail";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
+import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { openSettings } from "../../settings/settings-navigation";
 import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
@@ -103,8 +104,9 @@ function WorkspaceRoot() {
                                 : gt("Sessions")
                         }
                         titleContent={
-                          paneTab === "bots" ? (
+                          paneTab === "bots" || paneTab === "projects" ? (
                             <BotsHeaderControls
+                              mode={paneTab}
                               onOpenEnvironments={() =>
                                 openSettings(navigation, "SettingsEnvironments")
                               }
@@ -133,6 +135,7 @@ function WorkspaceRoot() {
         ) : (
           <AndroidWorkspaceNavigation onNewThread={startNewTask} />
         )}
+        <QuickSettingsDrawer />
       </View>
     </WorkspaceTabsContext>
   );

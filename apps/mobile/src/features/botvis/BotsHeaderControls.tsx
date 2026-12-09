@@ -10,6 +10,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { cn } from "../../lib/cn";
 import { useBotvisMobileText } from "./i18n";
 import {
+  openQuickSettingsDrawer,
   setBotvisUnreadFilterOnly,
   setSelectedBotvisEnvironmentId,
   useBotvisHeaderSummary,
@@ -157,9 +158,11 @@ function EnvironmentSwitcherModal(props: {
 }
 
 export function BotsHeaderControls(props: {
+  readonly mode?: "bots" | "projects";
   readonly maxWidth?: number;
   readonly onOpenEnvironments: () => void;
 }) {
+  const mode = props.mode ?? "bots";
   const t = useBotvisMobileText();
   const { scale } = useAndroidControlSizing();
   const primaryEnv = usePrimaryBotvisEnvironment();
@@ -177,7 +180,7 @@ export function BotsHeaderControls(props: {
       : "bg-foreground-tertiary";
 
   const unreadCount = headerSummary.unreadCount;
-  const showUnreadPill = unreadCount > 0;
+  const showUnreadPill = mode === "bots" && unreadCount > 0;
 
   const handleToggleUnreadFilter = () => {
     void Haptics.selectionAsync();
@@ -200,12 +203,16 @@ export function BotsHeaderControls(props: {
       className="min-w-0 flex-row items-center gap-1.5"
       style={props.maxWidth !== undefined ? { maxWidth: props.maxWidth } : undefined}
     >
-      <View
-        accessible
-        role="heading"
-        aria-level={1}
-        accessibilityLabel={t("Botvis, Bots", "Botvis, Bots")}
-        className="shrink-0 flex-row items-center gap-1.5"
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")}
+        accessibilityHint={t("Opens the quick settings sidebar", "展开常用设置快捷侧边栏")}
+        hitSlop={6}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          openQuickSettingsDrawer();
+        }}
+        className="shrink-0 flex-row items-center gap-1.5 active:opacity-70"
       >
         <BotvisLogoMark size={Math.round(22 * scale)} />
         <Text
@@ -216,7 +223,7 @@ export function BotsHeaderControls(props: {
         >
           Botvis
         </Text>
-      </View>
+      </Pressable>
 
       <Pressable
         accessibilityRole="button"

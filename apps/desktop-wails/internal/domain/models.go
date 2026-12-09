@@ -228,7 +228,10 @@ type BotRosterItem struct {
 	NeedsAction         int     `json:"needsAction"`
 	Approvals           int     `json:"approvals"`
 	Running             int     `json:"running"`
+	Waiting             int     `json:"waiting"`
 	LastRunStatus       *string `json:"lastRunStatus"`
+	LastMessagePreview  *string `json:"lastMessagePreview"`
+	LastMessageAt       *string `json:"lastMessageAt"`
 	LastCompletedAt     *string `json:"lastCompletedAt"`
 	LastReadAt          *string `json:"lastReadAt"`
 	HasUnreadCompletion bool    `json:"hasUnreadCompletion"`

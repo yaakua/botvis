@@ -9,6 +9,8 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         ["BOTVIS_APPLE_TEAM_ID", process.env.BOTVIS_APPLE_TEAM_ID],
         ["BOTVIS_EAS_PROJECT_ID", process.env.BOTVIS_EAS_PROJECT_ID],
         ["BOTVIS_EAS_OWNER", process.env.BOTVIS_EAS_OWNER],
+        ["T3CODE_RELAY_URL", process.env.T3CODE_RELAY_URL],
+        ["T3CODE_MOBILE_UPDATES_URL", process.env.T3CODE_MOBILE_UPDATES_URL],
       ].filter((entry): entry is [string, string] => entry[1] !== undefined),
     ),
 }));
@@ -76,4 +78,14 @@ it("reads optional Apple Team ID and EAS settings from BOTVIS_* env vars", async
   expect((config.extra as { eas?: { projectId?: string } })?.eas?.projectId).toBe(
     "00000000-0000-0000-0000-000000000000",
   );
+  expect(config.plugins).toContain("./plugins/withDynamicUpdatesUrl.cjs");
+});
+
+it("enables relay-hosted OTA updates when T3CODE_RELAY_URL is configured", async () => {
+  vi.stubEnv("T3CODE_RELAY_URL", "https://botvis.youidian.com");
+
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(true);
+  expect(config.updates?.url).toBe("https://botvis.youidian.com/v1/mobile/updates/manifest");
+  expect(config.plugins).toContain("./plugins/withDynamicUpdatesUrl.cjs");
 });

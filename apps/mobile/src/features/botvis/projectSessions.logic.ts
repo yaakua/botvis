@@ -175,6 +175,23 @@ export function buildProjectInlineSessionsSummary(
   };
 }
 
+export function resolveProjectSessionDotClassName(
+  thread: EnvironmentThreadShell,
+  options?: { readonly now?: string },
+): string {
+  const category = classifyProjectSession(thread, options);
+  if (category === "running") {
+    return "bg-emerald-500";
+  }
+  if (category === "abnormal") {
+    return "bg-[#e54826]";
+  }
+  if (category === "unread") {
+    return "bg-sky-500";
+  }
+  return "bg-foreground-tertiary";
+}
+
 export function resolveProjectSessionStatusTone(
   thread: EnvironmentThreadShell,
   t: (en: string, zh: string) => string,
@@ -184,43 +201,43 @@ export function resolveProjectSessionStatusTone(
   if (status === "approval") {
     return {
       label: t("Approval", "待审批"),
-      pillClassName: "bg-warning",
-      textClassName: "text-warning-foreground",
+      pillClassName: "bg-[#e54826]/15",
+      textClassName: "text-[#e54826]",
     };
   }
   if (status === "input") {
     return {
       label: t("Input", "待输入"),
-      pillClassName: "bg-warning",
-      textClassName: "text-warning-foreground",
+      pillClassName: "bg-[#e54826]/15",
+      textClassName: "text-[#e54826]",
     };
   }
   if (status === "request") {
     return {
       label: t("Request", "待处理"),
-      pillClassName: "bg-warning",
-      textClassName: "text-warning-foreground",
+      pillClassName: "bg-[#e54826]/15",
+      textClassName: "text-[#e54826]",
     };
   }
   if (status === "working" || isProjectThreadActive(thread)) {
     return {
       label: t("Running", "运行中"),
-      pillClassName: "bg-primary/15",
-      textClassName: "text-primary-text",
+      pillClassName: "bg-emerald-500/15",
+      textClassName: "text-emerald-500",
     };
   }
   if (status === "failed" || status === "limited") {
     return {
       label: status === "limited" ? t("Limited", "受限") : t("Failed", "失败"),
-      pillClassName: "bg-danger",
-      textClassName: "text-danger-foreground",
+      pillClassName: "bg-[#e54826]/15",
+      textClassName: "text-[#e54826]",
     };
   }
   if (isProjectThreadUnread(thread, options)) {
     return {
       label: t("Unread", "未读"),
-      pillClassName: "bg-primary",
-      textClassName: "text-primary-foreground",
+      pillClassName: "bg-sky-500/15",
+      textClassName: "text-sky-500",
     };
   }
   return {

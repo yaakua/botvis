@@ -2,8 +2,12 @@ import { AppState } from "react-native";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  applyRelayUpdateUrlOverride,
+  buildRelayUpdateManifestUrl,
   createAppUpdateDeferral,
+  extractRelayOriginFromEnvironmentUrl,
   installAppUpdateChecks,
+  resetAppliedRelayUpdateUrlForTests,
   runAppUpdateCheck,
   type AppUpdateCheckState,
   type AppUpdateClient,
@@ -314,5 +318,47 @@ describe("installAppUpdateChecks", () => {
     dispose();
 
     expect(remove).toHaveBeenCalledOnce();
+  });
+});
+
+describe("relay OTA update URL override", () => {
+  it("extracts relay origin from /m/<machineId> URLs and known relay nodes", () => {
+    expect(
+      extractRelayOriginFromEnvironmentUrl("https://botvis.youidian.com/m/mac-studio-1"),
+    ).toBe("https://botvis.youidian.com");
+    expect(extractRelayOriginFromEnvironmentUrl("http://192.168.1.20:8080/m/dev-box")).toBe(
+      "http://192.168.1.20:8080",
+    );
+    expect(
+      extractRelayOriginFromEnvironmentUrl("https://hk-relay.botvis.dev", [
+        "https://hk-relay.botvis.dev",
+      ]),
+    ).toBe("https://hk-relay.botvis.dev");
+    expect(extractRelayOriginFromEnvironmentUrl("http://192.168.1.20:3773")).toBeNull();
+  });
+
+  it("applies and deduplicates runtime update URL overrides for the selected relay", () => {
+    resetAppliedRelayUpdateUrlForTests();
+    const setOverride = vi.fn();
+    const client = makeUpdateClient({
+      setUpdateURLAndRequestHeadersOverride: setOverride,
+    });
+
+    const first = applyRelayUpdateUrlOverride("https://hk-relay.botvis.dev", client);
+    const second = applyRelayUpdateUrlOverride("https://hk-relay.botvis.dev", client);
+    const third = applyRelayUpdateUrlOverride("https://botvis.youidian.com", client);
+
+    expect(first).toBe(buildRelayUpdateManifestUrl("https://hk-relay.botvis.dev"));
+    expect(second).toBe(first);
+    expect(third).toBe("https://botvis.youidian.com/v1/mobile/updates/manifest");
+    expect(setOverride).toHaveBeenCalledTimes(2);
+    expect(setOverride).toHaveBeenNthCalledWith(1, {
+      updateUrl: "https://hk-relay.botvis.dev/v1/mobile/updates/manifest",
+      requestHeaders: {},
+    });
+    expect(setOverride).toHaveBeenNthCalledWith(2, {
+      updateUrl: "https://botvis.youidian.com/v1/mobile/updates/manifest",
+      requestHeaders: {},
+    });
   });
 });

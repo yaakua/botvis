@@ -54,6 +54,20 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       }
     }
   }
+  var tabBadgeTexts: [String: String] = [:] {
+    didSet {
+      if tabBadgeTexts != oldValue {
+        updateBadges()
+      }
+    }
+  }
+  var tabBadgeColors: [String: String] = [:] {
+    didSet {
+      if tabBadgeColors != oldValue {
+        updateBadges()
+      }
+    }
+  }
   var selectedTab = "bots" { didSet { updateSelection() } }
   var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor } }
   var compact = false {
@@ -121,15 +135,179 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let labels = ["bots": "Bots", "projects": "Projects", "threads": "Sessions", "schedules": "Schedules", "settings": "Settings"]
     let symbols = ["bots": "cpu", "projects": "folder", "threads": "text.bubble", "schedules": "calendar.badge.clock", "settings": "gearshape"]
     for (tab, label) in labels {
-      let icon = UIImage(systemName: symbols[tab] ?? "circle")
-      let item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
+      let item: UITabBarItem
+      if tab == "bots" || tab == "projects" || tab == "threads" {
+        item = UITabBarItem(
+          title: nil,
+          image: Self.renderBotvisTabIcon(tab: tab, selected: false),
+          selectedImage: Self.renderBotvisTabIcon(tab: tab, selected: true)
+        )
+      } else {
+        let icon = UIImage(systemName: symbols[tab] ?? "circle")
+        item = UITabBarItem(title: nil, image: tabIcon(icon), tag: 0)
+      }
       item.accessibilityLabel = tabLabels[tab] ?? label
       item.accessibilityIdentifier = "workspace-tab-\(tab)"
-      if tab == "bots" { item.selectedImage = tabIcon(UIImage(systemName: "cpu.fill")) }
-      if tab == "threads" { item.selectedImage = tabIcon(UIImage(systemName: "text.bubble.fill")) }
-      if tab == "projects" { item.selectedImage = tabIcon(UIImage(systemName: "folder.fill")) }
       itemsByTab[tab] = item
     }
+  }
+
+  /// Renders the unified Botvis capsule-and-vermilion tab icon family at 28x28pt.
+  /// Selected icons use original colors (obsidian squircle + warm ivory + vermilion pill);
+  /// unselected icons use template rendering so UIKit tints them cleanly in light/dark mode.
+  private static func renderBotvisTabIcon(tab: String, selected: Bool) -> UIImage {
+    let canvas = CGSize(width: 28, height: 28)
+    let format = UIGraphicsImageRendererFormat()
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
+
+    let obsidian = UIColor(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x1A / 255.0, alpha: 1.0)
+    let obsidianEye = UIColor(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x19 / 255.0, alpha: 1.0)
+    let ivory = UIColor(red: 0xF6 / 255.0, green: 0xF5 / 255.0, blue: 0xF0 / 255.0, alpha: 1.0)
+    let vermilion = UIColor(red: 0xFF / 255.0, green: 0x4F / 255.0, blue: 0x24 / 255.0, alpha: 1.0)
+    let rim = UIColor.white.withAlphaComponent(0.14)
+
+    let image = renderer.image { context in
+      let cg = context.cgContext
+      // Map 1024x1024 design space into a centered 26x26pt optical box inside 28x28pt canvas.
+      cg.translateBy(x: 1.0, y: 1.0)
+      let s: CGFloat = 26.0 / 1024.0
+      cg.scaleBy(x: s, y: s)
+
+      if selected {
+        // Shared obsidian squircle container matching BotvisLogoMark
+        let bgRect = CGRect(x: 44, y: 44, width: 936, height: 936)
+        let bgPath = UIBezierPath(roundedRect: bgRect, cornerRadius: 224)
+        obsidian.setFill()
+        bgPath.fill()
+        rim.setStroke()
+        bgPath.lineWidth = 18
+        bgPath.stroke()
+
+        if tab == "bots" {
+          // Exact Botvis App Icon
+          ivory.setFill()
+          UIBezierPath(roundedRect: CGRect(x: 164, y: 292, width: 696, height: 440), cornerRadius: 220).fill()
+          obsidianEye.setFill()
+          UIBezierPath(ovalIn: CGRect(x: 296, y: 416, width: 192, height: 192)).fill()
+          vermilion.setFill()
+          UIBezierPath(roundedRect: CGRect(x: 570, y: 382, width: 124, height: 260), cornerRadius: 62).fill()
+        } else if tab == "projects" {
+          // Botvis-style rounded folder with dot + vermilion pill
+          let folder = Self.folderPath(x: 214, y: 254, width: 596, height: 516, tabWidth: 274, tabHeight: 88, radius: 104)
+          ivory.setFill()
+          folder.fill()
+          obsidianEye.setFill()
+          UIBezierPath(ovalIn: CGRect(x: 318, y: 522, width: 108, height: 108)).fill()
+          vermilion.setFill()
+          UIBezierPath(roundedRect: CGRect(x: 478, y: 522, width: 218, height: 108), cornerRadius: 54).fill()
+        } else {
+          // Botvis-style rounded chat bubble with dot + vermilion pill
+          let bubble = Self.chatBubblePath(x: 190, y: 246, width: 644, height: 448, tailDrop: 104, radius: 162)
+          ivory.setFill()
+          bubble.fill()
+          obsidianEye.setFill()
+          UIBezierPath(ovalIn: CGRect(x: 312, y: 412, width: 116, height: 116)).fill()
+          vermilion.setFill()
+          UIBezierPath(roundedRect: CGRect(x: 484, y: 412, width: 218, height: 116), cornerRadius: 58).fill()
+        }
+      } else {
+        UIColor.black.setStroke()
+        UIColor.black.setFill()
+
+        if tab == "bots" {
+          let outline = UIBezierPath(roundedRect: CGRect(x: 92, y: 92, width: 840, height: 840), cornerRadius: 212)
+          outline.lineWidth = 76
+          outline.stroke()
+          UIBezierPath(ovalIn: CGRect(x: 298, y: 424, width: 176, height: 176)).fill()
+          UIBezierPath(roundedRect: CGRect(x: 564, y: 390, width: 116, height: 244), cornerRadius: 58).fill()
+        } else if tab == "projects" {
+          let folder = Self.folderPath(x: 136, y: 190, width: 752, height: 644, tabWidth: 344, tabHeight: 108, radius: 122)
+          folder.lineWidth = 76
+          folder.lineJoinStyle = .round
+          folder.stroke()
+          UIBezierPath(ovalIn: CGRect(x: 300, y: 522, width: 108, height: 108)).fill()
+          UIBezierPath(roundedRect: CGRect(x: 466, y: 522, width: 244, height: 108), cornerRadius: 54).fill()
+        } else {
+          let bubble = Self.chatBubblePath(x: 126, y: 162, width: 772, height: 568, tailDrop: 128, radius: 166)
+          bubble.lineWidth = 76
+          bubble.lineJoinStyle = .round
+          bubble.stroke()
+          UIBezierPath(ovalIn: CGRect(x: 306, y: 390, width: 116, height: 116)).fill()
+          UIBezierPath(roundedRect: CGRect(x: 482, y: 390, width: 234, height: 116), cornerRadius: 58).fill()
+        }
+      }
+    }
+
+    return image.withRenderingMode(selected ? .alwaysOriginal : .alwaysTemplate)
+  }
+
+  private static func folderPath(
+    x: CGFloat,
+    y: CGFloat,
+    width: CGFloat,
+    height: CGFloat,
+    tabWidth: CGFloat,
+    tabHeight: CGFloat,
+    radius: CGFloat
+  ) -> UIBezierPath {
+    let path = UIBezierPath()
+    let maxX = x + width
+    let maxY = y + height
+    let bodyTop = y + tabHeight
+    let shoulderStart = x + tabWidth - 52
+    let shoulderEnd = x + tabWidth + 28
+
+    path.move(to: CGPoint(x: x, y: y + radius))
+    path.addQuadCurve(to: CGPoint(x: x + radius, y: y), controlPoint: CGPoint(x: x, y: y))
+    path.addLine(to: CGPoint(x: shoulderStart, y: y))
+    path.addCurve(
+      to: CGPoint(x: shoulderEnd, y: bodyTop),
+      controlPoint1: CGPoint(x: shoulderStart + 36, y: y),
+      controlPoint2: CGPoint(x: shoulderEnd - 36, y: bodyTop)
+    )
+    path.addLine(to: CGPoint(x: maxX - radius, y: bodyTop))
+    path.addQuadCurve(to: CGPoint(x: maxX, y: bodyTop + radius), controlPoint: CGPoint(x: maxX, y: bodyTop))
+    path.addLine(to: CGPoint(x: maxX, y: maxY - radius))
+    path.addQuadCurve(to: CGPoint(x: maxX - radius, y: maxY), controlPoint: CGPoint(x: maxX, y: maxY))
+    path.addLine(to: CGPoint(x: x + radius, y: maxY))
+    path.addQuadCurve(to: CGPoint(x: x, y: maxY - radius), controlPoint: CGPoint(x: x, y: maxY))
+    path.close()
+    return path
+  }
+
+  private static func chatBubblePath(
+    x: CGFloat,
+    y: CGFloat,
+    width: CGFloat,
+    height: CGFloat,
+    tailDrop: CGFloat,
+    radius: CGFloat
+  ) -> UIBezierPath {
+    let path = UIBezierPath()
+    let maxX = x + width
+    let maxY = y + height
+    let tailTipX = x + 48
+    let tailTipY = maxY + tailDrop
+    let tailRightX = x + 228
+
+    path.move(to: CGPoint(x: x + radius, y: y))
+    path.addLine(to: CGPoint(x: maxX - radius, y: y))
+    path.addQuadCurve(to: CGPoint(x: maxX, y: y + radius), controlPoint: CGPoint(x: maxX, y: y))
+    path.addLine(to: CGPoint(x: maxX, y: maxY - radius))
+    path.addQuadCurve(to: CGPoint(x: maxX - radius, y: maxY), controlPoint: CGPoint(x: maxX, y: maxY))
+    path.addLine(to: CGPoint(x: tailRightX, y: maxY))
+    path.addLine(to: CGPoint(x: tailTipX + 26, y: tailTipY - 12))
+    path.addQuadCurve(
+      to: CGPoint(x: x + 36, y: tailTipY - 38),
+      controlPoint: CGPoint(x: x + 36, y: tailTipY + 12)
+    )
+    path.addLine(to: CGPoint(x: x + 36, y: maxY - 40))
+    path.addQuadCurve(to: CGPoint(x: x, y: maxY - radius), controlPoint: CGPoint(x: x, y: maxY - 76))
+    path.addLine(to: CGPoint(x: x, y: y + radius))
+    path.addQuadCurve(to: CGPoint(x: x + radius, y: y), controlPoint: CGPoint(x: x, y: y))
+    path.close()
+    return path
   }
 
   private func updateItems() {
@@ -138,7 +316,29 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
       item.tag = index
       return item
     }
+    updateBadges()
     updateSelection()
+  }
+
+  private func updateBadges() {
+    for (tab, item) in itemsByTab {
+      let text = tabBadgeTexts[tab]
+      item.badgeValue = (text?.isEmpty == false) ? text : nil
+      if let hex = tabBadgeColors[tab], let color = Self.parseHexColor(hex) {
+        item.badgeColor = color
+      } else {
+        item.badgeColor = nil
+      }
+    }
+  }
+
+  private static func parseHexColor(_ hex: String) -> UIColor? {
+    let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
+    guard trimmed.count == 6, let value = UInt64(trimmed, radix: 16) else { return nil }
+    let r = CGFloat((value >> 16) & 0xFF) / 255.0
+    let g = CGFloat((value >> 8) & 0xFF) / 255.0
+    let b = CGFloat(value & 0xFF) / 255.0
+    return UIColor(red: r, green: g, blue: b, alpha: 1.0)
   }
 
   private func layoutCompose(alongside frame: CGRect) {

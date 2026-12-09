@@ -704,9 +704,10 @@ describe("mobile composer drafts", () => {
         previewUri: "file:///image.png",
       };
       appendComposerDraftAttachments(key, [file, image], { appendReference: true });
-      const fileLink = formatComposerContextReference(
-        getComposerDraftSnapshot(key).context!.records[0]!,
-      );
+      const initial = getComposerDraftSnapshot(key);
+      expect(initial.context?.records).toHaveLength(1);
+      expect(initial.text).not.toContain(image.name);
+      const fileLink = formatComposerContextReference(initial.context!.records[0]!);
       setComposerDraftText(key, `${fileLink} ${fileLink}`);
       expect(getComposerDraftSnapshot(key).attachments).toEqual([file, image]);
       setComposerDraftText(key, fileLink);

@@ -28,9 +28,19 @@ const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 // Standalone non-EAS Android builds also need a non-null extra.eas.projectId because ExpoObserve
 // instantiates eagerly during ExpoModulesCore runtime startup.
 const STANDALONE_OBSERVE_PROJECT_ID = "botvis-standalone-observe-disabled";
-const observeEndpointUrl = repoEnv.T3CODE_RELAY_URL?.trim()
-  ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
+const relayBaseUrl = repoEnv.T3CODE_RELAY_URL?.trim();
+const observeEndpointUrl = relayBaseUrl
+  ? new URL("/v1/mobile/observe", relayBaseUrl).toString()
   : "https://observe.invalid";
+const explicitUpdatesUrl = repoEnv.T3CODE_MOBILE_UPDATES_URL?.trim();
+const relayUpdatesUrl = relayBaseUrl
+  ? new URL("/v1/mobile/updates/manifest", relayBaseUrl).toString()
+  : undefined;
+const updatesUrl =
+  explicitUpdatesUrl ||
+  relayUpdatesUrl ||
+  (easProjectId ? `https://u.expo.dev/${easProjectId}` : undefined);
+const updatesEnabled = Boolean(updatesUrl) && repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0";
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
@@ -241,7 +251,7 @@ const config: ExpoConfig = {
   slug: "botvis",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "1.1.2",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "1.1.3",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -250,13 +260,13 @@ const config: ExpoConfig = {
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: Boolean(easProjectId) && repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    ...(easProjectId ? { url: `https://u.expo.dev/${easProjectId}` } : {}),
+    enabled: updatesEnabled,
+    ...(updatesUrl ? { url: updatesUrl } : {}),
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
   ios: {
-    buildNumber: "3",
+    buildNumber: "4",
     icon: variant.assets.iosIcon,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
@@ -495,6 +505,7 @@ const config: ExpoConfig = {
     // MainActivity mods run in reverse order; extend the tablet-orientation override.
     "./plugins/withAndroidWindowDisplayMetrics.cjs",
     "./plugins/withAndroidTabletOrientation.cjs",
+    ...(updatesEnabled ? ["./plugins/withDynamicUpdatesUrl.cjs"] : []),
     ...(isIosPersonalTeamBuild ? ["./plugins/withoutIosPersonalTeamCapabilities.cjs"] : []),
   ],
   extra: {

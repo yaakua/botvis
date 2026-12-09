@@ -327,6 +327,75 @@ export function withReferenceDefinitions(
 // Start only at the beginning of a backtick run to avoid retrying every suffix.
 const INLINE_CODE_SPAN = /(?<!`)`+([^`\r\n]+)`+/g;
 
+const INLINE_URL_PATTERN = /(?<![A-Za-z0-9+.-])https?:\/\/[^\s<>\u3000-\u303F\uFF00-\uFFEF]+/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?'"`]+$/;
+const CLOSING_TO_OPENING_BRACKET: Readonly<Record<string, string>> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+const UNCLOSED_HTML_TAG_BEFORE = /<[a-z][^>]*$/i;
+
+function isValidHttpUrl(candidate: string): boolean {
+  if (!/^https?:\/\/[^\s<>]+$/i.test(candidate)) return false;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname;
+    if (host.length === 0) return false;
+    // Require a dotted host, localhost, IPv6 literal, or explicit port so partial streaming prefixes
+    // like `https://e` do not prematurely turn into links.
+    return (
+      host === "localhost" ||
+      host.includes(".") ||
+      host.startsWith("[") ||
+      parsed.port.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function trimTrailingUrlPunctuation(candidate: string): string {
+  let value = candidate;
+  while (value.length > 0) {
+    const trimmed = value.replace(TRAILING_URL_PUNCTUATION, "");
+    if (trimmed !== value) {
+      value = trimmed;
+      continue;
+    }
+    const last = value.at(-1);
+    const opener = last ? CLOSING_TO_OPENING_BRACKET[last] : undefined;
+    if (opener !== undefined) {
+      let opens = 0;
+      let closes = 0;
+      for (const ch of value) {
+        if (ch === opener) opens += 1;
+        else if (ch === last) closes += 1;
+      }
+      if (closes > opens) {
+        value = value.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return value;
+}
+
+function proseUrlMatches(text: string): Array<{ readonly index: number; readonly url: string }> {
+  if (!/https?:\/\//i.test(text)) return [];
+  const matches: Array<{ readonly index: number; readonly url: string }> = [];
+  for (const match of text.matchAll(INLINE_URL_PATTERN)) {
+    const url = trimTrailingUrlPunctuation(match[0]);
+    if (url.length > 0 && isValidHttpUrl(url)) {
+      matches.push({ index: match.index, url });
+    }
+  }
+  return matches;
+}
+
 // The native regex stops at whitespace; the shared classifier decides paths with spaces.
 function isInlineCodeFileLink(code: string, fileLink: RegExp): boolean {
   return fileLink.test(code) || (/\s/.test(code) && inlineCodeFilePathCandidate(code) !== null);
@@ -342,22 +411,31 @@ function transformNativeMarkdown(
   tableBreaks: boolean,
 ): string {
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
+  const hasHttpUrl = fileLink !== undefined && /https?:\/\//i.test(markdown);
   let linkFiles = false;
+  let linkInlineUrls = false;
   if (fileLink) {
     for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
-      if (isInlineCodeFileLink(code!.trim(), fileLink)) {
+      const trimmed = code!.trim();
+      if (!linkFiles && isInlineCodeFileLink(trimmed, fileLink)) {
         linkFiles = true;
-        break;
       }
+      if (hasHttpUrl && !linkInlineUrls && isValidHttpUrl(trimmed)) {
+        linkInlineUrls = true;
+      }
+      if (linkFiles && (!hasHttpUrl || linkInlineUrls)) break;
     }
   }
   const linkProseFiles = fileLink !== undefined && absoluteFilePathMatches(markdown).length > 0;
-  if (!linkFiles && !linkProseFiles && !breakTables) return markdown;
+  const linkProseUrls = hasHttpUrl;
+  if (!linkFiles && !linkInlineUrls && !linkProseFiles && !linkProseUrls && !breakTables) {
+    return markdown;
+  }
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
   const visit = (node: MarkdownNode) => {
-    if (linkFiles && node.type === "inlineCode") {
+    if ((linkFiles || linkInlineUrls) && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       const escaped = node.value.replace(/[\\[\]&]/g, "\\$&");
@@ -365,37 +443,91 @@ function transformNativeMarkdown(
         start !== undefined &&
         end !== undefined &&
         fileLink !== undefined &&
-        isInlineCodeFileLink(node.value, fileLink) &&
-        parseMarkdownFileLink(node.value) !== null &&
-        !/[<>]/.test(node.value)
+        ((linkFiles &&
+          isInlineCodeFileLink(node.value, fileLink) &&
+          parseMarkdownFileLink(node.value) !== null &&
+          !/[<>]/.test(node.value)) ||
+          (linkInlineUrls && isValidHttpUrl(node.value)))
       ) {
+        const destination = isValidHttpUrl(node.value)
+          ? markdownDestination(node.value)
+          : `<${escaped}>`;
         const edit = {
           start,
           end,
-          content: `[${escaped}](<${escaped}>)`,
+          content: `[${escaped}](${destination})`,
         };
         edits.push(edit);
         fileEdits.push(edit);
         if (node.value.includes("|")) rewritesPipe = true;
       }
     } else if (
-      linkProseFiles &&
+      (linkProseFiles || linkProseUrls) &&
       node.type === "text" &&
       node.position?.start.offset !== undefined
     ) {
       const start = node.position.start.offset;
       const raw = markdown.slice(start, node.position.end.offset);
-      for (const { index, path } of absoluteFilePathMatches(raw)) {
-        // Source offsets stay valid for paths whose own text needs no Markdown decoding.
-        if (raw !== node.value && /[\\&]/.test(path)) continue;
-        const escaped = path.replace(/[\\[\]&]/g, "\\$&");
-        const edit = {
+      const urlMatches = linkProseUrls ? proseUrlMatches(raw) : [];
+      const textEdits: MarkdownEdit[] = [];
+      for (const { index, url } of urlMatches) {
+        if (raw !== node.value && /[\\&]/.test(url)) continue;
+        if (bangBefore(markdown, start + index)) continue;
+        if (UNCLOSED_HTML_TAG_BEFORE.test(markdown.slice(0, start + index))) continue;
+        const escaped = url.replace(/[\\[\]&]/g, "\\$&");
+        textEdits.push({
           start: start + index,
-          end: start + index + path.length,
-          content: `[${escaped}](<${escaped}>)`,
-        };
+          end: start + index + url.length,
+          content: `[${escaped}](${markdownDestination(url)})`,
+        });
+      }
+      if (linkProseFiles) {
+        for (const { index, path } of absoluteFilePathMatches(raw)) {
+          // Source offsets stay valid for paths whose own text needs no Markdown decoding.
+          if (raw !== node.value && /[\\&]/.test(path)) continue;
+          const pathEnd = index + path.length;
+          if (urlMatches.some((u) => index < u.index + u.url.length && pathEnd > u.index)) {
+            continue;
+          }
+          const escaped = path.replace(/[\\[\]&]/g, "\\$&");
+          textEdits.push({
+            start: start + index,
+            end: start + pathEnd,
+            content: `[${escaped}](<${escaped}>)`,
+          });
+        }
+      }
+      textEdits.sort((a, b) => a.start - b.start);
+      for (const edit of textEdits) {
         edits.push(edit);
         fileEdits.push(edit);
+      }
+    } else if (
+      linkProseUrls &&
+      node.type === "link" &&
+      node.position?.start.offset !== undefined &&
+      node.position?.end.offset !== undefined
+    ) {
+      // remarkGfm parses bare `http://localhost:...` and CJK-adjacent URLs as autolink literals,
+      // while md4c requires an explicit Markdown link for them to be clickable.
+      const start = node.position.start.offset;
+      const raw = markdown.slice(start, node.position.end.offset);
+      if (
+        /^https?:\/\//i.test(raw) &&
+        !bangBefore(markdown, start) &&
+        !UNCLOSED_HTML_TAG_BEFORE.test(markdown.slice(0, start))
+      ) {
+        const match = proseUrlMatches(raw)[0];
+        if (match && match.index === 0) {
+          const escaped = match.url.replace(/[\\[\]&]/g, "\\$&");
+          const edit = {
+            start,
+            end: start + match.url.length,
+            content: `[${escaped}](${markdownDestination(match.url)})`,
+          };
+          edits.push(edit);
+          fileEdits.push(edit);
+        }
       }
     } else if (node.type !== "link" && node.type !== "linkReference" && "children" in node)
       node.children.forEach((child, index) => {

@@ -87,8 +87,9 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
               accessibilityLabel={t("Close project sessions", "关闭项目会话")}
             />
 
-            <View className="flex-row flex-wrap items-center gap-2 border-b border-border-subtle px-4 pb-3">
+            <View className="flex-row flex-wrap items-center gap-1.5 border-b border-border-subtle px-3.5 pb-2.5">
               <Chip
+                variant="neutral"
                 label={t(`All (${threads.length})`, `全部 (${threads.length})`)}
                 selected={filterMode === "all"}
                 onPress={() => {
@@ -98,6 +99,7 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
               />
               {priorityCount > activeCount ? (
                 <Chip
+                  variant="neutral"
                   label={t(
                     `Active & Unread (${priorityCount})`,
                     `运行/未读/异常 (${priorityCount})`,
@@ -110,6 +112,7 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
                 />
               ) : null}
               <Chip
+                variant="neutral"
                 label={t(`Running (${activeCount})`, `运行中 (${activeCount})`)}
                 selected={filterMode === "active"}
                 onPress={() => {

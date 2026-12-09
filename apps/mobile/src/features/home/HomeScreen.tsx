@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ActionPillButton } from "../botvis/ActionPillButton";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -164,7 +165,7 @@ const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
 const THREAD_LIST_V2_DRAW_DISTANCE = 1_000;
 
 function HomeTopContentSpacer() {
-  return <View className="h-4" />;
+  return <View className="h-1.5" />;
 }
 
 function HomeScrollView(props: ComponentProps<typeof ScrollView>) {
@@ -359,14 +360,25 @@ export function HomeScreen(props: HomeScreenProps) {
       : { projectIds: v2ScopedProjectGroup.projectRefs.map((ref) => ref.projectId) },
   );
   const threadSearchMatchByKey = useThreadListSearchMatches(props.threads, threadSearch);
-  const v2ProjectTitleByProjectKey = new Map(
-    projectScopes.flatMap((scope) =>
+  const v2ProjectTitleByProjectKey = new Map<string, string>([
+    ...projectScopes.flatMap((scope) =>
       scope.projectRefs.map(
         (projectRef) =>
           [scopedProjectKey(projectRef.environmentId, projectRef.projectId), scope.title] as const,
       ),
     ),
-  );
+    ...props.projects
+      .filter((project) =>
+        isInternalBotvisChatProject({
+          id: project.id,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+        }),
+      )
+      .map(
+        (project) => [scopedProjectKey(project.environmentId, project.id), "Bot"] as const,
+      ),
+  ]);
   const handleSettleThread = props.onSettleThread;
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
@@ -712,9 +724,10 @@ export function HomeScreen(props: HomeScreenProps) {
             />
           </View>
           {props.catalogState.hasConnections ? (
-            <View className="shrink-0 pr-4 pb-2">
+            <View className="shrink-0 pr-3.5 pb-1.5">
               <ActionPillButton
-                tone="primary"
+                tone="secondary"
+                size="sm"
                 icon="plus"
                 label={gt("New session", { $context: "button to start a new session" })}
                 onPress={props.onStartNewTask}
@@ -723,12 +736,13 @@ export function HomeScreen(props: HomeScreenProps) {
           ) : null}
         </View>
       ) : props.catalogState.hasConnections && !sidebarSurface ? (
-        <View className="flex-row items-center justify-between gap-2 px-4 pb-2.5">
+        <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-3.5 pb-2">
           <Text textRole="caption" className="text-foreground-muted">
             {gt("{count} sessions", { count: props.threads.length })}
           </Text>
           <ActionPillButton
-            tone="primary"
+            tone="secondary"
+            size="sm"
             icon="plus"
             label={gt("New session", { $context: "button to start a new session" })}
             onPress={props.onStartNewTask}

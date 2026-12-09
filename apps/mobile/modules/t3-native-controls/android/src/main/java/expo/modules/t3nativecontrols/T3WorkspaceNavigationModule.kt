@@ -21,7 +21,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -71,6 +75,15 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("tabs") { view: T3WorkspaceNavigationView, value: List<String> -> view.tabs = value }
       Prop("tabLabels") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
         view.tabLabels = value
+      }
+      Prop("tabBadgeTexts") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
+        view.tabBadgeTexts = value
+      }
+      Prop("tabBadgeColors") { view: T3WorkspaceNavigationView, value: Map<String, Int> ->
+        view.tabBadgeColors = value
+      }
+      Prop("tabAccessibilityLabels") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
+        view.tabAccessibilityLabels = value
       }
       Prop("newThreadLabel") { view: T3WorkspaceNavigationView, value: String ->
         view.newThreadLabel = value
@@ -134,6 +147,9 @@ class T3WorkspaceNavigationView(
   private val onOverlayChange by EventDispatcher()
   var tabs by mutableStateOf(listOf("bots", "projects", "threads", "schedules", "settings"))
   var tabLabels by mutableStateOf<Map<String, String>>(emptyMap())
+  var tabBadgeTexts by mutableStateOf<Map<String, String>>(emptyMap())
+  var tabBadgeColors by mutableStateOf<Map<String, Int>>(emptyMap())
+  var tabAccessibilityLabels by mutableStateOf<Map<String, String>>(emptyMap())
   var newThreadLabel by mutableStateOf("New session")
   var selectedTab by mutableStateOf("bots")
   var rail by mutableStateOf(false)
@@ -197,7 +213,10 @@ class T3WorkspaceNavigationView(
                   NavigationBarItem(
                     selected = selectedTab == tab,
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
-                    icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+                    modifier = Modifier.semantics {
+                      contentDescription = tabAccessibilityTitle(tab)
+                    },
+                    icon = { tabBadgedIcon(tab) },
                     label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
                     colors = NavigationBarItemDefaults.colors(
                       selectedIconColor = Color(selectedColor),
@@ -242,15 +261,14 @@ class T3WorkspaceNavigationView(
                 role = Role.Tab,
                 onClick = { onTabSelected(mapOf("tab" to tab)) },
               )
-              .semantics { contentDescription = expandedTabTitle(tab) }
+              .semantics { contentDescription = tabAccessibilityTitle(tab) }
               .padding(4.dp)
               .background(if (selected) Color(indicatorColor) else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,
           ) {
-            Icon(
-              tabIconPainter(tab),
-              contentDescription = null,
-              modifier = Modifier.size((24 * textScale).dp),
+            tabBadgedIcon(
+              tab = tab,
+              iconModifier = Modifier.size((24 * textScale).dp),
               tint = tint,
             )
           }
@@ -400,13 +418,13 @@ class T3WorkspaceNavigationView(
         .clip(CircleShape)
         .background(if (selected) Color(indicatorColor) else Color.Transparent)
         .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-        .semantics { contentDescription = title },
+        .semantics { contentDescription = tabAccessibilityTitle(tab) },
     ) {
       Row(
         Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+        tabBadgedIcon(tab = tab, tint = tint)
         Text(
           title,
           Modifier.padding(start = 12.dp).alpha(labelAlpha(fraction)).clearAndSetSemantics {},
@@ -430,6 +448,58 @@ class T3WorkspaceNavigationView(
     }
 
   private fun expandedTabTitle(tab: String) = tabTitle(tab)
+
+  private fun tabAccessibilityTitle(tab: String): String =
+    tabAccessibilityLabels[tab]?.takeIf { it.isNotEmpty() } ?: tabTitle(tab)
+
+  @Composable
+  private fun tabBadgedIcon(
+    tab: String,
+    iconModifier: Modifier = Modifier,
+    tint: Color? = null,
+  ) {
+    val badgeText = tabBadgeTexts[tab]?.takeIf { it.isNotEmpty() }
+    val iconContent: @Composable () -> Unit = {
+      if (tint != null) {
+        Icon(
+          tabIconPainter(tab),
+          contentDescription = null,
+          modifier = iconModifier,
+          tint = tint,
+        )
+      } else {
+        Icon(
+          tabIconPainter(tab),
+          contentDescription = null,
+          modifier = iconModifier,
+        )
+      }
+    }
+    if (badgeText != null) {
+      val rawColor = tabBadgeColors[tab]
+      val badgeContainerColor =
+        if (rawColor != null && rawColor != 0) Color(rawColor) else Color(0xFFE54826)
+      BadgedBox(
+        badge = {
+          Badge(
+            containerColor = badgeContainerColor,
+            contentColor = Color.White,
+          ) {
+            Text(
+              text = badgeText,
+              fontSize = (10 * textScale).sp,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        },
+      ) {
+        iconContent()
+      }
+    } else {
+      iconContent()
+    }
+  }
 
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(

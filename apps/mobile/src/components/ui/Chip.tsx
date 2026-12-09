@@ -15,6 +15,7 @@ const ChipGlass = withUniwind(GlassView, {
 export function Chip(props: {
   readonly label: string;
   readonly selected?: boolean;
+  readonly variant?: "accent" | "neutral";
   readonly icon?: AppSymbolName;
   readonly trailingIcon?: AppSymbolName;
   readonly size?: "small" | "default";
@@ -25,24 +26,39 @@ export function Chip(props: {
   readonly disabled?: boolean;
 }) {
   const small = props.size === "small";
+  const neutral = props.variant === "neutral";
   const layout = cn(
-    "flex-row items-center gap-1.5 rounded-2xl px-3",
-    small ? "py-1" : "min-h-8 py-1.5",
+    "flex-row items-center gap-1.5",
+    neutral
+      ? small
+        ? "rounded-lg px-2.5 py-1"
+        : "min-h-7 rounded-lg px-2.5 py-1"
+      : small
+        ? "rounded-2xl px-3 py-1"
+        : "min-h-8 rounded-2xl px-3 py-1.5",
   );
-  const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
+  const iconColor = props.selected
+    ? neutral
+      ? "accent-icon"
+      : "accent-primary-foreground"
+    : "accent-icon-muted";
   const content = (
     <>
       {props.icon ? (
         <SymbolView name={props.icon} size={15} tintColorClassName={iconColor} />
       ) : null}
       <AppText
-        textRole={small ? "caption" : "footnote"}
+        textRole={small || neutral ? "caption" : "footnote"}
         numberOfLines={small ? undefined : 1}
         className={cn(
           "shrink",
           !small && "max-w-[180px]",
           !small && "font-t3-medium",
-          props.selected ? "text-primary-foreground" : "text-foreground-muted",
+          props.selected
+            ? neutral
+              ? "font-t3-semibold text-foreground"
+              : "text-primary-foreground"
+            : "text-foreground-muted",
         )}
       >
         {props.label}
@@ -57,7 +73,7 @@ export function Chip(props: {
       <ChipGlass
         isInteractive
         colorScheme={props.colorScheme}
-        tintColorClassName={props.selected ? "accent-primary" : undefined}
+        tintColorClassName={props.selected && !neutral ? "accent-primary" : undefined}
         className={layout}
       >
         {content}
@@ -66,7 +82,15 @@ export function Chip(props: {
       <View
         className={cn(
           layout,
-          props.selected ? "bg-primary" : small ? "bg-grouped-card" : "bg-subtle",
+          props.selected
+            ? neutral
+              ? "border border-border bg-subtle-strong"
+              : "bg-primary"
+            : neutral
+              ? "border border-transparent bg-transparent"
+              : small
+                ? "bg-grouped-card"
+                : "bg-subtle",
         )}
       >
         {content}

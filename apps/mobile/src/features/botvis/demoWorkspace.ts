@@ -581,8 +581,59 @@ const demoMessagesByBotId: Record<string, DemoChatMessage[]> = {
   ],
 };
 
+let demoBotsState: BotRosterItem[] = [...DEMO_BOTS_INITIAL];
+
 export function getDemoBots(): BotRosterItem[] {
-  return [...DEMO_BOTS_INITIAL];
+  return [...demoBotsState];
+}
+
+export function createDemoBot(input: {
+  readonly name: string;
+  readonly customRoleLabel?: string | undefined;
+  readonly description?: string | undefined;
+  readonly instructions?: string | undefined;
+  readonly projectScope?: BotRosterItem["projectScope"] | undefined;
+}): BotRosterItem {
+  const now = new Date().toISOString();
+  const id = `demo-bot-${Date.now()}`;
+  const trimmedName = input.name.trim();
+  const trimmedDesc = input.description?.trim() || undefined;
+  const trimmedRole = input.customRoleLabel?.trim() || null;
+  const created: BotRosterItem = {
+    id,
+    name: trimmedName,
+    enabled: true,
+    description: trimmedDesc,
+    instructions: input.instructions?.trim() || undefined,
+    customRoleLabel: trimmedRole,
+    role: "domain",
+    projectScope: input.projectScope ?? { mode: "all" },
+    unread: 0,
+    needsAction: 0,
+    approvals: 0,
+    running: 0,
+    waiting: 0,
+    lastRunStatus: null,
+    lastMessagePreview: trimmedDesc ?? null,
+    lastMessageAt: now,
+    lastCompletedAt: null,
+    lastReadAt: now,
+    hasUnreadCompletion: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  demoBotsState = [created, ...demoBotsState];
+  demoMessagesByBotId[id] = [
+    {
+      id: `m-init-${Date.now()}`,
+      role: "assistant",
+      text: `Hi! I'm ${trimmedName}${trimmedRole ? ` (${trimmedRole})` : ""}. Send a message to start collaborating in Demo Workspace.`,
+      timestamp: "now",
+      badge: "Demo Preview",
+    },
+  ];
+  notifyDemoListeners();
+  return created;
 }
 
 export function getDemoProjects(): ProjectInstance[] {

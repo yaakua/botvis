@@ -17,6 +17,7 @@ type Config struct {
 	HeartbeatInterval time.Duration
 	RequestTimeout    time.Duration
 	MaxBodyBytes      int64
+	OTAUpdatesDir     string
 }
 
 // DefaultConfig returns sensible defaults for a relay node.
@@ -60,6 +61,7 @@ func ConfigFromEnv() Config {
 			cfg.RequestTimeout = time.Duration(sec) * time.Second
 		}
 	}
+	cfg.OTAUpdatesDir = strings.TrimSpace(os.Getenv("RELAY_OTA_DIR"))
 	return cfg
 }
 
@@ -101,5 +103,6 @@ func (c Config) normalized() Config {
 	if out.MaxBodyBytes <= 0 {
 		out.MaxBodyBytes = 64 << 20
 	}
+	out.OTAUpdatesDir = strings.TrimSpace(out.OTAUpdatesDir)
 	return out
 }

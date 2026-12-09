@@ -704,3 +704,62 @@ func TestMarkBotReadPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("expected HasUnreadCompletion=true after marking unread, got %+v", unreadRes)
 	}
 }
+
+func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T) {
+	env := setupRouterTestEnv(t)
+	ctx := context.Background()
+
+	bot, err := env.svc.CreateBot(ctx, domain.CreateBotInput{
+		Name:        "Ops Bot",
+		Description: "Server monitoring scope",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+
+	now := time.Now().UTC()
+	convCreated := now.Add(-5 * time.Minute).Format(time.RFC3339Nano)
+	msgTime := now.Add(-1 * time.Minute).Format(time.RFC3339Nano)
+
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversations (id, bot_id, title, scope, created_at, updated_at)
+		 VALUES ('conv-ops-1', ?, 'SSL 巡检', 'bot', ?, ?)`,
+		bot.ID, convCreated, msgTime,
+	); err != nil {
+		t.Fatalf("insert conversation: %v", err)
+	}
+
+	if _, err := env.st.DB().ExecContext(
+		ctx,
+		`INSERT INTO conversation_messages (id, conversation_id, sequence, sender_type, sender_id, kind, content_ref, content, metadata, created_at)
+		 VALUES ('msg-1', 'conv-ops-1', 1, 'bot', ?, 'text', 'inline', '', '{"status":"streaming","process":{"steps":[{"title":"Checking nginx TLS cert","status":"running"}]}}', ?)`,
+		bot.ID, msgTime,
+	); err != nil {
+		t.Fatalf("insert streaming message: %v", err)
+	}
+
+	roster, err := env.svc.ListBotRoster(ctx)
+	if err != nil {
+		t.Fatalf("ListBotRoster: %v", err)
+	}
+	var found *domain.BotRosterItem
+	for i := range roster {
+		if roster[i].ID == bot.ID {
+			found = &roster[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("bot %s not found in roster", bot.ID)
+	}
+	if found.Running != 1 {
+		t.Fatalf("expected Running=1 from streaming conversation, got %d", found.Running)
+	}
+	if found.LastMessagePreview == nil || *found.LastMessagePreview != "Checking nginx TLS cert" {
+		t.Fatalf("expected active process step preview, got %v", found.LastMessagePreview)
+	}
+	if found.LastMessageAt == nil || *found.LastMessageAt != msgTime {
+		t.Fatalf("expected LastMessageAt=%q, got %v", msgTime, found.LastMessageAt)
+	}
+}

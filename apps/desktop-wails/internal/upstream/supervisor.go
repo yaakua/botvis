@@ -264,34 +264,33 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		return err
 	}
 
-	telemetryR, telemetryW, err := os.Pipe()
-	if err != nil {
-		err = fmt.Errorf("create upstream telemetry pipe: %w", err)
-		s.setErrorStatus(err)
-		return err
-	}
-
-	useExtraBootFd := runtime.GOOS != "windows"
+	useExtraBootFd, bootstrapFd, telemetryFd := bootstrapPipeStrategy(runtime.GOOS)
 	var bootR, bootW *os.File
+	var telemetryR, telemetryW *os.File
 	var stdinPipe io.WriteCloser
-	bootstrapFd := 0
-	telemetryFd := 3
 
 	args := append([]string{}, s.opts.ExtraArgs...)
 	if useExtraBootFd {
 		bootR, bootW, err = os.Pipe()
 		if err != nil {
-			_ = telemetryR.Close()
-			_ = telemetryW.Close()
 			err = fmt.Errorf("create upstream bootstrap pipe: %w", err)
 			s.setErrorStatus(err)
 			return err
 		}
-		bootstrapFd = 3
-		telemetryFd = 4
+		if telemetryFd > 0 {
+			telemetryR, telemetryW, err = os.Pipe()
+			if err != nil {
+				_ = bootR.Close()
+				_ = bootW.Close()
+				err = fmt.Errorf("create upstream telemetry pipe: %w", err)
+				s.setErrorStatus(err)
+				return err
+			}
+		}
 	}
 	args = append(args, s.opts.EntryPath, "--bootstrap-fd", fmt.Sprintf("%d", bootstrapFd))
 	cmd := exec.Command(s.opts.NodeBinary, args...)
+	configureChildProcess(cmd)
 	if s.opts.RepoRoot != "" && fileExists(filepath.Join(s.opts.RepoRoot, "apps", "server", "dist", "bin.mjs")) {
 		cmd.Dir = s.opts.RepoRoot
 	} else if entryDir := filepath.Dir(s.opts.EntryPath); entryDir != "" {
@@ -304,11 +303,10 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		// Child inherits fd 3 = bootstrap pipe, fd 4 = telemetry pipe (matching DesktopBackendManager.ts).
 		cmd.ExtraFiles = []*os.File{bootR, telemetryR}
 	} else {
-		cmd.ExtraFiles = []*os.File{telemetryR}
+		// Go's os/exec does not support ExtraFiles on Windows, so pass the bootstrap envelope
+		// over stdin (fd 0) and omit desktopTelemetryFd.
 		stdinPipe, err = cmd.StdinPipe()
 		if err != nil {
-			_ = telemetryR.Close()
-			_ = telemetryW.Close()
 			s.setErrorStatus(err)
 			return err
 		}
@@ -325,8 +323,12 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		if stdinPipe != nil {
 			_ = stdinPipe.Close()
 		}
-		_ = telemetryR.Close()
-		_ = telemetryW.Close()
+		if telemetryR != nil {
+			_ = telemetryR.Close()
+		}
+		if telemetryW != nil {
+			_ = telemetryW.Close()
+		}
 	}
 
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -352,7 +354,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	if bootR != nil {
 		_ = bootR.Close()
 	}
-	_ = telemetryR.Close()
+	if telemetryR != nil {
+		_ = telemetryR.Close()
+	}
 
 	var ioWG sync.WaitGroup
 	ioWG.Add(2)
@@ -406,7 +410,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		if stdinPipe != nil {
 			_ = stdinPipe.Close()
 		}
-		_ = telemetryW.Close()
+		if telemetryW != nil {
+			_ = telemetryW.Close()
+		}
 		_ = cmd.Process.Kill()
 		<-waitDone
 		s.setErrorStatus(err)
@@ -417,7 +423,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		_, writeErr := bootW.Write(bootBytes)
 		closeErr := bootW.Close()
 		if writeErr != nil || closeErr != nil {
-			_ = telemetryW.Close()
+			if telemetryW != nil {
+				_ = telemetryW.Close()
+			}
 			_ = cmd.Process.Kill()
 			<-waitDone
 			err = fmt.Errorf("write bootstrap JSON to fd %d: %w", bootstrapFd, errors.Join(writeErr, closeErr))
@@ -428,7 +436,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		_, writeErr := stdinPipe.Write(bootBytes)
 		closeErr := stdinPipe.Close()
 		if writeErr != nil || closeErr != nil {
-			_ = telemetryW.Close()
+			if telemetryW != nil {
+				_ = telemetryW.Close()
+			}
 			_ = cmd.Process.Kill()
 			<-waitDone
 			err = fmt.Errorf("write bootstrap JSON to stdin: %w", errors.Join(writeErr, closeErr))
@@ -498,50 +508,58 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	shutdownLine, _ := json.Marshal(desktopShutdownRequest{
-		Version: 1,
-		Type:    "desktopShutdownRequest",
-	})
-	shutdownLine = append(shutdownLine, '\n')
-
 	if telemetryW != nil {
+		shutdownLine, _ := json.Marshal(desktopShutdownRequest{
+			Version: 1,
+			Type:    "desktopShutdownRequest",
+		})
+		shutdownLine = append(shutdownLine, '\n')
 		_, _ = telemetryW.Write(shutdownLine)
 		_ = telemetryW.Close()
+
+		grace := s.opts.StopGraceTimeout
+		if grace <= 0 {
+			grace = defaultStopGrace
+		}
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+
+		if ctx == nil {
+			ctx = context.Background()
+		}
+
+		select {
+		case err := <-waitDone:
+			return normalizeWaitErr(err)
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	} else {
+		select {
+		case err := <-waitDone:
+			return normalizeWaitErr(err)
+		default:
+		}
 	}
 
-	grace := s.opts.StopGraceTimeout
-	if grace <= 0 {
-		grace = defaultStopGrace
-	}
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	select {
-	case err := <-waitDone:
-		return normalizeWaitErr(err)
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-
-	if cmd.Process != nil {
+	if runtime.GOOS != "windows" && cmd.Process != nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-	}
-	termTimer := time.NewTimer(1500 * time.Millisecond)
-	defer termTimer.Stop()
-	select {
-	case err := <-waitDone:
-		return normalizeWaitErr(err)
-	case <-termTimer.C:
+		termTimer := time.NewTimer(1500 * time.Millisecond)
+		defer termTimer.Stop()
+		select {
+		case err := <-waitDone:
+			return normalizeWaitErr(err)
+		case <-termTimer.C:
+		}
 	}
 
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
 	err := <-waitDone
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	return normalizeWaitErr(err)
 }
 
@@ -1042,6 +1060,14 @@ func pickFreePort(host string) (int, error) {
 		return 0, errors.New("unexpected listener address type")
 	}
 	return addr.Port, nil
+}
+
+func bootstrapPipeStrategy(goos string) (useExtraBootFd bool, bootstrapFd int, telemetryFd int) {
+	if goos == "windows" {
+		// Go's os/exec does not support ExtraFiles on Windows, so fd >= 3 cannot be inherited.
+		return false, 0, 0
+	}
+	return true, 3, 4
 }
 
 func fileExists(path string) bool {

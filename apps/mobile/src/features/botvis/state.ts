@@ -9,7 +9,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
+import {
+  useEnvironmentServerConfig,
+  useProjects,
+  useServerConfigs,
+  useThreadShells,
+} from "../../state/entities";
 import {
   startOpeningEnvironmentThread,
   steadyNavigationThreadShellsAtom,
@@ -23,13 +28,23 @@ import {
   isBotvisDemoEnvironmentId,
   useBotvisDemoMode,
 } from "./demoWorkspace";
-import { type BotLocalReadOverride, resolveMarkReadTimestamp } from "./botsList.logic";
+import {
+  type BotLocalReadOverride,
+  isThreadStatusRunning,
+  resolveMarkReadTimestamp,
+} from "./botsList.logic";
 import { useBotvisMobileLocale, type BotvisMobileLocale } from "./i18n";
 import {
   isBotConversationThreadId,
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
 } from "./projectIdentity";
+import {
+  computeBotsTabStatusCounts,
+  computeProjectsTabStatusCounts,
+  resolveWorkspaceTabStatusBadge,
+  type WorkspaceTabStatusBadge,
+} from "./tabStatus.logic";
 import type {
   BotRosterItem,
   Conversation,
@@ -60,6 +75,67 @@ export function useBotvisRefreshVersion(): number {
     subscribeBotvisMobileRefresh,
     () => refreshVersion,
     () => refreshVersion,
+  );
+}
+
+let createBotSheetRequestVersion = 0;
+const createBotSheetListeners = new Set<() => void>();
+
+export function requestOpenCreateBotSheet(): void {
+  createBotSheetRequestVersion += 1;
+  for (const listener of createBotSheetListeners) {
+    listener();
+  }
+}
+
+function subscribeCreateBotSheetRequest(listener: () => void): () => void {
+  createBotSheetListeners.add(listener);
+  return () => {
+    createBotSheetListeners.delete(listener);
+  };
+}
+
+export function useCreateBotSheetRequestVersion(): number {
+  return useSyncExternalStore(
+    subscribeCreateBotSheetRequest,
+    () => createBotSheetRequestVersion,
+    () => createBotSheetRequestVersion,
+  );
+}
+
+let quickSettingsDrawerOpen = false;
+const quickSettingsDrawerListeners = new Set<() => void>();
+
+function notifyQuickSettingsDrawerListeners(): void {
+  for (const listener of quickSettingsDrawerListeners) {
+    listener();
+  }
+}
+
+export function openQuickSettingsDrawer(): void {
+  if (quickSettingsDrawerOpen) return;
+  quickSettingsDrawerOpen = true;
+  notifyQuickSettingsDrawerListeners();
+}
+
+export function closeQuickSettingsDrawer(): void {
+  if (!quickSettingsDrawerOpen) return;
+  quickSettingsDrawerOpen = false;
+  notifyQuickSettingsDrawerListeners();
+}
+
+function subscribeQuickSettingsDrawer(listener: () => void): () => void {
+  quickSettingsDrawerListeners.add(listener);
+  return () => {
+    quickSettingsDrawerListeners.delete(listener);
+  };
+}
+
+export function useQuickSettingsDrawerOpen(): boolean {
+  return useSyncExternalStore(
+    subscribeQuickSettingsDrawer,
+    () => quickSettingsDrawerOpen,
+    () => quickSettingsDrawerOpen,
   );
 }
 
@@ -430,6 +506,37 @@ const EMPTY_SETTLED_STATE: WorkspaceSnapshotSettledState = {
   error: null,
 };
 
+const snapshotCacheByEnv = new Map<EnvironmentId, WorkspaceSnapshotData>();
+const snapshotCacheListeners = new Set<() => void>();
+
+function publishWorkspaceSnapshotCache(snapshot: WorkspaceSnapshotData): void {
+  if (snapshot.environmentId === null) return;
+  snapshotCacheByEnv.set(snapshot.environmentId, snapshot);
+  for (const listener of snapshotCacheListeners) {
+    listener();
+  }
+}
+
+function subscribeWorkspaceSnapshotCache(listener: () => void): () => void {
+  snapshotCacheListeners.add(listener);
+  return () => {
+    snapshotCacheListeners.delete(listener);
+  };
+}
+
+function useCachedBotvisWorkspaceSnapshot(
+  environmentId: EnvironmentId | null,
+): WorkspaceSnapshotData {
+  const getSnapshot = useCallback(
+    () =>
+      environmentId !== null
+        ? (snapshotCacheByEnv.get(environmentId) ?? EMPTY_SNAPSHOT_DATA)
+        : EMPTY_SNAPSHOT_DATA,
+    [environmentId],
+  );
+  return useSyncExternalStore(subscribeWorkspaceSnapshotCache, getSnapshot, getSnapshot);
+}
+
 async function syncMissingWorkspaceProjectsOnce(
   targetEnvId: EnvironmentId,
   existingProjects: ReadonlyArray<ProjectInstance>,
@@ -472,6 +579,7 @@ async function syncMissingWorkspaceProjectsOnce(
 }
 
 const BOTVIS_SILENT_POLL_INTERVAL_MS = 15_000;
+const BOTVIS_RUNNING_POLL_INTERVAL_MS = 3_000;
 const BOTVIS_SHELL_SYNC_DEBOUNCE_MS = 400;
 
 export function useBotvisWorkspaceSnapshot(
@@ -481,7 +589,7 @@ export function useBotvisWorkspaceSnapshot(
   const environments = useWorkspaceEnvironments();
   const workspaceProjects = useProjects();
   const serverConfig = useEnvironmentServerConfig(environmentId);
-  const liveThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const liveThreadShells = useThreadShells();
 
   const envEntry = useMemo(
     () =>
@@ -532,7 +640,9 @@ export function useBotvisWorkspaceSnapshot(
       if (thread.environmentId !== environmentId || !isBotConversationThreadId(thread.id)) {
         continue;
       }
-      parts.push(`${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}`);
+      parts.push(
+        `${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}:${thread.itemCount}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.providerStartingLabel ?? ""}`,
+      );
     }
     return parts.join("|");
   }, [environmentId, liveThreadShells]);
@@ -580,13 +690,15 @@ export function useBotvisWorkspaceSnapshot(
         const nextProjects = (syncedProjects ?? rawProjects).filter(
           (proj) => !isInternalBotvisChatProject(proj),
         );
-        setData({
+        const nextSnapshot: WorkspaceSnapshotData = {
           environmentId,
           bots,
           conversations: sortConversationsNewestFirst(conversations),
           projects: nextProjects,
           schedules,
-        });
+        };
+        publishWorkspaceSnapshotCache(nextSnapshot);
+        setData(nextSnapshot);
         setSettled({
           environmentId,
           version,
@@ -660,13 +772,15 @@ export function useBotvisWorkspaceSnapshot(
     );
     if (seq === requestSeqRef.current) {
       if (result.ok) {
-        setData({
+        const nextSnapshot: WorkspaceSnapshotData = {
           environmentId,
           bots: result.bots,
           conversations: result.conversations,
           projects: result.projects,
           schedules: result.schedules,
-        });
+        };
+        publishWorkspaceSnapshotCache(nextSnapshot);
+        setData(nextSnapshot);
         setSettled({
           environmentId,
           version: targetVersion,
@@ -697,13 +811,15 @@ export function useBotvisWorkspaceSnapshot(
         attemptedSyncPathsRef.current,
       );
       if (seq === requestSeqRef.current && result.ok) {
-        setData({
+        const nextSnapshot: WorkspaceSnapshotData = {
           environmentId,
           bots: result.bots,
           conversations: result.conversations,
           projects: result.projects,
           schedules: result.schedules,
-        });
+        };
+        publishWorkspaceSnapshotCache(nextSnapshot);
+        setData(nextSnapshot);
         setSettled({
           environmentId,
           version: targetVersion,
@@ -715,6 +831,21 @@ export function useBotvisWorkspaceSnapshot(
     }
   }, [environmentId, isEnvConnected]);
 
+  const hasActiveRunningBot = useMemo(() => {
+    if (environmentId === null) return false;
+    if (data.environmentId === environmentId && data.bots.some((bot) => bot.running > 0)) {
+      return true;
+    }
+    return liveThreadShells.some(
+      (thread) =>
+        thread.environmentId === environmentId &&
+        thread.archivedAt === null &&
+        thread.deletedAt === null &&
+        isBotConversationThreadId(thread.id) &&
+        isThreadStatusRunning(thread.runtime?.status),
+    );
+  }, [data.bots, data.environmentId, environmentId, liveThreadShells]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently sync PC read/completion state when app returns to foreground or on periodic active poll
   useEffect(() => {
     if (environmentId === null || !isEnvConnected) {
@@ -723,16 +854,19 @@ export function useBotvisWorkspaceSnapshot(
     const unsubscribeActive = subscribeAppActive(() => {
       void silentRefresh();
     });
+    const pollIntervalMs = hasActiveRunningBot
+      ? BOTVIS_RUNNING_POLL_INTERVAL_MS
+      : BOTVIS_SILENT_POLL_INTERVAL_MS;
     const intervalId = setInterval(() => {
       if (isAppActive()) {
         void silentRefresh();
       }
-    }, BOTVIS_SILENT_POLL_INTERVAL_MS);
+    }, pollIntervalMs);
     return () => {
       unsubscribeActive();
       clearInterval(intervalId);
     };
-  }, [environmentId, isEnvConnected, silentRefresh]);
+  }, [environmentId, hasActiveRunningBot, isEnvConnected, silentRefresh]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently refresh bot roster when live bot thread shells update
   useEffect(() => {
@@ -776,6 +910,54 @@ export function useBotvisWorkspaceSnapshot(
     refresh,
     silentRefresh,
   };
+}
+
+export interface WorkspaceTabStatusBadges {
+  readonly bots: WorkspaceTabStatusBadge;
+  readonly projects: WorkspaceTabStatusBadge;
+}
+
+export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  const cachedSnapshot = useCachedBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
+  const workspaceProjects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const threadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+
+  return useMemo(() => {
+    const scratchRootsByEnv = new Map<string, string | undefined>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
+    }
+
+    const botsCounts = computeBotsTabStatusCounts({
+      environmentId: primaryEnv.environmentId,
+      bots: cachedSnapshot.bots,
+      conversations: cachedSnapshot.conversations,
+      threads: threadShells,
+      localReadState,
+    });
+    const projectsCounts = computeProjectsTabStatusCounts({
+      environmentId: primaryEnv.environmentId,
+      workspaceProjects,
+      threads: threadShells,
+      scratchRootsByEnv,
+    });
+
+    return {
+      bots: resolveWorkspaceTabStatusBadge(botsCounts),
+      projects: resolveWorkspaceTabStatusBadge(projectsCounts),
+    };
+  }, [
+    cachedSnapshot.bots,
+    cachedSnapshot.conversations,
+    localReadState,
+    primaryEnv.environmentId,
+    serverConfigs,
+    threadShells,
+    workspaceProjects,
+  ]);
 }
 
 export function useBotManagedProjects(

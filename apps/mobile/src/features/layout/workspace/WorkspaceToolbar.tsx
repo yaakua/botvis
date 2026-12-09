@@ -5,8 +5,7 @@ import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigat
 import { use, useCallback, useEffect, useRef } from "react";
 import { isDuoDevice } from "../../../lib/device-type";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-import { createNativeHeaderMenu } from "../../../components/ui/nativeHeaderMenu.ios";
-import { useSettingsEnvironmentMenu } from "../../settings/components/SettingsEnvironmentFilterHeader";
+import { requestOpenCreateBotSheet } from "../../botvis/state";
 import type { SearchBarCommands } from "react-native-screens";
 
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../../native/native-glass";
@@ -58,7 +57,6 @@ export function WorkspaceToolbar(props: {
   const { layout, togglePrimarySidebar } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const searchRef = useRef<SearchBarCommands>(null);
-  const settingsMenu = useSettingsEnvironmentMenu();
   // The Settings list takes the selected tab's place, so search follows it.
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
@@ -197,13 +195,20 @@ export function WorkspaceToolbar(props: {
       />
       {/* UIKit lays trailing items out from the edge inward. */}
       {workspace.settingsOpen ? (
-        <Toolbar placement="right">
-          {searchButton}
-          {createNativeHeaderMenu(settingsMenu)}
-        </Toolbar>
+        searchButton ? (
+          <Toolbar placement="right">{searchButton}</Toolbar>
+        ) : null
       ) : (
         <Toolbar placement="right">
           {searchButton}
+          {selectedTab === "bots" ? (
+            <Toolbar.Button
+              identifier="workspace-create-bot"
+              accessibilityLabel={gt("Create Bot")}
+              icon="plus"
+              onPress={requestOpenCreateBotSheet}
+            />
+          ) : null}
           {nativeToolbarCompose && foldedSearch ? <Toolbar.Spacer width={8} /> : null}
           {composeButton}
           {compose === null ||

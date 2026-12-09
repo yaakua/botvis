@@ -170,4 +170,9 @@ describe("acknowledgeComposerNativeEvent", () => {
     expect(acknowledgeComposerNativeEvent(76, 77)).toBe(77);
     expect(acknowledgeComposerNativeEvent(77, 77)).toBeNull();
   });
+
+  it("drops native edits stamped before a parent reset generation and accepts post-reset edits", () => {
+    expect(acknowledgeComposerNativeEvent(10, 11, 2, 1)).toBeNull();
+    expect(acknowledgeComposerNativeEvent(10, 11, 2, 2)).toBe(11);
+  });
 });

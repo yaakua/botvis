@@ -13,7 +13,6 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import { useProjects } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
-import { isBotConversationThreadId } from "../botvis/projectIdentity";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import {
@@ -52,13 +51,10 @@ export function HomeRouteScreen() {
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
   // Stop rebuilding the streaming thread list while Thread covers Home.
+  // Include both Bot conversations and project sessions in the global Sessions feed.
   const visible = useHomeRouteVisible();
-  const rawThreads = useLaunchingThreads(
+  const threads = useLaunchingThreads(
     useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, visible),
-  );
-  const threads = useMemo(
-    () => rawThreads.filter((thread) => !isBotConversationThreadId(thread.id)),
-    [rawThreads],
   );
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();

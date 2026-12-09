@@ -90,6 +90,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
+  private var resetGeneration = 0
 
   init {
     editor.setBackgroundColor(Color.TRANSPARENT)
@@ -123,6 +124,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
         payload + mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "resetGeneration" to resetGeneration,
           "selection" to currentSelectionPayload(),
         )
       )
@@ -167,6 +169,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
         mapOf(
           "value" to editor.text.toString(),
           "eventCount" to nativeEventCount,
+          "resetGeneration" to resetGeneration,
           "text" to text,
           "selection" to currentSelectionPayload(start, end),
         ),
@@ -202,6 +205,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
               "value" to nextValue,
               "selection" to selection,
               "eventCount" to nativeEventCount,
+              "resetGeneration" to resetGeneration,
             ),
           )
           emitContentSizeIfNeeded()
@@ -226,10 +230,18 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
       return
     }
     val mostRecentEventCount = document.optInt("mostRecentEventCount", -1)
-    if (mostRecentEventCount < nativeEventCount) return
+    val nextResetGeneration = document.optInt("resetGeneration", 0)
+    // A parent reset (a send clear or draft switch) wins over native edits it could not see;
+    // JS drops their events by generation, so the revision restarts where the parent acknowledged.
+    val isReset = nextResetGeneration > resetGeneration
+    if (!isReset && mostRecentEventCount < nativeEventCount) return
+    if (isReset) {
+      resetGeneration = nextResetGeneration
+      nativeEventCount = mostRecentEventCount.coerceAtLeast(0)
+    }
 
     val value = document.optString("value")
-    if (document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
+    if (document.optBoolean("isNativeEcho") && !isReset && editor.text.toString() != value) return
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
@@ -242,6 +254,9 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     try {
       if (valueChanged) {
         editor.setText(value)
+        if (isReset) {
+          context.getSystemService(InputMethodManager::class.java)?.restartInput(editor)
+        }
       }
       tokensJson = nextTokensJson
       tokens = nextTokens
@@ -447,6 +462,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
         "value" to editor.text.toString(),
         "selection" to currentSelectionPayload(start, end),
         "eventCount" to nativeEventCount,
+        "resetGeneration" to resetGeneration,
       ),
     )
   }

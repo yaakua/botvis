@@ -106,10 +106,31 @@ describe("inline code that names a file", () => {
     }
   });
 
-  it("keeps commands, identifiers and URLs as code", () => {
+  it("keeps commands and identifiers as code while linking inline URLs", () => {
     const markdown =
-      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, call `useMemo`, open `https://example.com/a.ts`.";
+      "Run `vp test run`, `/usr/bin/python3 -m venv .venv`, `curl http://localhost:4325`, call `useMemo`.";
     expect(rewrite(markdown)).toBe(markdown);
+    expect(rewrite("当前服务状态：`http://localhost:4325/api/health` 正常。")).toBe(
+      "当前服务状态：[http://localhost:4325/api/health](<http://localhost:4325/api/health>) 正常。",
+    );
+    expect(rewrite("open `https://example.com/a.ts`.")).toBe(
+      "open [https://example.com/a.ts](<https://example.com/a.ts>).",
+    );
+  });
+
+  it("links localhost, LAN IP, and CJK-adjacent URLs in prose without swallowing trailing punctuation", () => {
+    expect(
+      rewrite(
+        "- 桌面端预览：http://localhost:4325\n- 手机端同局域网预览：http://192.168.0.109:4325\n- 状态（http://localhost:4325/api/health），正常。",
+      ),
+    ).toBe(
+      "- 桌面端预览：[http://localhost:4325](<http://localhost:4325>)\n- 手机端同局域网预览：[http://192.168.0.109:4325](<http://192.168.0.109:4325>)\n- 状态（[http://localhost:4325/api/health](<http://localhost:4325/api/health>)），正常。",
+    );
+    expect(rewrite("See (http://localhost:4325/test.) and http://[::1]:4325/ok.")).toBe(
+      String.raw`See ([http://localhost:4325/test](<http://localhost:4325/test>).) and [http://\[::1\]:4325/ok](<http://[::1]:4325/ok>).`,
+    );
+    const fenced = "```\nhttp://localhost:4325\n```\n\n[Preview](http://localhost:4325)";
+    expect(rewrite(fenced)).toBe(fenced);
   });
 
   it("leaves fenced code blocks and code already inside a link alone", () => {

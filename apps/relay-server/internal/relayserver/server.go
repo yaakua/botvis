@@ -79,6 +79,9 @@ func NewServer(cfg Config) *Server {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /v1/ping", s.handlePing)
 	mux.HandleFunc("OPTIONS /v1/ping", s.handlePingOptions)
+	mux.HandleFunc("GET /v1/mobile/updates/manifest", s.handleMobileUpdatesManifest)
+	mux.HandleFunc("GET /v1/mobile/updates/assets", s.handleMobileUpdatesAsset)
+	mux.HandleFunc("GET /v1/mobile/updates/status", s.handleMobileUpdatesStatus)
 	mux.HandleFunc("GET /v1/tunnel", s.handleTunnel)
 	mux.HandleFunc("/m/", s.handleMachineProxy)
 	s.handler = mux

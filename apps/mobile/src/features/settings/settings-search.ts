@@ -91,13 +91,6 @@ const SETTINGS_SEARCH_TERMS = {
     msg("locale", { $context: "settings search keyword" }),
     msg("translation", { $context: "settings search keyword" }),
     msg("english", { $context: "settings search keyword" }),
-    msg("project grouping", { $context: "settings search keyword" }),
-    msg("group projects", { $context: "settings search keyword" }),
-    msg("organization", { $context: "settings search keyword" }),
-    msg("sidebar", { $context: "settings search keyword" }),
-    msg("working section", { $context: "settings search keyword" }),
-    msg("new threads", { $context: "settings search keyword" }),
-    msg("last project", { $context: "settings search keyword" }),
   ],
   SettingsThreads: [
     msg("new threads", { $context: "settings search keyword" }),

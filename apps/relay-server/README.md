@@ -12,6 +12,9 @@ Lightweight, stateless, pure-Go relay server for Botvis zero-login remote access
 | --- | --- |
 | `GET /healthz` | Node health, region metadata, and active tunnel count |
 | `GET /v1/ping` | CORS-enabled latency probe (`{ ok, region, label, serverTime }`) |
+| `GET /v1/mobile/updates/manifest` | Expo Updates v1 OTA manifest endpoint (`expo-platform`, `expo-runtime-version`) |
+| `GET /v1/mobile/updates/assets` | Immutable OTA bundle and asset downloads referenced by manifest |
+| `GET /v1/mobile/updates/status` | Lists loaded OTA releases per runtimeVersion |
 | `GET /v1/tunnel` | WebSocket endpoint for desktop host outbound tunnel registration (`?machineId=<id>`) |
 | `ANY /m/{machineId}/...` | Transparent HTTP, SSE, and WebSocket forwarding to the registered host |
 
@@ -26,6 +29,7 @@ Lightweight, stateless, pure-Go relay server for Botvis zero-login remote access
 | `RELAY_SHARED_SECRET` | _(empty)_ | Optional anti-abuse secret checked via `X-Botvis-Relay-Secret`, `Authorization: Bearer`, or `auth_hello.proof` |
 | `RELAY_HEARTBEAT_INTERVAL_MS` | `15000` | Heartbeat interval advertised in `auth_ack` |
 | `RELAY_REQUEST_TIMEOUT_SEC` | `60` | Per-request timeout for non-streaming HTTP calls |
+| `RELAY_OTA_DIR` | _(empty)_ | Optional local directory of exported Expo OTA releases (`<dir>/<runtimeVersion>/<releaseId>/metadata.json`) |
 
 ## Quick Deployment (Docker + Caddy)
 

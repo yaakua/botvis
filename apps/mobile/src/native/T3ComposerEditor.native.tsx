@@ -45,17 +45,20 @@ import type { ComposerEditorProps, ComposerEditorSelection } from "./T3ComposerE
 const NATIVE_MODULE_NAME = "T3ComposerEditor";
 const EMPTY_SKILLS: NonNullable<ComposerEditorProps["skills"]> = [];
 const EMPTY_MODELS: NonNullable<ComposerEditorProps["models"]> = [];
+const NO_RESET = () => 0;
 
 type NativeEditorEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
+  readonly resetGeneration?: number;
 }>;
 
 type NativeSelectionEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly selection: ComposerEditorSelection;
   readonly eventCount: number;
+  readonly resetGeneration?: number;
 }>;
 
 type NativePasteImagesEvent = NativeSyntheticEvent<{
@@ -65,6 +68,7 @@ type NativePasteImagesEvent = NativeSyntheticEvent<{
 type NativePasteTextEvent = NativeSyntheticEvent<{
   readonly value: string;
   readonly eventCount: number;
+  readonly resetGeneration?: number;
   readonly text: string;
   readonly selection: ComposerEditorSelection;
 }>;
@@ -144,12 +148,15 @@ export function ComposerEditor({
   onContentSizeChange,
   onSubmit,
   contentInsetVertical = 0,
+  readResetGeneration = NO_RESET,
   ...props
 }: ComposerEditorProps) {
   const nativeRef = useRef<NativeComposerEditorRef>(null);
   const mostRecentEventCountRef = useRef(0);
   const [mostRecentEventCount, setMostRecentEventCount] = useState(0);
   const [, forceNativeEventRender] = useState(0);
+  // Native stamps every event with the reset generation it had applied.
+  const nativeResetGenerationRef = useRef(0);
   // Start history empty so restored drafts or recycled views receive a non-echo controlled payload.
   const nativeEventSnapshotsRef = useRef<ComposerNativeEventSnapshot[]>([]);
   // Tokens advance from the previous committed value; render-phase state keeps
@@ -241,13 +248,17 @@ export function ComposerEditor({
   // (value, selection) lags the acknowledged native state is stamped behind
   // the native revision and rejected by the editor instead of re-applying a
   // stale caret or stale text mid-typing.
+  const resetGeneration = readResetGeneration();
   /* oxlint-disable react/refs -- Native controlled edits must reconcile against the last acknowledged native event before sending the next payload. */
-  const controlledEventCount = resolveComposerControlledEventCount(
-    props.value,
-    selection ?? null,
-    mostRecentEventCount,
-    nativeEventSnapshotsRef.current,
-  );
+  const controlledEventCount =
+    resetGeneration > nativeResetGenerationRef.current
+      ? mostRecentEventCount
+      : resolveComposerControlledEventCount(
+          props.value,
+          selection ?? null,
+          mostRecentEventCount,
+          nativeEventSnapshotsRef.current,
+        );
   const acknowledgesLatestNativeEvent = isComposerNativeEcho(
     props.value,
     selection ?? null,
@@ -263,6 +274,7 @@ export function ComposerEditor({
     tokensJson,
     mostRecentEventCount: controlledEventCount,
     isNativeEcho,
+    resetGeneration,
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes native editor event snapshots once a committed payload acknowledges them
   useEffect(() => {
@@ -291,15 +303,29 @@ export function ComposerEditor({
     nativeEventSnapshotsRef,
   ]);
   const acceptNativeEvent = useCallback(
-    (eventCount: number, value: string, nextSelection: ComposerEditorSelection) => {
-      const acknowledgedEventCount = acknowledgeComposerNativeEvent(
-        mostRecentEventCountRef.current,
-        eventCount,
-      );
+    (
+      eventCount: number,
+      value: string,
+      nextSelection: ComposerEditorSelection,
+      incomingResetGeneration?: number,
+    ) => {
+      // Read at delivery: a send can clear the draft in the same batch, before this view re-renders.
+      const acknowledgedEventCount =
+        typeof incomingResetGeneration === "number"
+          ? acknowledgeComposerNativeEvent(
+              mostRecentEventCountRef.current,
+              eventCount,
+              readResetGeneration(),
+              incomingResetGeneration,
+            )
+          : acknowledgeComposerNativeEvent(mostRecentEventCountRef.current, eventCount);
       if (acknowledgedEventCount === null) {
         return false;
       }
       mostRecentEventCountRef.current = acknowledgedEventCount;
+      if (typeof incomingResetGeneration === "number") {
+        nativeResetGenerationRef.current = incomingResetGeneration;
+      }
       nativeEventSnapshotsRef.current.push({
         eventCount: acknowledgedEventCount,
         value,
@@ -307,7 +333,7 @@ export function ComposerEditor({
       });
       return acknowledgedEventCount;
     },
-    [nativeEventSnapshotsRef],
+    [nativeEventSnapshotsRef, readResetGeneration],
   );
   const { systemColorsActive } = useAppearancePreferences();
   const themeJson = JSON.stringify({
@@ -357,6 +383,7 @@ export function ComposerEditor({
             event.nativeEvent.eventCount,
             event.nativeEvent.value,
             event.nativeEvent.selection,
+            event.nativeEvent.resetGeneration,
           );
           if (acknowledgedEventCount === false) return;
           onChangeText(event.nativeEvent.value);
@@ -369,6 +396,7 @@ export function ComposerEditor({
             event.nativeEvent.eventCount,
             event.nativeEvent.value,
             event.nativeEvent.selection,
+            event.nativeEvent.resetGeneration,
           );
           if (acknowledgedEventCount === false) return;
           // Android selection events may precede text changes; publish text and revision together to reject stale drafts.
@@ -387,6 +415,7 @@ export function ComposerEditor({
             paste.eventCount,
             paste.value,
             paste.selection,
+            paste.resetGeneration,
           );
           if (acknowledgedEventCount === false) return;
           onChangeText(paste.value);
@@ -401,6 +430,7 @@ export function ComposerEditor({
             paste.eventCount,
             paste.value,
             paste.selection,
+            paste.resetGeneration,
           );
           if (acknowledgedEventCount === false) return;
           // Sync before capturing async paste targets; props may lag the last native keystroke.

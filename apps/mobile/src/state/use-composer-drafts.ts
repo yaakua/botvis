@@ -126,8 +126,8 @@ function markComposerDraftReset(draftKey: string): void {
 
 /**
  * Raised when a draft's text is replaced outright (sent, discarded), or when the editor switches
- * drafts. iOS editor events read it synchronously, so an edit the editor made before applying the
- * reset cannot restore the text or land in the next draft. Android ignores it.
+ * drafts. Native editor events read it synchronously, so an edit the editor made before applying
+ * the reset cannot restore the text or land in the next draft.
  */
 export function useComposerDraftResetGeneration(draftKey: string | null): () => number {
   const atom = draftKey === null ? NO_COMPOSER_DRAFT_RESET_ATOM : composerDraftResetAtom(draftKey);
@@ -1470,36 +1470,58 @@ export function appendComposerDraftAttachments(
             options?.maxAttachments ?? PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
           ) - retained.attachments.length,
         );
-    const contextCapacity =
+    const needsInlineReference = (attachment: DraftComposerAttachment) =>
+      attachment.type !== "image";
+    let remainingContextSlots =
       options?.appendReference && !options.restore
         ? Math.max(0, COMPOSER_CONTEXT_MAX_RECORDS - (retained.context?.records.length ?? 0))
-        : attachments.length;
-    const accepted = attachments.slice(0, Math.min(remaining, contextCapacity));
-    rejected = attachments.slice(accepted.length);
+        : Number.POSITIVE_INFINITY;
+    const accepted: DraftComposerAttachment[] = [];
+    const overflow: DraftComposerAttachment[] = [];
+    for (const attachment of attachments) {
+      if (accepted.length >= remaining) {
+        overflow.push(attachment);
+        continue;
+      }
+      if (options?.appendReference && needsInlineReference(attachment)) {
+        if (remainingContextSlots <= 0) {
+          overflow.push(attachment);
+          continue;
+        }
+        remainingContextSlots -= 1;
+      }
+      accepted.push(attachment);
+    }
+    rejected = overflow;
     if (accepted.length === 0) {
       return current;
     }
     let draft = { ...existing, attachments: [...existing.attachments, ...accepted] };
     if (options?.appendReference) {
-      const records = accepted.map((attachment) => attachmentContextRecord(attachment));
-      const inserted = draftWithInsertedContext(
-        draftKey,
-        draft,
-        {
-          text: records.map(formatComposerContextReference).join(" "),
-          context: { version: 1, records },
-        },
-        options.insertion,
-        options.restore ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
-      );
-      if (!inserted) {
-        rejected = attachments;
-        return current;
+      // Images already render directly as thumbnails in the attachment strip, so skip inserting
+      // inline filename chips into the text box where they consume input space.
+      const referenced = accepted.filter(needsInlineReference);
+      if (referenced.length > 0) {
+        const records = referenced.map((attachment) => attachmentContextRecord(attachment));
+        const inserted = draftWithInsertedContext(
+          draftKey,
+          draft,
+          {
+            text: records.map(formatComposerContextReference).join(" "),
+            context: { version: 1, records },
+          },
+          options.insertion,
+          options.restore ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
+        );
+        if (!inserted) {
+          rejected = attachments;
+          return current;
+        }
+        draft = { ...inserted, attachments: [...inserted.attachments] };
+        removed = existing.attachments.filter(
+          (attachment) => !draft.attachments.includes(attachment),
+        );
       }
-      draft = { ...inserted, attachments: [...inserted.attachments] };
-      removed = existing.attachments.filter(
-        (attachment) => !draft.attachments.includes(attachment),
-      );
     }
     return {
       ...current,

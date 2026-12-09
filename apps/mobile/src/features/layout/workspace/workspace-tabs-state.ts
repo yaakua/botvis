@@ -48,6 +48,9 @@ export function workspaceTabOf(
   if (routeName === "DemoConversation") return "bots";
   if (routeName === "ScheduleDetail") return "schedules";
   if (routeName === "Thread") {
+    if (currentTab === "threads") {
+      return "threads";
+    }
     const rawThreadId =
       params && typeof params === "object" && "threadId" in params
         ? (params as { readonly threadId?: unknown }).threadId

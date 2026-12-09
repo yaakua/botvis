@@ -13,13 +13,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
+import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
-import { useContentTopInset } from "../../components/ui/useBarInset";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { uuidv4 } from "../../lib/uuid";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
@@ -32,6 +33,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
+import { BotsHeaderControls } from "./BotsHeaderControls";
 import {
   ProjectSessionsSheet,
   formatWorkspacePathTail,
@@ -47,7 +49,7 @@ import {
 } from "./projectIdentity";
 import {
   buildProjectInlineSessionsSummary,
-  resolveProjectSessionStatusTone,
+  resolveProjectSessionDotClassName,
 } from "./projectSessions.logic";
 import { useBotvisWorkspaceSnapshot, usePrimaryBotvisEnvironment } from "./state";
 import type { ProjectInstance } from "./types";
@@ -99,6 +101,7 @@ function buildProjectCardEntries(input: {
 
   const entries: ProjectCardEntry[] = [];
   for (const project of input.workspaceProjects) {
+    if (input.primaryEnvId !== null && project.environmentId !== input.primaryEnvId) continue;
     const scratchRoot = input.scratchRootsByEnv.get(project.environmentId);
     if (isScratchProject(project, scratchRoot)) continue;
     if (
@@ -191,7 +194,7 @@ export function ProjectsTabScreen(
   const selectDetail = useSelectWorkspaceDetail();
   const selectTab = useSelectWorkspaceTab();
   const insets = useSafeAreaInsets();
-  const contentTopInset = useContentTopInset();
+  const barOverlap = useBarOverlap();
   const columnSafeBottom = useNativeColumnLayoutMetrics()?.safeArea.bottom;
   const bottomSafeArea =
     Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
@@ -264,10 +267,13 @@ export function ProjectsTabScreen(
 
   const activeProjectsCount = allEntries.filter((entry) => entry.priorityCount > 0).length;
   const totalActiveSessions = allEntries.reduce((sum, entry) => sum + entry.activeCount, 0);
+  const totalAbnormalSessions = allEntries.reduce((sum, entry) => sum + entry.abnormalCount, 0);
+  const totalUnreadSessions = allEntries.reduce((sum, entry) => sum + entry.unreadCount, 0);
   const selectedTarget =
     selectedProjectKey === null
       ? null
       : (allEntries.find((entry) => entry.key === selectedProjectKey) ?? null);
+  const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
 
   const startNewSessionInProject = (project: EnvironmentProject) => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -298,120 +304,152 @@ export function ProjectsTabScreen(
 
   return (
     <View className="flex-1 bg-screen">
-      <WorkspaceListHeader
-        accessibilityLabel={t("Botvis, Projects", "Botvis, 项目")}
-        tab="projects"
-        onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
-        onOpenSettings={workspace ? () => selectTab("settings") : undefined}
-        sidebar={props.sidebar}
-        search={{
-          value: searchQuery,
-          onChangeText: setSearchQuery,
-          placeholder: t("Search projects", "搜索项目"),
-          accessibilityLabel: t("Search projects", "搜索项目"),
-        }}
-        filter={{
-          customized: filterMode !== "all",
-          items: [
-            {
-              id: "all",
-              title: t("All projects", "全部项目"),
-              selected: filterMode === "all",
-              onPress: () => setFilterMode("all"),
-            },
-            {
-              id: "active",
-              title: t("Active / Unread / Alert", "运行中 / 未读 / 异常"),
-              selected: filterMode === "active",
-              onPress: () => setFilterMode("active"),
-            },
-          ],
-        }}
-      />
+      {Platform.OS === "android" ? (
+        <AppBar
+          title={t("Botvis, Projects", "Botvis, 项目")}
+          titleContent={
+            <BotsHeaderControls mode="projects" onOpenEnvironments={openEnvironments} />
+          }
+          search={{
+            value: searchQuery,
+            onChangeText: setSearchQuery,
+            placeholder: t("Search projects", "搜索项目"),
+            accessibilityLabel: t("Search projects", "搜索项目"),
+          }}
+        />
+      ) : (
+        <WorkspaceListHeader
+          accessibilityLabel={t("Botvis, Projects", "Botvis, 项目")}
+          tab="projects"
+          onOpenEnvironments={openEnvironments}
+          onOpenSettings={workspace ? () => selectTab("settings") : undefined}
+          sidebar={props.sidebar}
+          search={{
+            value: searchQuery,
+            onChangeText: setSearchQuery,
+            placeholder: t("Search projects", "搜索项目"),
+            accessibilityLabel: t("Search projects", "搜索项目"),
+          }}
+          filter={{
+            customized: filterMode !== "all",
+            items: [
+              {
+                id: "all",
+                title: t("All projects", "全部项目"),
+                selected: filterMode === "all",
+                onPress: () => setFilterMode("all"),
+              },
+              {
+                id: "active",
+                title: t("Active / Unread / Alert", "运行中 / 未读 / 异常"),
+                selected: filterMode === "active",
+                onPress: () => setFilterMode("active"),
+              },
+            ],
+          }}
+        />
+      )}
+
+      {/* Fixed filter & status toolbar pinned below the top header; only the list below scrolls. */}
+      <View
+        style={barOverlap > 0 ? { paddingTop: barOverlap + 4 } : { paddingTop: 4 }}
+        className="border-b border-border-subtle bg-screen px-3.5 pb-2"
+      >
+        <View className="flex-row flex-wrap items-center justify-between gap-1.5">
+          <View className="flex-row items-center gap-1">
+            <Chip
+              variant="neutral"
+              label={t(`All (${allEntries.length})`, `全部项目 ${allEntries.length}`)}
+              selected={filterMode === "all"}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                setFilterMode("all");
+              }}
+            />
+            <Chip
+              variant="neutral"
+              label={t(`Active ${activeProjectsCount}`, `有动态 ${activeProjectsCount}`)}
+              selected={filterMode === "active"}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                setFilterMode("active");
+              }}
+            />
+          </View>
+          {totalAbnormalSessions > 0 || totalActiveSessions > 0 || totalUnreadSessions > 0 ? (
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              {totalAbnormalSessions > 0 ? (
+                <StatusPill
+                  size="compact"
+                  label={t(`Alert ${totalAbnormalSessions}`, `待处理 ${totalAbnormalSessions}`)}
+                  pillClassName="bg-[#e54826]/15"
+                  textClassName="text-[#e54826]"
+                />
+              ) : null}
+              {totalActiveSessions > 0 ? (
+                <StatusPill
+                  size="compact"
+                  label={t(`Running ${totalActiveSessions}`, `运行中 ${totalActiveSessions}`)}
+                  pillClassName="bg-emerald-500/15"
+                  textClassName="text-emerald-500"
+                />
+              ) : null}
+              {totalUnreadSessions > 0 ? (
+                <StatusPill
+                  size="compact"
+                  label={t(`Unread ${totalUnreadSessions}`, `未读 ${totalUnreadSessions}`)}
+                  pillClassName="bg-sky-500/15"
+                  textClassName="text-sky-500"
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+        {snapshot.error ? (
+          <Text textRole="caption" className="mt-1.5 text-danger-foreground">
+            {snapshot.error}
+          </Text>
+        ) : null}
+      </View>
 
       <LegendList
+        style={{ flex: 1 }}
         data={filteredEntries}
         extraData={{ locale, filterMode, selectedProjectKey }}
         keyExtractor={(item) => item.key}
-        estimatedItemSize={204}
+        estimatedItemSize={148}
         recycleItems
         alwaysBounceVertical
         renderScrollComponent={NativeScrollView}
         contentInsetAdjustmentBehavior="never"
-        contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
         refreshControl={
           <RefreshControl
             refreshing={snapshot.isRefreshing}
             onRefresh={() => void snapshot.refresh()}
-            progressViewOffset={Platform.OS === "ios" ? 60 : undefined}
           />
         }
         contentContainerStyle={{
-          paddingHorizontal: 16,
-          paddingTop: 12,
-          paddingBottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 20,
+          paddingHorizontal: 0,
+          paddingTop: 0,
+          paddingBottom: Math.max(bottomSafeArea, workspace?.bottomClearance ?? 0) + 16,
         }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <View className="gap-2.5 pb-3">
-            <View className="flex-row flex-wrap items-center justify-between gap-2">
-              <View className="flex-row items-center gap-2">
-                <Chip
-                  label={t(
-                    `All projects (${allEntries.length})`,
-                    `全部项目 (${allEntries.length})`,
-                  )}
-                  selected={filterMode === "all"}
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setFilterMode("all");
-                  }}
-                />
-                <Chip
-                  label={t(
-                    `Active (${activeProjectsCount})`,
-                    `有动态会话 (${activeProjectsCount})`,
-                  )}
-                  selected={filterMode === "active"}
-                  onPress={() => {
-                    void Haptics.selectionAsync().catch(() => {});
-                    setFilterMode("active");
-                  }}
-                />
-              </View>
-              {totalActiveSessions > 0 ? (
-                <StatusPill
-                  size="compact"
-                  label={t(`${totalActiveSessions} running`, `运行中 ${totalActiveSessions}`)}
-                  pillClassName="bg-primary/15"
-                  textClassName="text-primary-text"
-                />
-              ) : null}
-            </View>
-            {snapshot.error ? (
-              <Text textRole="caption" className="text-danger-foreground">
-                {snapshot.error}
-              </Text>
-            ) : null}
-          </View>
-        }
         renderItem={({ item }) => {
           const pathTail = formatWorkspacePathTail(item.project.workspaceRoot);
+          const subtitleParts = [pathTail, ...item.tags].filter((part) => part.length > 0);
+          const compactSubtitle = subtitleParts.join(" · ");
           const moreLabel =
             item.hiddenPriorityCount > 0
               ? t(
-                  `More sessions (+${item.hiddenPriorityCount} active · ${item.threads.length} total)`,
-                  `更多会话（还有 ${item.hiddenPriorityCount} 个活跃 · 共 ${item.threads.length} 个）`,
+                  `More (+${item.hiddenPriorityCount} active · ${item.threads.length})`,
+                  `查看全部（+${item.hiddenPriorityCount} 活跃 · 共 ${item.threads.length}）`,
                 )
-              : t(
-                  `View all ${item.threads.length} sessions`,
-                  `查看全部 ${item.threads.length} 个会话`,
-                );
+              : t(`View all`, `查看全部`);
 
           return (
-            <View className="mb-3 overflow-hidden rounded-[22px] border border-border bg-card">
-              <View className="flex-row items-start gap-3 p-4 pb-2.5">
+            <View className="border-b-[5px] border-subtle bg-screen">
+              <View className="flex-row items-center gap-2.5 px-3.5 pt-2.5 pb-2">
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={item.project.title}
@@ -419,36 +457,63 @@ export function ProjectsTabScreen(
                     void Haptics.selectionAsync().catch(() => {});
                     setSelectedProjectKey(item.key);
                   }}
-                  className="min-w-0 flex-1 flex-row items-center gap-3 active:opacity-75"
+                  className="min-w-0 flex-1 flex-row items-center gap-2.5 active:opacity-75"
                 >
                   <ProjectFavicon
                     environmentId={item.project.environmentId}
-                    size={40}
+                    size={34}
                     projectTitle={item.project.title}
                     workspaceRoot={item.project.workspaceRoot}
                     faviconPath={item.project.faviconPath}
                     projectIcon={item.project.projectIcon}
                   />
                   <View className="min-w-0 flex-1 gap-0.5">
-                    <Text
-                      textRole="headline"
-                      className="font-t3-bold text-foreground"
-                      numberOfLines={1}
-                    >
-                      {item.project.title}
-                    </Text>
-                    {pathTail.length > 0 ? (
-                      <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
-                        {pathTail}
+                    <View className="flex-row items-center gap-1.5">
+                      <Text
+                        textRole="body"
+                        className="shrink font-t3-bold text-[15px] text-foreground"
+                        numberOfLines={1}
+                      >
+                        {item.project.title}
+                      </Text>
+                      {item.abnormalCount > 0 ? (
+                        <View className="flex-row items-center gap-1 rounded-full bg-[#e54826]/15 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-[#e54826]" />
+                          <Text textRole="micro" className="font-t3-semibold text-[#e54826]">
+                            {item.abnormalCount}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {item.activeCount > 0 ? (
+                        <View className="flex-row items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-emerald-500" />
+                          <Text textRole="micro" className="font-t3-semibold text-emerald-500">
+                            {item.activeCount}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {item.unreadCount > 0 ? (
+                        <View className="flex-row items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-sky-500" />
+                          <Text textRole="micro" className="font-t3-semibold text-sky-500">
+                            {item.unreadCount}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    {compactSubtitle.length > 0 ? (
+                      <Text className="font-mono text-2xs text-foreground-tertiary" numberOfLines={1}>
+                        {compactSubtitle}
                       </Text>
                     ) : null}
                   </View>
                 </Pressable>
 
                 <ActionPillButton
-                  tone="primary"
+                  tone="secondary"
+                  size="sm"
                   icon="plus"
-                  label={t("New Session", "新会话")}
+                  label={t("New", "新会话")}
                   accessibilityLabel={t(
                     `New session in ${item.project.title}`,
                     `在 ${item.project.title} 发起新会话`,
@@ -457,17 +522,45 @@ export function ProjectsTabScreen(
                 />
               </View>
 
-              <View className="gap-2.5 px-4 pb-3.5">
-                {item.tags.length > 0 ? (
-                  <View className="flex-row flex-wrap items-center gap-1.5">
-                    {item.tags.map((tag) => (
-                      <View key={tag} className="rounded-md bg-grouped-card px-2 py-0.5">
-                        <Text className="text-2xs font-t3-medium text-foreground-muted">{tag}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+              {item.inlineThreads.length > 0 ? (
+                <View className="border-t border-border-subtle bg-card/60">
+                  {item.inlineThreads.map((thread, index) => {
+                    const dotClassName = resolveProjectSessionDotClassName(thread);
+                    const isLast = index === item.inlineThreads.length - 1;
+                    return (
+                      <Pressable
+                        key={`${thread.environmentId}:${thread.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={thread.title || t("Untitled session", "未命名会话")}
+                        onPress={() => openProjectThread(thread)}
+                        className={`flex-row items-center gap-2 px-3.5 py-2 active:bg-subtle/70 ${
+                          isLast ? "" : "border-b border-border-subtle"
+                        }`}
+                      >
+                        <View className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
+                        <Text
+                          textRole="footnote"
+                          className="min-w-0 flex-1 font-t3-medium text-foreground"
+                          numberOfLines={1}
+                        >
+                          {thread.title || t("Untitled session", "未命名会话")}
+                        </Text>
+                        <Text className="shrink-0 text-2xs tabular-nums text-foreground-tertiary">
+                          {formatRelativeTime(thread.updatedAt, locale)}
+                        </Text>
+                        <SymbolView
+                          name="chevron.right"
+                          size={10}
+                          tintColorClassName="accent-chevron"
+                          type="monochrome"
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
 
+              {item.hasMoreSessions || item.inlineThreads.length === 0 ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t(
@@ -478,112 +571,30 @@ export function ProjectsTabScreen(
                     void Haptics.selectionAsync().catch(() => {});
                     setSelectedProjectKey(item.key);
                   }}
-                  className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 active:opacity-75"
+                  className="flex-row items-center justify-between border-t border-border-subtle px-3.5 py-2 active:bg-subtle/60"
                 >
-                  <View className="flex-row flex-wrap items-center gap-1.5">
-                    {item.activeCount > 0 ? (
-                      <StatusPill
-                        size="compact"
-                        label={t(`Running ${item.activeCount}`, `运行中 ${item.activeCount}`)}
-                        pillClassName="bg-primary/15"
-                        textClassName="text-primary-text"
+                  <Text textRole="caption" className="text-foreground-tertiary">
+                    {item.threads.length === 0
+                      ? t("No sessions yet", "暂无会话")
+                      : item.latestThread
+                        ? `${t(`${item.threads.length} sessions`, `${item.threads.length} 个会话`)} · ${formatRelativeTime(item.latestThread.updatedAt, locale)}`
+                        : t(`${item.threads.length} sessions`, `${item.threads.length} 个会话`)}
+                  </Text>
+                  {item.threads.length > 0 ? (
+                    <View className="flex-row items-center gap-1">
+                      <Text textRole="caption" className="font-t3-medium text-foreground-secondary">
+                        {moreLabel}
+                      </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={11}
+                        tintColorClassName="accent-chevron"
+                        type="monochrome"
                       />
-                    ) : null}
-                    {item.abnormalCount > 0 ? (
-                      <StatusPill
-                        size="compact"
-                        label={t(`Alert ${item.abnormalCount}`, `异常 ${item.abnormalCount}`)}
-                        pillClassName="bg-danger"
-                        textClassName="text-danger-foreground"
-                      />
-                    ) : null}
-                    {item.unreadCount > 0 ? (
-                      <StatusPill
-                        size="compact"
-                        label={t(`Unread ${item.unreadCount}`, `未读 ${item.unreadCount}`)}
-                        pillClassName="bg-primary"
-                        textClassName="text-primary-foreground"
-                      />
-                    ) : null}
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {t(`${item.threads.length} sessions`, `${item.threads.length} 个会话`)}
-                    </Text>
-                  </View>
-
-                  {item.latestThread ? (
-                    <Text className="text-2xs tabular-nums text-foreground-muted">
-                      {formatRelativeTime(item.latestThread.updatedAt, locale)}
-                    </Text>
+                    </View>
                   ) : null}
                 </Pressable>
-
-                {item.inlineThreads.length > 0 ? (
-                  <View className="overflow-hidden rounded-[14px] border border-border-subtle bg-grouped-card">
-                    {item.inlineThreads.map((thread, index) => {
-                      const tone = resolveProjectSessionStatusTone(thread, t);
-                      const isLast = index === item.inlineThreads.length - 1;
-                      return (
-                        <Pressable
-                          key={`${thread.environmentId}:${thread.id}`}
-                          accessibilityRole="button"
-                          accessibilityLabel={thread.title || t("Untitled session", "未命名会话")}
-                          onPress={() => openProjectThread(thread)}
-                          className={`flex-row items-center gap-2 px-3 py-2.5 active:opacity-70 ${
-                            isLast ? "" : "border-b border-border-subtle"
-                          }`}
-                        >
-                          <StatusPill {...tone} size="compact" />
-                          <Text
-                            textRole="footnote"
-                            className="min-w-0 flex-1 font-t3-medium text-foreground"
-                            numberOfLines={1}
-                          >
-                            {thread.title || t("Untitled session", "未命名会话")}
-                          </Text>
-                          <Text className="text-2xs tabular-nums text-foreground-muted">
-                            {formatRelativeTime(thread.updatedAt, locale)}
-                          </Text>
-                          <SymbolView
-                            name="chevron.right"
-                            size={11}
-                            tintColorClassName="accent-chevron"
-                            type="monochrome"
-                          />
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : null}
-
-                {item.hasMoreSessions ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={moreLabel}
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      setSelectedProjectKey(item.key);
-                    }}
-                    className="flex-row items-center justify-between rounded-[12px] bg-grouped-card/70 px-3 py-2 active:opacity-70"
-                  >
-                    <Text textRole="caption" className="font-t3-medium text-primary-text">
-                      {moreLabel}
-                    </Text>
-                    <SymbolView
-                      name="chevron.right"
-                      size={12}
-                      tintColorClassName="accent-chevron"
-                      type="monochrome"
-                    />
-                  </Pressable>
-                ) : item.threads.length === 0 ? (
-                  <Text textRole="caption" className="text-foreground-tertiary">
-                    {t(
-                      "No sessions yet. Tap + New to start coding.",
-                      "暂无会话，点击右上角 + 新会话 立即开始",
-                    )}
-                  </Text>
-                ) : null}
-              </View>
+              ) : null}
             </View>
           );
         }}

@@ -1,5 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
@@ -19,7 +17,9 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SearchField } from "../../components/ui/SearchField";
 import { cn } from "../../lib/cn";
-import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { useThreadShells } from "../../state/entities";
+import { environmentThreadDetails } from "../../state/threads";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
@@ -29,8 +29,18 @@ import { openSettings } from "../settings/settings-navigation";
 import { botvisMobileApi } from "./api";
 import { BotConversationsSheet } from "./BotConversationsSheet";
 import { BotsHeaderControls } from "./BotsHeaderControls";
-import { isBotCompletionUnread, resolveBotRowStatus, type BotRowStatus } from "./botsList.logic";
+import {
+  extractLatestThreadMessagePreview,
+  extractLiveTurnProgressPreview,
+  isBotCompletionUnread,
+  isThreadStatusRunning,
+  mergeBotsWithLiveThreads,
+  resolveBotRowPreview,
+  resolveBotRowStatus,
+  type BotRowStatus,
+} from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { CreateBotSheet } from "./CreateBotSheet";
 import { DemoConversationModal } from "./DemoConversationModal";
 import {
   disableBotvisDemoMode,
@@ -43,7 +53,7 @@ import {
   useBotvisMobileLocale,
   useBotvisMobileText,
 } from "./i18n";
-import { extractBotConversationIdFromThreadId } from "./projectIdentity";
+import { isBotConversationThreadId } from "./projectIdentity";
 import {
   bumpBotvisMobileRefresh,
   markBotvisMobileBotReadOptimistic,
@@ -53,6 +63,7 @@ import {
   useBotvisMobileLocalReadState,
   useBotvisUnreadFilterOnly,
   useBotvisWorkspaceSnapshot,
+  useCreateBotSheetRequestVersion,
   useOpenBotConversation,
   usePrimaryBotvisEnvironment,
 } from "./state";
@@ -68,16 +79,6 @@ interface EnrichedBotEntry {
   readonly previewText: string;
   readonly lastActivityIso: string | null;
   readonly conversations: ReadonlyArray<Conversation>;
-}
-
-function isLiveThreadRunning(thread: EnvironmentThreadShell): boolean {
-  const status = thread.runtime?.status;
-  return status === "preparing" || status === "starting" || status === "running";
-}
-
-function isLiveThreadWaiting(thread: EnvironmentThreadShell): boolean {
-  const status = thread.runtime?.status;
-  return status === "queued" || status === "waiting";
 }
 
 function resolveErrorMessage(error: unknown, fallback: string): string {
@@ -100,7 +101,7 @@ function BotCornerDot(props: { readonly status: BotRowStatus }) {
   return (
     <View
       className={cn(
-        "absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-card",
+        "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-screen",
         colorClass,
       )}
     />
@@ -117,12 +118,12 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "running") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5">
         <View className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
-        <Text textRole="micro" className="font-t3-medium text-emerald-600">
+        <Text textRole="micro" className="font-t3-medium text-emerald-500">
           {count > 1
-            ? t("{count} Running", "{count} 处理中").replace("{count}", String(count))
-            : t("Running", "处理中")}
+            ? t("{count} Running", "{count} 运行中").replace("{count}", String(count))
+            : t("Running", "运行中")}
         </Text>
       </View>
     );
@@ -130,9 +131,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "waiting") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5">
         <View className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-        <Text textRole="micro" className="font-t3-medium text-amber-600">
+        <Text textRole="micro" className="font-t3-medium text-amber-500">
           {count > 1
             ? t("{count} Waiting", "{count} 等待中").replace("{count}", String(count))
             : t("Waiting", "等待中")}
@@ -143,7 +144,7 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "attention") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-[#e54826]/12 px-2 py-0.5">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-[#e54826]/12 px-1.5 py-0.5">
         <View className="size-1.5 shrink-0 rounded-full bg-[#e54826]" />
         <Text textRole="micro" className="font-t3-medium text-[#e54826]">
           {count > 0
@@ -155,9 +156,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
   }
 
   return (
-    <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5">
+    <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5">
       <View className="size-1.5 shrink-0 rounded-full bg-sky-500" />
-      <Text textRole="micro" className="font-t3-medium text-sky-600">
+      <Text textRole="micro" className="font-t3-medium text-sky-500">
         {t("Unread", "未读")}
       </Text>
     </View>
@@ -179,7 +180,9 @@ function BotListRow(props: {
       ? formatRelativeTime(entry.lastActivityIso, locale)
       : null;
 
-  const isHighlighted = rowStatus.kind === "unread" || rowStatus.kind === "running";
+  const isHighlighted =
+    rowStatus.kind === "unread" || rowStatus.kind === "running" || rowStatus.kind === "attention";
+  const isAttention = rowStatus.kind === "attention";
 
   return (
     <Pressable
@@ -191,7 +194,9 @@ function BotListRow(props: {
       onLongPress={props.onLongPress}
       delayLongPress={320}
       className={cn(
-        "flex-row items-center gap-3 px-3.5 py-3 active:bg-subtle/75",
+        "flex-row items-center gap-2.5 border-b border-border-subtle px-3.5 py-2.5 active:bg-subtle/75",
+        isLast && "border-b-0",
+        isAttention && "border-l-[3px] border-l-[#e54826] bg-[#e54826]/[0.06] pl-3",
         busy && "opacity-60",
       )}
     >
@@ -199,24 +204,19 @@ function BotListRow(props: {
         <BotvisMobileBotAvatar
           avatar={bot.avatar}
           botId={bot.id}
-          size={42}
+          size={38}
           state={rowStatus.characterState}
         />
         <BotCornerDot status={rowStatus} />
       </View>
 
-      <View
-        className={cn(
-          "min-w-0 flex-1 gap-0.5",
-          !isLast && "border-b border-border-subtle pb-3 -mb-3",
-        )}
-      >
+      <View className="min-w-0 flex-1 gap-0.5">
         <View className="flex-row items-center justify-between gap-2">
           <Text
             textRole="body"
             numberOfLines={1}
             className={cn(
-              "min-w-0 flex-1 text-[15px] leading-snug text-foreground",
+              "min-w-0 flex-1 text-[14.5px] leading-snug text-foreground",
               isHighlighted ? "font-t3-bold" : "font-t3-medium",
             )}
           >
@@ -237,12 +237,14 @@ function BotListRow(props: {
           textRole="footnote"
           numberOfLines={1}
           className={cn(
-            "text-[13px] leading-snug",
+            "text-[12.5px] leading-snug",
             rowStatus.kind === "running"
-              ? "text-emerald-600"
-              : rowStatus.kind === "unread"
-                ? "text-foreground-secondary"
-                : "text-foreground-muted",
+              ? "text-emerald-500"
+              : rowStatus.kind === "attention"
+                ? "text-[#e54826]"
+                : rowStatus.kind === "unread"
+                  ? "text-sky-500"
+                  : "text-foreground-muted",
           )}
         >
           {entry.previewText}
@@ -399,7 +401,7 @@ export function BotsTabScreen(
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
-  const threadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const threadShells = useThreadShells();
   const {
     openingBotId,
     openLatestOrCreateBotConversation,
@@ -411,8 +413,19 @@ export function BotsTabScreen(
   const [conversationsSheetBot, setConversationsSheetBot] = useState<BotRosterItem | null>(null);
   const [actionSheetEntry, setActionSheetEntry] = useState<EnrichedBotEntry | null>(null);
   const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
+  const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
+  const createBotRequestVersion = useCreateBotSheetRequestVersion();
+  const lastCreateBotRequestRef = useRef(createBotRequestVersion);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
   const inlineSearchRef = useRef<TextInputInstance>(null);
+
+  useEffect(() => {
+    if (createBotRequestVersion === lastCreateBotRequestRef.current) return;
+    lastCreateBotRequestRef.current = createBotRequestVersion;
+    if (primaryEnv.isConnected && primaryEnv.environmentId) {
+      setCreateBotSheetOpen(true);
+    }
+  }, [createBotRequestVersion, primaryEnv.environmentId, primaryEnv.isConnected]);
 
   const tabsRecord = workspace?.state.tabs as
     | Partial<Record<string, { readonly query?: string }>>
@@ -441,91 +454,80 @@ export function BotsTabScreen(
 
   const botEntries = useMemo<EnrichedBotEntry[]>(() => {
     const convsByBot = new Map<string, Conversation[]>();
-    const botIdByConvId = new Map<string, string>();
     for (const conv of snapshot.conversations) {
       if (!conv.botId) continue;
-      botIdByConvId.set(conv.id, conv.botId);
       const bucket = convsByBot.get(conv.botId);
       if (bucket) bucket.push(conv);
       else convsByBot.set(conv.botId, [conv]);
     }
 
-    const liveByBot = new Map<
-      string,
-      {
-        running: number;
-        waiting: number;
-        attention: number;
-        latestPreview: string | null;
-        latestUpdatedAt: string | null;
-      }
-    >();
+    const livePreviewByThreadKey: Record<string, string | null> = {};
+    const cachedMessagePreviewByThreadKey: Record<string, string | null> = {};
     for (const thread of threadShells) {
       if (primaryEnv.environmentId && thread.environmentId !== primaryEnv.environmentId) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-      const convId = extractBotConversationIdFromThreadId(thread.id);
-      if (!convId) continue;
-      const botId = botIdByConvId.get(convId);
-      if (!botId) continue;
-      const current = liveByBot.get(botId) ?? {
-        running: 0,
-        waiting: 0,
-        attention: 0,
-        latestPreview: null,
-        latestUpdatedAt: null,
-      };
-      if (isLiveThreadRunning(thread)) current.running += 1;
-      else if (isLiveThreadWaiting(thread)) current.waiting += 1;
-      if (thread.hasPendingApprovals || thread.hasPendingUserInput) current.attention += 1;
-      const candidateText = thread.source.latestVisibleMessage?.text?.trim() || null;
-      if (!current.latestUpdatedAt || thread.updatedAt.localeCompare(current.latestUpdatedAt) > 0) {
-        current.latestUpdatedAt = thread.updatedAt;
-        if (candidateText) current.latestPreview = candidateText;
+      if (!isBotConversationThreadId(thread.id)) continue;
+
+      const projection =
+        appAtomRegistry.get(
+          environmentThreadDetails.quietThreadAtom({
+            environmentId: thread.environmentId,
+            threadId: thread.id,
+          }),
+        )?.projection ?? null;
+      if (!projection) continue;
+
+      const threadKey = `${thread.environmentId}:${thread.id}`;
+      if (isThreadStatusRunning(thread.runtime?.status)) {
+        const preview = extractLiveTurnProgressPreview({
+          turnItems: projection.turnItems,
+          messages: projection.messages,
+          activeRunId: thread.runtime?.activeRunId ?? thread.latestRun?.runId ?? null,
+        });
+        if (preview) {
+          livePreviewByThreadKey[threadKey] = preview;
+        }
       }
-      liveByBot.set(botId, current);
+
+      const cachedMessage = extractLatestThreadMessagePreview(projection.messages);
+      if (cachedMessage) {
+        cachedMessagePreviewByThreadKey[threadKey] = cachedMessage;
+      }
     }
 
-    const enabledBots = snapshot.bots.filter((bot) => bot.enabled !== false);
+    const mergedBots = mergeBotsWithLiveThreads({
+      bots: snapshot.bots,
+      conversations: snapshot.conversations,
+      threads: threadShells,
+      environmentId: primaryEnv.environmentId,
+      livePreviewByThreadKey,
+      cachedMessagePreviewByThreadKey,
+    });
+
+    const enabledBots = mergedBots.filter((bot) => bot.enabled !== false);
     const enriched = enabledBots.map((bot): EnrichedBotEntry => {
-      const live = liveByBot.get(bot.id);
       const conversations = convsByBot.get(bot.id) ?? [];
       const latestConversation = conversations[0] ?? null;
-      const runningCount = Math.max(bot.running, live?.running ?? 0);
-      const waitingCount = Math.max(bot.waiting, live?.waiting ?? 0);
-      const needsActionCount = Math.max(bot.needsAction + bot.approvals, live?.attention ?? 0);
+      const runningCount = bot.running;
+      const waitingCount = bot.waiting;
+      const needsActionCount = bot.needsAction + bot.approvals;
       const completionUnread = isBotCompletionUnread(bot, localReadState[bot.id]);
-      const rowStatus = resolveBotRowStatus(
-        bot,
-        {
-          running: runningCount,
-          waiting: waitingCount,
-          approvals: bot.approvals,
-          needsAction: Math.max(bot.needsAction, live?.attention ?? 0),
-        },
-        completionUnread,
-      );
+      const rowStatus = resolveBotRowStatus(bot, undefined, completionUnread);
       const isUnread = rowStatus.kind === "unread";
-      const liveLatestUpdatedAt = live ? live.latestUpdatedAt : null;
       const latestConvUpdatedAt = latestConversation ? latestConversation.updatedAt : null;
-      const activityCandidates = [
-        bot.lastMessageAt,
-        liveLatestUpdatedAt,
-        latestConvUpdatedAt,
-        bot.updatedAt,
-      ]
+      const activityCandidates = [bot.lastMessageAt, latestConvUpdatedAt, bot.updatedAt]
         .filter((iso): iso is string => Boolean(iso))
         .sort((a, b) => b.localeCompare(a));
       const lastActivityIso = activityCandidates[0] ?? null;
-      const lastPreview = bot.lastMessagePreview ? bot.lastMessagePreview.trim() : "";
-      const liveLatestPreview = live ? (live.latestPreview ?? "") : "";
-      const botDesc = bot.description ? bot.description.trim() : "";
-      const botIntro = bot.chatIntro ? bot.chatIntro.trim() : "";
-      const previewText =
-        lastPreview ||
-        liveLatestPreview ||
-        localizeBuiltInBotDescription(botDesc, t) ||
-        localizeBuiltInBotDescription(botIntro, t) ||
-        t("Ready to chat...", "已就绪，点击开始对话...");
+      const previewText = resolveBotRowPreview({
+        bot,
+        rowStatus,
+        runningCount,
+        waitingCount,
+        latestConversationTitle: latestConversation?.title,
+        localizeDescription: (raw) => localizeBuiltInBotDescription(raw ?? "", t),
+        t,
+      });
 
       return {
         bot,
@@ -693,6 +695,12 @@ export function BotsTabScreen(
 
   const bottomClearance = Math.max(workspace?.bottomClearance ?? 0, insets.bottom + 16);
   const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
+  const canCreateBot = primaryEnv.isConnected && primaryEnv.environmentId !== null;
+  const handleOpenCreateBot = () => {
+    if (!canCreateBot) return;
+    void Haptics.selectionAsync();
+    setCreateBotSheetOpen(true);
+  };
   const isFiltered = searchQuery.trim().length > 0 || unreadFilterOnly;
 
   return (
@@ -701,6 +709,17 @@ export function BotsTabScreen(
         <AppBar
           title={t("Botvis, Bots", "Botvis, Bots")}
           titleContent={<BotsHeaderControls onOpenEnvironments={openEnvironments} />}
+          actions={
+            canCreateBot
+              ? [
+                  {
+                    accessibilityLabel: t("Create Bot", "创建 Bot"),
+                    icon: "plus",
+                    onPress: handleOpenCreateBot,
+                  },
+                ]
+              : undefined
+          }
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
@@ -752,9 +771,9 @@ export function BotsTabScreen(
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
           className="flex-1"
-          contentContainerClassName="gap-2.5 px-4 pt-2"
+          contentContainerClassName="px-0 pt-0"
           contentContainerStyle={{
-            paddingBottom: bottomClearance + 16,
+            paddingBottom: bottomClearance + 12,
           }}
           refreshControl={
             <RefreshControl
@@ -819,7 +838,7 @@ export function BotsTabScreen(
           ) : (
             <>
               {isDemoMode ? (
-                <View className="flex-row items-center justify-between rounded-[16px] border border-border-subtle bg-card px-3.5 py-2.5">
+                <View className="mx-3.5 my-2 flex-row items-center justify-between rounded-[14px] border border-border-subtle bg-card px-3 py-2">
                   <View className="min-w-0 flex-1 pr-2">
                     <Text textRole="footnote" className="font-t3-medium text-foreground">
                       {t("Demo Workspace (Offline)", "演示空间（离线预览）")}
@@ -849,7 +868,7 @@ export function BotsTabScreen(
                 </View>
               ) : null}
               {!hasWorkspaceBotsTab && Platform.OS === "ios" ? (
-                <View className="flex-row items-center">
+                <View className="flex-row items-center px-3.5 py-2">
                   <SearchField
                     autoFocus={false}
                     inputRef={inlineSearchRef}
@@ -890,47 +909,63 @@ export function BotsTabScreen(
                           "清空搜索或筛选条件后可查看全部 Bot。",
                         )
                       : t(
-                          "Create a Bot on your Botvis desktop host to start orchestrating tasks.",
-                          "请在桌面端创建一个 Bot，即可在移动端随时发起对话与跨项目协作。",
+                          "Create your first Bot to start collaborating across projects.",
+                          "创建一个专属 Bot，即可在移动端随时发起对话与跨项目协作。",
                         )
                   }
-                  actionLabel={isFiltered ? t("Reset filters", "重置筛选") : undefined}
+                  actionLabel={
+                    isFiltered ? t("Reset filters", "重置筛选") : t("Create Bot", "创建 Bot")
+                  }
                   onAction={
                     isFiltered
                       ? () => {
                           setSearchQuery("");
                           setBotvisUnreadFilterOnly(false);
                         }
-                      : undefined
+                      : handleOpenCreateBot
                   }
                 />
               ) : (
                 <>
-                  <View className="flex-row items-center justify-between px-1">
-                    <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                      {t("Bots · {count}", "Bots · {count}").replace(
-                        "{count}",
-                        String(filteredEntries.length),
-                      )}
-                    </Text>
-                    <Text textRole="caption" className="text-foreground-tertiary">
-                      {totalRunningCount > 0
-                        ? t("Running {count}", "运行中 {count}").replace(
-                            "{count}",
-                            String(totalRunningCount),
-                          )
-                        : totalUnreadCount === 0
-                          ? t("All read", "全部已读")
-                          : unreadFilterOnly
-                            ? t("Unread only", "仅看未读")
-                            : t("{count} unread", "未读 {count}").replace(
-                                "{count}",
-                                String(totalUnreadCount),
-                              )}
-                    </Text>
+                  <View className="flex-row items-center justify-between border-b border-border-subtle px-3.5 py-2">
+                    <View className="flex-row items-center gap-2">
+                      <Text textRole="caption" className="font-t3-semibold text-foreground-secondary">
+                        {t("Bots · {count}", "机器人 · {count}").replace(
+                          "{count}",
+                          String(filteredEntries.length),
+                        )}
+                      </Text>
+                      <Text textRole="caption" className="text-foreground-tertiary">
+                        {totalRunningCount > 0
+                          ? t("Running {count}", "运行中 {count}").replace(
+                              "{count}",
+                              String(totalRunningCount),
+                            )
+                          : totalUnreadCount === 0
+                            ? t("All read", "全部已读")
+                            : unreadFilterOnly
+                              ? t("Unread only", "仅看未读")
+                              : t("{count} unread", "未读 {count}").replace(
+                                  "{count}",
+                                  String(totalUnreadCount),
+                                )}
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("Create Bot", "创建 Bot")}
+                      hitSlop={6}
+                      onPress={handleOpenCreateBot}
+                      className="flex-row items-center gap-1 rounded-[8px] border border-border bg-subtle px-2.5 py-1 active:opacity-75"
+                    >
+                      <SymbolView name="plus" size={11} tintColorClassName="accent-icon" />
+                      <Text textRole="micro" className="font-t3-medium text-foreground">
+                        {t("New Bot", "新建 Bot")}
+                      </Text>
+                    </Pressable>
                   </View>
 
-                  <View className="overflow-hidden rounded-[20px] border border-border-subtle bg-card">
+                  <View className="bg-screen">
                     {filteredEntries.map((entry, index) => (
                       <BotListRow
                         key={entry.bot.id}
@@ -987,6 +1022,19 @@ export function BotsTabScreen(
         }
         onClose={() => setDemoModalBot(null)}
         onConnectHost={() => openSettings(navigation, "SettingsEnvironmentNew")}
+      />
+
+      <CreateBotSheet
+        visible={createBotSheetOpen}
+        environmentId={primaryEnv.environmentId}
+        projects={snapshot.projects}
+        onClose={() => setCreateBotSheetOpen(false)}
+        onCreated={async (createdBot) => {
+          setCreateBotSheetOpen(false);
+          bumpBotvisMobileRefresh();
+          await snapshot.refresh();
+          await handleOpenLatest(createdBot);
+        }}
       />
 
       <BotActionSheetModal

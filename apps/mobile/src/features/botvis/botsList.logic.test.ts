@@ -1,7 +1,17 @@
+import type {
+  EnvironmentThreadShell,
+  ThreadStructureTurnItem,
+} from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  extractLatestThreadMessagePreview,
+  extractLiveTurnProgressPreview,
+  formatBotPreviewText,
   isBotCompletionUnread,
+  mergeBotsWithLiveThreads,
+  resolveBotRowPreview,
   resolveBotRowStatus,
   resolveMarkReadTimestamp,
 } from "./botsList.logic";
@@ -195,5 +205,261 @@ describe("resolveBotRowStatus", () => {
       count: 1,
       characterState: "waiting",
     });
+  });
+});
+
+function makeBotThread(
+  overrides: Omit<Partial<EnvironmentThreadShell>, "id"> & {
+    id: string;
+    title: string;
+    latestMessageText?: string | null;
+    latestMessageRole?: "user" | "assistant";
+  },
+): EnvironmentThreadShell {
+  const { latestMessageText, latestMessageRole, id: rawId, title, ...rest } = overrides;
+  return {
+    environmentId: (rest.environmentId ?? "env-1") as EnvironmentId,
+    id: rawId as ThreadId,
+    projectId: (rest.projectId ?? "botvis-chat-project") as ProjectId,
+    title,
+    providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+    modelSelection: {} as EnvironmentThreadShell["modelSelection"],
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: {
+      kind: "root",
+      relationshipToParent: null,
+      parentThreadId: null,
+    } as unknown as EnvironmentThreadShell["lineage"],
+    forkedFrom: null,
+    linkOrigin: null,
+    delegatedFrom: null,
+    activeProviderThreadId: null,
+    latestRun: null,
+    runtime: null,
+    latestUserMessageAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    pendingBackgroundTasks: [],
+    providerInstanceHistory: [],
+    goal: null,
+    itemCount: 1,
+    visibleItemCount: 1,
+    createdAt: "2026-12-08T01:00:00.000Z",
+    updatedAt: "2026-12-08T01:05:00.000Z",
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    snoozedUntil: null,
+    snoozedAt: null,
+    pinnedAt: null,
+    pinOrderKey: null,
+    activeOrderKey: null,
+    pullRequests: [],
+    lastVisitedAt: null,
+    deletedAt: null,
+    source: {
+      latestVisibleMessage:
+        latestMessageText === undefined || latestMessageText === null
+          ? null
+          : {
+              id: "msg-1",
+              role: latestMessageRole ?? "assistant",
+              text: latestMessageText,
+              updatedAt: "2026-12-08T01:05:00.000Z",
+            },
+    } as unknown as EnvironmentThreadShell["source"],
+    ...rest,
+  };
+}
+
+describe("live Bot preview resolution", () => {
+  const t = (_en: string, zh: string) => zh;
+
+  it("strips markdown syntax from preview text", () => {
+    expect(formatBotPreviewText("## **检查完成**\n- 所有站点 `200 OK`")).toBe(
+      "检查完成 所有站点 200 OK",
+    );
+    expect(formatBotPreviewText("   ")).toBeNull();
+  });
+
+  it("extracts live turn progress from streaming assistant text or latest turn item", () => {
+    const turnItems = [
+      { type: "user_message", runId: "run-1", text: "检查一下" },
+      { type: "command_execution", runId: "run-1", command: "vp test run botsList.logic.test.ts" },
+    ] as unknown as ReadonlyArray<ThreadStructureTurnItem>;
+
+    expect(
+      extractLiveTurnProgressPreview({
+        turnItems,
+        messages: [],
+        activeRunId: "run-1",
+      }),
+    ).toBe("vp test run botsList.logic.test.ts");
+
+    expect(
+      extractLiveTurnProgressPreview({
+        turnItems,
+        messages: [{ role: "assistant", runId: "run-1", text: "正在对比 PC 端与移动端状态逻辑" }],
+        activeRunId: "run-1",
+      }),
+    ).toBe("正在对比 PC 端与移动端状态逻辑");
+  });
+
+  it("prefers live running turn progress over stale server preview and bot description", () => {
+    const bots = [
+      makeBot({
+        id: "bot-default",
+        name: "Botvis",
+        description: "跨项目自演进个人总控 Bot，记忆全局上下文",
+        running: 0,
+        lastMessagePreview: "旧的历史回复",
+        lastMessageAt: "2026-12-08T01:00:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-1", botId: "bot-default", title: "排查移动端列表状态" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-1",
+        title: "排查移动端列表状态",
+        updatedAt: "2026-12-08T02:05:00.000Z",
+        runtime: {
+          status: "running",
+          activeRunId: "run-9" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T02:00:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:05:00.000Z",
+        },
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+      environmentId: "env-1" as EnvironmentId,
+      livePreviewByThreadKey: {
+        "env-1:botvis:conv:conv-1": "正在分析 BotsTabScreen 实时状态同步",
+      },
+    });
+
+    expect(merged[0]?.running).toBe(1);
+    expect(merged[0]?.lastMessagePreview).toBe("正在分析 BotsTabScreen 实时状态同步");
+  });
+
+  it("ignores subagent and sideChat threads and falls back to cached thread messages when shell latestVisibleMessage is null", () => {
+    const bots = [
+      makeBot({
+        id: "bot-rd",
+        name: "产品研发",
+        description: "产品研发",
+        lastMessagePreview: null,
+        lastMessageAt: "2026-12-08T01:00:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-rd", botId: "bot-rd", title: "移动端优化" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-rd",
+        title: "移动端优化",
+        updatedAt: "2026-12-08T03:00:00.000Z",
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-rd:sub",
+        title: "子代理",
+        updatedAt: "2026-12-08T04:00:00.000Z",
+        lineage: {
+          kind: "child",
+          relationshipToParent: "subagent",
+          parentThreadId: "botvis:conv:conv-rd",
+        } as unknown as EnvironmentThreadShell["lineage"],
+        runtime: {
+          status: "running",
+          activeRunId: "run-sub" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T04:00:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T04:00:00.000Z",
+        },
+      }),
+    ];
+
+    const cachedPreview = extractLatestThreadMessagePreview([
+      { role: "user", text: "帮我看下移动端 Bot 列表" },
+      { role: "assistant", text: "已完成根因排查，准备提交修复。" },
+    ]);
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+      environmentId: "env-1" as EnvironmentId,
+      cachedMessagePreviewByThreadKey: {
+        "env-1:botvis:conv:conv-rd": cachedPreview,
+      },
+    });
+
+    expect(merged[0]?.running).toBe(0);
+    expect(merged[0]?.lastMessagePreview).toBe("已完成根因排查，准备提交修复。");
+  });
+
+  it("shows running status label instead of bot description when running with no preview text", () => {
+    const bot = makeBot({
+      id: "bot-default",
+      name: "Botvis",
+      description: "跨项目自演进个人总控 Bot，记忆全局上下文",
+      running: 1,
+      lastMessagePreview: null,
+    });
+    const rowStatus = resolveBotRowStatus(bot, { running: 1 }, false);
+
+    expect(
+      resolveBotRowPreview({
+        bot,
+        rowStatus,
+        runningCount: 1,
+        waitingCount: 0,
+        latestConversationTitle: "New Conversation",
+        t,
+      }),
+    ).toBe("会话处理中");
+  });
+
+  it("falls back to meaningful conversation title before bot description when idle without message preview", () => {
+    const bot = makeBot({
+      id: "bot-seo",
+      name: "关键词和网站分析助手",
+      description: "关键词调研、新词挖掘与竞品/市场分析",
+      lastMessagePreview: null,
+    });
+    const rowStatus = resolveBotRowStatus(bot, undefined, false);
+
+    expect(
+      resolveBotRowPreview({
+        bot,
+        rowStatus,
+        runningCount: 0,
+        waitingCount: 0,
+        latestConversationTitle: "分析本周英文工具词增长趋势",
+        t,
+      }),
+    ).toBe("分析本周英文工具词增长趋势");
+
+    expect(
+      resolveBotRowPreview({
+        bot,
+        rowStatus,
+        runningCount: 0,
+        waitingCount: 0,
+        latestConversationTitle: "New Conversation",
+        t,
+      }),
+    ).toBe("关键词调研、新词挖掘与竞品/市场分析");
   });
 });
