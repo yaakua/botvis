@@ -202,8 +202,10 @@ Options:
 
 function run(cmd, cmdArgs, options = {}) {
   console.log(`> ${cmd} ${cmdArgs.join(" ")}`);
+  const needsShell = NodeOS.platform() === "win32" && /\.(cmd|bat)$/i.test(cmd);
   NodeChildProcess.execFileSync(cmd, cmdArgs, {
     stdio: "inherit",
+    ...(needsShell ? { shell: true } : {}),
     ...options,
   });
 }
@@ -817,6 +819,7 @@ async function runDev(args) {
     {
       cwd: repoRoot,
       stdio: "inherit",
+      ...(NodeOS.platform() === "win32" ? { shell: true } : {}),
     },
   );
 
