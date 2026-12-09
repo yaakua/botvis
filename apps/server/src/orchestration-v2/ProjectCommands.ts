@@ -1,6 +1,7 @@
 import {
   type CommandId,
   type EventId,
+  isInternalBotvisChatProjectId,
   MAX_SCRIPT_ID_LENGTH,
   type ModelSelection,
   type ProjectIconOverride,
@@ -149,7 +150,10 @@ export function planProjectCommand(input: {
 
   switch (command.type) {
     case "project.create": {
-      if (state.project !== undefined) {
+      if (
+        state.project !== undefined &&
+        !(isInternalBotvisChatProjectId(command.projectId) && state.project.deletedAt !== null)
+      ) {
         return invariant(
           `Project '${command.projectId}' already exists and cannot be created twice.`,
         );
@@ -212,11 +216,7 @@ export function planProjectCommand(input: {
       const userTags =
         command.userTags === undefined
           ? undefined
-          : [
-              ...new Set(
-                command.userTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0),
-              ),
-            ];
+          : [...new Set(command.userTags.map((tag) => tag.trim()).filter((tag) => tag.length > 0))];
       return Result.succeed({
         ...base,
         type: "project.meta-updated",
@@ -249,6 +249,9 @@ export function planProjectCommand(input: {
     }
 
     case "project.delete": {
+      if (isInternalBotvisChatProjectId(command.projectId)) {
+        return invariant("Internal Botvis chat workspace cannot be removed as a project.");
+      }
       if (activeProject === undefined) return missingProject();
       // Thread children are deleted by ProjectService before this event commits.
       return Result.succeed({

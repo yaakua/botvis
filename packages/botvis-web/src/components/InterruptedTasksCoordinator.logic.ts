@@ -1,3 +1,4 @@
+import type { Conversation } from "@botvis/contracts";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -8,13 +9,20 @@ import type {
   RuntimeMode,
 } from "@t3tools/contracts";
 
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
 import type { BotvisTextTranslator } from "./BotvisSidebarSection.logic.ts";
 
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
+const INTERNAL_BOTVIS_THREAD_PREFIXES = [
+  "botvis:chat-profile:",
+  "botvis:schedule-refine:",
+  "botvis:onboard:",
+] as const;
 
 export interface RunningTasksBuildInput {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly conversations?: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
   readonly confirmQuitWithRunningTasks: boolean;
   readonly t: BotvisTextTranslator;
 }
@@ -24,20 +32,66 @@ export interface RecoverableInterruptedTask {
   readonly environmentId: string;
   readonly threadId: string;
   readonly runId: string | null;
+  /**
+   * Run ID eligible for server-side `manualContinuationOfRunId` resume.
+   * Server restart recovery marks in-flight runs as `"cancelled"`, which the orchestrator
+   * rejects for `manualContinuationOfRunId`, so this is null for cancelled runs.
+   */
+  readonly manualContinuationRunId: string | null;
   readonly title: string;
   readonly subtitle?: string;
   readonly kind: "bot" | "thread";
   readonly botId?: string;
+  readonly conversationId?: string;
   readonly runtimeMode: RuntimeMode;
   readonly interruptedAt?: string;
+}
+
+function isInternalBotvisThread(threadId: string): boolean {
+  return INTERNAL_BOTVIS_THREAD_PREFIXES.some((prefix) => threadId.startsWith(prefix));
 }
 
 function isListedThread(thread: EnvironmentThreadShell): boolean {
   return (
     thread.archivedAt === null &&
     thread.lineage.relationshipToParent !== "subagent" &&
-    thread.lineage.sideChat !== true
+    thread.lineage.sideChat !== true &&
+    !isInternalBotvisThread(thread.id)
   );
+}
+
+export function canResumeRunManually(thread: EnvironmentThreadShell): boolean {
+  const latestRun = thread.latestRun;
+  if (!latestRun) return false;
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
+  return (
+    latestRun.status === "interrupted" ||
+    (latestRun.status === "failed" && thread.runtime?.lastErrorClass === "usage_limit")
+  );
+}
+
+export function buildInterruptedTaskRestartPayload(
+  task: Pick<RecoverableInterruptedTask, "threadId" | "manualContinuationRunId" | "runtimeMode">,
+  continuePrompt: string,
+): {
+  readonly threadId: string;
+  readonly manualContinuationOfRunId?: string;
+  readonly text: string;
+  readonly runtimeMode: RuntimeMode;
+} {
+  if (task.manualContinuationRunId) {
+    return {
+      threadId: task.threadId,
+      manualContinuationOfRunId: task.manualContinuationRunId,
+      text: "",
+      runtimeMode: task.runtimeMode,
+    };
+  }
+  return {
+    threadId: task.threadId,
+    text: continuePrompt,
+    runtimeMode: task.runtimeMode,
+  };
 }
 
 export function isThreadActiveRuntime(thread: EnvironmentThreadShell): boolean {
@@ -85,9 +139,23 @@ function resolveTaskPresentation(
   };
 }
 
+function buildConversationBotLookup(
+  conversations?: ReadonlyArray<Pick<Conversation, "id" | "botId">>,
+): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  if (!conversations) return map;
+  for (const conv of conversations) {
+    if (conv.botId) {
+      map.set(conv.id, conv.botId);
+    }
+  }
+  return map;
+}
+
 export function buildRunningTasksState(input: RunningTasksBuildInput): DesktopRunningTasksState {
-  const { threads, projects, confirmQuitWithRunningTasks, t } = input;
+  const { threads, projects, conversations, confirmQuitWithRunningTasks, t } = input;
   const projectsByKey = buildProjectLookup(projects);
+  const botIdByConversationId = buildConversationBotLookup(conversations);
   const botSubtitle = t("Bot conversation", "Bot 对话");
 
   const tasks: DesktopRunningTaskItem[] = [];
@@ -103,6 +171,8 @@ export function buildRunningTasksState(input: RunningTasksBuildInput): DesktopRu
     );
     const runId = thread.runtime?.activeRunId ?? thread.latestRun?.runId ?? null;
     const startedAt = thread.runtime?.activityStartedAt ?? thread.updatedAt;
+    const conversationId = extractConversationIdFromHostThreadId(thread.id);
+    const botId = conversationId ? botIdByConversationId.get(conversationId) : undefined;
     tasks.push({
       environmentId: thread.environmentId,
       threadId: thread.id,
@@ -110,6 +180,7 @@ export function buildRunningTasksState(input: RunningTasksBuildInput): DesktopRu
       title: presentation.title,
       ...(presentation.subtitle ? { subtitle: presentation.subtitle } : {}),
       kind: presentation.kind,
+      ...(botId ? { botId } : {}),
       ...(startedAt ? { startedAt } : {}),
     });
   }
@@ -135,15 +206,17 @@ export function reconcileInterruptedTasks(input: {
   readonly interruptedAt?: string;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly conversations?: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
   readonly botSubtitle?: string;
 }): ReadonlyArray<RecoverableInterruptedTask> {
-  const { savedTasks, interruptedAt, threads, projects, botSubtitle } = input;
+  const { savedTasks, interruptedAt, threads, projects, conversations, botSubtitle } = input;
   if (savedTasks.length === 0) return [];
 
   const threadsByKey = new Map<string, EnvironmentThreadShell>(
     threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
   );
   const projectsByKey = buildProjectLookup(projects);
+  const botIdByConversationId = buildConversationBotLookup(conversations);
 
   const seen = new Set<string>();
   const recoverable: RecoverableInterruptedTask[] = [];
@@ -164,11 +237,17 @@ export function reconcileInterruptedTasks(input: {
       botSubtitle,
     );
     const runId = liveThread.latestRun?.runId ?? saved.runId ?? null;
+    const manualContinuationRunId =
+      canResumeRunManually(liveThread) && liveThread.latestRun ? liveThread.latestRun.runId : null;
+    const conversationId = extractConversationIdFromHostThreadId(liveThread.id) ?? undefined;
+    const resolvedBotId =
+      (conversationId ? botIdByConversationId.get(conversationId) : undefined) ?? saved.botId;
     recoverable.push({
       key,
       environmentId: liveThread.environmentId,
       threadId: liveThread.id,
       runId,
+      manualContinuationRunId,
       title: presentation.title || saved.title,
       ...(presentation.subtitle
         ? { subtitle: presentation.subtitle }
@@ -176,7 +255,8 @@ export function reconcileInterruptedTasks(input: {
           ? { subtitle: saved.subtitle }
           : {}),
       kind: presentation.kind,
-      ...(saved.botId ? { botId: saved.botId } : {}),
+      ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+      ...(conversationId ? { conversationId } : {}),
       runtimeMode: liveThread.runtimeMode,
       ...(interruptedAt ? { interruptedAt } : {}),
     });

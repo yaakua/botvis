@@ -1,10 +1,56 @@
 import type { Conversation } from "@botvis/contracts";
 
 import type { BotRosterItem } from "./api.ts";
+import { extractConversationIdFromHostThreadId } from "./scheduledTasksAdapter.ts";
 
 export interface BotHubSelection {
   readonly botId: string | null;
   readonly conversationId: string | null;
+}
+
+export interface ConversationActivityThreadLike {
+  readonly id: string;
+  readonly updatedAt?: string | null | undefined;
+  readonly latestUserMessageAt?: string | null | undefined;
+  readonly runtime?: { readonly updatedAt?: string | null | undefined } | null | undefined;
+  readonly latestRun?: { readonly completedAt?: string | null | undefined } | null | undefined;
+}
+
+function parseTimestampMs(value: string | null | undefined): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function pickLaterTimestamp(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const aMs = parseTimestampMs(a);
+  const bMs = parseTimestampMs(b);
+  if (aMs !== bMs) return aMs > bMs ? a : b;
+  return a.localeCompare(b) >= 0 ? a : b;
+}
+
+export function buildConversationActivityMap(
+  threads: ReadonlyArray<ConversationActivityThreadLike>,
+): ReadonlyMap<string, string> {
+  const activityByConvId = new Map<string, string>();
+  for (const thread of threads) {
+    const convId = extractConversationIdFromHostThreadId(thread.id);
+    if (!convId) continue;
+    let latest: string | null = activityByConvId.get(convId) ?? null;
+    latest = pickLaterTimestamp(latest, thread.latestUserMessageAt);
+    latest = pickLaterTimestamp(latest, thread.runtime?.updatedAt);
+    latest = pickLaterTimestamp(latest, thread.latestRun?.completedAt);
+    latest = pickLaterTimestamp(latest, thread.updatedAt);
+    if (latest) {
+      activityByConvId.set(convId, latest);
+    }
+  }
+  return activityByConvId;
 }
 
 export const DEFAULT_BOT_ID = "bot-default";
@@ -78,6 +124,10 @@ export function pickConversationForBot(
     readonly botName?: string | null | undefined;
     readonly closedConversationIds?: ReadonlySet<string> | undefined;
     readonly openedChildConversationIds?: ReadonlySet<string> | undefined;
+    readonly latestActivityAtByConversationId?:
+      | ReadonlyMap<string, string>
+      | Readonly<Record<string, string>>
+      | undefined;
   },
 ): string | null {
   const sorted = sortBotConversations(conversations, botId, options?.botName);
@@ -92,7 +142,46 @@ export function pickConversationForBot(
   if (preferredConversationId && visible.some((c) => c.id === preferredConversationId)) {
     return preferredConversationId;
   }
-  return visible[0]?.id ?? null;
+  if (visible.length === 0) return null;
+
+  const lookupActivityAt = (convId: string): string | null => {
+    const map = options?.latestActivityAtByConversationId;
+    if (!map) return null;
+    if (typeof (map as ReadonlyMap<string, string>).get === "function") {
+      return (map as ReadonlyMap<string, string>).get(convId) ?? null;
+    }
+    return (map as Readonly<Record<string, string>>)[convId] ?? null;
+  };
+
+  let best = visible[0]!;
+  let bestActivityMs = parseTimestampMs(
+    pickLaterTimestamp(
+      lookupActivityAt(best.id),
+      pickLaterTimestamp(best.updatedAt, best.createdAt),
+    ),
+  );
+  let bestCreatedMs = parseTimestampMs(best.createdAt);
+
+  for (let i = 1; i < visible.length; i += 1) {
+    const candidate = visible[i]!;
+    const candidateActivityMs = parseTimestampMs(
+      pickLaterTimestamp(
+        lookupActivityAt(candidate.id),
+        pickLaterTimestamp(candidate.updatedAt, candidate.createdAt),
+      ),
+    );
+    const candidateCreatedMs = parseTimestampMs(candidate.createdAt);
+    if (
+      candidateActivityMs > bestActivityMs ||
+      (candidateActivityMs === bestActivityMs && candidateCreatedMs >= bestCreatedMs)
+    ) {
+      best = candidate;
+      bestActivityMs = candidateActivityMs;
+      bestCreatedMs = candidateCreatedMs;
+    }
+  }
+
+  return best.id;
 }
 
 export function resolveHubSelection(

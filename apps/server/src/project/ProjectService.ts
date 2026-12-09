@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isInternalBotvisChatProjectId,
   type OrchestrationProjectShell,
   ProjectId,
   type Project,
@@ -607,6 +608,12 @@ export const make = Effect.gen(function* () {
   const deleteProject: ProjectService["Service"]["delete"] = Effect.fn("ProjectService.delete")(
     function* (input) {
       const { projectId } = input;
+      if (isInternalBotvisChatProjectId(projectId)) {
+        return yield* new ProjectInvalidError({
+          projectId,
+          detail: "Internal Botvis chat workspace cannot be removed as a project.",
+        });
+      }
       // Read deleted rows so retries replay receipts and other command ids fail as not found.
       const existing = yield* readRow(projectId, { includeDeleted: true });
       if (Option.isNone(existing)) {
@@ -657,7 +664,11 @@ export const make = Effect.gen(function* () {
           (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
         ),
       );
-    return yield* Effect.forEach(shells, enrichShell, { concurrency: 16 });
+    const visibleShells =
+      options?.projectIds === undefined
+        ? shells.filter((shell) => !isInternalBotvisChatProjectId(shell.id))
+        : shells;
+    return yield* Effect.forEach(visibleShells, enrichShell, { concurrency: 16 });
   });
 
   const listRows = projects
@@ -667,7 +678,7 @@ export const make = Effect.gen(function* () {
     );
 
   const snapshot = Effect.gen(function* () {
-    const rows = yield* listRows;
+    const rows = (yield* listRows).filter((row) => !isInternalBotvisChatProjectId(row.projectId));
     const hydrated = yield* Effect.forEach(rows, hydrate, { concurrency: 8 });
     return {
       projects: hydrated,
@@ -677,7 +688,10 @@ export const make = Effect.gen(function* () {
 
   const listPage: ProjectService["Service"]["listPage"] = Effect.fn("ProjectService.listPage")(
     function* ({ cursor, limit }) {
-      const rows = (yield* listRows).filter((project) => project.deletedAt === null);
+      const rows = (yield* listRows).filter(
+        (project) =>
+          project.deletedAt === null && !isInternalBotvisChatProjectId(project.projectId),
+      );
       const projects = yield* Effect.forEach(
         rows.slice(cursor, cursor + limit),
         (row) =>

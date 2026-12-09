@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   clearBotvisChatReturnTarget,
@@ -8,6 +8,7 @@ import {
   selectBotvisConversation,
   setBotvisChatReturnTarget,
   setBotvisWorkspaceMode,
+  subscribeBotvisStore,
   syncBotvisBots,
 } from "./BotvisContext.tsx";
 import { sortBotsByCreatedAt } from "../sorting.ts";
@@ -88,5 +89,22 @@ describe("BotvisContext navigation return target", () => {
         createdAt: "2026-05-01T10:00:00.000Z",
       },
     ]);
+  });
+
+  it("skips store notifications when selecting the already-active bot", () => {
+    resetBotvisNavigationStateForTest();
+    selectBotvisBot("bot-1");
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeBotvisStore(listener);
+    try {
+      selectBotvisBot("bot-1");
+      expect(listener).not.toHaveBeenCalled();
+
+      selectBotvisBot("bot-2");
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });

@@ -963,8 +963,9 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       return;
     }
-    const isBotFirstSend = isLocalDraftThread && onEnsureBotThreadForFirstSend !== undefined;
-    if (!activeProject && !isBotFirstSend) {
+    const isBotMode = onEnsureBotThreadForFirstSend !== undefined;
+    const isBotFirstSend = isLocalDraftThread && isBotMode;
+    if (!activeProject && !isBotMode) {
       toastManager.add(
         stackedThreadToast({
           type: "warning",

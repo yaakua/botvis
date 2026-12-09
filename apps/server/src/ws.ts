@@ -66,6 +66,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
+  isInternalBotvisChatProjectId,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
@@ -1184,7 +1185,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const enrichmentChanges = yield* projectEnrichment.subscribeChanges;
     const loadProjectMetadataSnapshot = Effect.fn("ws.orchestrationV2.loadProjectMetadataSnapshot")(
       function* (snapshotSequence: number) {
-        const enriched = yield* enrichProjectShells(yield* projects.listShells());
+        const enriched = yield* enrichProjectShells(
+          (yield* projects.listShells()).filter(
+            (project) => !isInternalBotvisChatProjectId(project.id),
+          ),
+        );
         return {
           snapshot: {
             schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -1215,7 +1220,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         },
       });
       subagentThreadIds = forSubscriber.subagentThreadIds;
-      const enriched = yield* enrichProjectShells(forSubscriber.snapshot.projects);
+      const enriched = yield* enrichProjectShells(
+        forSubscriber.snapshot.projects.filter(
+          (project) => !isInternalBotvisChatProjectId(project.id),
+        ),
+      );
       return {
         snapshot: {
           ...forSubscriber.snapshot,
@@ -1252,7 +1261,10 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const projectShellItems = Effect.fn("ws.orchestrationV2.projectShellItems")(function* (
       events: ReadonlyArray<ShellApplicationEvent>,
     ) {
-      const coalesced = coalesceShellApplicationEvents(events);
+      const coalesced = coalesceShellApplicationEvents(events).filter(
+        (stored) =>
+          !("aggregateKind" in stored && isInternalBotvisChatProjectId(stored.aggregateId)),
+      );
       const threadIds = coalesced.flatMap((stored) =>
         "aggregateKind" in stored ? [] : [stored.event.threadId],
       );
@@ -1320,6 +1332,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           );
           const snapshotSequence = yield* applicationEvents.latestApplicationSequence;
           const changedProjects = (yield* projects.listShells()).flatMap((project) => {
+            if (isInternalBotvisChatProjectId(project.id)) return [];
             const enrichment = enrichments.get(project.workspaceRoot);
             if (!enrichment) return [];
             return [
@@ -1979,7 +1992,7 @@ export const layerWsRpc = (
         return {
           schemaVersion: threads.schemaVersion,
           snapshotSequence,
-          projects,
+          projects: projects.filter((project) => !isInternalBotvisChatProjectId(project.id)),
           threads: threads.archivedThreads,
         } as const;
       }).pipe(
@@ -2098,6 +2111,8 @@ export const layerWsRpc = (
           readWorkflowScript({ scriptPath: input.scriptPath }),
         [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
           nativeChildWork.getNativeChildWork(input),
+        [ORCHESTRATION_V2_WS_METHODS.getSwarmState]: (input) =>
+          nativeChildWork.getSwarmState(input),
         [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
           threadManagement.getTurnItem(input).pipe(
             Effect.mapError(
@@ -2572,6 +2587,13 @@ export const layerWsRpc = (
             if (input.instanceId === undefined) {
               yield* usageLimitSources.refresh;
             }
+            const machineCatalogOnly =
+              input.cwd === undefined &&
+              input.instanceId !== undefined &&
+              input.machineCatalog === true &&
+              input.fresh !== true &&
+              input.refreshModels !== true &&
+              input.reloadSecrets !== true;
             let providers = yield* input.cwd !== undefined && input.instanceId !== undefined
               ? providerRegistry.refreshWorkspaceSnapshot({
                   instanceId: input.instanceId,
@@ -2579,11 +2601,13 @@ export const layerWsRpc = (
                   scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),
                   fresh: input.fresh === true,
                 })
-              : input.reloadSecrets === true
-                ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
-                : input.instanceId !== undefined
-                  ? providerRegistry.refreshInstance(input.instanceId)
-                  : providerRegistry.refresh();
+              : machineCatalogOnly
+                ? providerRegistry.getProviders
+                : input.reloadSecrets === true
+                  ? providerRegistry.reloadSecretsAndRefresh(input.instanceId)
+                  : input.instanceId !== undefined
+                    ? providerRegistry.refreshInstance(input.instanceId)
+                    : providerRegistry.refresh();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
               const providersById = new Map(
@@ -2682,7 +2706,16 @@ export const layerWsRpc = (
               }
             }
             const { instanceId, cwd } = input;
-            if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
+            const machineCatalogRequest =
+              instanceId !== undefined &&
+              cwd === undefined &&
+              input.workspaceSnapshotsOnDemand === true &&
+              input.machineCatalog === true;
+            if (
+              input.omitProviders === true &&
+              !machineCatalogRequest &&
+              (instanceId === undefined || cwd === undefined)
+            ) {
               return { providers: [] };
             }
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
@@ -2690,6 +2723,20 @@ export const layerWsRpc = (
               input.usageLimitsCommand === true
                 ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
                 : providers;
+            if (machineCatalogRequest) {
+              return {
+                providers: commandProviders
+                  .filter((provider) => provider.instanceId === instanceId)
+                  .map((provider) => ({
+                    ...provider,
+                    models: [],
+                    slashCommands: provider.slashCommands,
+                    skills: provider.skills,
+                    catalogDigest: machineCatalogDigest(provider),
+                    workspaceSnapshots: [],
+                  })),
+              };
+            }
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders) };
             }

@@ -1,4 +1,6 @@
 import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
+import { isBotvisDemoModeEnabled } from "../../botvis/demoWorkspace";
+import { isBotConversationThreadId } from "../../botvis/projectIdentity";
 import {
   SETTINGS_PAGE_TARGETS,
   type SettingsPageTarget,
@@ -121,7 +123,15 @@ export function workspaceSelectionsIn(
   const thread = routes.findLast((route) => route.name === "Thread");
   const environmentId = stringParam(thread?.params, "environmentId");
   const threadId = stringParam(thread?.params, "threadId");
-  if (
+  if (environmentId && threadId && isBotConversationThreadId(threadId)) {
+    if (
+      next.bots?.environmentId !== environmentId ||
+      next.bots.threadId !== threadId ||
+      next.bots.key !== thread?.key
+    ) {
+      next = { ...next, bots: { environmentId, threadId, key: thread?.key } };
+    }
+  } else if (
     environmentId &&
     threadId &&
     (next.threads?.environmentId !== environmentId ||
@@ -137,6 +147,11 @@ export function workspaceSelectionsIn(
     (next.threadsDraft?.key !== thread.key || next.threadsDraft.params !== thread.params)
   ) {
     next = { ...next, threadsDraft: { key: thread.key, params: thread.params } };
+  }
+  const demoRoute = routes.findLast((route) => route.name === "DemoConversation");
+  const demoBotId = stringParam(demoRoute?.params, "botId");
+  if (demoBotId && (next.demoBot?.botId !== demoBotId || next.demoBot.key !== demoRoute?.key)) {
+    next = { ...next, demoBot: { botId: demoBotId, key: demoRoute?.key } };
   }
   const pullRequestRoute = routes.findLast((route) => route.name === "PullRequest");
   const pullRequest = pullRequestSelection(pullRequestRoute?.params);
@@ -213,7 +228,37 @@ function detailRoute(
       }
     );
   }
-  if (tab === "bots" || tab === "projects" || tab === "schedules") {
+  if (tab === "bots") {
+    if (isBotvisDemoModeEnabled()) {
+      const demoBot = selections.demoBot;
+      const botId = demoBot?.botId ?? "demo-bot-botvis";
+      return (
+        state.routes.find(
+          (route) =>
+            route.name === "DemoConversation" && stringParam(route.params, "botId") === botId,
+        ) ?? {
+          key: demoBot?.key,
+          name: "DemoConversation",
+          params: { botId },
+        }
+      );
+    }
+    const botThread = selections.bots;
+    if (!botThread || !check.thread(botThread)) return undefined;
+    return (
+      state.routes.find(
+        (route) =>
+          route.name === "Thread" &&
+          stringParam(route.params, "environmentId") === botThread.environmentId &&
+          stringParam(route.params, "threadId") === botThread.threadId,
+      ) ?? {
+        key: botThread.key,
+        name: "Thread",
+        params: { environmentId: botThread.environmentId, threadId: botThread.threadId },
+      }
+    );
+  }
+  if (tab === "projects" || tab === "schedules") {
     return undefined;
   }
   return undefined;

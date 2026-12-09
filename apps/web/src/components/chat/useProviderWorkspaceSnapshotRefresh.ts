@@ -30,7 +30,7 @@ export function useProviderWorkspaceSnapshotRefresh(input: {
 }): { readonly refresh: () => void; readonly scanning: boolean } {
   const { environmentId, gitCwd, instanceId } = input;
   const atom =
-    environmentId && gitCwd && instanceId
+    environmentId && instanceId
       ? providerWorkspaceSnapshotRefresh({ environmentId, instanceId, cwd: gitCwd })
       : idleRefreshAtom;
   return {

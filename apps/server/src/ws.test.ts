@@ -1779,6 +1779,28 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       enabled: true,
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
+
+    // A no-cwd client (e.g. Bot View) can still load the full machine catalog for an instance.
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("refresh-no-cwd-machine-catalog"),
+      tag: WS_METHODS.serverRefreshProviders,
+      payload: {
+        instanceId,
+        workspaceSnapshotsOnDemand: true,
+        providerCatalogsOnDemand: true,
+        omitProviders: true,
+        machineCatalog: true,
+      },
+      headers: Headers.empty,
+    });
+    const noCwdLoaded = (yield* Queue.take(responses)) as {
+      readonly providers: ReadonlyArray<ServerProvider>;
+    };
+    assert.equal(noCwdLoaded.providers[0]?.catalogDigest, digest);
+    assert.equal(noCwdLoaded.providers[0]?.slashCommands[0]?.name, "command-0");
+    assert.isDefined(noCwdLoaded.providers[0]?.slashCommands[0]?.description);
+    assert.lengthOf(noCwdLoaded.providers[0]?.workspaceSnapshots ?? [], 0);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
   }).pipe(
     Effect.provide(

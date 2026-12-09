@@ -471,7 +471,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                   {
                     cwd,
                     checkedAt: updatedAt,
-                    slashCommands: workspace?.slashCommands ?? draft.slashCommands,
+                    slashCommands:
+                      workspace && workspace.slashCommands.length > 0
+                        ? workspace.slashCommands
+                        : draft.slashCommands,
                     skills: workspace?.skills ?? discoveredSkills.get(cwd) ?? [],
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
@@ -534,7 +537,13 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
                   },
                 ].slice(-MAX_WORKSPACE_SNAPSHOTS),
               }
-            : {}),
+            : state.draft.workspaceSnapshots && state.draft.workspaceSnapshots.length > 0
+              ? {
+                  workspaceSnapshots: state.draft.workspaceSnapshots.map((entry) =>
+                    entry.slashCommands.length > 0 ? entry : { ...entry, slashCommands },
+                  ),
+                }
+              : {}),
         },
       };
     });
@@ -595,7 +604,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const workspace = snapshot.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
     const resolvedSkills = skills ?? workspace?.skills ?? discoveredSkills.get(cwd) ?? [];
     return workspace
-      ? { ...snapshot, slashCommands: workspace.slashCommands, skills: resolvedSkills }
+      ? {
+          ...snapshot,
+          slashCommands:
+            workspace.slashCommands.length > 0 ? workspace.slashCommands : snapshot.slashCommands,
+          skills: resolvedSkills,
+        }
       : { ...snapshot, skills: resolvedSkills };
   });
 

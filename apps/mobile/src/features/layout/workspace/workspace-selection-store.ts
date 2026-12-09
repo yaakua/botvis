@@ -57,6 +57,8 @@ function withoutRouteKeys(saved: WorkspaceSelections | undefined): WorkspaceSele
     rest;
   const {
     threads,
+    bots,
+    demoBot: _demoBot,
     pullRequests,
     issues,
     settingsKey: _,
@@ -66,6 +68,7 @@ function withoutRouteKeys(saved: WorkspaceSelections | undefined): WorkspaceSele
   return {
     ...rest,
     ...(threads ? { threads: omitKey(threads) } : {}),
+    ...(bots ? { bots: omitKey(bots) } : {}),
     ...(pullRequests ? { pullRequests: omitKey(pullRequests) } : {}),
     ...(issues ? { issues: omitKey(issues) } : {}),
   };

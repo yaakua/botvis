@@ -15,6 +15,7 @@ import type {
 } from "@botvis/contracts";
 import { formatAssembledContextPrompt } from "@botvis/execution";
 import {
+  BOTVIS_CHAT_PROJECT_ID,
   CommandId,
   MessageId,
   ProjectId,
@@ -78,6 +79,60 @@ import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
 const BOTVIS_CHAT_PROJECT_FOLDER = "botvis-chat";
 const BOTVIS_CHAT_PROJECT_TITLE = "Botvis";
+
+const tryReadBotvisChatProject = (
+  projects: ProjectService["Service"],
+  options?: { readonly includeDeleted?: boolean },
+) =>
+  Effect.suspend(() => projects.getById(BOTVIS_CHAT_PROJECT_ID, options)).pipe(
+    Effect.catchDefect(() => Effect.succeedNone),
+    Effect.orElseSucceed(() => Option.none()),
+  );
+
+const ensureBotvisChatHostProject = Effect.fn("ensureBotvisChatHostProject")(function* (
+  projects: ProjectService["Service"],
+  workspaceRoot: string,
+) {
+  NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+  const active = yield* tryReadBotvisChatProject(projects);
+  if (Option.isSome(active)) {
+    return active.value;
+  }
+  const deleted = yield* tryReadBotvisChatProject(projects, { includeDeleted: true });
+  if (Option.isSome(deleted) && deleted.value.deletedAt !== null) {
+    const restoreCommandId = CommandId.make(
+      `botvis:project:restore:${NodeCrypto.randomUUID().slice(0, 8)}`,
+    );
+    const restored = yield* Effect.suspend(() =>
+      projects.create({
+        commandId: restoreCommandId,
+        projectId: BOTVIS_CHAT_PROJECT_ID,
+        title: BOTVIS_CHAT_PROJECT_TITLE,
+        workspaceRoot,
+      }),
+    ).pipe(
+      Effect.asSome,
+      Effect.catchDefect(() => Effect.succeedNone),
+    );
+    if (Option.isSome(restored)) {
+      return restored.value;
+    }
+    const { project } = yield* projects.bootstrap({
+      commandId: restoreCommandId,
+      projectId: BOTVIS_CHAT_PROJECT_ID,
+      title: BOTVIS_CHAT_PROJECT_TITLE,
+      workspaceRoot,
+    });
+    return project;
+  }
+  const { project } = yield* projects.bootstrap({
+    commandId: CommandId.make("botvis:project:bootstrap"),
+    projectId: BOTVIS_CHAT_PROJECT_ID,
+    title: BOTVIS_CHAT_PROJECT_TITLE,
+    workspaceRoot,
+  });
+  return project;
+});
 // Match ScheduledTaskService.RUN_OUTCOME_WAIT_MS so long-running Bot/project
 // turns are never falsely marked failed while still executing in the host.
 const BOTVIS_CHAT_TURN_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
@@ -554,13 +609,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
   const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
 
   const runInBackground = Effect.gen(function* () {
-    NodeFS.mkdirSync(workspaceRoot, { recursive: true });
-    const { project } = yield* projects.bootstrap({
-      commandId: CommandId.make(`botvis:project:bootstrap`),
-      projectId: ProjectId.make("botvis-chat-project"),
-      title: BOTVIS_CHAT_PROJECT_TITLE,
-      workspaceRoot,
-    });
+    const project = yield* ensureBotvisChatHostProject(projects, workspaceRoot);
     activeTurn.projectId = project.id;
 
     const rawThreadKey = input.threadIdOverride ?? `botvis:conv:${input.conversationId}`;
@@ -2674,14 +2723,7 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
             ? serverConfigOpt.value.baseDir
             : input.cp.dataDirLayout.dataDir;
           const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
-          NodeFS.mkdirSync(workspaceRoot, { recursive: true });
-
-          const { project } = yield* projects.bootstrap({
-            commandId: CommandId.make("botvis:project:bootstrap"),
-            projectId: ProjectId.make("botvis-chat-project"),
-            title: BOTVIS_CHAT_PROJECT_TITLE,
-            workspaceRoot,
-          });
+          const project = yield* ensureBotvisChatHostProject(projects, workspaceRoot);
 
           chatProfileNonce += 1;
           const nonce = `${Date.now()}-${chatProfileNonce}`;
@@ -2881,14 +2923,7 @@ export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWi
       ? serverConfigOpt.value.baseDir
       : input.cp.dataDirLayout.dataDir;
     const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
-    NodeFS.mkdirSync(workspaceRoot, { recursive: true });
-
-    const { project } = yield* projects.bootstrap({
-      commandId: CommandId.make("botvis:project:bootstrap"),
-      projectId: ProjectId.make("botvis-chat-project"),
-      title: BOTVIS_CHAT_PROJECT_TITLE,
-      workspaceRoot,
-    });
+    const project = yield* ensureBotvisChatHostProject(projects, workspaceRoot);
 
     scheduleRefineNonce += 1;
     const key = (input.scheduleId ?? resolvedBotId ?? "draft").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -3556,13 +3591,7 @@ export const ensureBotvisConversationThread = Effect.fn(
     ? serverConfigOpt.value.baseDir
     : cp.dataDirLayout.dataDir;
   const workspaceRoot = NodePath.join(baseDir, BOTVIS_CHAT_PROJECT_FOLDER);
-  NodeFS.mkdirSync(workspaceRoot, { recursive: true });
-  const { project } = yield* projects.bootstrap({
-    commandId: CommandId.make("botvis:project:bootstrap"),
-    projectId: ProjectId.make("botvis-chat-project"),
-    title: BOTVIS_CHAT_PROJECT_TITLE,
-    workspaceRoot,
-  });
+  const project = yield* ensureBotvisChatHostProject(projects, workspaceRoot);
 
   const availableProviders = Option.isSome(providersOpt)
     ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
@@ -3600,6 +3629,26 @@ export const ensureBotvisConversationThread = Effect.fn(
       threadId: String(baseThreadId),
       created: false,
     };
+  }
+
+  const recoverySnapshot = yield* Effect.suspend(() =>
+    threads.getShellSnapshot({ projectId: project.id }),
+  ).pipe(
+    Effect.catchDefect(() => Effect.succeed(null)),
+    Effect.orElseSucceed(() => null),
+  );
+  if (recoverySnapshot) {
+    const recoveryPrefix = `botvis:conv:${conversationId}:r`;
+    const existingRecovery = [...recoverySnapshot.threads, ...recoverySnapshot.archivedThreads]
+      .filter((thread) => String(thread.id).startsWith(recoveryPrefix))
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+    if (existingRecovery) {
+      return {
+        projectId: String(project.id),
+        threadId: String(existingRecovery.id),
+        created: false,
+      };
+    }
   }
 
   const hasReceipt = yield* threads.hasReceipt(baseCommandId);

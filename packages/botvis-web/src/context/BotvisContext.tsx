@@ -214,7 +214,11 @@ function emitRefresh() {
 }
 
 function setStoreState(updater: (prev: BotvisUiStoreState) => BotvisUiStoreState) {
-  storeState = updater(storeState);
+  const next = updater(storeState);
+  if (next === storeState) {
+    return;
+  }
+  storeState = next;
   emitChange();
 }
 
@@ -353,6 +357,14 @@ export function selectBotvisBot(botId: string | null) {
     if (botId && prev.localBotReadState[botId]?.mode === "unread") {
       const { [botId]: _omitted, ...rest } = prev.localBotReadState;
       nextLocalReadState = rest;
+    }
+    if (
+      prev.selectedBotId === botId &&
+      prev.workspaceMode === "bot" &&
+      prev.chatReturnTarget === null &&
+      nextLocalReadState === prev.localBotReadState
+    ) {
+      return prev;
     }
     return {
       ...prev,

@@ -430,6 +430,19 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("backfills an empty workspace snapshot when global native commands arrive", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      expect((yield* harness.provider.snapshotForCwd("/workspace")).slashCommands).toEqual([]);
+      yield* harness.provider.onAvailableCommands(commands);
+      expect((yield* harness.provider.snapshotForCwd("/workspace")).slashCommands).toEqual(
+        expectedCommands,
+      );
+    }),
+  );
+
   it.effect("clears all account metadata on sign-out and authentication failure", () =>
     Effect.gen(function* () {
       const auth = { type: "gemini-api-key", label: "Gemini API key" };

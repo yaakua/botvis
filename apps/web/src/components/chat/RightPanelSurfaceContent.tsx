@@ -33,6 +33,9 @@ const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
+const SwarmBoardPanel = lazy(() =>
+  import("./SwarmBoardPanel").then((module) => ({ default: module.SwarmBoardPanel })),
+);
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
@@ -121,6 +124,16 @@ export function RightPanelSurfaceContent(props: {
             mode="embedded"
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceMutationId}
+            visible={visible}
+          />
+        </Suspense>
+      );
+    case "swarm":
+      return (
+        <Suspense fallback={null}>
+          <SwarmBoardPanel
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
             visible={visible}
           />
         </Suspense>

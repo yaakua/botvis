@@ -537,6 +537,12 @@ export const ProjectEnsureScratchResult = Schema.Struct({
 });
 export type ProjectEnsureScratchResult = typeof ProjectEnsureScratchResult.Type;
 
+export const BOTVIS_CHAT_PROJECT_ID = ProjectId.make("botvis-chat-project");
+
+export function isInternalBotvisChatProjectId(projectId: string | null | undefined): boolean {
+  return projectId === BOTVIS_CHAT_PROJECT_ID;
+}
+
 export const ProjectCreateNewInput = Schema.Struct({
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
 });

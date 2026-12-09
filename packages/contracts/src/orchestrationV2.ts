@@ -4044,6 +4044,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
+  getSwarmState: "orchestration.getSwarmState",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -4559,6 +4560,71 @@ export const OrchestrationV2GetNativeChildWorkResult = Schema.Struct({
 export type OrchestrationV2GetNativeChildWorkResult =
   typeof OrchestrationV2GetNativeChildWorkResult.Type;
 
+export const OrchestrationV2SwarmMemberPhase = Schema.Literals([
+  "working",
+  "waiting",
+  "stopped",
+  "killed",
+]);
+export type OrchestrationV2SwarmMemberPhase = typeof OrchestrationV2SwarmMemberPhase.Type;
+
+export const OrchestrationV2SwarmMember = Schema.Struct({
+  name: Schema.String,
+  conversationId: Schema.optional(Schema.String),
+  role: Schema.Literals(["coordinator", "worker"]),
+  phase: OrchestrationV2SwarmMemberPhase,
+  model: Schema.optional(Schema.String),
+  workspaceMode: Schema.optional(Schema.String),
+  task: Schema.optional(Schema.String),
+  lastReadSeq: Schema.optional(Schema.Number),
+});
+export type OrchestrationV2SwarmMember = typeof OrchestrationV2SwarmMember.Type;
+
+export const OrchestrationV2SwarmPlanGroup = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  goal: Schema.optional(Schema.String),
+  tasks: Schema.Array(Schema.String),
+});
+export type OrchestrationV2SwarmPlanGroup = typeof OrchestrationV2SwarmPlanGroup.Type;
+
+export const OrchestrationV2SwarmPlan = Schema.Struct({
+  goalTitle: Schema.optional(Schema.String),
+  goalLine: Schema.optional(Schema.String),
+  threads: Schema.Array(OrchestrationV2SwarmPlanGroup),
+});
+export type OrchestrationV2SwarmPlan = typeof OrchestrationV2SwarmPlan.Type;
+
+export const OrchestrationV2SwarmBoardMessage = Schema.Struct({
+  seq: Schema.Number,
+  agent: Schema.String,
+  text: Schema.String,
+  time: Schema.optional(Schema.String),
+  kind: Schema.optional(Schema.String),
+});
+export type OrchestrationV2SwarmBoardMessage = typeof OrchestrationV2SwarmBoardMessage.Type;
+
+export const OrchestrationV2SwarmState = Schema.Struct({
+  swarmId: Schema.String,
+  title: Schema.String,
+  createdAt: Schema.optional(Schema.String),
+  members: Schema.Array(OrchestrationV2SwarmMember),
+  plan: Schema.optional(OrchestrationV2SwarmPlan),
+  messages: Schema.Array(OrchestrationV2SwarmBoardMessage),
+  totalMessageCount: Schema.Number,
+});
+export type OrchestrationV2SwarmState = typeof OrchestrationV2SwarmState.Type;
+
+export const OrchestrationV2GetSwarmStateInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2GetSwarmStateInput = typeof OrchestrationV2GetSwarmStateInput.Type;
+
+export const OrchestrationV2GetSwarmStateResult = Schema.Struct({
+  swarm: Schema.NullOr(OrchestrationV2SwarmState),
+});
+export type OrchestrationV2GetSwarmStateResult = typeof OrchestrationV2GetSwarmStateResult.Type;
+
 export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<OrchestrationV2GetNativeChildWorkError>()(
   "OrchestrationV2GetNativeChildWorkError",
   {
@@ -4762,6 +4828,10 @@ export const OrchestrationV2RpcSchemas = {
   getNativeChildWork: {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
+  },
+  getSwarmState: {
+    input: OrchestrationV2GetSwarmStateInput,
+    output: OrchestrationV2GetSwarmStateResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

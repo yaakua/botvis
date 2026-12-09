@@ -22,6 +22,7 @@ import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-na
 import { getCompactBrandHeaderOptions } from "./features/layout/workspace/brand-header-options";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
+import { DemoConversationRouteScreen } from "./features/botvis/DemoConversationModal";
 import { ScheduleDetailRouteScreen } from "./features/botvis/ScheduleDetailRouteScreen";
 import {
   recordHomeFocus,
@@ -654,6 +655,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
+    }),
+    DemoConversation: createNativeStackScreen({
+      screen: DemoConversationRouteScreen,
+      linking: "demo/bots/:botId",
+      options: pageRoute({ itemStyle: "standard" }),
     }),
     ScheduleDetail: createNativeStackScreen({
       screen: ScheduleDetailRouteScreen,

@@ -266,12 +266,72 @@ export function isProviderWorkspaceSnapshotScanning(
   );
 }
 
+function hasLoadedProviderMachineCatalog(provider: ServerProvider | null | undefined): boolean {
+  return (
+    provider !== null &&
+    provider !== undefined &&
+    (provider.catalogDigest === undefined ||
+      provider.loadedCatalogDigest === provider.catalogDigest)
+  );
+}
+
+function planProviderMachineCatalogRefresh(
+  previous: ProviderWorkspaceSnapshotRefreshState,
+  provider: ServerProvider | null | undefined,
+  now: number,
+): {
+  readonly state: ProviderWorkspaceSnapshotRefreshState;
+  readonly refresh: boolean;
+  readonly recheckAt: number | null;
+} {
+  if (!provider || provider.catalogDigest === undefined) {
+    return {
+      state: {
+        ...previous,
+        hadSnapshot: provider !== null && provider !== undefined,
+        snapshotPending: false,
+      },
+      refresh: false,
+      recheckAt: null,
+    };
+  }
+  const loaded = hasLoadedProviderMachineCatalog(provider);
+  const lost = previous.hadSnapshot && !loaded;
+  const requestedAt = lost ? null : previous.requestedAt;
+  const retryNotBefore =
+    lost || (previous.retryNotBefore !== null && now >= previous.retryNotBefore)
+      ? null
+      : previous.retryNotBefore;
+  const state = {
+    requestedAt,
+    retryNotBefore,
+    failedAttempts:
+      lost || (requestedAt !== null && now - requestedAt >= PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS)
+        ? 0
+        : previous.failedAttempts,
+    hadSnapshot: loaded,
+    snapshotPending: false,
+  };
+  const refresh =
+    !loaded &&
+    (requestedAt === null || now - requestedAt >= PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS) &&
+    retryNotBefore === null;
+  if (refresh) {
+    return { state: { ...state, requestedAt: now }, refresh: true, recheckAt: null };
+  }
+  return { state, refresh: false, recheckAt: !loaded ? retryNotBefore : null };
+}
+
 type WorkspaceSnapshotStatus = "absent" | "pending" | "complete";
 
 function resolveWorkspaceSnapshotStatus(
   provider: ServerProvider | undefined,
-  cwd: string,
+  cwd: string | null,
 ): WorkspaceSnapshotStatus {
+  if (cwd === null) {
+    if (!provider) return "complete";
+    return hasLoadedProviderMachineCatalog(provider) ? "complete" : "absent";
+  }
   const snapshot = provider && resolveProviderWorkspaceSnapshot(provider, cwd);
   if (!snapshot) return "absent";
   return isProviderWorkspaceSnapshotPending(snapshot) ? "pending" : "complete";
@@ -280,14 +340,12 @@ function resolveWorkspaceSnapshotStatus(
 interface ProviderWorkspaceSnapshotRefreshTarget {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
-  readonly cwd: string;
+  readonly cwd: string | null;
 }
 
 /**
- * Keeps one environment/provider/cwd workspace snapshot fresh while mounted:
- * reading scans when it is missing or stale, and refreshing re-checks (the
- * composer does as the user types). It owns the retry timer, so the timer dies
- * with the last subscriber.
+ * Keeps one environment/provider/cwd workspace snapshot (or machine catalog when
+ * `cwd` is null) fresh while mounted, owning the retry timer until unmount.
  */
 export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
   readonly providers: (
@@ -296,7 +354,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
   readonly refreshProviders: AtomCommand<
     {
       readonly environmentId: EnvironmentId;
-      readonly input: { readonly instanceId: ProviderInstanceId; readonly cwd: string };
+      readonly input: { readonly instanceId: ProviderInstanceId; readonly cwd?: string };
     },
     { readonly providers: ReadonlyArray<ServerProvider> },
     unknown
@@ -305,7 +363,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
   // Plain-object keys compare structurally (Effect `Equal`/`Hash`).
   const family = Atom.family((target: ProviderWorkspaceSnapshotRefreshTarget) => {
     const { environmentId, instanceId, cwd } = target;
-    const key = `${environmentId}:${instanceId}:${cwd}`;
+    const key = `${environmentId}:${instanceId}:${cwd ?? "<machine-catalog>"}`;
     const findProvider = (providers: ReadonlyArray<ServerProvider> | null) =>
       providers?.find((provider) => provider.instanceId === instanceId);
     const statusAtom = Atom.make((get) =>
@@ -322,12 +380,12 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
         // @effect-diagnostics-next-line globalDate:off
         const now = Date.now();
         const previous = get.self<ProviderWorkspaceSnapshotRefreshState>();
-        const plan = planProviderWorkspaceSnapshotRefresh(
-          previous._tag === "Some" ? previous.value : initialProviderWorkspaceSnapshotRefreshState,
-          provider,
-          cwd,
-          now,
-        );
+        const previousState =
+          previous._tag === "Some" ? previous.value : initialProviderWorkspaceSnapshotRefreshState;
+        const plan =
+          cwd === null
+            ? planProviderMachineCatalogRefresh(previousState, provider, now)
+            : planProviderWorkspaceSnapshotRefresh(previousState, provider, cwd, now);
         if (plan.recheckAt !== null) {
           get.addFinalizer(deadlineStore(plan.recheckAt).subscribe(() => get.refreshSelf()));
         }
@@ -348,11 +406,17 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
         void runAtomCommand(
           registry,
           input.refreshProviders,
-          { environmentId, input: { instanceId, cwd } },
+          { environmentId, input: cwd === null ? { instanceId } : { instanceId, cwd } },
           { reportFailure: false },
         ).then((result) => {
           const refreshedProvider =
             result._tag === "Success" ? findProvider(result.value.providers) : undefined;
+          if (cwd === null) {
+            if (refreshedProvider?.catalogDigest === undefined) return retryLater();
+            const held = findProvider(registry.get(input.providers(environmentId)));
+            if (!hasLoadedProviderMachineCatalog(held)) retry(0);
+            return;
+          }
           const snapshot =
             refreshedProvider && resolveProviderWorkspaceSnapshot(refreshedProvider, cwd);
           // A new server timestamp proves progress even when the client clock is ahead.

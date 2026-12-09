@@ -120,4 +120,30 @@ describe("project scratch identity", () => {
       registry.dispose();
     }
   });
+
+  it("excludes the internal Botvis chat workspace project from user project lists", () => {
+    const { registry, projects, snapshotAtom } = makeHarness();
+    try {
+      const initialCount = registry.get(projects.projectsAtom).length;
+      const current = registry.get(snapshotAtom(environmentId));
+      if (!current) throw new Error("expected initial snapshot");
+      registry.set(snapshotAtom(environmentId), {
+        ...current,
+        projects: [
+          ...current.projects,
+          {
+            ...v2Project,
+            id: ProjectId.make("botvis-chat-project"),
+            title: "Botvis",
+            workspaceRoot: "/home/.botvis/botvis-chat",
+          },
+        ],
+      });
+      const listed = registry.get(projects.projectsAtom);
+      expect(listed.some((project) => project.id === "botvis-chat-project")).toBe(false);
+      expect(listed).toHaveLength(initialCount);
+    } finally {
+      registry.dispose();
+    }
+  });
 });

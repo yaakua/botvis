@@ -578,6 +578,28 @@ function useSyncBotvisComposerMetadata(
   }, [api, baseUrl, environmentId, locale, projectId, threadId]);
 }
 
+interface BotPanelDataSnapshot {
+  readonly botTasks: ReadonlyArray<ReturnType<typeof convertTasksToInboxTasks>[number]>;
+  readonly botSchedules: ReadonlyArray<Schedule>;
+  readonly scheduleOccurrencesById: ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>>;
+  readonly quickCommands: ReadonlyArray<QuickCommand>;
+  readonly activeQuickCommandRuns: ReadonlyArray<QuickCommandRun>;
+  readonly pendingQuickCommandProposals: ReadonlyArray<QuickCommandProposal>;
+  readonly managedProjects: ReadonlyArray<ProjectInstance>;
+  readonly activeBackgroundRuns: ReadonlyArray<SessionBackgroundRun>;
+}
+
+const EMPTY_BOT_PANEL_DATA: BotPanelDataSnapshot = {
+  botTasks: [],
+  botSchedules: [],
+  scheduleOccurrencesById: new Map(),
+  quickCommands: [],
+  activeQuickCommandRuns: [],
+  pendingQuickCommandProposals: [],
+  managedProjects: [],
+  activeBackgroundRuns: [],
+};
+
 export function BotModeSidebarStatusPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -597,24 +619,20 @@ export function BotModeSidebarStatusPanel(props: {
   const navigate = useNavigate();
   const api = useBotvisApi();
   const botStore = useBotvisStore();
-  const [botTasks, setBotTasks] = useState<
-    ReadonlyArray<ReturnType<typeof convertTasksToInboxTasks>[number]>
-  >([]);
-  const [botSchedules, setBotSchedules] = useState<ReadonlyArray<Schedule>>([]);
-  const [scheduleOccurrencesById, setScheduleOccurrencesById] = useState<
-    ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>>
-  >(new Map());
-  const [quickCommands, setQuickCommands] = useState<ReadonlyArray<QuickCommand>>([]);
-  const [activeQuickCommandRuns, setActiveQuickCommandRuns] = useState<
-    ReadonlyArray<QuickCommandRun>
-  >([]);
-  const [pendingQuickCommandProposals, setPendingQuickCommandProposals] = useState<
-    ReadonlyArray<QuickCommandProposal>
-  >([]);
-  const [managedProjects, setManagedProjects] = useState<ReadonlyArray<ProjectInstance>>([]);
-  const [activeBackgroundRuns, setActiveBackgroundRuns] = useState<
-    ReadonlyArray<SessionBackgroundRun>
-  >([]);
+  const [panelDataByBot, setPanelDataByBot] = useState<
+    Readonly<Record<string, BotPanelDataSnapshot>>
+  >({});
+  const activePanelData = panelDataByBot[props.botId] ?? EMPTY_BOT_PANEL_DATA;
+  const {
+    botTasks,
+    botSchedules,
+    scheduleOccurrencesById,
+    quickCommands,
+    activeQuickCommandRuns,
+    pendingQuickCommandProposals,
+    managedProjects,
+    activeBackgroundRuns,
+  } = activePanelData;
   const [busyBackgroundTaskId, setBusyBackgroundTaskId] = useState<string | null>(null);
   const [abandoningTaskId, setAbandoningTaskId] = useState<string | null>(null);
   const [dismissingAttention, setDismissingAttention] = useState(false);
@@ -637,47 +655,60 @@ export function BotModeSidebarStatusPanel(props: {
   });
 
   const loadBotPanelData = useCallback(async () => {
+    const targetBotId = props.botId;
     const [tasksRes, schedulesRes, qcRes, qcProposalsRes, botProjectsRes, bgRunsRes] =
       await Promise.all([
-        api.listInboxTasks({ botId: props.botId }).catch(() => null),
-        api.listBotSchedules(props.botId).catch(() => null),
-        api.listQuickCommands({ botId: props.botId }).catch(() => null),
-        api.listQuickCommandProposals({ botId: props.botId, status: "pending" }).catch(() => null),
-        api.getBotProjects(props.botId).catch(() => null),
-        api.listBackgroundRuns({ botId: props.botId }).catch(() => null),
+        api.listInboxTasks({ botId: targetBotId }).catch(() => null),
+        api.listBotSchedules(targetBotId).catch(() => null),
+        api.listQuickCommands({ botId: targetBotId }).catch(() => null),
+        api.listQuickCommandProposals({ botId: targetBotId, status: "pending" }).catch(() => null),
+        api.getBotProjects(targetBotId).catch(() => null),
+        api.listBackgroundRuns({ botId: targetBotId }).catch(() => null),
       ]);
 
-    if (tasksRes !== null) {
-      setBotTasks(tasksRes);
-    }
-    if (schedulesRes !== null) {
-      setBotSchedules(schedulesRes);
-      if (schedulesRes.length === 0) {
-        setScheduleOccurrencesById(new Map());
-      } else {
-        const entries = await Promise.all(
-          schedulesRes.map(async (schedule) => {
-            const list = await api
-              .listScheduleOccurrences(schedule.id)
-              .catch(() => [] as ScheduleOccurrence[]);
-            return [schedule.id, list] as const;
-          }),
-        );
-        setScheduleOccurrencesById(new Map(entries));
-      }
-    }
-    if (qcRes !== null) {
-      setQuickCommands(qcRes.commands);
-      setActiveQuickCommandRuns(qcRes.activeRuns);
-    }
-    if (qcProposalsRes !== null) {
-      setPendingQuickCommandProposals(qcProposalsRes);
-    }
-    if (botProjectsRes !== null) {
-      setManagedProjects(botProjectsRes.projects);
-    }
-    if (bgRunsRes !== null) {
-      setActiveBackgroundRuns(bgRunsRes);
+    setPanelDataByBot((prev) => {
+      const current = prev[targetBotId] ?? EMPTY_BOT_PANEL_DATA;
+      const next: BotPanelDataSnapshot = {
+        botTasks: tasksRes !== null ? tasksRes : current.botTasks,
+        botSchedules: schedulesRes !== null ? schedulesRes : current.botSchedules,
+        scheduleOccurrencesById:
+          schedulesRes !== null && schedulesRes.length === 0
+            ? new Map()
+            : current.scheduleOccurrencesById,
+        quickCommands: qcRes !== null ? qcRes.commands : current.quickCommands,
+        activeQuickCommandRuns: qcRes !== null ? qcRes.activeRuns : current.activeQuickCommandRuns,
+        pendingQuickCommandProposals:
+          qcProposalsRes !== null ? qcProposalsRes : current.pendingQuickCommandProposals,
+        managedProjects:
+          botProjectsRes !== null ? botProjectsRes.projects : current.managedProjects,
+        activeBackgroundRuns: bgRunsRes !== null ? bgRunsRes : current.activeBackgroundRuns,
+      };
+      return {
+        ...prev,
+        [targetBotId]: next,
+      };
+    });
+
+    if (schedulesRes !== null && schedulesRes.length > 0) {
+      const entries = await Promise.all(
+        schedulesRes.map(async (schedule) => {
+          const list = await api
+            .listScheduleOccurrences(schedule.id)
+            .catch(() => [] as ScheduleOccurrence[]);
+          return [schedule.id, list] as const;
+        }),
+      );
+      const nextOccurrences = new Map(entries);
+      setPanelDataByBot((prev) => {
+        const current = prev[targetBotId] ?? EMPTY_BOT_PANEL_DATA;
+        return {
+          ...prev,
+          [targetBotId]: {
+            ...current,
+            scheduleOccurrencesById: nextOccurrences,
+          },
+        };
+      });
     }
   }, [api, props.botId]);
 

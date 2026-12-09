@@ -340,6 +340,7 @@ import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { answeringAgentSetupOffer, useAgentSetupOffer } from "../onboardingSurface/AgentSetupOffer";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+import { ThreadSwarmStatusBar } from "./chat/SwarmStatusBanner";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -3979,6 +3980,14 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {isServerThread && activeThreadRef ? (
+                      <ThreadSwarmStatusBar
+                        environmentId={activeThread.environmentId}
+                        threadId={activeThread.id}
+                        threadRef={activeThreadRef}
+                        enabled={selectedProvider === "antigravity"}
+                      />
+                    ) : null}
                     <ProductChatComposerAccessory
                       environmentId={activeThread.environmentId}
                       threadId={activeThread.id}

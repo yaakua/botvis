@@ -423,22 +423,28 @@ func TestTintedTrayIconsPreserveAlphaAndApplyStatusColors(t *testing.T) {
 			t.Fatalf("decode tinted icon for %s (dark=%v): %v", tc.status, tc.darkMode, err)
 		}
 		b := img.Bounds()
-		foundOpaque := false
+		foundTinted := false
+		foundWhiteEye := false
 		for y := b.Min.Y; y < b.Max.Y; y++ {
 			for x := b.Min.X; x < b.Max.X; x++ {
 				nrgba := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
 				if nrgba.A == 0 {
 					continue
 				}
-				foundOpaque = true
-				if nrgba.R != tc.want.R || nrgba.G != tc.want.G || nrgba.B != tc.want.B {
-					t.Fatalf("status %s (dark=%v) pixel (%d,%d) RGB = (%d,%d,%d), want (%d,%d,%d)",
-						tc.status, tc.darkMode, x, y, nrgba.R, nrgba.G, nrgba.B, tc.want.R, tc.want.G, tc.want.B)
+				if nrgba.R == tc.want.R && nrgba.G == tc.want.G && nrgba.B == tc.want.B && nrgba.A == 255 {
+					foundTinted = true
+				}
+				if nrgba.R == 255 && nrgba.G == 255 && nrgba.B == 255 && nrgba.A == 255 {
+					foundWhiteEye = true
 				}
 			}
 		}
-		if !foundOpaque {
-			t.Fatalf("expected non-empty opaque pixels for status %s (dark=%v)", tc.status, tc.darkMode)
+		if !foundTinted {
+			t.Fatalf("expected opaque tinted pixels (%d,%d,%d) for status %s (dark=%v)",
+				tc.want.R, tc.want.G, tc.want.B, tc.status, tc.darkMode)
+		}
+		if !foundWhiteEye {
+			t.Fatalf("expected crisp white eye pixels for status %s (dark=%v)", tc.status, tc.darkMode)
 		}
 	}
 }

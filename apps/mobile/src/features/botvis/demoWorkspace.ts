@@ -21,12 +21,27 @@ export interface DemoChatMessage {
 }
 
 let demoModeEnabled = false;
+let demoChatBotId: string | null = null;
 const demoListeners = new Set<() => void>();
 
 function notifyDemoListeners(): void {
   for (const listener of demoListeners) {
     listener();
   }
+}
+
+export function setDemoChatBotId(botId: string | null): void {
+  if (demoChatBotId === botId) return;
+  demoChatBotId = botId;
+  notifyDemoListeners();
+}
+
+export function useDemoChatBotId(): string | null {
+  return useSyncExternalStore(
+    subscribeBotvisDemoMode,
+    () => demoChatBotId,
+    () => demoChatBotId,
+  );
 }
 
 export function isBotvisDemoModeEnabled(): boolean {

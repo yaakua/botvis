@@ -2,6 +2,7 @@ import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 
 import { restoreSettingsLinkState, settingsLinkAction } from "../../settings/settings-navigation";
+import { disableBotvisDemoMode, enableBotvisDemoMode } from "../../botvis/demoWorkspace";
 import {
   workspaceSelectionsIn,
   workspaceTabColumns,
@@ -123,6 +124,36 @@ describe("opening a workspace tab", () => {
       expect(workspaceTabNavigationState(state, tab, selections, columns).routes.at(-1)?.key).toBe(
         workspaceTabPage(state, tab, selections, columns)?.key,
       );
+    }
+  });
+
+  it("reopens remembered Bot conversation and DemoConversation in split view", () => {
+    const botThread = {
+      key: "bot-thread",
+      name: "Thread",
+      params: { environmentId: "env", threadId: "botvis:conv:demo-1" },
+    };
+    const recordedBot = workspaceSelectionsIn([home, botThread], {});
+    expect(recordedBot.bots).toMatchObject(botThread.params);
+    expect(recordedBot.threads).toBeUndefined();
+    expect(
+      names(workspaceTabNavigationState({ routes: [home] }, "bots", recordedBot, columns)),
+    ).toEqual(["Home", "Thread"]);
+
+    enableBotvisDemoMode();
+    try {
+      const demo = {
+        key: "demo-chat",
+        name: "DemoConversation",
+        params: { botId: "demo-bot-release" },
+      };
+      const recordedDemo = workspaceSelectionsIn([home, demo], {});
+      expect(recordedDemo.demoBot).toMatchObject({ botId: "demo-bot-release" });
+      const opened = workspaceTabNavigationState({ routes: [home] }, "bots", recordedDemo, columns);
+      expect(names(opened)).toEqual(["Home", "DemoConversation"]);
+      expect(opened.routes[1]?.params).toEqual({ botId: "demo-bot-release" });
+    } finally {
+      disableBotvisDemoMode();
     }
   });
 

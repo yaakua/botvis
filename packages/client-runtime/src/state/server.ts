@@ -1707,9 +1707,9 @@ export function createServerEnvironmentAtoms<R, E>(
           .get(configValueAtom(environmentId))
           ?.providers.find((provider) => provider.instanceId === input.instanceId),
       execute: (input, registry, environmentId) => {
-        const { instanceId, cwd } = input;
+        const { instanceId } = input;
         const provider =
-          instanceId === undefined || cwd === undefined
+          instanceId === undefined
             ? undefined
             : registry
                 .get(configValueAtom(environmentId))
@@ -1720,7 +1720,7 @@ export function createServerEnvironmentAtoms<R, E>(
           ...(options.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
           ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
           ...(options.omitRefreshedProviders === true ? { omitProviders: true } : {}),
-          // The held lists are stale or missing, so the cwd snapshot brings the current ones.
+          // The held lists are stale or missing, so the reply brings the current machine catalog.
           ...(provider?.catalogDigest !== undefined &&
           provider.loadedCatalogDigest !== provider.catalogDigest
             ? { machineCatalog: true }
@@ -1730,7 +1730,7 @@ export function createServerEnvironmentAtoms<R, E>(
       onSuccess: ({ environmentId, input }, registry, result, startedProvider) =>
         Effect.sync(() => {
           const { instanceId, cwd } = input;
-          if (instanceId === undefined || cwd === undefined) return;
+          if (instanceId === undefined) return;
           const refreshed = result.providers.find((provider) => provider.instanceId === instanceId);
           if (refreshed?.catalogDigest !== undefined) {
             const catalog = {
@@ -1744,6 +1744,7 @@ export function createServerEnvironmentAtoms<R, E>(
               catalog,
             ]);
           }
+          if (cwd === undefined) return;
           registry.update(fetchedWorkspaceSnapshotsAtom(environmentId), (current) =>
             recordFetchedWorkspaceSnapshot(
               current,

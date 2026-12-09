@@ -119,6 +119,7 @@ function ColumnScreen(props: {
   readonly attached?: boolean;
   readonly animatesPush?: boolean;
   readonly selectedThreadKey?: string | null;
+  readonly selectedDemoBotId?: string | null;
   readonly selectedPullRequestKey?: string | null;
   readonly selectedIssueKey?: string | null;
   readonly onDismiss: (routeKey: string, native: boolean) => void;
@@ -145,6 +146,7 @@ function ColumnScreen(props: {
     ? {
         presented,
         selectedThreadKey: props.selectedThreadKey ?? null,
+        selectedDemoBotId: props.selectedDemoBotId ?? null,
         selectedPullRequestKey: props.selectedPullRequestKey ?? null,
         selectedIssueKey: props.selectedIssueKey ?? null,
       }
@@ -299,6 +301,15 @@ function WorkspaceColumns(
   const collapsed = useRef(!layout.usesSplitView);
   const collapsedColumn = useRef<CollapsedSplitColumn>({ visible: compactColumn, leaving: null });
   const threadParams = props.detail.findLast((route) => route.name === "Thread")?.params;
+  const demoConversationParams = props.detail.findLast(
+    (route) => route.name === "DemoConversation",
+  )?.params;
+  const selectedDemoBotId =
+    demoConversationParams &&
+    "botId" in demoConversationParams &&
+    typeof demoConversationParams.botId === "string"
+      ? demoConversationParams.botId
+      : null;
   const pullRequestParams = props.detail.findLast(isPullRequestRoute)?.params;
   const selectedPullRequestKey =
     pullRequestParams &&
@@ -443,6 +454,7 @@ function WorkspaceColumns(
               ) : undefined
             }
             selectedThreadKey={selectedThreadKey}
+            selectedDemoBotId={selectedDemoBotId}
             selectedPullRequestKey={selectedPullRequestKey}
             selectedIssueKey={selectedIssueKey}
             onDismiss={handleNativeDismiss}

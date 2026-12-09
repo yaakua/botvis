@@ -80,6 +80,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import {
   buildBotEditorSyncKey,
+  buildConversationActivityMap,
   getVisibleBotConversations,
   isScheduleChildConversationId,
   pickConversationForBot,
@@ -412,6 +413,11 @@ export function BotvisHubView() {
     [sortedActiveBotConversations, closedConversationIds, effectiveOpenedChildIds],
   );
 
+  const latestActivityAtByConversationId = useMemo(
+    () => buildConversationActivityMap(liveThreads),
+    [liveThreads],
+  );
+
   const selectedConversationId = useMemo(() => {
     if (!activeBot) return null;
     const preferred = selectedConversationByBot[activeBot.id] ?? null;
@@ -419,6 +425,7 @@ export function BotvisHubView() {
       botName: activeBot.name,
       closedConversationIds,
       openedChildConversationIds: effectiveOpenedChildIds,
+      latestActivityAtByConversationId,
     });
   }, [
     activeBot,
@@ -426,6 +433,7 @@ export function BotvisHubView() {
     selectedConversationByBot,
     closedConversationIds,
     effectiveOpenedChildIds,
+    latestActivityAtByConversationId,
   ]);
 
   const reopenConversationTab = useCallback((convId: string) => {
@@ -552,6 +560,38 @@ export function BotvisHubView() {
     closeEditorModal();
     void loadHub();
   };
+
+  const handleSelectConversation = useCallback(
+    (convId: string | null) => {
+      if (!activeBot) return;
+      markActiveBotReadOnInteraction();
+      if (convId) {
+        reopenConversationTab(convId);
+        if (!conversations.some((existing) => existing.id === convId)) {
+          void loadHub();
+        }
+      }
+      setBotvisDraftConversation(activeBot.id, convId === null);
+      selectBotvisConversation(activeBot.id, convId);
+    },
+    [activeBot, conversations, loadHub, markActiveBotReadOnInteraction, reopenConversationTab],
+  );
+
+  const handleConversationCreated = useCallback(
+    (conv: Conversation) => {
+      const targetBotId = conv.botId || activeBot?.id;
+      reopenConversationTab(conv.id);
+      if (targetBotId) {
+        setBotvisDraftConversation(targetBotId, false);
+        selectBotvisConversation(targetBotId, conv.id);
+      }
+      upsertBotvisConversation(conv);
+      setConversations((prev) =>
+        prev.some((existing) => existing.id === conv.id) ? prev : [...prev, conv],
+      );
+    },
+    [activeBot?.id, reopenConversationTab],
+  );
 
   const handleChatAboutProject = (project: ProjectInstance) => {
     setComposerText(`@${project.name.replace(/\s+/g, "-")} `);
@@ -1183,33 +1223,14 @@ export function BotvisHubView() {
         </div>
       ) : (
         <BotvisBotChatView
-          key={activeBot.id}
           activeBot={activeBot}
           bots={bots}
           projects={projects}
           conversations={conversations}
           selectedConversationId={selectedConversationId}
           isDraftConversation={isDraftConversation}
-          onSelectConversation={(convId) => {
-            markActiveBotReadOnInteraction();
-            if (convId) {
-              reopenConversationTab(convId);
-              if (!conversations.some((existing) => existing.id === convId)) {
-                void loadHub();
-              }
-            }
-            setBotvisDraftConversation(activeBot.id, convId === null);
-            selectBotvisConversation(activeBot.id, convId);
-          }}
-          onConversationCreated={(conv) => {
-            reopenConversationTab(conv.id);
-            setBotvisDraftConversation(activeBot.id, false);
-            selectBotvisConversation(activeBot.id, conv.id);
-            upsertBotvisConversation(conv);
-            setConversations((prev) =>
-              prev.some((existing) => existing.id === conv.id) ? prev : [...prev, conv],
-            );
-          }}
+          onSelectConversation={handleSelectConversation}
+          onConversationCreated={handleConversationCreated}
           composerText={composerText}
           onComposerTextChange={setComposerText}
           onRefreshHub={loadHub}

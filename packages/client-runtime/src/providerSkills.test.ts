@@ -451,4 +451,45 @@ describe("provider workspace snapshot refresh atom", () => {
     expect(run).not.toHaveBeenCalled();
     unmount();
   });
+
+  it("loads the machine catalog when cwd is null and stops once its digest is loaded", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const unloaded: ReadonlyArray<ServerProvider> = [
+      { ...provider, slashCommands: [], skills: [], workspaceSnapshots: [], catalogDigest: "d1" },
+    ];
+    const loaded: ReadonlyArray<ServerProvider> = [
+      {
+        ...provider,
+        slashCommands: [{ name: "swarm", description: "Run a swarm" }],
+        skills: [],
+        workspaceSnapshots: [],
+        catalogDigest: "d1",
+        loadedCatalogDigest: "d1",
+      },
+    ];
+    const providersAtom = Atom.make<ReadonlyArray<ServerProvider> | null>(unloaded);
+    const run = vi.fn(() =>
+      Effect.promise(async () => {
+        registry.set(providersAtom, loaded);
+        return { providers: loaded };
+      }),
+    );
+    const family = createProviderWorkspaceSnapshotRefreshAtomFamily({
+      providers: () => providersAtom,
+      refreshProviders: { label: "refresh", run },
+    });
+    const registry = AtomRegistry.make();
+    const atom = family({ environmentId, instanceId: provider.instanceId, cwd: null });
+    const unmount = registry.mount(atom);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: { instanceId: provider.instanceId },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isProviderWorkspaceSnapshotScanning(registry.get(atom))).toBe(false);
+    registry.refresh(atom);
+    expect(run).toHaveBeenCalledTimes(1);
+    unmount();
+  });
 });

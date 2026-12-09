@@ -23,9 +23,15 @@ import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { DEFAULT_INTERACTION_MODE } from "~/types";
 
-import { selectBotvisBot } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
 import {
+  selectBotvisBot,
+  selectBotvisConversation,
+  useBotvisStore,
+} from "../context/BotvisContext.tsx";
+import { useBotvisText } from "../i18n.ts";
+import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
+import {
+  buildInterruptedTaskRestartPayload,
   buildRunningTasksState,
   reconcileInterruptedTasks,
   type RecoverableInterruptedTask,
@@ -37,6 +43,7 @@ export function InterruptedTasksCoordinator() {
   const t = useBotvisText();
   const threads = useVisibleThreadShells(true);
   const projects = useProjects();
+  const { conversations } = useBotvisStore();
   const primarySettings = usePrimarySettings();
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
@@ -49,10 +56,11 @@ export function InterruptedTasksCoordinator() {
       buildRunningTasksState({
         threads,
         projects,
+        conversations,
         confirmQuitWithRunningTasks: promptEnabled,
         t,
       }),
-    [threads, projects, promptEnabled, t],
+    [threads, projects, conversations, promptEnabled, t],
   );
 
   const lastSentRef = useRef<string | null>(null);
@@ -122,6 +130,7 @@ export function InterruptedTasksCoordinator() {
         interruptedAt: snapshot.interruptedAt,
         threads,
         projects,
+        conversations,
         botSubtitle: t("Bot conversation", "Bot 对话"),
       });
       if (cancelled) return;
@@ -137,7 +146,7 @@ export function InterruptedTasksCoordinator() {
     return () => {
       cancelled = true;
     };
-  }, [projects, promptEnabled, t, threads]);
+  }, [conversations, projects, promptEnabled, t, threads]);
 
   const clearPersistedAndClose = () => {
     setModalOpen(false);
@@ -170,8 +179,18 @@ export function InterruptedTasksCoordinator() {
   };
 
   const openTask = (task: RecoverableInterruptedTask) => {
-    if (task.kind === "bot" && task.botId) {
-      selectBotvisBot(task.botId);
+    const conversationId =
+      task.conversationId ?? extractConversationIdFromHostThreadId(task.threadId) ?? undefined;
+    const resolvedBotId =
+      task.botId ??
+      (conversationId
+        ? conversations.find((conv) => conv.id === conversationId)?.botId ?? undefined
+        : undefined);
+    if (task.kind === "bot" && resolvedBotId) {
+      selectBotvisBot(resolvedBotId);
+      if (conversationId) {
+        selectBotvisConversation(resolvedBotId, conversationId);
+      }
       if (pathname !== "/botvis") {
         void navigate({ to: "/$", params: { _splat: "botvis" } });
       }
@@ -190,34 +209,65 @@ export function InterruptedTasksCoordinator() {
     const selected = recoverableTasks.filter((task) => selectedKeys.has(task.key));
     if (selected.length === 0 || restarting) return;
 
+    const continuePrompt = t("Continue where you left off.", "继续之前未完成的任务。");
     setRestarting(true);
     let succeeded = 0;
     let failed = 0;
+    const succeededKeys = new Set<string>();
     try {
       for (const task of selected) {
-        const result = await startThreadTurn({
-          environmentId: task.environmentId as EnvironmentId,
-          input: {
-            threadId: task.threadId as ThreadId,
-            ...(task.runId ? { manualContinuationOfRunId: task.runId as RunId } : {}),
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: task.runId ? "" : t("Continue where you left off.", "继续之前未完成的任务。"),
-              attachments: [],
+        const dispatchRestart = async (manualContinuationRunId: string | null) => {
+          const payload = buildInterruptedTaskRestartPayload(
+            {
+              threadId: task.threadId,
+              manualContinuationRunId,
+              runtimeMode: task.runtimeMode,
             },
-            runtimeMode: task.runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-            dispatchMode: "start",
-          },
-        });
+            continuePrompt,
+          );
+          return startThreadTurn({
+            environmentId: task.environmentId as EnvironmentId,
+            input: {
+              threadId: payload.threadId as ThreadId,
+              ...(payload.manualContinuationOfRunId
+                ? { manualContinuationOfRunId: payload.manualContinuationOfRunId as RunId }
+                : {}),
+              message: {
+                messageId: newMessageId(),
+                role: "user",
+                text: payload.text,
+                attachments: [],
+              },
+              runtimeMode: payload.runtimeMode,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+              dispatchMode: "start",
+            },
+          });
+        };
+
+        let result = await dispatchRestart(task.manualContinuationRunId);
+        if (result._tag === "Failure" && task.manualContinuationRunId !== null) {
+          result = await dispatchRestart(null);
+        }
         if (result._tag === "Success") {
           succeeded += 1;
+          succeededKeys.add(task.key);
         } else {
           failed += 1;
         }
       }
-      clearPersistedAndClose();
+      if (failed === 0) {
+        clearPersistedAndClose();
+      } else {
+        setRecoverableTasks((current) => current.filter((task) => !succeededKeys.has(task.key)));
+        setSelectedKeys((current) => {
+          const next = new Set(current);
+          for (const key of succeededKeys) {
+            next.delete(key);
+          }
+          return next;
+        });
+      }
       if (succeeded > 0 && failed === 0) {
         toastManager.add({
           type: "success",

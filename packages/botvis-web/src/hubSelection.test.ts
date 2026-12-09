@@ -4,6 +4,7 @@ import type { Conversation } from "@botvis/contracts";
 import type { BotRosterItem } from "./api.ts";
 import {
   buildBotEditorSyncKey,
+  buildConversationActivityMap,
   DEFAULT_BOT_ID,
   DEFAULT_CONVERSATION_ID,
   getVisibleBotConversations,
@@ -74,9 +75,9 @@ describe("resolveHubSelection", () => {
       conversationId: "conv-alpha-2",
     });
 
-    // If previous conversation belonged to a different bot, switch to active bot's conversation
+    // If previous conversation belonged to a different bot, switch to active bot's latest tab
     expect(pickConversationForBot(convs, "bot-alpha", DEFAULT_CONVERSATION_ID)).toBe(
-      "conv-alpha-1",
+      "conv-alpha-2",
     );
   });
 
@@ -130,15 +131,34 @@ describe("resolveHubSelection", () => {
     const visible = getVisibleBotConversations(sorted, closed);
     expect(visible.map((c) => c.id)).toEqual(["conv-main", "conv-task-2"]);
 
-    // Default selection picks main conversation even when spawned conversation was updated more recently.
+    // Default selection picks the most recently active / newest visible tab.
     expect(pickConversationForBot(convs, "bot-ops", null, { botName: "网站统一运维" })).toBe(
-      "conv-main",
+      "conv-task-2",
     );
-    // If preferred tab was closed, falls back to main conversation.
+    // If preferred tab was closed, falls back to the remaining most recently active visible tab.
     expect(
       pickConversationForBot(convs, "bot-ops", "conv-task-1", {
         botName: "网站统一运维",
         closedConversationIds: closed,
+      }),
+    ).toBe("conv-task-2");
+    // Live thread activity overrides stale conversation.updatedAt so the tab with the latest message wins.
+    const activityMap = buildConversationActivityMap([
+      {
+        id: "botvis:conv:conv-main",
+        latestUserMessageAt: "2026-12-05T18:00:00Z",
+        updatedAt: "2026-12-05T18:00:05Z",
+      },
+      {
+        id: "botvis:conv:conv-task-2",
+        latestUserMessageAt: "2026-12-05T17:30:00Z",
+        updatedAt: "2026-12-05T17:30:00Z",
+      },
+    ]);
+    expect(
+      pickConversationForBot(convs, "bot-ops", null, {
+        botName: "网站统一运维",
+        latestActivityAtByConversationId: activityMap,
       }),
     ).toBe("conv-main");
   });

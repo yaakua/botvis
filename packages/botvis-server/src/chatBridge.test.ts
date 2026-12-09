@@ -2523,7 +2523,39 @@ describe("Botvis chatBridge", () => {
               makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
             ]),
           } as never);
+          const restoredProjectCommands: Array<string> = [];
+          let projectDeleted = true;
           const fakeProjects = Layer.mock(ProjectService)({
+            getById: (id, options) => {
+              if (String(id) !== "botvis-chat-project") return Effect.succeedNone;
+              if (!projectDeleted) {
+                return Effect.succeedSome({
+                  id,
+                  title: "Botvis",
+                  workspaceRoot: NodePath.join(tmpDir, "botvis-chat"),
+                  deletedAt: null,
+                } as never);
+              }
+              if (options?.includeDeleted) {
+                return Effect.succeedSome({
+                  id,
+                  title: "Botvis",
+                  workspaceRoot: NodePath.join(tmpDir, "botvis-chat"),
+                  deletedAt: "2026-01-01T00:00:00.000Z",
+                } as never);
+              }
+              return Effect.succeedNone;
+            },
+            create: (input) => {
+              restoredProjectCommands.push(String(input.commandId));
+              projectDeleted = false;
+              return Effect.succeed({
+                id: input.projectId,
+                title: input.title,
+                workspaceRoot: input.workspaceRoot,
+                deletedAt: null,
+              } as never);
+            },
             bootstrap: (input) =>
               Effect.succeed({
                 project: {
@@ -2538,6 +2570,14 @@ describe("Botvis chatBridge", () => {
             hasReceipt: (cmdId) => Effect.succeed(receipts.has(String(cmdId))),
             getThreadShell: (tid) =>
               Effect.succeed(liveShells.has(String(tid)) ? ({ id: tid } as never) : null),
+            getShellSnapshot: () =>
+              Effect.succeed({
+                threads: [...liveShells].map((id) => ({
+                  id,
+                  updatedAt: "2026-01-01T00:00:00.000Z",
+                })),
+                archivedThreads: [],
+              } as never),
             dispatch: (cmd) => {
               if (cmd.type === "thread.create") {
                 const tid = String(cmd.threadId);
@@ -2557,10 +2597,12 @@ describe("Botvis chatBridge", () => {
 
           const baseLayers = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
 
-          // 1. Stale receipt with no live shell must recreate with a fresh commandId.
+          // 1. Stale receipt with no live shell must restore deleted internal project and recreate with a fresh commandId.
           const recreated = yield* ensureBotvisConversationThread(cp, convStale.id).pipe(
             Effect.provide(baseLayers),
           );
+          expect(restoredProjectCommands).toHaveLength(1);
+          expect(restoredProjectCommands[0]).toMatch(/^botvis:project:restore:/);
           expect(recreated).toEqual({
             projectId: "botvis-chat-project",
             threadId: `botvis:conv:${convStale.id}`,
@@ -2577,6 +2619,16 @@ describe("Botvis chatBridge", () => {
           expect(recovered.threadId).toMatch(
             new RegExp(`^botvis:conv:${convTombstone.id}:r[0-9a-f]+$`),
           );
+
+          // 3. Re-opening the same tombstoned conversation must reuse the active recovery thread.
+          const reused = yield* ensureBotvisConversationThread(cp, convTombstone.id).pipe(
+            Effect.provide(baseLayers),
+          );
+          expect(reused).toEqual({
+            projectId: "botvis-chat-project",
+            threadId: recovered.threadId,
+            created: false,
+          });
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

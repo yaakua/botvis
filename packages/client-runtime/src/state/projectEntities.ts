@@ -1,10 +1,11 @@
-import type {
-  EnvironmentId,
-  OrchestrationProjectShell,
-  OrchestrationV2ShellSnapshot,
-  ProjectId,
-  ScopedProjectRef,
-  ServerConfig,
+import {
+  isInternalBotvisChatProjectId,
+  type EnvironmentId,
+  type OrchestrationProjectShell,
+  type OrchestrationV2ShellSnapshot,
+  type ProjectId,
+  type ScopedProjectRef,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -46,10 +47,12 @@ export function createEnvironmentProjectAtoms(input: {
   const environmentProjectRefsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ScopedProjectRef> = [];
     return Atom.make((get) => {
-      const next = get(environmentProjectsAtom(environmentId)).map((project) => ({
-        environmentId,
-        projectId: project.id,
-      }));
+      const next = get(environmentProjectsAtom(environmentId))
+        .filter((project) => !isInternalBotvisChatProjectId(project.id))
+        .map((project) => ({
+          environmentId,
+          projectId: project.id,
+        }));
       if (projectRefsEqual(previous, next)) {
         return previous;
       }

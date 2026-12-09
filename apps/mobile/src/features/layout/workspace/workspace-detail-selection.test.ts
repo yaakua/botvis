@@ -26,6 +26,7 @@ const options = {
   routeNames: [
     "Home",
     "Thread",
+    "DemoConversation",
     "ThreadFiles",
     "PullRequest",
     "PullRequestReviewers",
@@ -109,6 +110,16 @@ describe("selectWorkspaceDetail", () => {
       names: ["Home", "PullRequest", "PullRequestReviewers"],
       index: 2,
     });
+  });
+
+  it("swaps DemoConversation in place when switching bots in split view", () => {
+    const botA = { name: "DemoConversation", params: { botId: "demo-bot-botvis" } } as const;
+    const botB = { name: "DemoConversation", params: { botId: "demo-bot-release" } } as const;
+    const first = select(home(), botA);
+    const second = select(first, botB);
+    expect(page(second)).toEqual({ names: ["Home", "DemoConversation"], index: 1 });
+    expect(second.routes[1]?.key).toBe(first.routes[1]?.key);
+    expect(second.routes[1]?.params).toEqual(botB.params);
   });
 
   it("never reuses the page native Back is popping", () => {

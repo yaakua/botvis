@@ -64,6 +64,7 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  | { id: "swarm"; kind: "swarm" }
   | {
       id: "files";
       kind: "files";
@@ -293,6 +294,8 @@ const singletonSurface = (
   switch (kind) {
     case "diff":
       return { id: "diff", kind };
+    case "swarm":
+      return { id: "swarm", kind };
     case "files":
       return { id: "files", kind };
     case "pull-requests":

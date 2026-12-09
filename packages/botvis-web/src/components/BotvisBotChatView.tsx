@@ -9,7 +9,7 @@ import { useQuietThreadProjection } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import type { BotRosterItem } from "../api.ts";
-import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
+import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
@@ -233,7 +233,6 @@ export function BotvisBotChatView({
   const { context: threadContext, refresh: refreshThreadContext } = useBotvisThreadContext(
     isDraft ? null : String(activeThreadId),
   );
-  useBotvisRefreshEffect(refreshThreadContext);
 
   const projectsById = useMemo(
     () => new Map((projects ?? []).map((project) => [project.id, project] as const)),
@@ -427,7 +426,6 @@ export function BotvisBotChatView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {isDraft ? (
           <ChatView
-            key={activeBot.id}
             environmentId={primaryEnvId}
             threadId={draftThreadId}
             draftId={draftId}
@@ -436,7 +434,6 @@ export function BotvisBotChatView({
           />
         ) : (
           <ChatView
-            key={activeBot.id}
             environmentId={primaryEnvId}
             threadId={activeThreadId}
             routeKind="server"

@@ -6,6 +6,7 @@ import type {
 import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 
 import {
+  buildInterruptedTaskRestartPayload,
   buildRunningTasksState,
   reconcileInterruptedTasks,
 } from "./InterruptedTasksCoordinator.logic.ts";
@@ -79,8 +80,15 @@ describe("InterruptedTasksCoordinator.logic", () => {
     });
 
     const state = buildRunningTasksState({
-      threads: [runningThread, botThread, subagentThread, idleThread],
+      threads: [
+        runningThread,
+        botThread,
+        subagentThread,
+        idleThread,
+        makeThread({ id: "botvis:chat-profile:bot-1:123" as ThreadId, title: "Bot Profile" }),
+      ],
       projects: [makeProject()],
+      conversations: [{ id: "bot-thread-1", botId: "bot-product" }],
       confirmQuitWithRunningTasks: true,
       t,
     });
@@ -102,6 +110,7 @@ describe("InterruptedTasksCoordinator.logic", () => {
       title: "Daily triage",
       subtitle: "Bot conversation",
       kind: "bot",
+      botId: "bot-product",
     });
     expect(state.labels?.message).toContain("2 tasks are still running");
   });
@@ -177,6 +186,7 @@ describe("InterruptedTasksCoordinator.logic", () => {
         environmentId: ENV_ID,
         threadId: "thread-interrupted",
         runId: "run-interrupted",
+        manualContinuationRunId: "run-interrupted",
         title: "Interrupted work",
         subtitle: "Botvis",
         kind: "thread",
@@ -184,5 +194,52 @@ describe("InterruptedTasksCoordinator.logic", () => {
         interruptedAt: "2026-12-08T10:05:00.000Z",
       },
     ]);
+  });
+
+  it("omits manualContinuationOfRunId for server-shutdown cancelled runs and resolves bot conversation identity", () => {
+    const cancelledBotThread = makeThread({
+      id: "botvis:conv:conv-prod-2" as ThreadId,
+      title: "需求与架构设计文档",
+      runtime: { status: "idle", activeRunId: null } as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "run-cancelled-on-shutdown" as RunId,
+        status: "cancelled",
+        completedAt: "2026-12-09T11:22:00.000Z",
+      } as EnvironmentThreadShell["latestRun"],
+    });
+
+    const recoverable = reconcileInterruptedTasks({
+      savedTasks: [
+        {
+          environmentId: ENV_ID,
+          threadId: "botvis:conv:conv-prod-2",
+          runId: "run-cancelled-on-shutdown",
+          title: "需求与架构设计文档",
+          kind: "bot",
+        },
+      ],
+      threads: [cancelledBotThread],
+      projects: [makeProject()],
+      conversations: [{ id: "conv-prod-2", botId: "bot-product" }],
+      botSubtitle: "Bot 对话",
+    });
+
+    expect(recoverable).toHaveLength(1);
+    expect(recoverable[0]).toMatchObject({
+      threadId: "botvis:conv:conv-prod-2",
+      runId: "run-cancelled-on-shutdown",
+      manualContinuationRunId: null,
+      kind: "bot",
+      botId: "bot-product",
+      conversationId: "conv-prod-2",
+    });
+
+    expect(
+      buildInterruptedTaskRestartPayload(recoverable[0]!, "继续之前未完成的任务。"),
+    ).toEqual({
+      threadId: "botvis:conv:conv-prod-2",
+      text: "继续之前未完成的任务。",
+      runtimeMode: "full-access",
+    });
   });
 });

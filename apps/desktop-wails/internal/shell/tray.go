@@ -39,15 +39,17 @@ const (
 )
 
 var (
-	// Tuned light/dark semantic palettes for OS menu bars & taskbars:
-	// - Light mode uses deeper, gently desaturated hues so icons stay crisp on light translucent bars without neon glare.
-	// - Dark mode uses softer, higher-luminance hues so icons stay legible on dark bars without harsh chromatic vibration.
-	trayColorRunningLight   = color.NRGBA{R: 37, G: 107, B: 212, A: 255} // #256BD4
-	trayColorRunningDark    = color.NRGBA{R: 96, G: 165, B: 250, A: 255} // #60A5FA
-	trayColorFailedLight    = color.NRGBA{R: 214, G: 64, B: 69, A: 255}  // #D64045
-	trayColorFailedDark     = color.NRGBA{R: 242, G: 114, B: 114, A: 255} // #F27272
-	trayColorCompletedLight = color.NRGBA{R: 31, G: 152, B: 101, A: 255} // #1F9865
-	trayColorCompletedDark  = color.NRGBA{R: 76, G: 195, B: 138, A: 255} // #4CC38A
+	// High-contrast, wallpaper-resilient semantic palettes for OS menu bars & taskbars.
+	// Using warm amber for running (avoids blending into macOS's common blue wallpapers),
+	// crisp red for failed, and bright emerald-green for completed. Combined with crisp
+	// white interior eyes and a subtle dark outer rim, all three states stay sharp on
+	// light, dark, and colorful translucent menu bars.
+	trayColorRunningLight   = color.NRGBA{R: 245, G: 158, B: 11, A: 255} // #F59E0B amber
+	trayColorRunningDark    = color.NRGBA{R: 251, G: 191, B: 36, A: 255} // #FBBF24 bright amber
+	trayColorFailedLight    = color.NRGBA{R: 239, G: 68, B: 68, A: 255}  // #EF4444 red
+	trayColorFailedDark     = color.NRGBA{R: 255, G: 92, B: 92, A: 255}  // #FF5C5C bright coral red
+	trayColorCompletedLight = color.NRGBA{R: 34, G: 197, B: 94, A: 255}  // #22C55E emerald
+	trayColorCompletedDark  = color.NRGBA{R: 52, G: 211, B: 153, A: 255} // #34D399 bright mint-emerald
 
 	tintedTrayIconsOnce  sync.Once
 	tintedTrayIconsLight map[trayIconStatus][]byte
@@ -60,20 +62,91 @@ func renderTintedTrayIcon(basePNG []byte, tint color.NRGBA) []byte {
 		return basePNG
 	}
 	b := src.Bounds()
-	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			_, _, _, a := src.At(x, y).RGBA()
-			alpha := uint8(a >> 8)
-			if alpha == 0 {
+	w, h := b.Dx(), b.Dy()
+	alphas := make([]uint8, w*h)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			_, _, _, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			alphas[y*w+x] = uint8(a >> 8)
+		}
+	}
+
+	// Flood-fill from the outer border to identify exterior transparent pixels.
+	// Any non-exterior transparent/semi-transparent pixels are interior eye cutouts,
+	// which we back with crisp white so the Botvis eyes stay legible over any wallpaper.
+	exterior := make([]bool, w*h)
+	queue := make([]int, 0, w*2+h*2)
+	enqueue := func(x, y int) {
+		if x < 0 || x >= w || y < 0 || y >= h {
+			return
+		}
+		idx := y*w + x
+		if exterior[idx] || alphas[idx] >= 128 {
+			return
+		}
+		exterior[idx] = true
+		queue = append(queue, idx)
+	}
+	for x := 0; x < w; x++ {
+		enqueue(x, 0)
+		enqueue(x, h-1)
+	}
+	for y := 0; y < h; y++ {
+		enqueue(0, y)
+		enqueue(w-1, y)
+	}
+	for head := 0; head < len(queue); head++ {
+		idx := queue[head]
+		x, y := idx%w, idx/w
+		enqueue(x-1, y)
+		enqueue(x+1, y)
+		enqueue(x, y-1)
+		enqueue(x, y+1)
+	}
+
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			idx := y*w + x
+			alpha := alphas[idx]
+			if !exterior[idx] {
+				// Interior capsule or eye cutout: composite tinted capsule over pure white eyes.
+				a := float64(alpha) / 255.0
+				r := uint8(float64(tint.R)*a + 255.0*(1.0-a) + 0.5)
+				g := uint8(float64(tint.G)*a + 255.0*(1.0-a) + 0.5)
+				bl := uint8(float64(tint.B)*a + 255.0*(1.0-a) + 0.5)
+				dst.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: bl, A: 255})
 				continue
 			}
-			dst.SetNRGBA(x-b.Min.X, y-b.Min.Y, color.NRGBA{
-				R: tint.R,
-				G: tint.G,
-				B: tint.B,
-				A: alpha,
-			})
+			if alpha > 0 {
+				dst.SetNRGBA(x, y, color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: alpha})
+				continue
+			}
+			// Add a subtle dark 1px outer rim around the silhouette for crisp contrast on
+			// light, bright, or same-hue translucent menu bars.
+			var maxNeighbor uint8
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				for dx := -1; dx <= 1; dx++ {
+					if dx == 0 && dy == 0 {
+						continue
+					}
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					if na := alphas[ny*w+nx]; na > maxNeighbor {
+						maxNeighbor = na
+					}
+				}
+			}
+			if maxNeighbor >= 96 {
+				rimAlpha := uint8(float64(maxNeighbor) * 0.32)
+				dst.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: rimAlpha})
+			}
 		}
 	}
 	var buf bytes.Buffer

@@ -1,5 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId, type ProjectScript } from "@t3tools/contracts";
+import {
+  BOTVIS_CHAT_PROJECT_ID,
+  CommandId,
+  EventId,
+  ProjectId,
+  type ProjectScript,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 
@@ -173,5 +179,36 @@ describe("planProjectCommand", () => {
         );
       }
     }
+
+    // Internal Botvis chat workspace cannot be deleted, and a legacy deleted row can be restored.
+    const internalRow = row({ projectId: BOTVIS_CHAT_PROJECT_ID });
+    assert.equal(
+      failureOf(
+        plan(
+          {
+            type: "project.delete",
+            commandId: CommandId.make("cmd-del-internal"),
+            projectId: BOTVIS_CHAT_PROJECT_ID,
+          },
+          { project: internalRow },
+        ),
+      )._tag,
+      "ProjectCommandInvariantError",
+    );
+    const deletedInternal = row({
+      projectId: BOTVIS_CHAT_PROJECT_ID,
+      deletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const restored = plan(
+      {
+        type: "project.create",
+        commandId: CommandId.make("cmd-restore-internal"),
+        projectId: BOTVIS_CHAT_PROJECT_ID,
+        title: "Botvis",
+        workspaceRoot: "/tmp/botvis-chat",
+      },
+      { project: deletedInternal },
+    );
+    assert.isTrue(Result.isSuccess(restored));
   });
 });

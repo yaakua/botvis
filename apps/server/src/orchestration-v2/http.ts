@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  isInternalBotvisChatProjectId,
   type OrchestrationProjectShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -101,7 +102,9 @@ export const layer = HttpApiBuilder.group(
           latestSequence: applicationEvents.latestApplicationSequence,
           options,
         });
-        const projects = yield* enrichProjectShells(snapshot.projects);
+        const projects = yield* enrichProjectShells(
+          snapshot.projects.filter((project) => !isInternalBotvisChatProjectId(project.id)),
+        );
         return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
       },
     );
