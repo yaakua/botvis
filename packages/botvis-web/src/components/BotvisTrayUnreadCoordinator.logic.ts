@@ -7,6 +7,8 @@ import type {
   DesktopTrayStatus,
   DesktopTrayUnreadItem,
   DesktopTrayUnreadState,
+  EnvironmentId,
+  ProjectId,
 } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
@@ -462,5 +464,25 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       ),
       tooltip,
     },
+  };
+}
+
+export function resolveTrayThreadProjectRef(
+  item: Pick<DesktopTrayUnreadItem, "kind" | "environmentId" | "threadId">,
+  threads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId">>,
+  projects: ReadonlyArray<Pick<EnvironmentProject, "environmentId" | "id">>,
+): { readonly environmentId: EnvironmentId; readonly projectId: ProjectId } | null {
+  if (item.kind !== "thread" || !item.environmentId || !item.threadId) return null;
+  const thread = threads.find(
+    (entry) => entry.environmentId === item.environmentId && entry.id === item.threadId,
+  );
+  if (!thread?.projectId) return null;
+  const project = projects.find(
+    (entry) => entry.environmentId === thread.environmentId && entry.id === thread.projectId,
+  );
+  if (!project) return null;
+  return {
+    environmentId: project.environmentId,
+    projectId: project.id,
   };
 }

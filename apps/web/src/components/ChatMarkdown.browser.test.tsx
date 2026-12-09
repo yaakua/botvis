@@ -397,6 +397,43 @@ describe("ChatMarkdown external link labels", () => {
       expect(textNodes.filter((node) => /\p{Surrogate}/u.test(node))).toEqual([]);
     });
   });
+
+  it("renders inline code web URLs as clickable links with hover copy without nesting inside links", async () => {
+    setup();
+    const writeText = vi.fn(async () => undefined);
+    using _clipboard = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(writeText);
+    await using screen = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text="Configured `https://asset-hub.local.youidian.com` and `http://localhost:4321`, linked [`https://example.com`](https://example.com), ignored `https://<host>/api` and `curl https://example.com`."
+      />,
+    );
+
+    const codeLinks = [...screen.container.querySelectorAll("a.chat-markdown-code-link")];
+    expect(codeLinks.map((anchor) => anchor.getAttribute("href"))).toEqual([
+      "https://asset-hub.local.youidian.com",
+      "http://localhost:4321",
+    ]);
+    expect(codeLinks.map((anchor) => anchor.getAttribute("data-markdown-copy"))).toEqual([
+      "`https://asset-hub.local.youidian.com`",
+      "`http://localhost:4321`",
+    ]);
+    expect(screen.container.querySelectorAll("a a")).toHaveLength(0);
+
+    const plainCodeTexts = [...screen.container.querySelectorAll("code")]
+      .filter((code) => code.closest("a") === null)
+      .map((code) => code.textContent);
+    expect(plainCodeTexts).toEqual(["https://<host>/api", "curl https://example.com"]);
+
+    await userEvent.hover(codeLinks[0]!);
+    const copyButton = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Copy Link"]');
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await userEvent.click(copyButton);
+    expect(writeText).toHaveBeenCalledWith("https://asset-hub.local.youidian.com");
+  });
 });
 
 describe("ChatMarkdown streaming", () => {

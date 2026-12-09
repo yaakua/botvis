@@ -7,6 +7,11 @@ import {
   type ProviderMaintenanceCapabilities,
   type ProviderMaintenanceResolverServices,
 } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  buildDownloadCandidateUrls,
+  claudeMirrorChannelUrl,
+  resolveCliMirrorBaseUrl,
+} from "@t3tools/shared/cliMirror";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Effect from "effect/Effect";
@@ -23,6 +28,7 @@ const UpdateChannelSettings = fromLenientJson(
   Schema.Struct({ autoUpdatesChannel: Schema.optional(Schema.Literals(["latest", "stable"])) }),
 );
 const NativeVersion = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+$/));
+const decodeNativeVersion = Schema.decodeUnknownEffect(NativeVersion);
 
 const update = makePackageManagedProviderMaintenanceResolver({
   provider: ProviderDriverKind.make("claudeAgent"),
@@ -83,16 +89,31 @@ const resolveClaudeMaintenance = Effect.fn("ClaudeMaintenance.resolve")(function
   if (capabilities.update?.lockKey !== "claudeAgent-native") return capabilities;
   const channel = yield* readUpdateChannel();
   const client = yield* HttpClient.HttpClient;
-  const url = `${NATIVE_RELEASES}/${channel}`;
-  return {
-    ...capabilities,
-    latestVersion: null,
-    latestVersionCacheKey: url,
-    lookupLatestVersion: client.get(url).pipe(
+  const environment = yield* HostProcess.Environment;
+  const mirrorBaseUrl = resolveCliMirrorBaseUrl(environment);
+  const upstreamUrl = `${NATIVE_RELEASES}/${channel}`;
+  const candidateUrls = buildDownloadCandidateUrls(
+    mirrorBaseUrl ? claudeMirrorChannelUrl(mirrorBaseUrl, channel) : null,
+    upstreamUrl,
+  );
+  const fetchChannelVersion = (url: string) =>
+    client.get(url).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.text),
       Effect.map((text) => text.trim()),
-      Effect.flatMap(Schema.decodeUnknownEffect(NativeVersion)),
+      Effect.flatMap(decodeNativeVersion),
+    );
+  const primaryUrl = candidateUrls[0]!;
+  const fallbackUrl = candidateUrls[1];
+  const lookup =
+    fallbackUrl === undefined
+      ? fetchChannelVersion(primaryUrl)
+      : fetchChannelVersion(primaryUrl).pipe(Effect.catch(() => fetchChannelVersion(fallbackUrl)));
+  return {
+    ...capabilities,
+    latestVersion: null,
+    latestVersionCacheKey: primaryUrl,
+    lookupLatestVersion: lookup.pipe(
       Effect.timeoutOption("4 seconds"),
       Effect.map(Option.getOrNull),
       Effect.orElseSucceed(() => null),

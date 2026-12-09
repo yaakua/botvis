@@ -1069,6 +1069,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     releaseChannelOnly: true,
   },
   {
+    id: "auto-download-updates",
+    title: msg("Auto-download updates"),
+    to: "/settings/about",
+    searchTerms: [msg("automatic background download check updates working hours")],
+    desktopOnly: true,
+  },
+  {
+    id: "auto-install-updates-idle",
+    title: msg("Auto-update when idle"),
+    to: "/settings/about",
+    searchTerms: [msg("automatic install restart idle no running tasks")],
+    desktopOnly: true,
+  },
+  {
     id: "cli-command",
     title: msg("up command"),
     to: "/settings/about",

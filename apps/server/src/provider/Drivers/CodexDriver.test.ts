@@ -953,4 +953,73 @@ it.layer(layerTest)("CodexDriver", (it) => {
       yield* Queue.take(probes);
     }),
   );
+
+  it.effect(
+    "falls back to Botvis's managed Codex binary for existing-mode accounts when codex is not on PATH",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-managed-fb-" });
+        const emptyPathDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-empty-path-" });
+        const managedBinary = NodePath.join(codexHome, "managed-codex");
+        const installation = yield* CodexInstallation.CodexInstallation;
+        const spawnedCommands = yield* Queue.unbounded<string>();
+
+        const instance = yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex_local_account"),
+          displayName: "Codex - local@example.com",
+          enabled: true,
+          environment: [{ name: "PATH", value: emptyPathDir, sensitive: false }],
+          config: {
+            ...CodexDriver.defaultConfig(),
+            setupMode: "existing",
+            homePath: codexHome,
+          },
+        }).pipe(
+          Effect.provideService(
+            CodexInstallation.CodexInstallation,
+            CodexInstallation.CodexInstallation.of({
+              ...installation,
+              managedDirectory: codexHome,
+              resolve: () =>
+                Effect.succeed({
+                  executablePath: managedBinary,
+                  source: "managed",
+                  version: "0.166.0",
+                  managedVersionDirectory: codexHome,
+                }),
+              acquire: () =>
+                Effect.succeed({
+                  executablePath: managedBinary,
+                  source: "managed",
+                  version: "0.166.0",
+                  managedVersionDirectory: codexHome,
+                }),
+            }),
+          ),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
+                ? Queue.offer(spawnedCommands, command.command)
+                : Effect.void
+              ).pipe(
+                Effect.andThen(
+                  PlatformError.badArgument({
+                    module: "ChildProcessSpawner",
+                    method: "spawn",
+                    description: "Stop after capturing resolved binary",
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const launchedCommand = yield* Queue.take(spawnedCommands);
+        expect(launchedCommand).toBe(managedBinary);
+        const snapshot = yield* instance.snapshot.getSnapshot;
+        expect(snapshot.setup).toEqual({ canAuthenticate: false, canInstall: true });
+      }),
+  );
 });

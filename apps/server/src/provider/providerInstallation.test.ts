@@ -71,6 +71,10 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
   const observed = yield* Deferred.make<void>();
   const listening = yield* Deferred.make<void>();
   const installationState = yield* SubscriptionRef.make(state);
+  const codexState = yield* SubscriptionRef.make<ProviderInstallState>({
+    ...state,
+    driver: ProviderDriverKind.make("codex"),
+  });
   let protectedPaths: ReadonlyArray<string> = [];
   const configured = input.instance ?? instance();
   const all = [configured, ...(input.others ?? [])];
@@ -99,15 +103,23 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
       managedDirectory: "/unused-managed-codex",
       start: Effect.sync(() => {
         calls.push("codex-start");
-        return { ...state, driver: ProviderDriverKind.make("codex") };
-      }),
+        return {
+          ...state,
+          driver: ProviderDriverKind.make("codex"),
+          operationId: "codex-install-1",
+          phase: "downloading" as const,
+        };
+      }).pipe(Effect.tap((started) => SubscriptionRef.set(codexState, started))),
       cancel: () =>
         Effect.sync(() => {
           calls.push("codex-cancel");
           return { ...state, driver: ProviderDriverKind.make("codex") };
         }),
-      state: Effect.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
-      changes: Stream.succeed({ ...state, driver: ProviderDriverKind.make("codex") }),
+      state: SubscriptionRef.get(codexState),
+      changes: SubscriptionRef.changes(codexState).pipe(
+        Stream.tap(() => Deferred.succeed(listening, undefined)),
+        Stream.ensuring(Deferred.succeed(observed, undefined)),
+      ),
       checkForUpdate: Effect.void,
       remove: (paths) =>
         Effect.sync(() => {
@@ -175,6 +187,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     watches: () => watches,
     observed,
     installationState,
+    codexState,
     refreshedInstances,
     protectedPaths: () => protectedPaths,
   };
@@ -389,5 +402,57 @@ describe("provider installation routing", () => {
       assert.include(harness.protectedPaths(), executable);
       assert.deepEqual(harness.calls, ["remove", "refresh"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "installs managed Codex for existing-mode local accounts and refreshes every enabled Codex instance",
+    () =>
+      Effect.gen(function* () {
+        const codexDriver = ProviderDriverKind.make("codex");
+        const defaultCodexId = ProviderInstanceId.make("codex");
+        const localCodexId = ProviderInstanceId.make("codex_fourth");
+        const customCodexId = ProviderInstanceId.make("codex_custom");
+        const makeCodexInstance = (id: ProviderInstanceId, enabled: boolean) =>
+          Object.assign(instance(codexDriver, id), { enabled });
+        const harness = yield* makeHarness({
+          instance: makeCodexInstance(localCodexId, true),
+          others: [makeCodexInstance(customCodexId, true), makeCodexInstance(defaultCodexId, true)],
+          settings: {
+            providerInstances: {
+              [localCodexId]: {
+                driver: codexDriver,
+                enabled: true,
+                config: { setupMode: "existing", homePath: "~/.codex-fourth" },
+              },
+              [customCodexId]: {
+                driver: codexDriver,
+                enabled: true,
+                config: { setupMode: "existing", binaryPath: "/opt/custom/codex" },
+              },
+            },
+          },
+        });
+        const customStartError = yield* Effect.flip(
+          harness.router.start({ instanceId: customCodexId }),
+        );
+        assert.include(customStartError.detail, "custom executable");
+
+        const started = yield* harness.router.start({ instanceId: localCodexId });
+        assert.strictEqual(started.driver, "codex");
+        assert.strictEqual(started.phase, "downloading");
+        yield* Deferred.await(harness.listening);
+
+        yield* SubscriptionRef.set(harness.codexState, {
+          ...state,
+          driver: codexDriver,
+          operationId: "codex-install-1",
+          phase: "succeeded",
+          installedVersion: "0.166.0",
+        });
+        yield* Deferred.await(harness.observed);
+        yield* Queue.take(harness.lastRefreshes);
+
+        assert.deepEqual(harness.refreshedInstances, [localCodexId, defaultCodexId]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -274,3 +274,59 @@ it.effect("keeps a custom binary path and ignores the startup state", () =>
     });
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "downloads OpenCode from the R2 mirror first and falls back to upstream on R2 errors",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-mirror-test-" });
+      const digest = yield* Digest.Digest;
+      const sha256 = Hex.encode(yield* digest.digest(Digest.sha256, archive).pipe(Effect.orDie));
+      const mirrorBase = "https://downloads.botvis.dev/cli";
+      const expectedMirrorUrl = `${mirrorBase}/opencode/v1.19.3/opencode-test.tar.gz`;
+      const upstreamUrl =
+        "https://github.com/anomalyco/opencode/releases/download/test/opencode-test.tar.gz";
+      const requests: string[] = [];
+
+      const installation = yield* OpenCodeInstallation.makeOpenCodeInstallation({
+        baseDir,
+        cliMirrorBaseUrl: mirrorBase,
+        releaseAsset: {
+          version: "1.19.3",
+          url: upstreamUrl,
+          sha256,
+          archiveBytes: archive.length,
+        },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Architecture, "arm64"),
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() => {
+              requests.push(request.url);
+              if (request.url === expectedMirrorUrl) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response("Not Found", { status: 404 }),
+                );
+              }
+              return Object.defineProperty(
+                HttpClientResponse.fromWeb(request, new Response(null)),
+                "stream",
+                { value: Stream.succeed(archive) },
+              );
+            }),
+          ),
+        ),
+      );
+      yield* installation.start;
+      expect(yield* terminalState(installation)).toMatchObject({
+        phase: "succeeded",
+        installedVersion: "1.19.3",
+      });
+      expect(requests).toEqual([expectedMirrorUrl, upstreamUrl]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

@@ -404,6 +404,16 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			}
 			return 1
 		},
+		RequestQuitForUpdate: func() {
+			state := snapshotRunningTasks()
+			if len(state.Tasks) > 0 {
+				if err := opts.AssetHandler.SaveInterruptedTasks(state.Tasks); err != nil {
+					logger.Warn("failed to persist interrupted tasks before update restart", "error", err)
+				}
+			}
+			quitConfirmed.Store(true)
+			app.Quit()
+		},
 	})
 
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{

@@ -25,6 +25,8 @@ export function ThreadHeader(props: {
   readonly onOpenFilesInspector: () => void;
   readonly botMode?: boolean | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
+  readonly onOpenProjectSessions?: (() => void) | undefined;
+  readonly projectSessionsOpen?: boolean | undefined;
   readonly onComposeOverride?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -68,6 +70,16 @@ export function ThreadHeader(props: {
       subtitle={props.subtitle}
       onBackToList={goBack}
       onCompose={props.draft ? undefined : (props.onComposeOverride ?? startNewTask)}
+      leadingAction={
+        !props.botMode && props.onOpenProjectSessions
+          ? {
+              accessibilityLabel: gt("Project sessions"),
+              icon: "sidebar.left",
+              selected: props.projectSessionsOpen,
+              onPress: props.onOpenProjectSessions,
+            }
+          : undefined
+      }
       backInSplitView={
         props.onReturnToThread
           ? {

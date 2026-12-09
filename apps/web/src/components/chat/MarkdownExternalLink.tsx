@@ -1,11 +1,16 @@
+import type { PreviewCard as PreviewCardPrimitive } from "@base-ui/react/preview-card";
 import { faviconUrlForOrigin } from "@t3tools/shared/favicon";
-import { GlobeIcon } from "lucide-react";
-import { Children, memo, useState, type ReactNode } from "react";
+import { msg, useGT } from "gt-react";
+import { AppWindowIcon, CheckIcon, CopyIcon, ExternalLinkIcon, GlobeIcon } from "lucide-react";
+import { Children, memo, useRef, useState, type ReactElement, type ReactNode } from "react";
 
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { sourceControlIcon } from "../../sourceControlPresentation";
+import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../ui/preview-card";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 // Inline-level and selectable: triple-click selection stops at block-level and select-none boxes.
 const MARKDOWN_LINK_FAVICON_CLASS_NAME = "inline-block size-[14px] [vertical-align:-0.125em]";
@@ -113,5 +118,121 @@ export function MarkdownExternalLinkContent({
       </span>
       {childNodes.slice(1)}
     </>
+  );
+}
+
+const EXTERNAL_LINK_CLIPBOARD_TARGET = {
+  target: "link",
+  unavailableMessage: msg("Clipboard API is unavailable while copying link."),
+  failureMessage: msg("Failed to copy link to the clipboard."),
+} as const;
+
+export function MarkdownExternalLinkPreviewCard({
+  link,
+  href,
+  canOpenInPreview,
+  onOpenInPreview,
+  onOpenExternal,
+}: {
+  link: ReactElement;
+  href: string;
+  canOpenInPreview: boolean;
+  onOpenInPreview: (href: string) => void;
+  onOpenExternal: (href: string) => void;
+}) {
+  const gt = useGT();
+  const previewActionsRef = useRef<PreviewCardPrimitive.Root.Actions | null>(null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    timeout: 1500,
+    target: EXTERNAL_LINK_CLIPBOARD_TARGET,
+  });
+
+  const copyLabel = isCopied ? gt("Copied") : gt("Copy Link");
+  const openInBrowserLabel = gt("Open in integrated browser");
+  const openExternalLabel = gt("Open in system browser");
+
+  return (
+    <PreviewCard actionsRef={previewActionsRef}>
+      <PreviewCardTrigger render={link} delay={250} closeDelay={150} />
+      <PreviewCardPopup
+        align="center"
+        side="top"
+        sideOffset={4}
+        className="max-w-[min(24rem,calc(100vw-2rem))]"
+      >
+        <div data-thread-find-ignore="true" className="flex items-center gap-1.5 px-2 py-1 text-xs">
+          <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground select-all">
+            {href}
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    aria-label={copyLabel}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      copyToClipboard(href);
+                    }}
+                  />
+                }
+              >
+                {isCopied ? (
+                  <CheckIcon className="size-3.5 text-success-foreground" />
+                ) : (
+                  <CopyIcon className="size-3.5" />
+                )}
+              </TooltipTrigger>
+              <TooltipPopup side="top">{copyLabel}</TooltipPopup>
+            </Tooltip>
+            {canOpenInPreview ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                      aria-label={openInBrowserLabel}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        previewActionsRef.current?.close();
+                        onOpenInPreview(href);
+                      }}
+                    />
+                  }
+                >
+                  <AppWindowIcon className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup side="top">{openInBrowserLabel}</TooltipPopup>
+              </Tooltip>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    aria-label={openExternalLabel}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      previewActionsRef.current?.close();
+                      onOpenExternal(href);
+                    }}
+                  />
+                }
+              >
+                <ExternalLinkIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="top">{openExternalLabel}</TooltipPopup>
+            </Tooltip>
+          </div>
+        </div>
+      </PreviewCardPopup>
+    </PreviewCard>
   );
 }

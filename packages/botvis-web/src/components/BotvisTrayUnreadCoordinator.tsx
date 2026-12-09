@@ -3,6 +3,10 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { DesktopTrayUnreadItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
+import {
+  requestSidebarProjectLocate,
+  setSidebarViewMode,
+} from "~/sidebarViewMode/sidebarViewMode";
 import { useProjects } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 
@@ -19,7 +23,10 @@ import {
   isBotCompletionUnread,
   resolveMarkReadTimestamp,
 } from "./BotvisSidebarSection.logic.ts";
-import { buildTrayUnreadState } from "./BotvisTrayUnreadCoordinator.logic.ts";
+import {
+  buildTrayUnreadState,
+  resolveTrayThreadProjectRef,
+} from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
   resolveBotTrayIconDataUrl,
   resolveProjectTrayIconDataUrl,
@@ -140,6 +147,7 @@ function BotvisTrayUnreadCoordinatorActive() {
             void api.markBotRead(targetBot.id, { readAt }).catch(() => undefined);
           }
         }
+        setSidebarViewMode("bots");
         selectBotvisBot(item.botId);
         if (item.conversationId) {
           setBotvisDraftConversation(item.botId, false);
@@ -152,6 +160,10 @@ function BotvisTrayUnreadCoordinatorActive() {
       }
 
       if (item.kind === "thread" && item.environmentId && item.threadId) {
+        const projectRef = resolveTrayThreadProjectRef(item, threads, projects);
+        if (projectRef) {
+          requestSidebarProjectLocate(projectRef);
+        }
         void navigate({
           to: "/$environmentId/$threadId",
           params: {
@@ -161,7 +173,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         });
       }
     });
-  }, [api, bots, localBotReadState, navigate, pathname]);
+  }, [api, bots, localBotReadState, navigate, pathname, projects, threads]);
 
   return null;
 }

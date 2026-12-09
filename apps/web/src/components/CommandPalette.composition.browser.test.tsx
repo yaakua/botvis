@@ -243,3 +243,13 @@ it("tells screen readers whether a new project will be published", async () => {
   await option.click();
   await expect.element(option).toHaveAttribute("aria-checked", "true");
 });
+
+it("opens the directory scan dialog from the add-project flow", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Scan project root directory", { exact: true }).click();
+  await expect
+    .element(page.getByRole("heading", { name: "Scan directory for projects" }))
+    .toBeVisible();
+});

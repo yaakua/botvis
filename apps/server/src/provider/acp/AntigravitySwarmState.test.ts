@@ -162,6 +162,53 @@ describe("readAntigravitySwarmState", () => {
     }),
   );
 
+  it.live("marks lingering members done after coordinator posts [done]", () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "botvis-swarm-done-")),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true })),
+      );
+      const sessionId = "sess-swarm-done";
+      const swarmDir = NodePath.join(
+        root,
+        "antigravity-acp",
+        "brain",
+        sessionId,
+        ".system_generated",
+        "swarm",
+      );
+      yield* Effect.promise(() => NodeFSP.mkdir(swarmDir, { recursive: true }));
+      yield* Effect.promise(() =>
+        Promise.all([
+          NodeFSP.writeFile(
+            NodePath.join(swarmDir, "members.json"),
+            JSON.stringify({
+              title: "Finished Swarm",
+              members: {
+                coordinator: { role: "coordinator", phase: "RUNNING", wake_mode: "mentions" },
+                monitor: { role: "worker", phase: "RUNNING", wake_mode: "working" },
+              },
+            }),
+          ),
+          NodeFSP.writeFile(
+            NodePath.join(swarmDir, "board.jsonl"),
+            JSON.stringify({ seq: 1, agent: "coordinator", text: "[done] All tasks shipped." }),
+          ),
+        ]),
+      );
+      const swarm = yield* readAntigravitySwarmState({
+        profileDirectory: root,
+        rootSessionId: sessionId,
+      });
+      expect(swarm?.members.map((m) => [m.name, m.phase])).toEqual([
+        ["coordinator", "killed"],
+        ["monitor", "killed"],
+      ]);
+    }),
+  );
+
   it.live("returns null when no swarm directory exists", () =>
     Effect.gen(function* () {
       const root = yield* Effect.promise(() =>

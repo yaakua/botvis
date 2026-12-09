@@ -9,6 +9,7 @@ import type { BotRosterItem } from "../api.ts";
 import {
   extractLiveTurnProgressPreview,
   mergeBotsWithLiveThreads,
+  resolveConversationTabStatusMap,
 } from "./botLiveStatus.logic.ts";
 
 function makeBot(overrides: Partial<BotRosterItem> & { id: string; name: string }): BotRosterItem {
@@ -243,5 +244,106 @@ describe("botLiveStatus.logic", () => {
         activeRunId: "run-1",
       }),
     ).toBe("DNS records have been updated.");
+  });
+
+  it("resolves per-conversation tab statuses with attention > running > waiting > unread priority", () => {
+    const baseRuntime = {
+      activeRunId: "run-1" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+      activityStartedAt: "2026-12-08T02:00:00.000Z",
+      providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+      providerName: "Antigravity",
+      lastError: null,
+      lastErrorClass: null,
+      updatedAt: "2026-12-08T02:00:10.000Z",
+    };
+
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-running",
+        title: "Running tab",
+        runtime: { ...baseRuntime, status: "running" },
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-waiting",
+        title: "Waiting tab",
+        runtime: { ...baseRuntime, status: "queued" },
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-blocked-wait",
+        title: "Blocked wait tab",
+        runtime: { ...baseRuntime, status: "running" },
+        blockedOnThreadWait: true,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-attention",
+        title: "Attention tab",
+        runtime: { ...baseRuntime, status: "running" },
+        hasPendingApprovals: true,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-unread-bg",
+        title: "Unread background tab",
+        lastVisitedAt: "2026-12-08T01:00:00.000Z",
+        latestRun: {
+          runId: "run-done" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+          status: "completed",
+          completedAt: "2026-12-08T02:00:00.000Z",
+        } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-unread-local",
+        title: "Unread via local watermark",
+        lastVisitedAt: null,
+        latestRun: {
+          runId: "run-done-2" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+          status: "completed",
+          completedAt: "2026-12-08T02:00:00.000Z",
+        } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-active-completed",
+        title: "Active tab",
+        lastVisitedAt: "2026-12-08T01:00:00.000Z",
+        latestRun: {
+          runId: "run-active" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+          status: "completed",
+          completedAt: "2026-12-08T02:00:00.000Z",
+        } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-cancelled",
+        title: "Cancelled tab",
+        lastVisitedAt: "2026-12-08T01:00:00.000Z",
+        latestRun: {
+          runId: "run-cancel" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+          status: "cancelled",
+          completedAt: "2026-12-08T02:00:00.000Z",
+        } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-archived",
+        title: "Archived tab",
+        archivedAt: "2026-12-08T02:01:00.000Z",
+        runtime: { ...baseRuntime, status: "running" },
+      }),
+    ];
+
+    const statusMap = resolveConversationTabStatusMap({
+      threads,
+      activeConversationId: "conv-active-completed",
+      threadLastVisitedAtById: {
+        "env-1:botvis:conv:conv-unread-local": "2026-12-08T01:30:00.000Z",
+      },
+    });
+
+    expect(statusMap.get("conv-running")).toBe("running");
+    expect(statusMap.get("conv-waiting")).toBe("waiting");
+    expect(statusMap.get("conv-blocked-wait")).toBe("waiting");
+    expect(statusMap.get("conv-attention")).toBe("attention");
+    expect(statusMap.get("conv-unread-bg")).toBe("unread");
+    expect(statusMap.get("conv-unread-local")).toBe("unread");
+    expect(statusMap.get("conv-active-completed")).toBeUndefined();
+    expect(statusMap.get("conv-cancelled")).toBeUndefined();
+    expect(statusMap.get("conv-archived")).toBeUndefined();
   });
 });

@@ -85,6 +85,16 @@ export function AppBar(props: AppBarProps) {
       : props.guardBack && props.onBack
         ? props.onBack
         : null;
+  const customLeftBack =
+    props.onClose === undefined &&
+    props.leadingAction !== undefined &&
+    splitBack === null &&
+    !listBeside
+      ? (rootBack ??
+        props.onBack ??
+        props.onBackToList ??
+        (navigation?.canGoBack() ? () => navigation.goBack() : null))
+      : rootBack;
   const compose =
     layout.usesSplitView && !(usesNativeWorkspaceColumns && isDuoDevice(deviceType))
       ? props.onCompose
@@ -164,6 +174,7 @@ export function AppBar(props: AppBarProps) {
             props.onClose === undefined &&
             splitBack === null &&
             !listBeside &&
+            props.leadingAction === undefined &&
             !(props.guardBack && props.onBack),
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
@@ -224,13 +235,13 @@ export function AppBar(props: AppBarProps) {
             onPress={props.onClose}
           />
         </Toolbar>
-      ) : rootBack || splitBack || sidebarToggle || compose ? (
+      ) : customLeftBack || splitBack || sidebarToggle || props.leadingAction || compose ? (
         <Toolbar placement="left">
-          {rootBack ? (
+          {customLeftBack ? (
             <ScreenHeaderButton
               accessibilityLabel={gt("Back")}
               icon="chevron.left"
-              onPress={rootBack}
+              onPress={customLeftBack}
               separateBackground
             />
           ) : null}
@@ -242,6 +253,16 @@ export function AppBar(props: AppBarProps) {
               icon={sidebarToggle.icon}
               onPress={sidebarToggle.onPress}
               separateBackground={splitBack ? splitBack.separateBackground : true}
+            />
+          ) : null}
+          {props.leadingAction ? (
+            <ScreenHeaderButton
+              accessibilityLabel={props.leadingAction.accessibilityLabel}
+              icon={iosIcon(props.leadingAction.icon)}
+              onPress={props.leadingAction.onPress}
+              selected={props.leadingAction.selected}
+              disabled={props.leadingAction.disabled}
+              separateBackground={props.leadingAction.separateBackground ?? true}
             />
           ) : null}
           {compose ? (

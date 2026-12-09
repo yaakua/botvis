@@ -292,6 +292,12 @@ export interface DesktopUpdateState {
   notAppliedVersion?: string;
   /** Off only because a managed policy rules out this channel; switching channels turns it on. */
   channelBlockedByPolicy?: true;
+  /** Whether new updates are automatically downloaded in the background. */
+  autoDownload?: boolean;
+  /** Whether a downloaded update installs automatically when no tasks are running and user is idle. */
+  autoInstallOnIdle?: boolean;
+  /** Whether an update is queued to install automatically once active tasks finish. */
+  installPendingIdle?: boolean;
 }
 
 export interface DesktopUpdateReleaseNote {
@@ -336,6 +342,9 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   canRetry: Schema.Boolean,
   notAppliedVersion: Schema.optionalKey(Schema.String),
   channelBlockedByPolicy: Schema.optionalKey(Schema.Literal(true)),
+  autoDownload: Schema.optionalKey(Schema.Boolean),
+  autoInstallOnIdle: Schema.optionalKey(Schema.Boolean),
+  installPendingIdle: Schema.optionalKey(Schema.Boolean),
 });
 
 /** The desktop app's `up` command on PATH, managed from Settings. */
@@ -1287,6 +1296,12 @@ export interface DesktopBridge {
   downloadUpdate: () => Promise<DesktopUpdateActionResult>;
   /** With a version, installs only that downloaded build. */
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
+  setUpdatePreferences?: (preferences: {
+    autoDownload?: boolean;
+    autoInstallOnIdle?: boolean;
+  }) => Promise<DesktopUpdateState>;
+  scheduleInstallWhenIdle?: (scheduled: boolean) => Promise<DesktopUpdateState>;
+  reportUserActivity?: () => Promise<void>;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
   /** Settings → `up` command. */
   cliCommand: {

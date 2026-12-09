@@ -3,14 +3,20 @@ import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
-import { resetSidebarViewModeForTest } from "../sidebarViewMode/sidebarViewMode";
+import {
+  getPendingSidebarProjectLocate,
+  getSidebarViewMode,
+  requestSidebarProjectLocate,
+  resetSidebarViewModeForTest,
+} from "../sidebarViewMode/sidebarViewMode";
 import { useProjects, useQuietThreadShells } from "../state/entities";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project } from "../types";
+import { useUiStateStore } from "../uiStateStore";
 import Sidebar from "./Sidebar";
 import { SidebarProvider } from "./ui/sidebar";
 
@@ -106,5 +112,72 @@ describe("sidebar fixed-header search focus", () => {
     expect(document.activeElement).toBe(initialInputNode);
     expect(searchInput.element()).toBe(initialInputNode);
     await expect.element(searchInput).toHaveValue("");
+  });
+
+  it("switches from bots view to projects view and locates the requested project folder", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    stack.defer(() => resetSidebarViewModeForTest());
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    resetSidebarViewModeForTest("bots");
+
+    const projectA = makeProject("botvis");
+    const projectB = makeProject("project-asset-hub");
+    const threads = [
+      makeThread(projectA.id, "Botvis task", 1),
+      makeThread(projectB.id, "Asset hub redesign", 2),
+    ];
+    useUiStateStore
+      .getState()
+      .setProjectExpanded(
+        [`${projectB.environmentId}:${projectB.id}`, projectB.workspaceRoot],
+        false,
+      );
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([projectA, projectB]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: projectA.environmentId,
+        projectId: projectA.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    expect(getSidebarViewMode()).toBe("bots");
+    await expect
+      .element(screen.container.querySelector<HTMLElement>("[data-botvis-bots-only-sidebar]"))
+      .toBeVisible();
+
+    await act(async () => {
+      requestSidebarProjectLocate({
+        environmentId: projectB.environmentId,
+        projectId: projectB.id,
+      });
+    });
+
+    expect(getSidebarViewMode()).toBe("projects");
+    const folderButton = screen.getByRole("button", { name: "project-asset-hub", exact: true });
+    await expect.element(folderButton).toBeVisible();
+    await expect.element(folderButton).toHaveAttribute("aria-expanded", "true");
+    await vi.waitFor(() => {
+      expect(getPendingSidebarProjectLocate()).toBeNull();
+    });
   });
 });

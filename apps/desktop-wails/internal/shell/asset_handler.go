@@ -105,6 +105,7 @@ type NativeShellHooks struct {
 	ShowContextMenu       func(ctx context.Context, items []ContextMenuItem, position *ContextMenuPosition, source string) (string, bool, error)
 	GetWindowFullscreen   func() bool
 	GetWindowZoom         func() float64
+	RequestQuitForUpdate  func()
 	OnLocalEnvChanged     func(enabled bool)
 	OnClientSettingsSaved func(raw json.RawMessage)
 }
@@ -305,6 +306,8 @@ type persistedDesktopSettings struct {
 	TailscaleServeEnabled   bool   `json:"tailscaleServeEnabled"`
 	TailscaleServePort      int    `json:"tailscaleServePort"`
 	UpdateChannel           string `json:"updateChannel"`
+	AutoDownloadUpdates     bool   `json:"autoDownloadUpdates"`
+	AutoInstallOnIdle       bool   `json:"autoInstallOnIdle"`
 	Theme                   string `json:"theme,omitempty"`
 }
 
@@ -482,17 +485,29 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		h.updaterOwned = false
 	} else {
 		settings := h.loadDesktopSettings()
+		autoDownload := settings.AutoDownloadUpdates
+		autoInstallOnIdle := settings.AutoInstallOnIdle
 		h.updater = updater.NewManager(updater.Options{
-			BackendURL:     opts.BackendURL,
-			CurrentVersion: h.appVersion,
-			Channel:        settings.UpdateChannel,
-			StateDir:       h.desktopStateDir,
-			HTTPClient:     opts.HTTPClient,
+			BackendURL:        opts.BackendURL,
+			CurrentVersion:    h.appVersion,
+			Channel:           settings.UpdateChannel,
+			StateDir:          h.desktopStateDir,
+			HTTPClient:        opts.HTTPClient,
+			AutoDownload:      &autoDownload,
+			AutoInstallOnIdle: &autoInstallOnIdle,
 			OpenExternalFunc: func(targetURL string) error {
 				h.mu.RLock()
 				hooks := h.nativeUI
 				h.mu.RUnlock()
 				return h.openExternal(targetURL, hooks)
+			},
+			RequestQuitFunc: func() {
+				h.mu.RLock()
+				hooks := h.nativeUI
+				h.mu.RUnlock()
+				if hooks.RequestQuitForUpdate != nil {
+					hooks.RequestQuitForUpdate()
+				}
 			},
 		})
 		h.updaterOwned = true
@@ -1011,6 +1026,9 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		if hooks.SetRunningTasksState != nil {
 			hooks.SetRunningTasksState(req)
 		}
+		if h.updater != nil {
+			h.updater.SetRunningTasksCount(len(req.Tasks))
+		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "getInterruptedTasks":
@@ -1280,6 +1298,35 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		_ = decodeOptionalJSON(body, &req)
 		writeJSON(w, http.StatusOK, h.updater.InstallUpdate(r.Context(), req.ExpectedVersion))
 
+	case "setUpdatePreferences":
+		var req struct {
+			AutoDownload      *bool `json:"autoDownload"`
+			AutoInstallOnIdle *bool `json:"autoInstallOnIdle"`
+		}
+		_ = decodeOptionalJSON(body, &req)
+		settings := h.loadDesktopSettings()
+		if req.AutoDownload != nil {
+			settings.AutoDownloadUpdates = *req.AutoDownload
+		}
+		if req.AutoInstallOnIdle != nil {
+			settings.AutoInstallOnIdle = *req.AutoInstallOnIdle
+		}
+		_ = h.saveDesktopSettings(settings)
+		writeJSON(w, http.StatusOK, h.updater.SetPreferences(r.Context(), req.AutoDownload, req.AutoInstallOnIdle))
+
+	case "scheduleInstallWhenIdle":
+		var req struct {
+			Scheduled bool `json:"scheduled"`
+		}
+		_ = decodeOptionalJSON(body, &req)
+		writeJSON(w, http.StatusOK, h.updater.SetInstallPendingIdle(req.Scheduled))
+
+	case "reportUserActivity":
+		if h.updater != nil {
+			h.updater.RecordUserActivity()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
 	case "cliCommand.getState", "cliCommand.install", "cliCommand.uninstall", "cliCommand.addToPath":
 		writeJSON(w, http.StatusOK, detectCLICommandState())
 
@@ -1548,6 +1595,8 @@ func (h *AssetHandler) loadDesktopSettings() persistedDesktopSettings {
 		TailscaleServeEnabled:   false,
 		TailscaleServePort:      defaultTailscalePort,
 		UpdateChannel:           "latest",
+		AutoDownloadUpdates:     true,
+		AutoInstallOnIdle:       true,
 		Theme:                   "system",
 	}
 	raw, err := h.readStateFile("desktop-settings.json")
@@ -1578,6 +1627,12 @@ func (h *AssetHandler) loadDesktopSettings() persistedDesktopSettings {
 		}
 		if _, has := flags["tailscaleServeEnabled"]; has {
 			settings.TailscaleServeEnabled = parsed.TailscaleServeEnabled
+		}
+		if _, has := flags["autoDownloadUpdates"]; has {
+			settings.AutoDownloadUpdates = parsed.AutoDownloadUpdates
+		}
+		if _, has := flags["autoInstallOnIdle"]; has {
+			settings.AutoInstallOnIdle = parsed.AutoInstallOnIdle
 		}
 	}
 	return settings

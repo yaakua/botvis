@@ -512,6 +512,21 @@
       }
       return res;
     },
+    setUpdatePreferences: async (preferences) => {
+      const res = await ipcPost("setUpdatePreferences", preferences || {});
+      if (res && typeof res === "object") {
+        emit(listeners.updateState, res.state && typeof res.state === "object" ? res.state : res);
+      }
+      return res;
+    },
+    scheduleInstallWhenIdle: async (scheduled) => {
+      const res = await ipcPost("scheduleInstallWhenIdle", { scheduled: Boolean(scheduled) });
+      if (res && typeof res === "object") {
+        emit(listeners.updateState, res.state && typeof res.state === "object" ? res.state : res);
+      }
+      return res;
+    },
+    reportUserActivity: () => ipcPost("reportUserActivity", {}).then(() => undefined),
     onUpdateState: (listener) => {
       const unsubscribe = subscribe(listeners.updateState, listener);
       if (listeners.updateState.size > 0) {

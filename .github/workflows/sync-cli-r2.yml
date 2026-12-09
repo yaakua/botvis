@@ -1,0 +1,73 @@
+name: Sync CLI Binaries to R2
+
+on:
+  schedule:
+    # Sync upstream CLI releases (Codex, OpenCode, Antigravity, Claude Code) once a week (Monday 04:00 UTC).
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      providers:
+        description: "Comma-separated providers to sync (empty = all: codex,opencode,antigravity,claude)"
+        required: false
+        default: ""
+      force:
+        description: "Re-download and re-upload even if already present in R2"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Discover upstream releases without uploading to R2"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-cli-r2
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-cli-r2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Sync latest CLI packages to Cloudflare R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.dry_run || false }}" != "true" ]; then
+            if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+              echo "::error::R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY secrets are required."
+              exit 1
+            fi
+          fi
+
+          ARGS=()
+          if [ -n "${{ inputs.providers || '' }}" ]; then
+            ARGS+=(--only "${{ inputs.providers }}")
+          fi
+          if [ "${{ inputs.force || false }}" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ "${{ inputs.dry_run || false }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+
+          node scripts/sync-cli-to-r2.mjs "${ARGS[@]}"

@@ -3,15 +3,16 @@ import type {
   OrchestrationV2SwarmBoardMessage,
   OrchestrationV2SwarmMember,
   OrchestrationV2SwarmMemberPhase,
+  OrchestrationV2SwarmPlanGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import {
-  BotIcon,
   CheckCircle2Icon,
   ClockIcon,
-  LayersIcon,
+  Loader2Icon,
   MessageSquareTextIcon,
+  PauseCircleIcon,
   RefreshCwIcon,
   UsersIcon,
   XCircleIcon,
@@ -24,99 +25,157 @@ import { useSwarmState } from "./useSwarmState";
 
 type SwarmBoardTab = "overview" | "board";
 
+function phaseRank(member: OrchestrationV2SwarmMember): number {
+  if (member.phase === "working") return 0;
+  if (member.phase === "waiting" && member.role === "worker") return 1;
+  if (member.phase === "waiting") return 2;
+  if (member.phase === "stopped") return 3;
+  return 4;
+}
+
+function PhaseIcon({
+  phase,
+  className = "size-3.5",
+}: {
+  readonly phase: OrchestrationV2SwarmMemberPhase;
+  readonly className?: string;
+}) {
+  switch (phase) {
+    case "working":
+      return <Loader2Icon className={cn(className, "shrink-0 animate-spin text-success")} />;
+    case "waiting":
+      return <ClockIcon className={cn(className, "shrink-0 text-warning")} />;
+    case "stopped":
+      return <PauseCircleIcon className={cn(className, "shrink-0 text-muted-foreground")} />;
+    case "killed":
+      return <CheckCircle2Icon className={cn(className, "shrink-0 text-muted-foreground/80")} />;
+  }
+}
+
 function phaseBadgeStyle(
   phase: OrchestrationV2SwarmMemberPhase,
   gt: ReturnType<typeof useGT>,
 ): {
-  readonly dot: string;
   readonly pill: string;
   readonly label: string;
 } {
   switch (phase) {
     case "working":
       return {
-        dot: "bg-success animate-pulse",
-        pill: "bg-success/12 text-success border-success/25",
+        pill: "bg-success/12 text-success border-success/30",
         label: gt("Working"),
       };
     case "waiting":
       return {
-        dot: "bg-warning",
-        pill: "bg-warning/12 text-warning border-warning/25",
+        pill: "bg-warning/10 text-warning border-warning/25",
         label: gt("Waiting"),
       };
     case "stopped":
       return {
-        dot: "bg-muted-foreground/60",
         pill: "bg-muted/70 text-muted-foreground border-border/60",
         label: gt("Stopped"),
       };
     case "killed":
       return {
-        dot: "bg-muted-foreground/40",
         pill: "bg-muted/50 text-muted-foreground/80 border-border/50",
         label: gt("Done"),
       };
   }
 }
 
-function MemberCard({
+function groupPhase(
+  group: OrchestrationV2SwarmPlanGroup,
+  memberByName: ReadonlyMap<string, OrchestrationV2SwarmMember>,
+): OrchestrationV2SwarmMemberPhase {
+  const members = group.tasks
+    .map((name) => memberByName.get(name))
+    .filter((member): member is OrchestrationV2SwarmMember => member !== undefined);
+  if (members.some((member) => member.phase === "working")) return "working";
+  if (members.length > 0 && members.every((member) => member.phase === "killed")) return "killed";
+  if (members.some((member) => member.phase === "waiting")) return "waiting";
+  if (members.some((member) => member.phase === "stopped")) return "stopped";
+  return "waiting";
+}
+
+function compactPreview(text: string): string {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function shortTime(time: string | undefined): string | undefined {
+  if (!time) return undefined;
+  const parts = time.trim().split(" ");
+  return parts.at(-1) ?? time;
+}
+
+function MemberRow({
   member,
+  latestMessage,
   messageCount,
+  showModel,
   onSelectAgent,
 }: {
   readonly member: OrchestrationV2SwarmMember;
+  readonly latestMessage: OrchestrationV2SwarmBoardMessage | undefined;
   readonly messageCount: number;
+  readonly showModel: boolean;
   readonly onSelectAgent: (name: string) => void;
 }) {
   const gt = useGT();
   const style = phaseBadgeStyle(member.phase, gt);
+  const isWorking = member.phase === "working";
+  const subtitle = latestMessage ? compactPreview(latestMessage.text) : member.task;
+  const latestAt = shortTime(latestMessage?.time);
+
   return (
     <button
       type="button"
       onClick={() => onSelectAgent(member.name)}
-      className="group flex w-full flex-col gap-1.5 rounded-xl border border-border/70 bg-card/60 p-3 text-left transition-colors hover:border-border hover:bg-accent/40"
+      className={cn(
+        "group flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
+        isWorking
+          ? "border-success/35 bg-success/5 hover:bg-success/10"
+          : "border-border/60 bg-card/40 hover:border-border hover:bg-accent/40",
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className={cn("size-2 shrink-0 rounded-full", style.dot)} />
-          <span className="truncate font-medium text-sm text-foreground">
+      <div className="pt-0.5">
+        <PhaseIcon phase={member.phase} className="size-4" />
+      </div>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-medium text-xs text-foreground">
             {member.role === "coordinator" ? member.name : `@${member.name}`}
           </span>
           {member.role === "coordinator" ? (
-            <span className="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-2xs text-primary">
+            <span className="shrink-0 rounded bg-primary/10 px-1 py-0.5 font-medium text-2xs text-primary">
               <T>Coordinator</T>
             </span>
           ) : null}
+          {showModel && member.model ? (
+            <span className="truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-2xs text-muted-foreground">
+              {member.model}
+            </span>
+          ) : null}
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {latestAt ? (
+              <span className="font-mono text-2xs text-muted-foreground/70 tabular-nums">
+                {latestAt}
+              </span>
+            ) : null}
+            <span className="inline-flex items-center gap-0.5 text-2xs text-muted-foreground/80 tabular-nums">
+              <MessageSquareTextIcon className="size-3" />
+              {messageCount}
+            </span>
+            <span
+              className={cn(
+                "rounded-full border px-1.5 py-0.5 font-medium text-2xs leading-none",
+                style.pill,
+              )}
+            >
+              {style.label}
+            </span>
+          </span>
         </div>
-        <span
-          className={cn(
-            "shrink-0 rounded-full border px-2 py-0.5 font-medium text-2xs",
-            style.pill,
-          )}
-        >
-          {style.label}
-        </span>
-      </div>
-      {member.task ? (
-        <p className="line-clamp-2 text-xs text-muted-foreground leading-relaxed">{member.task}</p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-2xs text-muted-foreground/80">
-        {member.model ? (
-          <span className="inline-flex items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-2xs">
-            <BotIcon className="size-3" />
-            {member.model}
-          </span>
-        ) : null}
-        {member.workspaceMode && member.workspaceMode !== "inherit" ? (
-          <span className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-2xs">
-            {member.workspaceMode}
-          </span>
-        ) : null}
-        <span className="ml-auto inline-flex items-center gap-1 tabular-nums">
-          <MessageSquareTextIcon className="size-3" />
-          {messageCount}
-        </span>
+        {subtitle ? <p className="truncate text-2xs text-muted-foreground">{subtitle}</p> : null}
       </div>
     </button>
   );
@@ -216,13 +275,29 @@ export function SwarmBoardPanel(props: {
 
   const memberByName = new Map(swarm.members.map((member) => [member.name, member] as const));
   const messageCountsByAgent = new Map<string, number>();
+  const latestMessageByAgent = new Map<string, OrchestrationV2SwarmBoardMessage>();
   for (const message of swarm.messages) {
     messageCountsByAgent.set(message.agent, (messageCountsByAgent.get(message.agent) ?? 0) + 1);
+    latestMessageByAgent.set(message.agent, message);
   }
 
-  const workingCount = swarm.members.filter((m) => m.phase === "working").length;
-  const waitingCount = swarm.members.filter((m) => m.phase === "waiting").length;
-  const doneCount = swarm.members.filter(
+  const sortedMembers = [...swarm.members].sort((left, right) => {
+    const rankDiff = phaseRank(left) - phaseRank(right);
+    if (rankDiff !== 0) return rankDiff;
+    return left.name.localeCompare(right.name);
+  });
+
+  const distinctModels = new Set(
+    swarm.members.map((member) => member.model).filter((model): model is string => Boolean(model)),
+  );
+  const showPerMemberModel = distinctModels.size > 1;
+  const sharedModel = distinctModels.size === 1 ? [...distinctModels][0] : undefined;
+
+  const workers = swarm.members.filter((m) => m.role === "worker");
+  const statusMembers = workers.length > 0 ? workers : swarm.members;
+  const workingCount = statusMembers.filter((m) => m.phase === "working").length;
+  const waitingCount = statusMembers.filter((m) => m.phase === "waiting").length;
+  const doneCount = statusMembers.filter(
     (m) => m.phase === "killed" || m.phase === "stopped",
   ).length;
 
@@ -239,7 +314,7 @@ export function SwarmBoardPanel(props: {
             <h2 className="truncate font-semibold text-sm text-foreground">{swarm.title}</h2>
             {workingCount > 0 ? (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/12 px-2 py-0.5 font-medium text-2xs text-success">
-                <span className="size-1.5 rounded-full bg-success animate-pulse" />
+                <Loader2Icon className="size-3 animate-spin" />
                 {gt("{count} working", { count: workingCount })}
               </span>
             ) : waitingCount > 0 ? (
@@ -255,7 +330,7 @@ export function SwarmBoardPanel(props: {
             )}
           </div>
           {swarm.plan?.goalLine ? (
-            <p className="line-clamp-2 text-xs text-muted-foreground">{swarm.plan.goalLine}</p>
+            <p className="line-clamp-1 text-xs text-muted-foreground">{swarm.plan.goalLine}</p>
           ) : null}
         </div>
         <Button
@@ -269,7 +344,7 @@ export function SwarmBoardPanel(props: {
         </Button>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-4 py-2">
+      <div className="flex shrink-0 items-center gap-1 border-b border-border/60 px-4 py-1.5">
         <button
           type="button"
           onClick={() => setTab("overview")}
@@ -281,7 +356,7 @@ export function SwarmBoardPanel(props: {
           )}
         >
           <UsersIcon className="size-3.5" />
-          <T>Overview</T>
+          <T>Progress</T>
           <span className="rounded bg-background/70 px-1 py-0.5 font-mono text-2xs tabular-nums">
             {swarm.members.length}
           </span>
@@ -303,71 +378,96 @@ export function SwarmBoardPanel(props: {
           </span>
         </button>
         <div className="ml-auto flex items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-          {workingCount > 0 ? <span>{gt("{count} active", { count: workingCount })}</span> : null}
+          {sharedModel ? <span className="truncate font-mono">{sharedModel}</span> : null}
           {doneCount > 0 ? <span>{gt("{count} done", { count: doneCount })}</span> : null}
         </div>
       </div>
 
       {tab === "overview" ? (
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
           {swarm.plan && swarm.plan.threads.length > 0 ? (
-            <section className="space-y-2">
-              <div className="flex items-center gap-1.5 font-medium text-xs text-muted-foreground">
-                <LayersIcon className="size-3.5" />
-                <T>Work Groups</T>
+            <section className="space-y-1.5">
+              <div className="px-1 font-medium text-2xs text-muted-foreground uppercase tracking-wider">
+                <T>Stages</T>
               </div>
-              <div className="space-y-2">
-                {swarm.plan.threads.map((group) => (
-                  <div
-                    key={group.id}
-                    className="space-y-1.5 rounded-xl border border-border/60 bg-card/40 p-3"
-                  >
-                    <div className="font-medium text-xs text-foreground">{group.title}</div>
-                    {group.goal ? (
-                      <p className="text-2xs text-muted-foreground">{group.goal}</p>
-                    ) : null}
-                    {group.tasks.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {group.tasks.map((memberName) => {
-                          const member = memberByName.get(memberName);
-                          const style = phaseBadgeStyle(member?.phase ?? "waiting", gt);
-                          return (
-                            <button
-                              key={memberName}
-                              type="button"
-                              onClick={() => {
-                                setAgentFilter(memberName);
-                                setTab("board");
-                              }}
-                              className={cn(
-                                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium text-2xs transition-opacity hover:opacity-80",
-                                style.pill,
-                              )}
-                            >
-                              <span className={cn("size-1.5 rounded-full", style.dot)} />@
-                              {memberName}
-                            </button>
-                          );
-                        })}
+              <div className="space-y-1">
+                {swarm.plan.threads.map((group, index) => {
+                  const stagePhase = groupPhase(group, memberByName);
+                  const isStageWorking = stagePhase === "working";
+                  return (
+                    <div
+                      key={group.id}
+                      className={cn(
+                        "flex items-start gap-2.5 rounded-xl border px-3 py-2",
+                        isStageWorking
+                          ? "border-success/35 bg-success/5"
+                          : "border-border/50 bg-card/30",
+                      )}
+                    >
+                      <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                        <span className="font-mono text-2xs text-muted-foreground/70 tabular-nums">
+                          {index + 1}.
+                        </span>
+                        <PhaseIcon phase={stagePhase} className="size-3.5" />
                       </div>
-                    ) : null}
-                  </div>
-                ))}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="truncate font-medium text-xs text-foreground">
+                          {group.title}
+                        </div>
+                        {group.tasks.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {group.tasks.map((memberName) => {
+                              const member = memberByName.get(memberName);
+                              const memberPhase = member?.phase ?? "waiting";
+                              const style = phaseBadgeStyle(memberPhase, gt);
+                              return (
+                                <button
+                                  key={memberName}
+                                  type="button"
+                                  onClick={() => {
+                                    setAgentFilter(memberName);
+                                    setTab("board");
+                                  }}
+                                  className={cn(
+                                    "inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-medium text-2xs transition-opacity hover:opacity-80",
+                                    style.pill,
+                                  )}
+                                >
+                                  <PhaseIcon phase={memberPhase} className="size-2.5" />@
+                                  {memberName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           ) : null}
 
-          <section className="space-y-2">
-            <div className="flex items-center gap-1.5 font-medium text-xs text-muted-foreground">
-              <UsersIcon className="size-3.5" />
-              <T>Team Roster</T>
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="font-medium text-2xs text-muted-foreground uppercase tracking-wider">
+                <T>Agents</T>
+              </span>
+              <span className="text-2xs text-muted-foreground tabular-nums">
+                {gt("{working} working · {waiting} waiting", {
+                  working: workingCount,
+                  waiting: waitingCount,
+                })}
+              </span>
             </div>
-            <div className="space-y-2">
-              {swarm.members.map((member) => (
-                <MemberCard
+            <div className="space-y-1.5">
+              {sortedMembers.map((member) => (
+                <MemberRow
                   key={member.name}
                   member={member}
+                  latestMessage={latestMessageByAgent.get(member.name)}
                   messageCount={messageCountsByAgent.get(member.name) ?? 0}
+                  showModel={showPerMemberModel}
                   onSelectAgent={(name) => {
                     setAgentFilter(name);
                     setTab("board");
@@ -376,36 +476,6 @@ export function SwarmBoardPanel(props: {
               ))}
             </div>
           </section>
-
-          {swarm.messages.length > 0 ? (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 font-medium text-xs text-muted-foreground">
-                  <MessageSquareTextIcon className="size-3.5" />
-                  <T>Latest on Board</T>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAgentFilter(null);
-                    setTab("board");
-                  }}
-                  className="text-2xs text-primary hover:underline"
-                >
-                  {gt("View all ({count})", { count: swarm.totalMessageCount })}
-                </button>
-              </div>
-              <div className="space-y-2">
-                {swarm.messages.slice(-3).map((message) => (
-                  <BoardMessageCard
-                    key={message.seq}
-                    message={message}
-                    memberByName={memberByName}
-                  />
-                ))}
-              </div>
-            </section>
-          ) : null}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -422,7 +492,7 @@ export function SwarmBoardPanel(props: {
             >
               {gt("All ({count})", { count: swarm.messages.length })}
             </button>
-            {swarm.members.map((member) => {
+            {sortedMembers.map((member) => {
               const count = messageCountsByAgent.get(member.name) ?? 0;
               return (
                 <button
@@ -438,9 +508,7 @@ export function SwarmBoardPanel(props: {
                       : "bg-muted/70 text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <span
-                    className={cn("size-1.5 rounded-full", phaseBadgeStyle(member.phase, gt).dot)}
-                  />
+                  <PhaseIcon phase={member.phase} className="size-2.5" />
                   {member.role === "coordinator" ? member.name : `@${member.name}`} ({count})
                 </button>
               );

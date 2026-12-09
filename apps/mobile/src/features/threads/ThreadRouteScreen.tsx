@@ -1,3 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -97,7 +102,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment } from "../../state/threads";
+import { steadyNavigationThreadShellsAtom, threadEnvironment } from "../../state/threads";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   threadErrorText,
@@ -122,7 +127,11 @@ import {
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
 import { BotConversationsSheet } from "../botvis/BotConversationsSheet";
-import { extractBotConversationIdFromThreadId } from "../botvis/projectIdentity";
+import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
+import {
+  extractBotConversationIdFromThreadId,
+  isBotConversationThreadId,
+} from "../botvis/projectIdentity";
 import { useBotvisWorkspaceSnapshot, useOpenBotConversation } from "../botvis/state";
 import { resumeThread } from "./resume-thread";
 import {
@@ -387,8 +396,43 @@ function ThreadRouteContent(
   } = useThreadSelection();
   useRememberThreadProject(selectedThreadProject);
   const [botConversationsVisible, setBotConversationsVisible] = useState(false);
+  const [projectSessionsVisible, setProjectSessionsVisible] = useState(false);
+  const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
   const botConversationId = extractBotConversationIdFromThreadId(selectedThread?.id);
   const isBotThread = botConversationId !== null;
+  const projectThreads =
+    !isBotThread && selectedThreadProject
+      ? allThreadShells.filter(
+          (thread) =>
+            thread.deletedAt === null &&
+            thread.archivedAt === null &&
+            !isBotConversationThreadId(thread.id) &&
+            thread.environmentId === selectedThreadProject.environmentId &&
+            (thread.projectId === selectedThreadProject.id ||
+              (thread.linkedProjectIds?.includes(selectedThreadProject.id) ?? false)),
+        )
+      : [];
+  const handleSwitchProjectThread = (thread: EnvironmentThreadShell) => {
+    setProjectSessionsVisible(false);
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        environmentId: String(thread.environmentId),
+        threadId: String(thread.id),
+      }),
+    );
+  };
+  const handleStartNewProjectSession = (project: EnvironmentProject) => {
+    setProjectSessionsVisible(false);
+    navigation.dispatch(
+      StackActions.replace("Thread", {
+        draft: {
+          requestId: uuidv4(),
+          environmentId: String(project.environmentId),
+          projectId: String(project.id),
+        },
+      }),
+    );
+  };
   const botWorkspace = useBotvisWorkspaceSnapshot(
     isBotThread ? (selectedThread?.environmentId ?? null) : null,
   );
@@ -1088,6 +1132,12 @@ function ThreadRouteContent(
                 onOpenBotConversations={
                   isBotThread ? () => setBotConversationsVisible(true) : undefined
                 }
+                onOpenProjectSessions={
+                  !isBotThread && selectedThreadProject
+                    ? () => setProjectSessionsVisible(true)
+                    : undefined
+                }
+                projectSessionsOpen={projectSessionsVisible}
                 onComposeOverride={
                   isBotThread && activeBot
                     ? () => {
@@ -1224,6 +1274,17 @@ function ThreadRouteContent(
             }
           }}
           onNewConversation={handleCreateNewBotConversation}
+        />
+      ) : null}
+      {!isBotThread && selectedThread && selectedThreadProject ? (
+        <ProjectSessionsDrawer
+          visible={projectSessionsVisible}
+          project={selectedThreadProject}
+          threads={projectThreads}
+          currentThreadId={selectedThread.id}
+          onClose={() => setProjectSessionsVisible(false)}
+          onSelectThread={handleSwitchProjectThread}
+          onStartNewSession={handleStartNewProjectSession}
         />
       ) : null}
     </>

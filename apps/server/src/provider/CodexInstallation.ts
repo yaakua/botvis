@@ -5,6 +5,14 @@ import {
   type ServerProviderCompatibilityAdvisory,
 } from "@t3tools/contracts";
 import { VERSION_PROBE_TIMEOUT_MS } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  buildDownloadCandidateUrls,
+  CodexMirrorLatestManifestSchema,
+  codexMirrorArchiveUrl,
+  codexMirrorLatestUrl,
+  normalizeCliMirrorBaseUrl,
+  resolveCliMirrorBaseUrl,
+} from "@t3tools/shared/cliMirror";
 import { cliArchiveTarCommand, parseChecksums } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -56,12 +64,15 @@ const PackageManifest = Schema.Struct({
 });
 const decodeVersion = Schema.decodeUnknownEffect(Version);
 const decodeNpmLatest = Schema.decodeUnknownEffect(Schema.Struct({ version: Version }));
+const decodeCodexMirrorLatest = Schema.decodeUnknownEffect(CodexMirrorLatestManifestSchema);
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(InstalledRelease));
 const encodeActive = Schema.encodeEffect(Schema.fromJsonString(ActiveRelease));
+const decodeActive = Schema.decodeEffect(Schema.fromJsonString(ActiveRelease));
 export interface CodexReleaseAsset {
   readonly version: string;
   readonly target: string;
   readonly url: string;
+  readonly fallbackUrl?: string;
   readonly sha256: string;
   /** Null for an upstream release, whose package checksum is published without a size. */
   readonly archiveBytes: number | null;
@@ -112,6 +123,30 @@ const RELEASES: Readonly<Record<string, CodexReleaseAsset>> = {
 };
 export const resolveCodexReleaseAsset = (platform: NodeJS.Platform, arch: string) =>
   RELEASES[`${platform}-${arch}`] ?? null;
+
+/**
+ * Returns the managed Codex `bin` directory (`<baseDir>/tools/codex/<version>/bin`) when
+ * an active Botvis-managed installation is present on disk, or `null` otherwise.
+ */
+export const resolveManagedCodexBinDir = Effect.fn("CodexInstallation.resolveManagedBinDir")(
+  function* (baseDir: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const managedDirectory = path.join(baseDir, "tools", "codex");
+    const activeRaw = yield* fs
+      .readFileString(path.join(managedDirectory, "active.json"))
+      .pipe(Effect.option);
+    if (Option.isNone(activeRaw)) return null;
+    const active = yield* decodeActive(activeRaw.value).pipe(Effect.option);
+    if (Option.isNone(active)) return null;
+    const binDir = path.join(managedDirectory, active.value.version, "bin");
+    const executableName = platform === "win32" ? "codex.exe" : "codex";
+    const stat = yield* fs.stat(path.join(binDir, executableName)).pipe(Effect.option);
+    if (Option.isNone(stat) || stat.value.type !== "File") return null;
+    return binDir;
+  },
+);
 export class CodexInstallationError extends Schema.TaggedError<CodexInstallationError>()(
   "CodexInstallationError",
   {
@@ -172,6 +207,7 @@ export class CodexInstallation extends Context.Service<
 export interface CodexInstallationOptions {
   readonly baseDir: string;
   readonly releaseAsset?: CodexReleaseAsset | null;
+  readonly cliMirrorBaseUrl?: string | null;
   readonly validate?: (
     executable: CodexExecutable,
     expectedVersion: string,
@@ -196,6 +232,13 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     options.releaseAsset === undefined
       ? resolveCodexReleaseAsset(platform, arch)
       : options.releaseAsset;
+  const mirrorBaseUrl =
+    options.cliMirrorBaseUrl !== undefined
+      ? normalizeCliMirrorBaseUrl(options.cliMirrorBaseUrl)
+      : options.releaseAsset === undefined
+        ? resolveCliMirrorBaseUrl(environment)
+        : null;
+  const platformKey = `${platform}-${arch}`;
   const managedDirectory = path.join(options.baseDir, "tools", "codex");
   const activePath = path.join(managedDirectory, "active.json");
   const executableName = platform === "win32" ? "codex.exe" : "codex";
@@ -316,10 +359,29 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       ? installedVersion
       : null;
   });
-  // npm names the latest stable release; its GitHub release lists the package
-  // checksums, so an upstream update stays SHA-256 verified.
+  const lookupMirrorUpstream = Effect.gen(function* () {
+    if (!asset || !mirrorBaseUrl) return null;
+    const response = yield* http
+      .execute(HttpClientRequest.get(codexMirrorLatestUrl(mirrorBaseUrl)))
+      .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+    const manifest = yield* response.json.pipe(Effect.flatMap(decodeCodexMirrorLatest));
+    if (!(yield* isSupported(manifest.version))) return null;
+    const targetAsset = manifest.targets[platformKey];
+    if (!targetAsset || targetAsset.target !== asset.target) return null;
+    return {
+      version: manifest.version,
+      target: targetAsset.target,
+      url: targetAsset.url,
+      ...(targetAsset.upstreamUrl ? { fallbackUrl: targetAsset.upstreamUrl } : {}),
+      sha256: targetAsset.sha256.toLowerCase(),
+      archiveBytes: targetAsset.archiveBytes ?? null,
+    } satisfies CodexReleaseAsset;
+  }).pipe(Effect.orElseSucceed(() => null));
+  // Prefer the Botvis R2 mirror manifest; fall back to npm + GitHub release checksums.
   const lookupUpstream = Effect.gen(function* () {
     if (!asset) return null;
+    const mirrored = yield* lookupMirrorUpstream;
+    if (mirrored !== null) return mirrored;
     const latest = yield* http
       .execute(HttpClientRequest.get(UPSTREAM_LATEST_URL))
       .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
@@ -657,49 +719,80 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       const archivePath = path.join(staging, "download.tar.gz");
       const runtime = path.join(staging, "runtime");
       yield* fs.makeDirectory(runtime);
-      const hash = NodeCrypto.createHash("sha256");
       const maxArchiveBytes = release.archiveBytes ?? UPSTREAM_MAX_ARCHIVE_BYTES;
-      let downloadedBytes = 0;
-      let lastProgressAt = yield* Clock.currentTimeMillis;
-      const response = yield* http
-        .execute(HttpClientRequest.get(release.url))
-        .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
-      yield* response.stream.pipe(
-        Stream.tap((chunk) =>
-          Effect.gen(function* () {
-            downloadedBytes += chunk.byteLength;
-            if (downloadedBytes > maxArchiveBytes)
-              return yield* installationError(
+      const mirrorUrl =
+        mirrorBaseUrl !== null && !release.url.startsWith(`${mirrorBaseUrl}/`)
+          ? codexMirrorArchiveUrl(mirrorBaseUrl, release.version, release.target)
+          : null;
+      const candidateUrls = [
+        ...buildDownloadCandidateUrls(mirrorUrl, release.url),
+        ...(release.fallbackUrl &&
+        release.fallbackUrl !== release.url &&
+        release.fallbackUrl !== mirrorUrl
+          ? [release.fallbackUrl]
+          : []),
+      ];
+      const downloadFromUrl = Effect.fn("CodexInstallation.downloadFromUrl")(function* (
+        url: string,
+      ) {
+        yield* fs.remove(archivePath, { force: true }).pipe(Effect.ignore);
+        const hash = NodeCrypto.createHash("sha256");
+        let downloadedBytes = 0;
+        let lastProgressAt = yield* Clock.currentTimeMillis;
+        const response = yield* http
+          .execute(HttpClientRequest.get(url))
+          .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+        yield* response.stream.pipe(
+          Stream.tap((chunk) =>
+            Effect.gen(function* () {
+              downloadedBytes += chunk.byteLength;
+              if (downloadedBytes > maxArchiveBytes)
+                return yield* installationError(
+                  "download",
+                  "The Codex download exceeded the expected release size.",
+                );
+              hash.update(chunk);
+              const now = yield* Clock.currentTimeMillis;
+              if (now - lastProgressAt >= 250 || downloadedBytes === release.archiveBytes) {
+                lastProgressAt = now;
+                yield* SubscriptionRef.update(state, (current) => ({
+                  ...current,
+                  downloadedBytes,
+                }));
+              }
+            }),
+          ),
+          Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
+          Effect.timeout("45 minutes"),
+          Effect.catchTags({
+            TimeoutError: (cause) =>
+              installationError(
                 "download",
-                "The Codex download exceeded the expected release size.",
-              );
-            hash.update(chunk);
-            const now = yield* Clock.currentTimeMillis;
-            if (now - lastProgressAt >= 250 || downloadedBytes === release.archiveBytes) {
-              lastProgressAt = now;
-              yield* SubscriptionRef.update(state, (current) => ({ ...current, downloadedBytes }));
-            }
+                "The Codex download timed out. Retry installation.",
+                cause,
+              ),
           }),
-        ),
-        Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
-        Effect.timeout("45 minutes"),
-        Effect.catchTags({
-          TimeoutError: (cause) =>
-            installationError(
-              "download",
-              "The Codex download timed out. Retry installation.",
-              cause,
-            ),
-        }),
-      );
-      if (
-        (release.archiveBytes !== null && downloadedBytes !== release.archiveBytes) ||
-        hash.digest("hex") !== release.sha256
-      )
-        return yield* installationError(
-          "download",
-          "The Codex download failed its size or SHA-256 check. Nothing was installed.",
         );
+        if (
+          (release.archiveBytes !== null && downloadedBytes !== release.archiveBytes) ||
+          hash.digest("hex") !== release.sha256
+        ) {
+          return yield* installationError(
+            "download",
+            "The Codex download failed its size or SHA-256 check. Nothing was installed.",
+          );
+        }
+      });
+      for (let index = 0; index < candidateUrls.length; index++) {
+        const url = candidateUrls[index]!;
+        const isLast = index === candidateUrls.length - 1;
+        const attempt = yield* Effect.exit(downloadFromUrl(url));
+        if (Exit.isSuccess(attempt)) break;
+        if (Cause.hasInterruptsOnly(attempt.cause) || isLast) {
+          return yield* Effect.failCause(attempt.cause);
+        }
+        yield* SubscriptionRef.update(state, (current) => ({ ...current, downloadedBytes: 0 }));
+      }
       yield* SubscriptionRef.update(
         state,
         (current) =>

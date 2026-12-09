@@ -32,6 +32,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
@@ -51,11 +52,13 @@ import {
   selectWorkspaceProjectsNeedingSync,
 } from "../components/projectIdentity.logic.ts";
 import {
+  type BotSidebarStatusKind,
   isBotCompletionUnread,
   resolveBotCharacterState,
   resolveBotSidebarStatus,
   resolveMarkReadTimestamp,
 } from "../components/BotvisSidebarSection.logic.ts";
+import { resolveConversationTabStatusMap } from "../components/botLiveStatus.logic.ts";
 import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
 import {
   bumpBotvisEventVersion,
@@ -120,6 +123,36 @@ function sortBots(list: ReadonlyArray<BotRosterItem>): BotRosterItem[] {
   return sortBotsByCreatedAt(list);
 }
 
+function ConversationTabStatusDot({
+  status,
+  label,
+}: {
+  readonly status: Exclude<BotSidebarStatusKind, "idle">;
+  readonly label: string;
+}) {
+  if (status === "running" || status === "waiting") {
+    const haloClass = status === "running" ? "bg-emerald-400/75" : "bg-amber-400/75";
+    const dotClass = status === "running" ? "bg-emerald-500" : "bg-amber-500";
+    return (
+      <span
+        aria-label={label}
+        className="relative inline-flex size-3 shrink-0 items-center justify-center"
+      >
+        <span
+          className={`absolute inline-flex size-2 rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
+        />
+        <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
+      </span>
+    );
+  }
+  const dotClass = status === "attention" ? "bg-[var(--botvis-signal,#e54826)]" : "bg-sky-500";
+  return (
+    <span aria-label={label} className="inline-flex size-3 shrink-0 items-center justify-center">
+      <span className={`inline-flex size-2 rounded-full ${dotClass}`} />
+    </span>
+  );
+}
+
 const ROLE_LABELS: Readonly<Record<BotvisBotRole, readonly [string, string]>> = {
   supervisor: ["Supervisor", "总控"],
   domain: ["Domain", "领域"],
@@ -172,6 +205,7 @@ export function BotvisHubView() {
     createBotDialogOpen,
   } = useBotvisStore();
   const { bots: liveBots, threads: liveThreads } = useLiveBotRoster();
+  const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const workspaceProjects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
@@ -493,6 +527,22 @@ export function BotvisHubView() {
     activeBot && (draftConversationByBot[activeBot.id] || activeBotConversations.length === 0),
   );
 
+  const conversationStatusById = useMemo(
+    () =>
+      resolveConversationTabStatusMap({
+        threads: liveThreads,
+        threadLastVisitedAtById,
+        activeConversationId: isDraftConversation || settingsOpen ? null : selectedConversationId,
+      }),
+    [
+      isDraftConversation,
+      liveThreads,
+      selectedConversationId,
+      settingsOpen,
+      threadLastVisitedAtById,
+    ],
+  );
+
   const activeBotActiveTaskCount = useMemo(() => {
     if (!activeBot) return 0;
     const botConvIds = new Set(
@@ -704,13 +754,27 @@ export function BotvisHubView() {
               const isActive = !isDraftConversation && conv.id === selectedConversationId;
               const isChildConv = isScheduleChildConversationId(conv.id);
               const isClosable = index > 0 || isChildConv;
+              const convStatus = conversationStatusById.get(conv.id) ?? "idle";
+              const statusLabel =
+                convStatus === "running"
+                  ? t("Session running", "会话处理中")
+                  : convStatus === "waiting"
+                    ? t("Session waiting", "会话等待中")
+                    : convStatus === "attention"
+                      ? t("Needs attention", "待处理")
+                      : convStatus === "unread"
+                        ? t("New completed reply", "有新的已完成结果")
+                        : null;
               return (
                 <div
                   key={conv.id}
+                  data-conversation-status={convStatus}
                   className={`group inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors [-webkit-app-region:no-drag] ${
                     isActive
                       ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                      : convStatus === "unread"
+                        ? "font-medium text-foreground/90 hover:bg-accent/50 hover:text-foreground"
+                        : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                   }`}
                 >
                   <button
@@ -726,7 +790,9 @@ export function BotvisHubView() {
                       isClosable ? "pr-1" : "pr-2.5"
                     }`}
                   >
-                    {isChildConv ? (
+                    {convStatus !== "idle" && statusLabel ? (
+                      <ConversationTabStatusDot status={convStatus} label={statusLabel} />
+                    ) : isChildConv ? (
                       <CalendarClockIcon className="size-3 shrink-0 opacity-70" />
                     ) : (
                       <MessageSquareIcon className="size-3 shrink-0 opacity-70" />

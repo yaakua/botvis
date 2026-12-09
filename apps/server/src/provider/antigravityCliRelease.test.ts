@@ -47,4 +47,51 @@ describe("Antigravity CLI release manifests", () => {
   ])("rejects invalid or mismatched release metadata: %j", (change) => {
     expect(parseAntigravityCliRelease({ ...manifest, ...change }, "darwin", "arm64")).toBeNull();
   });
+
+  it("accepts R2 mirror manifests with optional Google fallback URL and rejects tampered mirror paths", () => {
+    const mirrorBase = "https://downloads.botvis.dev/cli";
+    const parsed = parseAntigravityCliRelease(
+      {
+        version: "1.5.7",
+        url: `${mirrorBase}/antigravity/v1.5.7/darwin-arm/cli_mac_arm64.tar.gz`,
+        upstreamUrl: manifest.url,
+        sha512: manifest.sha512,
+      },
+      "darwin",
+      "arm64",
+      false,
+      mirrorBase,
+    );
+    expect(parsed).toMatchObject({
+      version: "1.5.7",
+      url: `${mirrorBase}/antigravity/v1.5.7/darwin-arm/cli_mac_arm64.tar.gz`,
+      fallbackUrl: manifest.url,
+    });
+    expect(
+      parseAntigravityCliRelease(
+        {
+          version: "1.5.7",
+          url: `${mirrorBase}/antigravity/v1.5.7/linux-x64/cli_linux_x64.tar.gz`,
+          sha512: manifest.sha512,
+        },
+        "darwin",
+        "arm64",
+        false,
+        mirrorBase,
+      ),
+    ).toBeNull();
+    expect(
+      parseAntigravityCliRelease(
+        {
+          version: "1.5.7",
+          url: `${mirrorBase}/antigravity/v1.5.7/darwin-arm/cli_mac_arm64.tar.gz`,
+          sha512: manifest.sha512,
+        },
+        "darwin",
+        "arm64",
+        false,
+        null,
+      ),
+    ).toBeNull();
+  });
 });

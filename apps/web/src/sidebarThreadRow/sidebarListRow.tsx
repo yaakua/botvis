@@ -21,14 +21,17 @@ export const SIDEBAR_LIST_ROW = cn(
   SIDEBAR_ICON_GAP,
   SIDEBAR_ROW_INSET,
 );
-export const SIDEBAR_LIST_ROW_ACTIVE = "bg-sidebar-row-active text-sidebar-foreground";
+export const SIDEBAR_LIST_ROW_ACTIVE =
+  "bg-primary/10 text-sidebar-foreground ring-1 ring-inset ring-primary/25 before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-0.5 before:rounded-full before:bg-primary dark:bg-primary/15 dark:ring-primary/35";
 export const SIDEBAR_LIST_ROW_REST = "text-sidebar-foreground hover:bg-sidebar-row-hover";
 
 /** The title: one tone for every row, as V1; statuses show only through the status label. */
 export function sidebarListRowTitleClassName(isActive: boolean) {
   return cn(
     "min-w-0 flex-1 truncate text-sm",
-    isActive ? "text-foreground" : cn(SIDEBAR_ROW_TEXT, "group-hover/sidebar-row:text-foreground"),
+    isActive
+      ? "font-medium text-foreground"
+      : cn(SIDEBAR_ROW_TEXT, "group-hover/sidebar-row:text-foreground"),
   );
 }
 

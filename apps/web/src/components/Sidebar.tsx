@@ -302,7 +302,11 @@ import {
   SidebarThreadFilterFooter,
 } from "../sidebarThreadsFilter/SidebarThreadFilterBar";
 import { useSidebarCompact } from "../adaptiveSidebar/adaptiveSidebar";
-import { useSidebarViewMode } from "../sidebarViewMode/sidebarViewMode";
+import {
+  clearSidebarProjectLocate,
+  usePendingSidebarProjectLocate,
+  useSidebarViewMode,
+} from "../sidebarViewMode/sidebarViewMode";
 import { SidebarComputersSection } from "../sidebarComputers/SidebarComputersSection";
 import { useSidebarComputerScope } from "../sidebarComputers/sidebarComputerSelection";
 import {
@@ -1895,7 +1899,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups,
     threadListShown,
   ]);
-  const locateProjectFolder = (project: SidebarProjectSnapshot) => {
+  const locateProjectFolder = useStableCallback((project: SidebarProjectSnapshot) => {
     setThreadsSectionOpen(true);
     if (hasBotvisFeature) {
       if (sidebarViewMode !== "projects") setSidebarViewMode("projects");
@@ -1914,7 +1918,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       align: "start",
       nonce: (current?.nonce ?? 0) + 1,
     }));
-  };
+  });
+  const pendingProjectLocate = usePendingSidebarProjectLocate();
+  const pendingLocateProjectGroup =
+    pendingProjectLocate === null
+      ? null
+      : (projectGroups.find((group) =>
+          group.memberProjectRefs.some(
+            (ref) =>
+              ref.environmentId === pendingProjectLocate.environmentId &&
+              ref.projectId === pendingProjectLocate.projectId,
+          ),
+        ) ?? null);
+  const consumePendingProjectLocate = useStableCallback(
+    (project: SidebarProjectSnapshot, nonce: number) => {
+      clearSidebarProjectLocate(nonce);
+      if (isSearchingThreads) {
+        clearThreadSearch();
+      }
+      if (chosenScopeProjectKeys !== null && !chosenScopeProjectKeys.has(project.projectKey)) {
+        setProjectScopeKeys([]);
+      }
+      locateProjectFolder(project);
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes external project-locate requests (e.g. from OS tray clicks) once the target project group is available
+  useEffect(() => {
+    if (pendingProjectLocate === null || pendingLocateProjectGroup === null) return;
+    consumePendingProjectLocate(pendingLocateProjectGroup, pendingProjectLocate.nonce);
+  }, [consumePendingProjectLocate, pendingLocateProjectGroup, pendingProjectLocate]);
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     if (projectFolders !== null || hasBotvisFeature) {

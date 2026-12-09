@@ -466,6 +466,79 @@ function AboutVersionSection() {
           }
         />
       ) : null}
+      {hasDesktopBridge ? (
+        <>
+          <SettingsRow
+            {...setting("auto-download-updates")}
+            description={gt(
+              "Checks hourly during local working hours (08:00 to 21:00) and downloads new versions in the background.",
+            )}
+            managed={updatesDenial}
+            control={
+              <Switch
+                checked={updateState?.autoDownload ?? true}
+                disabled={
+                  updatesDenial !== undefined ||
+                  updateState?.enabled === false ||
+                  typeof window.desktopBridge?.setUpdatePreferences !== "function"
+                }
+                aria-label={gt("Auto-download updates")}
+                onCheckedChange={(checked) => {
+                  void window.desktopBridge
+                    ?.setUpdatePreferences?.({ autoDownload: checked })
+                    .catch(() => undefined);
+                }}
+              />
+            }
+          />
+          <SettingsRow
+            {...setting("auto-install-updates-idle")}
+            description={
+              updateState?.installPendingIdle ? (
+                <span className="inline-flex flex-wrap items-center gap-2">
+                  <span>
+                    {gt(
+                      "An update is queued to install automatically once running tasks finish.",
+                    )}
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    onClick={() => {
+                      void window.desktopBridge
+                        ?.scheduleInstallWhenIdle?.(false)
+                        .catch(() => undefined);
+                    }}
+                  >
+                    <T>Cancel</T>
+                  </Button>
+                </span>
+              ) : (
+                gt(
+                  "Automatically installs downloaded updates and restarts when no tasks are running and you are idle.",
+                )
+              )
+            }
+            managed={updatesDenial}
+            control={
+              <Switch
+                checked={updateState?.autoInstallOnIdle ?? true}
+                disabled={
+                  updatesDenial !== undefined ||
+                  updateState?.enabled === false ||
+                  typeof window.desktopBridge?.setUpdatePreferences !== "function"
+                }
+                aria-label={gt("Auto-update when idle")}
+                onCheckedChange={(checked) => {
+                  void window.desktopBridge
+                    ?.setUpdatePreferences?.({ autoInstallOnIdle: checked })
+                    .catch(() => undefined);
+                }}
+              />
+            }
+          />
+        </>
+      ) : null}
       {hasDesktopBridge && isProductFeatureShown("cliCommand") ? <CliCommandSettingsRow /> : null}
       {switchChannel === null ? null : (
         <UpdateTrackSwitchDialog channel={switchChannel} onClose={() => setSwitchChannel(null)} />

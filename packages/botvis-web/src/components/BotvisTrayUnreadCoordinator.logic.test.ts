@@ -6,7 +6,10 @@ import type {
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
-import { buildTrayUnreadState } from "./BotvisTrayUnreadCoordinator.logic.ts";
+import {
+  buildTrayUnreadState,
+  resolveTrayThreadProjectRef,
+} from "./BotvisTrayUnreadCoordinator.logic.ts";
 
 const zh = (_en: string, text: string) => text;
 
@@ -498,5 +501,48 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
     expect(state.status).toBe("failed");
     expect(state.labels?.badgeLabel).toBe(" 1");
     expect(state.labels?.tooltip).toBe("Botvis: 1 个会话失败 · 1 个会话处理中 · 2 条未读");
+  });
+
+  it("resolves the owning project ref when a tray thread item belongs to a project", () => {
+    const threads = [
+      makeThread({
+        id: "thread-1",
+        projectId: "proj-1" as ProjectId,
+        title: "UI redesign",
+      }),
+      makeThread({
+        id: "thread-orphan",
+        projectId: "proj-missing" as ProjectId,
+        title: "Orphan thread",
+      }),
+    ];
+    const projects = [makeProject({ id: "proj-1", title: "project-asset-hub" })];
+
+    expect(
+      resolveTrayThreadProjectRef(
+        { kind: "thread", environmentId: "env-1", threadId: "thread-1" },
+        threads,
+        projects,
+      ),
+    ).toEqual({
+      environmentId: "env-1",
+      projectId: "proj-1",
+    });
+
+    expect(
+      resolveTrayThreadProjectRef(
+        { kind: "thread", environmentId: "env-1", threadId: "thread-orphan" },
+        threads,
+        projects,
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveTrayThreadProjectRef(
+        { kind: "bot", environmentId: "env-1", threadId: "thread-1" },
+        threads,
+        projects,
+      ),
+    ).toBeNull();
   });
 });

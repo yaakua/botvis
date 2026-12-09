@@ -10,7 +10,9 @@ const IDLE_SWARM_POLL_MS = 8_000;
 
 export function hasActiveSwarmMembers(swarm: OrchestrationV2SwarmState | null): boolean {
   if (!swarm) return false;
-  return swarm.members.some((member) => member.phase === "working" || member.phase === "waiting");
+  const workers = swarm.members.filter((member) => member.role === "worker");
+  const candidates = workers.length > 0 ? workers : swarm.members;
+  return candidates.some((member) => member.phase === "working" || member.phase === "waiting");
 }
 
 export function useSwarmState(input: {

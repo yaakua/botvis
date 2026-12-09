@@ -234,7 +234,7 @@ describe("selectQuickSetupProviders", () => {
     ]);
     expect(cards[0]).toMatchObject({
       actionKind: "install",
-      terminalCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+      terminalCommand: "curl -fsSL https://downloads.botvis.dev/cli/claude/install.sh | bash",
     });
     expect(cards[1]).toMatchObject({
       actionKind: "signIn",

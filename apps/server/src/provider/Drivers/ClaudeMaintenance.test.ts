@@ -270,15 +270,23 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
       });
       // npm installs ask `npm outdated`, which applies npm's release-age settings.
       const lookups = row.npm ? f.npmProbes : requests;
-      expect(lookups).toHaveLength(1);
+      const expectedLookups = row.npm ? 1 : row.expected === null ? 2 : 1;
+      expect(lookups).toHaveLength(expectedLookups);
       if (row.npm) {
         expect(requests).toEqual([]);
         expect(f.npmProbes[0]?.[0]).toBe("outdated");
       } else {
-        expect(requests[0]).toMatch(new RegExp(`claude-code-releases/${row.channel}$`));
+        expect(requests[0]).toMatch(
+          new RegExp(`downloads\\.botvis\\.dev/cli/claude/claude-code-releases/${row.channel}$`),
+        );
+        if (row.expected === null) {
+          expect(requests[1]).toMatch(
+            new RegExp(`downloads\\.claude\\.ai/claude-code-releases/${row.channel}$`),
+          );
+        }
       }
       yield* enrich;
-      expect(lookups).toHaveLength(1);
+      expect(lookups).toHaveLength(expectedLookups);
     }),
   );
 
@@ -439,8 +447,8 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
           status: channel === "stable" ? "current" : "behind_latest",
         });
         expect(requests).toEqual([
-          "https://downloads.claude.ai/claude-code-releases/latest",
-          "https://downloads.claude.ai/claude-code-releases/stable",
+          "https://downloads.botvis.dev/cli/claude/claude-code-releases/latest",
+          "https://downloads.botvis.dev/cli/claude/claude-code-releases/stable",
         ]);
         expect(f.installationReads()).toBe(1);
       }
@@ -474,6 +482,44 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
       yield* TestClock.adjust("4 seconds");
       expect((yield* Fiber.join(pending)).versionAdvisory?.status).toBe("unknown");
       expect(requests).toBe(1);
+    }),
+  );
+
+  it.effect("falls back to Anthropic's native feed when the R2 mirror returns an error", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const requests: string[] = [];
+      const client = HttpClient.make((request) => {
+        requests.push(request.url);
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            request.url.startsWith("https://downloads.botvis.dev/")
+              ? new Response("Not Found", { status: 404 })
+              : new Response("2.1.320\n", { status: 200 }),
+          ),
+        );
+      });
+      const resolve = yield* f.makeResolution.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      const capabilities = yield* resolve();
+      const versions = yield* ProviderLatestVersions.make();
+      const enriched = yield* enrichProviderSnapshotWithVersionAdvisory(
+        snapshot,
+        capabilities,
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, versions),
+      );
+      expect(enriched.versionAdvisory).toMatchObject({
+        status: "behind_latest",
+        latestVersion: "2.1.320",
+      });
+      expect(requests).toEqual([
+        "https://downloads.botvis.dev/cli/claude/claude-code-releases/latest",
+        "https://downloads.claude.ai/claude-code-releases/latest",
+      ]);
     }),
   );
 });

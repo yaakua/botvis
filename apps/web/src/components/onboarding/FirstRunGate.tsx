@@ -38,6 +38,7 @@ import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/s
 import { environmentShell } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 import { BootSplash } from "../BootSplash";
+import { AgentSetupGuideGate } from "./AgentSetupGuideModal";
 import { Button } from "../ui/button";
 
 /**
@@ -221,6 +222,13 @@ export function FirstRunGate({
     primaryEnvironmentId !== null && productSurface("onboarding") === "upcomputer" ? (
       <NoAgentFirstMessageReporter environmentId={primaryEnvironmentId} />
     ) : null;
+  const agentSetupGuide = (
+    <AgentSetupGuideGate
+      environmentId={primaryEnvironmentId}
+      enabled={enabled}
+      hostedStatic={hostedStatic}
+    />
+  );
   if (settingsReadFailed) {
     return <FirstRunRecovery reason="settings" retrying={hydrationStatus === "retrying"} />;
   }
@@ -232,6 +240,7 @@ export function FirstRunGate({
           environmentId={firstAgentEnvironmentId}
           askAgain={asksAgainForAgent(noAgentScreen)}
         >
+          {agentSetupGuide}
           {children}
         </FirstRunAgentSetup>
       </>
@@ -246,6 +255,7 @@ export function FirstRunGate({
   return (
     <>
       {firstMessageReporter}
+      {agentSetupGuide}
       {children}
     </>
   );

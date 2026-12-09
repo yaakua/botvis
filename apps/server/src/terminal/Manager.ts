@@ -46,6 +46,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution, mergePathEntries } from "@t3tools/shared/shell";
 
 import { acpRegistryManagedBinaryDirectories } from "@t3tools/provider-acp-registry/server";
+import { resolveManagedCodexBinDir } from "../provider/CodexInstallation.ts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabels";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2879,19 +2880,29 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               session.threadId,
             );
             // Append managed install directories so agent commands resolve without shadowing user/system tools.
-            if (
-              options.managedBinaryCacheDir !== undefined &&
-              options.managedBinaryToolsDir !== undefined
-            ) {
-              const managedDirectories = yield* acpRegistryManagedBinaryDirectories({
-                cacheDir: options.managedBinaryCacheDir,
-                toolsDir: options.managedBinaryToolsDir,
-                platform,
-                architecture,
-              }).pipe(
+            if (options.managedBinaryToolsDir !== undefined) {
+              const acpDirectories =
+                options.managedBinaryCacheDir !== undefined
+                  ? yield* acpRegistryManagedBinaryDirectories({
+                      cacheDir: options.managedBinaryCacheDir,
+                      toolsDir: options.managedBinaryToolsDir,
+                      platform,
+                      architecture,
+                    }).pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    )
+                  : [];
+              const codexManagedBinDir = yield* resolveManagedCodexBinDir(
+                path.dirname(options.managedBinaryToolsDir),
+              ).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
+                Effect.orElseSucceed(() => null),
               );
+              const managedDirectories = codexManagedBinDir
+                ? [...acpDirectories, codexManagedBinDir]
+                : acpDirectories;
               if (managedDirectories.length > 0) {
                 const delimiter = platform === "win32" ? ";" : ":";
                 const pathKey =

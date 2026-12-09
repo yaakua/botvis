@@ -148,6 +148,15 @@ export function getDesktopUpdateButtonTooltip(
   }
   if (state.status === "downloaded") {
     const version = state.downloadedVersion ?? state.availableVersion;
+    if (state.installPendingIdle) {
+      return version === null
+        ? resolve(msg("Update downloaded. Will install automatically when tasks finish."))
+        : resolve(
+            msg("Update {version} downloaded. Will install automatically when tasks finish.", {
+              version,
+            }),
+          );
+    }
     return version === null
       ? resolve(msg("Update ready downloaded. Click to restart and install."))
       : resolve(msg("Update {version} downloaded. Click to restart and install.", { version }));

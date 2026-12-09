@@ -545,3 +545,267 @@ func itoa(n int) string {
 	}
 	return string(digits[i:])
 }
+
+func TestIsWithinWorkingHours(t *testing.T) {
+	loc := time.Local
+	cases := []struct {
+		hour, min int
+		want      bool
+	}{
+		{0, 0, false},
+		{7, 59, false},
+		{8, 0, true},
+		{12, 30, true},
+		{20, 59, true},
+		{21, 0, true},
+		{21, 1, false},
+		{23, 59, false},
+	}
+	for _, tc := range cases {
+		ts := time.Date(2026, 12, 9, tc.hour, tc.min, 0, 0, loc)
+		if got := IsWithinWorkingHours(ts); got != tc.want {
+			t.Errorf("IsWithinWorkingHours(%02d:%02d) = %v, want %v", tc.hour, tc.min, got, tc.want)
+		}
+	}
+}
+
+func TestBackgroundCheckWorkingHoursAndAutoDownload(t *testing.T) {
+	payload := []byte("auto-downloaded-botvis-zip-payload")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	var checkCount atomic.Int32
+	var downloadCount atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			checkCount.Add(1)
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "0.1.0",
+				LatestVersion:   "0.3.0",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      srv.URL + "/Botvis-0.3.0.zip",
+					SHA256:   shaHex,
+					Size:     int64(len(payload)),
+					Filename: "Botvis-0.3.0.zip",
+				},
+			})
+		case "/Botvis-0.3.0.zip":
+			downloadCount.Add(1)
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	fakeNow := time.Date(2026, 12, 9, 22, 30, 0, 0, time.Local) // Outside 08:00..21:00
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return fakeNow
+	}
+
+	autoDisabled := false
+	autoDownload := true
+	mgr := NewManager(Options{
+		BackendURL:         srv.URL,
+		CurrentVersion:     "0.1.0",
+		StateDir:           t.TempDir(),
+		AutoUpdateDisabled: &autoDisabled,
+		AutoDownload:       &autoDownload,
+		Now:                nowFn,
+	})
+
+	// Periodic check outside working hours should be skipped.
+	mgr.runBackgroundCheck(context.Background(), true)
+	if checkCount.Load() != 0 {
+		t.Fatalf("expected 0 checks outside working hours, got %d", checkCount.Load())
+	}
+
+	// Move clock into working hours (09:00 local) and run periodic check: should check AND auto-download.
+	mu.Lock()
+	fakeNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.Local)
+	mu.Unlock()
+
+	mgr.runBackgroundCheck(context.Background(), true)
+	if checkCount.Load() != 1 || downloadCount.Load() != 1 {
+		t.Fatalf("expected 1 check and 1 auto-download, got checks=%d downloads=%d", checkCount.Load(), downloadCount.Load())
+	}
+	st := mgr.State()
+	if st.Status != "downloaded" || st.DownloadedVersion == nil || *st.DownloadedVersion != "0.3.0" {
+		t.Fatalf("expected downloaded state 0.3.0, got %+v", st)
+	}
+}
+
+func TestIdleAutoInstallAndPendingTasks(t *testing.T) {
+	payload := []byte("idle-install-zip-payload")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "0.1.0",
+				LatestVersion:   "0.4.0",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      srv.URL + "/Botvis-0.4.0.zip",
+					SHA256:   shaHex,
+					Size:     int64(len(payload)),
+					Filename: "Botvis-0.4.0.zip",
+				},
+			})
+		case "/Botvis-0.4.0.zip":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("auto-installs when idle and no tasks are running", func(t *testing.T) {
+		var mu sync.Mutex
+		fakeNow := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
+		nowFn := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return fakeNow
+		}
+
+		var installedPath atomic.Value
+		quitCh := make(chan struct{}, 1)
+		autoDisabled := false
+		autoInstall := true
+
+		mgr := NewManager(Options{
+			BackendURL:         srv.URL,
+			CurrentVersion:     "0.1.0",
+			StateDir:           t.TempDir(),
+			AutoUpdateDisabled: &autoDisabled,
+			AutoInstallOnIdle:  &autoInstall,
+			IdleThreshold:      5 * time.Minute,
+			PendingIdleGrace:   3 * time.Second,
+			Now:                nowFn,
+			SelfInstallFunc: func(_ context.Context, filePath string) error {
+				installedPath.Store(filePath)
+				return nil
+			},
+			RequestQuitFunc: func() {
+				select {
+				case quitCh <- struct{}{}:
+				default:
+				}
+			},
+		})
+
+		mgr.CheckForUpdate(context.Background())
+		mgr.DownloadUpdate(context.Background())
+
+		// Active task blocks idle auto-install even if time advances.
+		mgr.SetRunningTasksCount(2)
+		mu.Lock()
+		fakeNow = fakeNow.Add(10 * time.Minute)
+		mu.Unlock()
+		mgr.maybeAutoInstallIdle(context.Background())
+		if installedPath.Load() != nil {
+			t.Fatal("should not auto-install while tasks are running")
+		}
+
+		// User activity resets idle timer; tasks finish -> still not idle enough yet.
+		mgr.RecordUserActivity()
+		mgr.SetRunningTasksCount(0)
+		mu.Lock()
+		fakeNow = fakeNow.Add(10 * time.Second)
+		mu.Unlock()
+		mgr.maybeAutoInstallIdle(context.Background())
+		if installedPath.Load() != nil {
+			t.Fatal("should not auto-install before idle threshold elapsed")
+		}
+
+		// Advance past idle threshold -> auto-install triggers selfInstall and requestQuit.
+		mu.Lock()
+		fakeNow = fakeNow.Add(6 * time.Minute)
+		mu.Unlock()
+		mgr.maybeAutoInstallIdle(context.Background())
+		if installedPath.Load() == nil {
+			t.Fatal("expected idle auto-install to invoke selfInstall")
+		}
+		select {
+		case <-quitCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected RequestQuitFunc to be invoked after selfInstall")
+		}
+	})
+
+	t.Run("explicit install-when-tasks-finish runs after tasks clear without waiting idle threshold", func(t *testing.T) {
+		var mu sync.Mutex
+		fakeNow := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
+		nowFn := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return fakeNow
+		}
+
+		var installed atomic.Bool
+		autoDisabled := false
+		autoInstall := false // Disabled automatic idle, but user explicitly requests install when tasks finish.
+
+		mgr := NewManager(Options{
+			BackendURL:         srv.URL,
+			CurrentVersion:     "0.1.0",
+			StateDir:           t.TempDir(),
+			AutoUpdateDisabled: &autoDisabled,
+			AutoInstallOnIdle:  &autoInstall,
+			IdleThreshold:      30 * time.Minute,
+			PendingIdleGrace:   3 * time.Second,
+			Now:                nowFn,
+			SelfInstallFunc: func(_ context.Context, _ string) error {
+				installed.Store(true)
+				return nil
+			},
+		})
+
+		mgr.CheckForUpdate(context.Background())
+		mgr.DownloadUpdate(context.Background())
+		mgr.SetRunningTasksCount(1)
+
+		st := mgr.SetInstallPendingIdle(true)
+		if !st.InstallPendingIdle {
+			t.Fatal("expected InstallPendingIdle=true")
+		}
+		mgr.maybeAutoInstallIdle(context.Background())
+		if installed.Load() {
+			t.Fatal("should not install while task is running")
+		}
+
+		// Tasks finish; advance past 3s grace (much less than 30m idle threshold).
+		mgr.SetRunningTasksCount(0)
+		mu.Lock()
+		fakeNow = fakeNow.Add(4 * time.Second)
+		mu.Unlock()
+		mgr.maybeAutoInstallIdle(context.Background())
+		if !installed.Load() {
+			t.Fatal("expected scheduled install-when-idle to fire once tasks finished")
+		}
+		if mgr.State().InstallPendingIdle {
+			t.Fatal("expected InstallPendingIdle to clear after install")
+		}
+	})
+}
+
+func TestResolveDarwinAppBundle(t *testing.T) {
+	if got, ok := resolveDarwinAppBundle("/Applications/Botvis.app/Contents/MacOS/botvis-desktop"); !ok || got != "/Applications/Botvis.app" {
+		t.Fatalf("resolveDarwinAppBundle valid = (%q, %v)", got, ok)
+	}
+	if _, ok := resolveDarwinAppBundle("/tmp/botvis-desktop"); ok {
+		t.Fatal("expected dev binary outside .app to return ok=false")
+	}
+}

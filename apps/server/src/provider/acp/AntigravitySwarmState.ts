@@ -275,6 +275,18 @@ export const readAntigravitySwarmState = (input: {
     });
 
     const { messages, totalMessageCount } = parseBoardMessages(boardText);
+    const latestMessage = messages.at(-1);
+    const coordinatorDeclaredDone =
+      latestMessage !== undefined &&
+      latestMessage.agent === "coordinator" &&
+      /^\s*\[done\]/iu.test(latestMessage.text);
+
+    const normalizedMembers = coordinatorDeclaredDone
+      ? members.map((member) =>
+          member.phase === "killed" ? member : { ...member, phase: "killed" as const },
+        )
+      : members;
+
     const swarmId = asNonEmptyString(swarmMeta?.swarm_id) ?? input.rootSessionId;
     const title = asNonEmptyString(membersFile?.title) ?? plan?.goalTitle ?? "Swarm";
     const createdAt = asNonEmptyString(swarmMeta?.created_at);
@@ -283,7 +295,7 @@ export const readAntigravitySwarmState = (input: {
       swarmId,
       title,
       ...(createdAt ? { createdAt } : {}),
-      members,
+      members: normalizedMembers,
       ...(plan ? { plan } : {}),
       messages,
       totalMessageCount,

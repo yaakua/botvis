@@ -562,11 +562,17 @@ describe("SidebarSectionHeader", () => {
     expect(header.title()).toBe("Projects");
     expect(header.chevronOpen()).toBe(true);
     expect(header.action("Add project")).not.toBeNull();
+    expect(header.action("Add project")!.classList.contains("opacity-0")).toBe(false);
+    expect(header.action("Manage projects")).not.toBeNull();
+    expect(header.action("Manage projects")!.classList.contains("opacity-0")).toBe(false);
 
     await click(header.toggle);
     expect(header.toggle.getAttribute("aria-expanded")).toBe("false");
     expect(header.chevronOpen()).toBe(false);
     expect(header.action("Add project")).not.toBeNull();
+    expect(header.action("Add project")!.classList.contains("opacity-0")).toBe(false);
+    expect(header.action("Manage projects")).not.toBeNull();
+    expect(header.action("Manage projects")!.classList.contains("opacity-0")).toBe(false);
     expect(header.title()).toBe("Projects");
 
     // Collapsed, it names the selected project, also one listed under More.

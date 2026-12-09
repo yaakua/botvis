@@ -21,6 +21,7 @@ import {
 import {
   AuthProvidersManageScope,
   AuthTerminalOperateScope,
+  defaultInstanceIdForDriver,
   ThreadId,
   type DiscoveredLocalProviderAccount,
   type EnvironmentId,
@@ -32,6 +33,8 @@ import { DEFAULT_BOT_ID, DEFAULT_BOT_NAME, type Bot } from "@t3tools/tasks-contr
 
 import { ProviderInstanceIcon } from "../../../../apps/web/src/components/chat/ProviderInstanceIcon.tsx";
 import { SetupTerminal } from "../../../../apps/web/src/components/onboarding/SetupTerminal.tsx";
+import { ManagedCliQuickInstallButton } from "../../../../apps/web/src/components/settings/ProviderCliRuntimeControl.tsx";
+import { supportsManagedCliInstall } from "../../../../apps/web/src/components/settings/providerCliRuntime.logic.ts";
 import { Badge } from "../../../../apps/web/src/components/ui/badge.tsx";
 import { Button } from "../../../../apps/web/src/components/ui/button.tsx";
 import { Spinner } from "../../../../apps/web/src/components/ui/spinner.tsx";
@@ -62,6 +65,15 @@ import {
 } from "./DefaultBotWelcome.logic.ts";
 
 const AGENT_SETUP_THREAD_ID = ThreadId.make("onboarding-agent-setup");
+
+function readConfiguredBinaryPath(
+  providerInstances: ServerConfig["settings"]["providerInstances"] | undefined,
+  instanceId: ProviderInstanceId,
+): string {
+  const config = providerInstances?.[instanceId]?.config;
+  if (config === null || typeof config !== "object" || !("binaryPath" in config)) return "";
+  return typeof config.binaryPath === "string" ? config.binaryPath.trim() : "";
+}
 
 interface InlineTerminalSession {
   readonly environmentId: EnvironmentId;
@@ -239,6 +251,37 @@ function ColdStartOnboardingView({
       serverConfig?.settings,
     ],
   );
+
+  const providerInstances = serverConfig?.settings.providerInstances;
+  const missingManagedCliByDriver = useMemo(() => {
+    const map = new Map<
+      string,
+      { readonly instanceId: ProviderInstanceId; readonly label: string }
+    >();
+    if (!providers) return map;
+    for (const account of importableAccounts) {
+      if (map.has(account.driver)) continue;
+      const driverProviders = providers.filter((p) => p.driver === account.driver);
+      if (driverProviders.some((p) => p.installed)) continue;
+      const representative =
+        driverProviders.find((p) => p.instanceId === defaultInstanceIdForDriver(account.driver)) ??
+        driverProviders[0];
+      if (!representative) continue;
+      if (
+        supportsManagedCliInstall({
+          driver: account.driver,
+          instanceId: representative.instanceId,
+          binaryPath: readConfiguredBinaryPath(providerInstances, representative.instanceId),
+        })
+      ) {
+        map.set(account.driver, {
+          instanceId: representative.instanceId,
+          label: resolveProviderInstanceDisplayName(representative),
+        });
+      }
+    }
+    return map;
+  }, [importableAccounts, providers, providerInstances]);
 
   const accountKey = (account: DiscoveredLocalProviderAccount) =>
     `${account.driver}\0${account.homePath}`;
@@ -473,13 +516,24 @@ function ColdStartOnboardingView({
                           </p>
                         </div>
                       </div>
-                      <Button
-                        size="xs"
-                        disabled={importing || !canManageProviders}
-                        onClick={() => void importAccounts([account])}
-                      >
-                        {importing ? gt("Importing…") : gt("Import")}
-                      </Button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {missingManagedCliByDriver.has(account.driver) ? (
+                          <ManagedCliQuickInstallButton
+                            environmentId={environmentId}
+                            instanceId={missingManagedCliByDriver.get(account.driver)!.instanceId}
+                            providerLabel={missingManagedCliByDriver.get(account.driver)!.label}
+                            mode="install"
+                            onSuccess={() => void refreshProviders({ environmentId, input: {} })}
+                          />
+                        ) : null}
+                        <Button
+                          size="xs"
+                          disabled={importing || !canManageProviders}
+                          onClick={() => void importAccounts([account])}
+                        >
+                          {importing ? gt("Importing…") : gt("Import")}
+                        </Button>
+                      </div>
                     </div>
                   );
                 })}
@@ -541,6 +595,22 @@ function ColdStartOnboardingView({
                             ? gt("Enabling…")
                             : gt("Turn on")}
                         </Button>
+                      ) : card.state === "install" &&
+                        supportsManagedCliInstall({
+                          driver: card.provider.driver,
+                          instanceId: card.provider.instanceId,
+                          binaryPath: readConfiguredBinaryPath(
+                            providerInstances,
+                            card.provider.instanceId,
+                          ),
+                        }) ? (
+                        <ManagedCliQuickInstallButton
+                          environmentId={environmentId}
+                          instanceId={card.provider.instanceId}
+                          providerLabel={name}
+                          mode="install"
+                          onSuccess={() => void refreshProviders({ environmentId, input: {} })}
+                        />
                       ) : card.actionKind === "install" || card.actionKind === "signIn" ? (
                         <Button
                           size="xs"

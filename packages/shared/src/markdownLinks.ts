@@ -244,6 +244,29 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   return candidate;
 }
 
+const INLINE_CODE_WEB_URL_SCHEME_PATTERN = /^https?:\/\//i;
+const INLINE_CODE_WEB_URL_DISALLOWED_CHARS_PATTERN = /[\s`<>"{}|\\^]/;
+
+export function inlineCodeWebUrlCandidate(codeText: string): string | null {
+  const trimmed = codeText.trim();
+  if (!INLINE_CODE_WEB_URL_SCHEME_PATTERN.test(trimmed)) return null;
+  if (INLINE_CODE_WEB_URL_DISALLOWED_CHARS_PATTERN.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (
+      parsed.hostname.length === 0 ||
+      parsed.hostname.includes("*") ||
+      parsed.hostname.includes("..")
+    ) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 export function safeDecodeURIComponent(value: string): string {
   try {
     return decodeURIComponent(value);

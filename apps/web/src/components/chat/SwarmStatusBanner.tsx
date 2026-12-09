@@ -5,7 +5,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { PanelRightOpenIcon, UsersIcon } from "lucide-react";
+import { CheckCircle2Icon, ClockIcon, Loader2Icon, PanelRightOpenIcon } from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "~/lib/utils";
@@ -15,7 +15,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { Button } from "../ui/button";
-import { useSwarmState } from "./useSwarmState";
+import { hasActiveSwarmMembers, useSwarmState } from "./useSwarmState";
 
 export function SwarmStatusBanner(props: {
   readonly swarm: OrchestrationV2SwarmState;
@@ -24,27 +24,49 @@ export function SwarmStatusBanner(props: {
 }) {
   const { swarm, boardOpen, onToggleBoard } = props;
   const gt = useGT();
-  const working = swarm.members.filter((m) => m.phase === "working");
-  const waiting = swarm.members.filter((m) => m.phase === "waiting");
   const workers = swarm.members.filter((m) => m.role === "worker");
+  const statusMembers = workers.length > 0 ? workers : swarm.members;
+  const working = statusMembers.filter((m) => m.phase === "working");
+  const waiting = statusMembers.filter((m) => m.phase === "waiting");
   const latestMessage = swarm.messages.at(-1);
+  const workingNames = working
+    .slice(0, 2)
+    .map((member) => (member.role === "coordinator" ? member.name : `@${member.name}`))
+    .join(", ");
   const summary =
     working.length > 0
-      ? gt("{count} working", { count: working.length })
+      ? gt("{names} working", {
+          names: working.length > 2 ? `${workingNames} +${working.length - 2}` : workingNames,
+        })
       : waiting.length > 0
         ? gt("{count} waiting", { count: waiting.length })
         : gt("{count} workers done", { count: workers.length });
 
   return (
-    <div className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/80 px-3 py-2 text-xs shadow-xs backdrop-blur-xs">
+    <div
+      className={cn(
+        "mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs shadow-xs backdrop-blur-xs",
+        working.length > 0 ? "border-success/35 bg-success/5" : "border-border/70 bg-card/80",
+      )}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         <span
           className={cn(
             "flex size-6 shrink-0 items-center justify-center rounded-lg",
-            working.length > 0 ? "bg-success/15 text-success" : "bg-primary/10 text-primary",
+            working.length > 0
+              ? "bg-success/15 text-success"
+              : waiting.length > 0
+                ? "bg-warning/15 text-warning"
+                : "bg-muted text-muted-foreground",
           )}
         >
-          <UsersIcon className="size-3.5" />
+          {working.length > 0 ? (
+            <Loader2Icon className="size-3.5 animate-spin" />
+          ) : waiting.length > 0 ? (
+            <ClockIcon className="size-3.5" />
+          ) : (
+            <CheckCircle2Icon className="size-3.5" />
+          )}
         </span>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -116,6 +138,6 @@ export function ThreadSwarmStatusBar(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [swarm, threadRef]);
 
-  if (!swarm) return null;
+  if (!swarm || (!hasActiveSwarmMembers(swarm) && !boardOpen)) return null;
   return <SwarmStatusBanner swarm={swarm} boardOpen={boardOpen} onToggleBoard={onToggleBoard} />;
 }

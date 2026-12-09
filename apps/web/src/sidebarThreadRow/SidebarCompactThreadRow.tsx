@@ -393,7 +393,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
                 props.isActive
                   ? SIDEBAR_LIST_ROW_ACTIVE
                   : isSelected || props.sweepAction !== null
-                    ? "bg-sidebar-row-selected text-sidebar-foreground"
+                    ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/80"
                     : menuOpen || isFileDragOver
                       ? "bg-sidebar-row-hover text-sidebar-foreground"
                       : SIDEBAR_LIST_ROW_REST,

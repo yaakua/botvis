@@ -5,6 +5,14 @@ import {
   type ProviderInstallState,
 } from "@t3tools/contracts";
 import { MINIMUM_OPENCODE_VERSION } from "@t3tools/provider-opencode/server";
+import {
+  buildDownloadCandidateUrls,
+  normalizeCliMirrorBaseUrl,
+  OpenCodeMirrorLatestManifestSchema,
+  opencodeMirrorArchiveUrl,
+  opencodeMirrorLatestUrl,
+  resolveCliMirrorBaseUrl,
+} from "@t3tools/shared/cliMirror";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { VERSION_PROBE_TIMEOUT_MS } from "@t3tools/provider-core/server/snapshotProbe";
@@ -45,16 +53,19 @@ const STAGING_STALE_AFTER_MS = 24 * 60 * 60_000;
 // One VM download stalled for minutes mid-body, so a quiet connection fails
 // with Retry instead of an endless progress bar.
 const DOWNLOAD_STALL_TIMEOUT = "30 seconds";
+const UPDATE_CHECK_INTERVAL_MS = 60 * 60_000;
 const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u));
 const ActiveRelease = Schema.Struct({ version: Version });
 const InstalledRelease = Schema.Struct({ version: Version, sha256: Schema.String });
 const decodeVersion = Schema.decodeUnknownEffect(Version);
+const decodeOpenCodeMirrorLatest = Schema.decodeUnknownEffect(OpenCodeMirrorLatestManifestSchema);
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(InstalledRelease));
 const encodeActive = Schema.encodeEffect(Schema.fromJsonString(ActiveRelease));
 
 export interface OpenCodeReleaseAsset {
   readonly version: string;
   readonly url: string;
+  readonly fallbackUrl?: string;
   readonly sha256: string;
   readonly archiveBytes: number;
 }
@@ -153,6 +164,7 @@ export class OpenCodeInstallation extends Context.Service<
 export interface OpenCodeInstallationOptions {
   readonly baseDir: string;
   readonly releaseAsset?: OpenCodeReleaseAsset | null;
+  readonly cliMirrorBaseUrl?: string | null;
   readonly validate?: (
     executablePath: string,
     expectedVersion: string,
@@ -180,11 +192,20 @@ export const makeOpenCodeInstallation = Effect.fn("makeOpenCodeInstallation")(fu
     options.releaseAsset === undefined
       ? resolveOpenCodeReleaseAsset(platform, arch)
       : options.releaseAsset;
+  const mirrorBaseUrl =
+    options.cliMirrorBaseUrl !== undefined
+      ? normalizeCliMirrorBaseUrl(options.cliMirrorBaseUrl)
+      : options.releaseAsset === undefined
+        ? resolveCliMirrorBaseUrl(environment)
+        : null;
+  const platformKey = `${platform}-${arch}`;
   const managedDirectory = path.join(options.baseDir, "tools", "opencode");
   const activePath = path.join(managedDirectory, "active.json");
   const executableName = platform === "win32" ? "opencode.exe" : "opencode";
   const gate = yield* Semaphore.make(1);
   let running: { readonly operationId: string; readonly fiber: Fiber.Fiber<void> } | undefined;
+  let mirroredRelease: OpenCodeReleaseAsset | null = null;
+  let mirroredCheckedAt: number | null = null;
   const state = yield* SubscriptionRef.make<ProviderInstallState>({
     driver: DRIVER,
     operationId: null,
@@ -385,64 +406,95 @@ export const makeOpenCodeInstallation = Effect.fn("makeOpenCodeInstallation")(fu
         directory: managedDirectory,
         prefix: ".install-",
       });
-      const archivePath = path.join(staging, path.basename(new URL(release.url).pathname));
+      const archiveFileName = path.basename(new URL(release.url).pathname);
+      const archivePath = path.join(staging, archiveFileName);
       const runtime = path.join(staging, "runtime");
       yield* fs.makeDirectory(runtime);
-      const hash = NodeCrypto.createHash("sha256");
-      let downloadedBytes = 0;
-      let lastProgressAt = yield* Clock.currentTimeMillis;
       const stalled = () =>
         installationError(
           "download",
           "The OpenCode download stopped responding. Check your connection and try again.",
         );
-      const response = yield* http.execute(HttpClientRequest.get(release.url)).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.timeoutOrElse({
-          duration: DOWNLOAD_STALL_TIMEOUT,
-          orElse: () => Effect.fail(stalled()),
-        }),
-        Effect.mapError(
-          wrapFailure(
-            "download",
-            "Could not download OpenCode. Check your connection and try again.",
-          ),
-        ),
-      );
-      yield* response.stream.pipe(
-        Stream.timeoutOrElse({
-          duration: DOWNLOAD_STALL_TIMEOUT,
-          orElse: () => Stream.fail(stalled()),
-        }),
-        Stream.tap((chunk) =>
-          Effect.gen(function* () {
-            downloadedBytes += chunk.byteLength;
-            if (downloadedBytes > release.archiveBytes)
-              return yield* installationError(
-                "download",
-                "The OpenCode download exceeded the expected release size.",
-              );
-            hash.update(chunk);
-            const now = yield* Clock.currentTimeMillis;
-            if (now - lastProgressAt >= 250 || downloadedBytes === release.archiveBytes) {
-              lastProgressAt = now;
-              yield* SubscriptionRef.update(state, (current) => ({ ...current, downloadedBytes }));
-            }
+      const mirrorUrl =
+        mirrorBaseUrl !== null && !release.url.startsWith(`${mirrorBaseUrl}/`)
+          ? opencodeMirrorArchiveUrl(mirrorBaseUrl, release.version, archiveFileName)
+          : null;
+      const candidateUrls = [
+        ...buildDownloadCandidateUrls(mirrorUrl, release.url),
+        ...(release.fallbackUrl &&
+        release.fallbackUrl !== release.url &&
+        release.fallbackUrl !== mirrorUrl
+          ? [release.fallbackUrl]
+          : []),
+      ];
+      const downloadFromUrl = Effect.fn("OpenCodeInstallation.downloadFromUrl")(function* (
+        url: string,
+      ) {
+        yield* fs.remove(archivePath, { force: true }).pipe(Effect.ignore);
+        const hash = NodeCrypto.createHash("sha256");
+        let downloadedBytes = 0;
+        let lastProgressAt = yield* Clock.currentTimeMillis;
+        const response = yield* http.execute(HttpClientRequest.get(url)).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.timeoutOrElse({
+            duration: DOWNLOAD_STALL_TIMEOUT,
+            orElse: () => Effect.fail(stalled()),
           }),
-        ),
-        Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
-        Effect.mapError(
-          wrapFailure(
-            "download",
-            "Could not download OpenCode. Check your connection and try again.",
+          Effect.mapError(
+            wrapFailure(
+              "download",
+              "Could not download OpenCode. Check your connection and try again.",
+            ),
           ),
-        ),
-      );
-      if (downloadedBytes !== release.archiveBytes || hash.digest("hex") !== release.sha256)
-        return yield* installationError(
-          "download",
-          "The OpenCode download failed its size or SHA-256 check. Nothing was installed.",
         );
+        yield* response.stream.pipe(
+          Stream.timeoutOrElse({
+            duration: DOWNLOAD_STALL_TIMEOUT,
+            orElse: () => Stream.fail(stalled()),
+          }),
+          Stream.tap((chunk) =>
+            Effect.gen(function* () {
+              downloadedBytes += chunk.byteLength;
+              if (downloadedBytes > release.archiveBytes)
+                return yield* installationError(
+                  "download",
+                  "The OpenCode download exceeded the expected release size.",
+                );
+              hash.update(chunk);
+              const now = yield* Clock.currentTimeMillis;
+              if (now - lastProgressAt >= 250 || downloadedBytes === release.archiveBytes) {
+                lastProgressAt = now;
+                yield* SubscriptionRef.update(state, (current) => ({
+                  ...current,
+                  downloadedBytes,
+                }));
+              }
+            }),
+          ),
+          Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
+          Effect.mapError(
+            wrapFailure(
+              "download",
+              "Could not download OpenCode. Check your connection and try again.",
+            ),
+          ),
+        );
+        if (downloadedBytes !== release.archiveBytes || hash.digest("hex") !== release.sha256)
+          return yield* installationError(
+            "download",
+            "The OpenCode download failed its size or SHA-256 check. Nothing was installed.",
+          );
+      });
+      for (let index = 0; index < candidateUrls.length; index++) {
+        const url = candidateUrls[index]!;
+        const isLast = index === candidateUrls.length - 1;
+        const attempt = yield* Effect.exit(downloadFromUrl(url));
+        if (Exit.isSuccess(attempt)) break;
+        if (Cause.hasInterruptsOnly(attempt.cause) || isLast) {
+          return yield* Effect.failCause(attempt.cause);
+        }
+        yield* SubscriptionRef.update(state, (current) => ({ ...current, downloadedBytes: 0 }));
+      }
       yield* SubscriptionRef.update(
         state,
         (current) =>
@@ -494,6 +546,50 @@ export const makeOpenCodeInstallation = Effect.fn("makeOpenCodeInstallation")(fu
     ),
   );
 
+  const resolveEffectiveRelease = Effect.fn("OpenCodeInstallation.resolveEffectiveRelease")(
+    function* () {
+      if (!asset) return null;
+      if (!mirrorBaseUrl || options.releaseAsset !== undefined) return asset;
+      const now = yield* Clock.currentTimeMillis;
+      if (mirroredCheckedAt === null || now - mirroredCheckedAt >= UPDATE_CHECK_INTERVAL_MS) {
+        mirroredCheckedAt = now;
+        mirroredRelease = yield* http
+          .execute(HttpClientRequest.get(opencodeMirrorLatestUrl(mirrorBaseUrl)))
+          .pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap((response) => response.json),
+            Effect.flatMap(decodeOpenCodeMirrorLatest),
+            Effect.map((manifest): OpenCodeReleaseAsset | null => {
+              if (compareSemverVersions(manifest.version, MINIMUM_OPENCODE_VERSION) < 0) {
+                return null;
+              }
+              const targetAsset = manifest.targets[platformKey];
+              if (
+                !targetAsset ||
+                !Number.isSafeInteger(targetAsset.archiveBytes) ||
+                targetAsset.archiveBytes <= 0
+              ) {
+                return null;
+              }
+              return {
+                version: manifest.version,
+                url: targetAsset.url,
+                ...(targetAsset.upstreamUrl ? { fallbackUrl: targetAsset.upstreamUrl } : {}),
+                sha256: targetAsset.sha256.toLowerCase(),
+                archiveBytes: targetAsset.archiveBytes,
+              };
+            }),
+            Effect.timeout("10 seconds"),
+            Effect.orElseSucceed(() => mirroredRelease),
+          );
+      }
+      if (mirroredRelease && compareSemverVersions(mirroredRelease.version, asset.version) >= 0) {
+        return mirroredRelease;
+      }
+      return asset;
+    },
+  );
+
   const start = gate
     .withPermit(
       Effect.gen(function* () {
@@ -505,7 +601,8 @@ export const makeOpenCodeInstallation = Effect.fn("makeOpenCodeInstallation")(fu
           yield* succeed(local, operationId);
           return yield* SubscriptionRef.get(state);
         }
-        if (!asset) {
+        const selectedRelease = yield* resolveEffectiveRelease();
+        if (!selectedRelease) {
           return yield* installationError(
             "start",
             `OpenCode does not publish a runtime for ${platform}-${arch}. Set a binary path instead.`,
@@ -516,14 +613,14 @@ export const makeOpenCodeInstallation = Effect.fn("makeOpenCodeInstallation")(fu
           operationId,
           phase: "downloading",
           downloadedBytes: 0,
-          totalBytes: asset.archiveBytes,
-          version: asset.version,
+          totalBytes: selectedRelease.archiveBytes,
+          version: selectedRelease.version,
           installedVersion: current.installedVersion,
           canRemove: false,
           message: "Downloading OpenCode.",
         };
         yield* SubscriptionRef.set(state, next);
-        const work = install(asset, operationId).pipe(
+        const work = install(selectedRelease, operationId).pipe(
           Effect.onExit((exit) =>
             Exit.isFailure(exit)
               ? SubscriptionRef.update(state, (value) => {

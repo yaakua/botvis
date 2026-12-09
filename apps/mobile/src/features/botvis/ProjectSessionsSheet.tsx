@@ -3,41 +3,27 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Modal, Platform, Pressable, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
-import { StatusPill, type StatusTone } from "../../components/StatusPill";
+import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { resolveThreadListV2Status } from "../threads/threadListV2";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
+import {
+  isProjectSessionPriority,
+  isProjectThreadActive,
+  resolveProjectSessionStatusTone,
+} from "./projectSessions.logic";
 import type { ProjectInstance } from "./types";
 
-const ACTIVE_RUNTIME_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-
-export function isProjectThreadActive(thread: EnvironmentThreadShell): boolean {
-  if (isThreadWorking(thread)) {
-    return true;
-  }
-  if (thread.runtime !== null && ACTIVE_RUNTIME_STATUSES.has(thread.runtime.status)) {
-    return true;
-  }
-  const latestRunStatus = thread.latestRun?.status;
-  return (
-    latestRunStatus === "preparing" ||
-    latestRunStatus === "queued" ||
-    latestRunStatus === "starting" ||
-    latestRunStatus === "running" ||
-    latestRunStatus === "waiting"
-  );
-}
+export { isProjectThreadActive };
 
 export function formatWorkspacePathTail(workspaceRoot: string): string {
   const normalized = workspaceRoot.trim().replace(/[\\/]+$/, "");
@@ -53,6 +39,7 @@ export interface ProjectSessionsSheetTarget {
   readonly botvisProject: ProjectInstance | null;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeCount: number;
+  readonly priorityCount: number;
 }
 
 export interface ProjectSessionsSheetProps {
@@ -62,47 +49,7 @@ export interface ProjectSessionsSheetProps {
   readonly onStartNewSession: (project: EnvironmentProject) => void;
 }
 
-type SessionFilterMode = "all" | "active";
-
-function sessionStatusTone(
-  thread: EnvironmentThreadShell,
-  t: (en: string, zh: string) => string,
-): StatusTone {
-  const status = resolveThreadListV2Status(thread);
-  if (status === "approval") {
-    return {
-      label: t("Approval", "待审批"),
-      pillClassName: "bg-warning",
-      textClassName: "text-warning-foreground",
-    };
-  }
-  if (status === "input") {
-    return {
-      label: t("Input", "待输入"),
-      pillClassName: "bg-warning",
-      textClassName: "text-warning-foreground",
-    };
-  }
-  if (status === "working" || isProjectThreadActive(thread)) {
-    return {
-      label: t("Running", "运行中"),
-      pillClassName: "bg-primary/15",
-      textClassName: "text-primary-text",
-    };
-  }
-  if (status === "failed" || status === "limited") {
-    return {
-      label: status === "limited" ? t("Limited", "受限") : t("Failed", "失败"),
-      pillClassName: "bg-danger",
-      textClassName: "text-danger-foreground",
-    };
-  }
-  return {
-    label: t("Idle", "空闲"),
-    pillClassName: "bg-subtle",
-    textClassName: "text-foreground-muted",
-  };
-}
+type SessionFilterMode = "all" | "priority" | "active";
 
 export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
   const t = useBotvisMobileText();
@@ -113,9 +60,13 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
     return null;
   }
 
-  const { project, threads, activeCount } = props.target;
+  const { project, threads, activeCount, priorityCount } = props.target;
   const visibleThreads =
-    filterMode === "active" ? threads.filter((thread) => isProjectThreadActive(thread)) : threads;
+    filterMode === "active"
+      ? threads.filter((thread) => isProjectThreadActive(thread))
+      : filterMode === "priority"
+        ? threads.filter((thread) => isProjectSessionPriority(thread))
+        : threads;
   const pathTail = formatWorkspacePathTail(project.workspaceRoot);
 
   return (
@@ -136,7 +87,7 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
               accessibilityLabel={t("Close project sessions", "关闭项目会话")}
             />
 
-            <View className="flex-row items-center gap-2 border-b border-border-subtle px-4 pb-3">
+            <View className="flex-row flex-wrap items-center gap-2 border-b border-border-subtle px-4 pb-3">
               <Chip
                 label={t(`All (${threads.length})`, `全部 (${threads.length})`)}
                 selected={filterMode === "all"}
@@ -145,6 +96,19 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
                   setFilterMode("all");
                 }}
               />
+              {priorityCount > activeCount ? (
+                <Chip
+                  label={t(
+                    `Active & Unread (${priorityCount})`,
+                    `运行/未读/异常 (${priorityCount})`,
+                  )}
+                  selected={filterMode === "priority"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode("priority");
+                  }}
+                />
+              ) : null}
               <Chip
                 label={t(`Running (${activeCount})`, `运行中 (${activeCount})`)}
                 selected={filterMode === "active"}
@@ -165,7 +129,7 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
               className="flex-1"
               contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: 24 }}
               renderItem={({ item }) => {
-                const tone = sessionStatusTone(item, t);
+                const tone = resolveProjectSessionStatusTone(item, t);
                 const preview = item.source.latestVisibleMessage?.text.trim() ?? "";
                 return (
                   <Pressable
@@ -232,10 +196,12 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
                     title={
                       filterMode === "active"
                         ? t("No running sessions", "暂无运行中的会话")
-                        : t("No sessions in this project", "该项目暂无会话")
+                        : filterMode === "priority"
+                          ? t("No active, unread, or error sessions", "暂无运行中、未读或异常会话")
+                          : t("No sessions in this project", "该项目暂无会话")
                     }
                     detail={
-                      filterMode === "active"
+                      filterMode !== "all"
                         ? t(
                             "Switch to All or start a new session in this project.",
                             "可切换到「全部」查看历史会话，或直接发起新会话。",

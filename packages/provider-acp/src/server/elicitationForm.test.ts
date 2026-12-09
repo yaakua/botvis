@@ -104,4 +104,54 @@ describe("parseElicitationForm", () => {
       q0__other: "SQLite",
     });
   });
+
+  it("folds single-underscore _other companions (Antigravity) into optional single-choice questions", () => {
+    const form = parseElicitationForm(
+      {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Question 1",
+            description: "What should the lo-fi aesthetic apply to?",
+            enum: ["Landing page", "Mobile app"],
+          },
+          q1_other: {
+            type: "string",
+            title: "Other",
+            description: "Optional free-form answer to: What should the lo-fi aesthetic apply to?",
+          },
+        },
+      },
+      "The agent has a question.",
+    );
+    assert(form !== undefined);
+    assert.deepStrictEqual(
+      form.questions.map((question) => ({
+        id: question.id,
+        allowCustomAnswer: question.allowCustomAnswer,
+      })),
+      [{ id: "q1", allowCustomAnswer: undefined }],
+    );
+    assert.deepStrictEqual(form.content({ q1: "Landing page" }), { q1: "Landing page" });
+    assert.deepStrictEqual(form.content({ q1: "Podcast cover" }), { q1_other: "Podcast cover" });
+
+    // A required choice cannot be answered by the companion alone, so keep both fields.
+    const requiredChoice = parseElicitationForm(
+      {
+        type: "object",
+        properties: {
+          q1: { type: "string", title: "Question 1", enum: ["A", "B"] },
+          q1_other: { type: "string", title: "Other" },
+        },
+        required: ["q1"],
+      },
+      "Choose",
+    );
+    assert(requiredChoice !== undefined);
+    assert.deepStrictEqual(
+      requiredChoice.questions.map((question) => question.id),
+      ["q1", "q1_other"],
+    );
+  });
 });

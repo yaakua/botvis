@@ -55,7 +55,9 @@ import {
   BotIcon,
   CheckIcon,
   ChevronRightIcon,
+  DownloadIcon,
   FolderSearchIcon,
+  LogInIcon,
   PlusIcon,
   RefreshCwIcon,
 } from "lucide-react";
@@ -140,6 +142,15 @@ import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetup
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
+import {
+  ManagedCliQuickInstallButton,
+  ProviderCategoryCliBar,
+  ProviderCliSetupSection,
+} from "./ProviderCliRuntimeControl";
+import {
+  resolveProviderCliAction,
+  resolveProviderGroupCliAction,
+} from "./providerCliRuntime.logic";
 import { providerClients } from "./providerDriverMeta";
 import { useSearchableSetting } from "./settingsSearch";
 import { CompactIdleThreadsRow } from "./SettingsPanels";
@@ -696,11 +707,11 @@ export function EnvironmentProviderSettings({
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const platformOs = serverConfig?.environment.platform.os ?? "darwin";
   // Hide overrides on older servers that silently ignore providerInstances patches.
-  const supportsProjectProviderOverrides = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
-  );
+  const supportsProjectProviderOverrides =
+    serverConfig?.environment.capabilities.projectProviderInstanceOverrides === true;
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -1322,6 +1333,8 @@ export function EnvironmentProviderSettings({
         isRefreshing={isRefreshingProviders || refreshingInstanceIds.has(row.instanceId)}
         canRefresh={canRefreshProviders}
         quotaNow={quotaNow}
+        settings={settings}
+        platformOs={platformOs}
         canUpdateAll={providerRowCanUpdateAll(rawLiveProvider, serverProviders)}
         showProjectOverride={showProjectOverride}
         projectOverrideValue={
@@ -1505,6 +1518,21 @@ export function EnvironmentProviderSettings({
       else quotaAvailableCount += 1;
     }
 
+    const representativeCategoryRow = categoryRows.find((row) => row.isDefault) ?? categoryRows[0];
+    const representativeCategoryProvider = representativeCategoryRow
+      ? liveProviderByInstanceId.get(representativeCategoryRow.instanceId)
+      : undefined;
+    const categoryUpdateCandidate = categoryRows
+      .map((row) => liveProviderByInstanceId.get(row.instanceId))
+      .find(
+        (provider): provider is ServerProvider =>
+          provider !== undefined && isProviderSettingsUpdateCandidate(provider),
+      );
+    const isCategoryUpdating =
+      categoryUpdateCandidate !== undefined &&
+      (updatingProviderInstanceIds.has(categoryUpdateCandidate.instanceId) ||
+        isProviderUpdateActive(categoryUpdateCandidate));
+
     return (
       <>
         <SubpageBackHeader
@@ -1582,6 +1610,29 @@ export function EnvironmentProviderSettings({
           variant="plain"
         >
           <SettingsGroup divided={false} className="overflow-hidden">
+            {representativeCategoryRow ? (
+              <ProviderCategoryCliBar
+                environmentId={environmentId}
+                driver={categoryDriver}
+                driverLabel={categoryLabel}
+                representativeInstanceId={representativeCategoryRow.instanceId}
+                representativeProvider={representativeCategoryProvider}
+                binaryPath={configuredBinaryPath(
+                  representativeCategoryRow.explicitInstance?.config,
+                )}
+                readOnly={readOnly}
+                onRunUpdate={
+                  !readOnly && categoryUpdateCandidate
+                    ? () => {
+                        if (!isCategoryUpdating) {
+                          void runProviderUpdate(categoryUpdateCandidate);
+                        }
+                      }
+                    : undefined
+                }
+                isUpdating={isCategoryUpdating}
+              />
+            ) : null}
             {categorySummary.total > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
                 <span className="font-medium text-foreground tabular-nums">
@@ -2080,6 +2131,37 @@ export function EnvironmentProviderSettings({
                 enabled: enabledCount,
                 authenticated: authenticatedCount,
               });
+              const groupCliAction = !readOnly
+                ? resolveProviderGroupCliAction({
+                    driver: group.driver,
+                    items: group.items.map((row) => {
+                      const instance = row.explicitInstance ?? { driver: row.driver };
+                      const enabled = showProjectOverride
+                        ? resolveProjectProviderInstanceEnabled(
+                            settings,
+                            representativeProjectId,
+                            row.instanceId,
+                          )
+                        : resolveProviderInstanceEnabled(instance);
+                      return {
+                        instanceId: row.instanceId,
+                        binaryPath: configuredBinaryPath(row.explicitInstance?.config),
+                        enabled,
+                        liveProvider: liveProviderByInstanceId.get(row.instanceId),
+                      };
+                    }),
+                    settings,
+                    platformOs,
+                  })
+                : null;
+              const groupUpdateTarget =
+                groupCliAction?.action.kind === "update_cli"
+                  ? liveProviderByInstanceId.get(groupCliAction.targetInstanceId)
+                  : undefined;
+              const isGroupUpdating =
+                groupUpdateTarget !== undefined &&
+                (updatingProviderInstanceIds.has(groupUpdateTarget.instanceId) ||
+                  isProviderUpdateActive(groupUpdateTarget));
 
               return (
                 <div
@@ -2129,6 +2211,76 @@ export function EnvironmentProviderSettings({
                     </div>
                   </div>
                   <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5 *:pointer-events-auto">
+                    {groupCliAction?.action.kind === "install_managed" ? (
+                      <ManagedCliQuickInstallButton
+                        environmentId={environmentId}
+                        instanceId={groupCliAction.targetInstanceId}
+                        providerLabel={groupLabel}
+                        mode="install"
+                        disabled={readOnly}
+                        onSuccess={() => void refreshProviders()}
+                      />
+                    ) : groupCliAction?.action.kind === "update_managed" ? (
+                      <ManagedCliQuickInstallButton
+                        environmentId={environmentId}
+                        instanceId={groupCliAction.targetInstanceId}
+                        providerLabel={groupLabel}
+                        mode="update"
+                        disabled={readOnly}
+                        onSuccess={() => void refreshProviders()}
+                      />
+                    ) : groupCliAction?.action.kind === "install_terminal" ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigateView({
+                            kind: "instance",
+                            instanceId: groupCliAction.targetInstanceId,
+                            driver: group.driver,
+                            section: "account",
+                          });
+                        }}
+                      >
+                        <DownloadIcon aria-hidden className="size-3.5" />
+                        <T>Install CLI</T>
+                      </Button>
+                    ) : groupCliAction?.action.kind === "sign_in_oauth" ||
+                      groupCliAction?.action.kind === "sign_in_terminal" ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigateView({
+                            kind: "instance",
+                            instanceId: groupCliAction.targetInstanceId,
+                            driver: group.driver,
+                            section: "account",
+                          });
+                        }}
+                      >
+                        <LogInIcon aria-hidden className="size-3.5" />
+                        <T>Sign in</T>
+                      </Button>
+                    ) : groupCliAction?.action.kind === "update_cli" && groupUpdateTarget ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={isGroupUpdating}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (!isGroupUpdating) void runProviderUpdate(groupUpdateTarget);
+                        }}
+                      >
+                        <DownloadIcon aria-hidden className="size-3.5" />
+                        {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
+                      </Button>
+                    ) : null}
                     {canAddProvider ? (
                       <Tooltip>
                         <TooltipTrigger
@@ -2371,6 +2523,8 @@ function ProviderInstanceRow({
   isRefreshing,
   canRefresh,
   quotaNow,
+  settings,
+  platformOs,
   canUpdateAll,
   showProjectOverride,
   projectOverrideValue,
@@ -2395,6 +2549,8 @@ function ProviderInstanceRow({
   readonly isRefreshing: boolean;
   readonly canRefresh: boolean;
   readonly quotaNow: number;
+  readonly settings: UnifiedSettings;
+  readonly platformOs: import("@t3tools/contracts").ExecutionEnvironmentPlatformOs;
   readonly canUpdateAll: boolean;
   readonly showProjectOverride: boolean;
   readonly projectOverrideValue: boolean | undefined;
@@ -2435,6 +2591,21 @@ function ProviderInstanceRow({
       }
     : undefined;
   const codexSetupMode = driver === "codex" ? readCodexSetupMode(instance.config) : null;
+  const binaryPath = configuredBinaryPath(instance.config);
+  const effectiveEnabled = showProjectOverride
+    ? projectOverrideEffectiveEnabled
+    : resolveProviderInstanceEnabled(instance);
+  const instanceCliAction = !readOnly
+    ? resolveProviderCliAction({
+        provider: liveProvider,
+        instanceId,
+        driver,
+        binaryPath,
+        enabled: effectiveEnabled,
+        settings,
+        platformOs,
+      })
+    : null;
   const recommendedVersion = liveProvider?.compatibilityAdvisory?.recommendedVersion;
   const canInstallRecommended =
     !readOnly &&
@@ -2442,6 +2613,45 @@ function ProviderInstanceRow({
     Boolean(liveProvider.compatibilityAdvisory?.message) &&
     Boolean(recommendedVersion) &&
     liveProvider.versionAdvisory?.canInstallVersion === true;
+  const listQuickAction =
+    mode === "list" && instanceCliAction !== null ? (
+      instanceCliAction.kind === "install_managed" ? (
+        <ManagedCliQuickInstallButton
+          environmentId={environmentId}
+          instanceId={instanceId}
+          providerLabel={resetLabel}
+          mode="install"
+          disabled={readOnly}
+        />
+      ) : instanceCliAction.kind === "install_terminal" ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.selectDetailSection(instanceId, driver, "account");
+          }}
+        >
+          <DownloadIcon aria-hidden className="size-3.5" />
+          <T>Install CLI</T>
+        </Button>
+      ) : instanceCliAction.kind === "sign_in_oauth" ||
+        instanceCliAction.kind === "sign_in_terminal" ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.selectDetailSection(instanceId, driver, "account");
+          }}
+        >
+          <LogInIcon aria-hidden className="size-3.5" />
+          <T>Sign in</T>
+        </Button>
+      ) : null
+    ) : undefined;
 
   return (
     <ProviderInstanceCard
@@ -2449,6 +2659,7 @@ function ProviderInstanceRow({
       secretSources={secretSources}
       acpProjects={acpProjects}
       projectOverride={projectOverride}
+      listQuickAction={listQuickAction}
       onAcceptUrlAuth={
         readOnly ? undefined : (action) => actions.acceptUrlAuthentication(instanceId, action)
       }
@@ -2539,10 +2750,29 @@ function ProviderInstanceRow({
           />
         ) : mode === "editor" &&
           driver === "opencode" &&
-          isManagedOpenCodeBinaryPath(configuredBinaryPath(instance.config)) ? (
+          isManagedOpenCodeBinaryPath(binaryPath) ? (
           <SettingsRow
             title={gt("Managed by Botvis")}
             description={gt("Botvis installed this OpenCode and updates it with app releases.")}
+          />
+        ) : mode === "editor" ? (
+          <ProviderCliSetupSection
+            environmentId={environmentId}
+            instanceId={instanceId}
+            driver={driver}
+            providerLabel={resetLabel}
+            provider={liveProvider}
+            binaryPath={binaryPath}
+            settings={settings}
+            readOnly={readOnly}
+            onRunUpdate={
+              !readOnly && updateCandidate
+                ? () => {
+                    if (!isInstanceUpdateRunning) void actions.runProviderUpdate(updateCandidate);
+                  }
+                : undefined
+            }
+            isUpdating={isInstanceUpdateRunning}
           />
         ) : null
       }

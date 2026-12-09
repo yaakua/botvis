@@ -1,6 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest or free-space query.
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ModelManifest from "./ModelManifest.ts";
+import {
+  antigravityMirrorManifestUrl,
+  buildDownloadCandidateUrls,
+  normalizeCliMirrorBaseUrl,
+  resolveCliMirrorBaseUrl,
+} from "@t3tools/shared/cliMirror";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
@@ -144,6 +150,7 @@ export class AntigravityInstallation extends Context.Service<
 export interface AntigravityInstallationOptions {
   readonly baseDir: string;
   readonly releaseAsset?: AntigravityCliReleaseAsset | null;
+  readonly cliMirrorBaseUrl?: string | null;
   readonly updateChecksEnabled?: Effect.Effect<boolean>;
   readonly validate?: (
     executable: AntigravityExecutable,
@@ -186,6 +193,10 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
   const environment = yield* HostProcess.Environment;
+  const mirrorBaseUrl =
+    options.cliMirrorBaseUrl !== undefined
+      ? normalizeCliMirrorBaseUrl(options.cliMirrorBaseUrl)
+      : resolveCliMirrorBaseUrl(environment);
   let releaseAsset = options.releaseAsset ?? null;
   const supported =
     options.releaseAsset === undefined
@@ -619,53 +630,69 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       const archivePath = path.join(staging, "download");
       const pairDirectory = path.join(staging, "runtime");
       yield* fs.makeDirectory(pairDirectory);
-      const hash = NodeCrypto.createHash("sha512");
-      let downloadedBytes = 0;
-      let lastProgressAt = yield* Clock.currentTimeMillis;
-      yield* Effect.gen(function* () {
-        const response = yield* http
-          .execute(HttpClientRequest.get(asset.url))
-          .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
-        yield* response.stream.pipe(
-          Stream.tap((chunk) =>
-            Effect.gen(function* () {
-              downloadedBytes += chunk.byteLength;
-              if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
-                return yield* installationError(
+      const candidateUrls = buildDownloadCandidateUrls(asset.url, asset.fallbackUrl ?? asset.url);
+      const downloadFromUrl = Effect.fn("AntigravityInstallation.downloadFromUrl")(function* (
+        url: string,
+      ) {
+        yield* fs.remove(archivePath, { force: true }).pipe(Effect.ignore);
+        const hash = NodeCrypto.createHash("sha512");
+        let downloadedBytes = 0;
+        let lastProgressAt = yield* Clock.currentTimeMillis;
+        yield* Effect.gen(function* () {
+          const response = yield* http
+            .execute(HttpClientRequest.get(url))
+            .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+          yield* response.stream.pipe(
+            Stream.tap((chunk) =>
+              Effect.gen(function* () {
+                downloadedBytes += chunk.byteLength;
+                if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
+                  return yield* installationError(
+                    "download",
+                    "The Antigravity download exceeded its allowed size.",
+                  );
+                }
+                hash.update(chunk);
+                const now = yield* Clock.currentTimeMillis;
+                if (now - lastProgressAt >= 250) {
+                  lastProgressAt = now;
+                  yield* SubscriptionRef.update(state, (current) => ({
+                    ...current,
+                    downloadedBytes,
+                  }));
+                }
+              }),
+            ),
+            Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
+          );
+        }).pipe(
+          Effect.timeout(DOWNLOAD_TIMEOUT),
+          Effect.mapError((cause) =>
+            HttpClientError.isHttpClientError(cause) || Cause.isTimeoutError(cause)
+              ? installationError(
                   "download",
-                  "The Antigravity download exceeded its allowed size.",
-                );
-              }
-              hash.update(chunk);
-              const now = yield* Clock.currentTimeMillis;
-              if (now - lastProgressAt >= 250) {
-                lastProgressAt = now;
-                yield* SubscriptionRef.update(state, (current) => ({
-                  ...current,
-                  downloadedBytes,
-                }));
-              }
-            }),
+                  "Could not download Antigravity. Check the network connection and any proxy settings, then try again.",
+                  cause,
+                )
+              : cause,
           ),
-          Stream.run(fs.sink(archivePath, { flag: "wx", mode: 0o600 })),
         );
-      }).pipe(
-        Effect.timeout(DOWNLOAD_TIMEOUT),
-        Effect.mapError((cause) =>
-          HttpClientError.isHttpClientError(cause) || Cause.isTimeoutError(cause)
-            ? installationError(
-                "download",
-                "Could not download Antigravity from Google. Check the network connection and any proxy settings, then try again.",
-                cause,
-              )
-            : cause,
-        ),
-      );
-      if (hash.digest("hex") !== asset.sha512) {
-        return yield* installationError(
-          "download",
-          "The Antigravity download failed its size or checksum check. Nothing was installed.",
-        );
+        if (hash.digest("hex") !== asset.sha512) {
+          return yield* installationError(
+            "download",
+            "The Antigravity download failed its size or checksum check. Nothing was installed.",
+          );
+        }
+      });
+      for (let index = 0; index < candidateUrls.length; index++) {
+        const url = candidateUrls[index]!;
+        const isLast = index === candidateUrls.length - 1;
+        const attempt = yield* Effect.exit(downloadFromUrl(url));
+        if (Exit.isSuccess(attempt)) break;
+        if (Cause.hasInterruptsOnly(attempt.cause) || isLast) {
+          return yield* Effect.failCause(attempt.cause);
+        }
+        yield* SubscriptionRef.update(state, (current) => ({ ...current, downloadedBytes: 0 }));
       }
 
       yield* report("extracting", "Extracting the verified runtime.");
@@ -792,13 +819,22 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
         arch === "arm64" ? "/lib/libc.musl-aarch64.so.1" : "/lib/libc.musl-x86_64.so.1",
       ));
     const target = antigravityCliTarget(platform, arch, musl);
-    const latest = yield* http.get(`${ANTIGRAVITY_CLI_MANIFEST_BASE}/${target}.json`).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
-      Effect.map((json) => parseAntigravityCliRelease(json, platform, arch, musl)),
-      Effect.timeout("10 seconds"),
-      Effect.orElseSucceed(() => null),
+    if (target === null) return;
+    const manifestUrls = buildDownloadCandidateUrls(
+      mirrorBaseUrl ? antigravityMirrorManifestUrl(mirrorBaseUrl, target) : null,
+      `${ANTIGRAVITY_CLI_MANIFEST_BASE}/${target}.json`,
     );
+    let latest: AntigravityCliReleaseAsset | null = null;
+    for (const manifestUrl of manifestUrls) {
+      latest = yield* http.get(manifestUrl).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.json),
+        Effect.map((json) => parseAntigravityCliRelease(json, platform, arch, musl, mirrorBaseUrl)),
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => null),
+      );
+      if (latest !== null) break;
+    }
     if (latest === null) return;
     if (yield* isWithdrawn(latest.version)) {
       releaseAsset = null;

@@ -7,7 +7,10 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
 import { extractConversationIdFromHostThreadId } from "../scheduledTasksAdapter.ts";
-import { formatSidebarPreviewText } from "./BotvisSidebarSection.logic.ts";
+import {
+  type BotSidebarStatusKind,
+  formatSidebarPreviewText,
+} from "./BotvisSidebarSection.logic.ts";
 
 function parseTimestampMs(iso: string | null | undefined): number {
   if (!iso) return Number.NaN;
@@ -15,10 +18,7 @@ function parseTimestampMs(iso: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
-function pickLaterIso(
-  a: string | null | undefined,
-  b: string | null | undefined,
-): string | null {
+function pickLaterIso(a: string | null | undefined, b: string | null | undefined): string | null {
   if (!a) return b ?? null;
   if (!b) return a;
   const aMs = parseTimestampMs(a);
@@ -63,7 +63,8 @@ function extractTurnItemSummary(
   const type = typeof rec.type === "string" ? rec.type : "";
   switch (type) {
     case "reasoning": {
-      const summary = typeof rec.summary === "string" ? formatSidebarPreviewText(rec.summary) : null;
+      const summary =
+        typeof rec.summary === "string" ? formatSidebarPreviewText(rec.summary) : null;
       if (summary) return summary;
       const text = typeof rec.text === "string" ? formatSidebarPreviewText(rec.text) : null;
       return text;
@@ -119,11 +120,7 @@ function extractTurnItemSummary(
     }
     default: {
       const fallback =
-        typeof rec.title === "string"
-          ? rec.title
-          : typeof rec.text === "string"
-            ? rec.text
-            : null;
+        typeof rec.title === "string" ? rec.title : typeof rec.text === "string" ? rec.text : null;
       return formatSidebarPreviewText(fallback);
     }
   }
@@ -361,4 +358,94 @@ export function mergeBotsWithLiveThreads(
         : {}),
     };
   });
+}
+
+const CONVERSATION_STATUS_PRIORITY: Readonly<Record<BotSidebarStatusKind, number>> = {
+  idle: 0,
+  unread: 1,
+  waiting: 2,
+  running: 3,
+  attention: 4,
+};
+
+function hasUnreadConversationThreadCompletion(
+  thread: EnvironmentThreadShell,
+  localLastVisitedAt: string | undefined,
+): boolean {
+  if (!thread.latestRun?.completedAt) return false;
+  if (thread.latestRun.status === "interrupted" || thread.latestRun.status === "cancelled") {
+    return false;
+  }
+  const completedMs = parseTimestampMs(thread.latestRun.completedAt);
+  if (Number.isNaN(completedMs)) return false;
+
+  const effectiveLastVisitedAt =
+    typeof thread.lastVisitedAt === "string" && thread.lastVisitedAt.length > 0
+      ? thread.lastVisitedAt
+      : localLastVisitedAt;
+  if (!effectiveLastVisitedAt) return false;
+
+  const visitedMs = parseTimestampMs(effectiveLastVisitedAt);
+  if (Number.isNaN(visitedMs)) return true;
+  return completedMs > visitedMs;
+}
+
+export interface ResolveConversationTabStatusMapInput {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
+  readonly activeConversationId?: string | null | undefined;
+}
+
+/**
+ * Resolves live status dots for Bot conversation tabs from host thread shells,
+ * using the same status taxonomy as Bot sidebar items (`attention`, `running`,
+ * `waiting`, `unread`, `idle`).
+ */
+export function resolveConversationTabStatusMap(
+  input: ResolveConversationTabStatusMapInput,
+): ReadonlyMap<string, BotSidebarStatusKind> {
+  const { threads, threadLastVisitedAtById, activeConversationId } = input;
+  const statusByConversationId = new Map<string, BotSidebarStatusKind>();
+  if (threads.length === 0) {
+    return statusByConversationId;
+  }
+
+  for (const thread of threads) {
+    if (!isListedBotHostThread(thread)) continue;
+    const convId = extractConversationIdFromHostThreadId(thread.id);
+    if (!convId) continue;
+
+    const runtimeStatus = thread.runtime?.status ?? null;
+    let status: BotSidebarStatusKind = "idle";
+    if (
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null
+    ) {
+      status = "attention";
+    } else if (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true) {
+      status = "running";
+    } else if (
+      isThreadStatusWaiting(runtimeStatus) ||
+      (runtimeStatus === "running" && thread.blockedOnThreadWait === true)
+    ) {
+      status = "waiting";
+    } else if (convId !== activeConversationId) {
+      const localVisitedAt = threadLastVisitedAtById?.[`${thread.environmentId}:${thread.id}`];
+      if (hasUnreadConversationThreadCompletion(thread, localVisitedAt)) {
+        status = "unread";
+      }
+    }
+
+    if (status === "idle") continue;
+    const previous = statusByConversationId.get(convId);
+    if (
+      !previous ||
+      CONVERSATION_STATUS_PRIORITY[status] > CONVERSATION_STATUS_PRIORITY[previous]
+    ) {
+      statusByConversationId.set(convId, status);
+    }
+  }
+
+  return statusByConversationId;
 }

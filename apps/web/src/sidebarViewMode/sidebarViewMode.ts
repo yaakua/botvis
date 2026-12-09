@@ -2,10 +2,17 @@ import { useSyncExternalStore } from "react";
 
 export type SidebarViewMode = "bots" | "projects";
 
+export interface SidebarProjectLocateRequest {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly nonce: number;
+}
+
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "botvis:sidebar-view-mode";
 export const DEFAULT_SIDEBAR_VIEW_MODE: SidebarViewMode = "bots";
 
 const listeners = new Set<() => void>();
+const locateListeners = new Set<() => void>();
 
 function readStoredMode(): SidebarViewMode {
   if (typeof window === "undefined") return DEFAULT_SIDEBAR_VIEW_MODE;
@@ -19,9 +26,17 @@ function readStoredMode(): SidebarViewMode {
 }
 
 let currentMode: SidebarViewMode = readStoredMode();
+let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
+let nextProjectLocateNonce = 0;
 
 function emit() {
   for (const listener of listeners) {
+    listener();
+  }
+}
+
+function emitLocate() {
+  for (const listener of locateListeners) {
     listener();
   }
 }
@@ -47,11 +62,36 @@ export function toggleSidebarViewMode(): void {
   setSidebarViewMode(currentMode === "bots" ? "projects" : "bots");
 }
 
+export function getPendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {
+  return pendingProjectLocate;
+}
+
+export function requestSidebarProjectLocate(target: {
+  readonly environmentId: string;
+  readonly projectId: string;
+}): void {
+  pendingProjectLocate = {
+    environmentId: target.environmentId,
+    projectId: target.projectId,
+    nonce: ++nextProjectLocateNonce,
+  };
+  setSidebarViewMode("projects");
+  emitLocate();
+}
+
+export function clearSidebarProjectLocate(nonce?: number): void {
+  if (pendingProjectLocate === null) return;
+  if (nonce !== undefined && pendingProjectLocate.nonce !== nonce) return;
+  pendingProjectLocate = null;
+  emitLocate();
+}
+
 /** Syncs in-memory state from storage (used by tests). */
 export function resetSidebarViewModeForTest(
   mode: SidebarViewMode = DEFAULT_SIDEBAR_VIEW_MODE,
 ): void {
   currentMode = mode;
+  pendingProjectLocate = null;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode);
@@ -60,6 +100,7 @@ export function resetSidebarViewModeForTest(
     }
   }
   emit();
+  emitLocate();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -69,7 +110,18 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+function subscribeLocate(listener: () => void): () => void {
+  locateListeners.add(listener);
+  return () => {
+    locateListeners.delete(listener);
+  };
+}
+
 export function useSidebarViewMode(): readonly [SidebarViewMode, (mode: SidebarViewMode) => void] {
   const mode = useSyncExternalStore(subscribe, getSidebarViewMode, () => DEFAULT_SIDEBAR_VIEW_MODE);
   return [mode, setSidebarViewMode] as const;
+}
+
+export function usePendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {
+  return useSyncExternalStore(subscribeLocate, getPendingSidebarProjectLocate, () => null);
 }

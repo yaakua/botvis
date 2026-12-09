@@ -499,6 +499,10 @@
       "types": "./src/hostClassification.ts",
       "import": "./src/hostClassification.ts"
     },
+    "./cliMirror": {
+      "types": "./src/cliMirror.ts",
+      "import": "./src/cliMirror.ts"
+    },
     "./cliRelease": {
       "types": "./src/cliRelease.ts",
       "import": "./src/cliRelease.ts"

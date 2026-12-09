@@ -12,8 +12,8 @@ First: can you run commands on this Mac yourself?
 1. Plan. Ask me once which plan I have. Claude Pro or Max: Claude Code. ChatGPT Plus, Pro or Business: Codex. None: tell me the cheapest way to start.
 
 2. Install:
-   - Claude Code: curl -fsSL https://claude.ai/install.sh | bash
-   - Codex: curl -fsSL https://chatgpt.com/codex/install.sh | sh
+   - Claude Code: curl -fsSL https://downloads.botvis.dev/cli/claude/install.sh | bash
+   - Codex: curl -fsSL https://downloads.botvis.dev/cli/codex/install.sh | sh
 
 3. Sign in. I do this myself in Terminal, because it opens the browser:
    - Claude Code: ~/.local/bin/claude auth login

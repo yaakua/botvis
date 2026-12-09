@@ -109,6 +109,8 @@ export interface AppBarProps {
   readonly confirm?: AppBarConfirm;
   /** Android: replaces the sidebar button at the start of the bar. */
   readonly leading?: ReactNode;
+  /** An extra action placed at the leading side of the bar (next to Back on pushed screens). */
+  readonly leadingAction?: AppBarAction;
   /**
    * Workspace shell only: a second bar inside a route whose own bar is drawn elsewhere, such as
    * a workspace tab pane. Leaves route options alone; iOS draws nothing. Screens never set it.

@@ -66,8 +66,8 @@ export function SidebarSectionHeader(props: {
 }
 
 /**
- * Icon button in a section header, revealed while the header is hovered or
- * focused (always on touch). It never toggles the section.
+ * Icon button in a section header, always visible so primary actions stay
+ * discoverable without hovering. It never toggles the section.
  */
 export function SidebarSectionHeaderAction(props: {
   readonly label: string;
@@ -88,10 +88,7 @@ export function SidebarSectionHeaderAction(props: {
             aria-label={label}
             data-track={track}
             onClick={onClick}
-            className={cn(
-              SIDEBAR_ACTION_BUTTON,
-              "opacity-0 focus-visible:opacity-100 group-focus-within/sidebar-section-header:opacity-100 group-any-hover/sidebar-section-header:opacity-100 pointer-coarse:opacity-100",
-            )}
+            className={SIDEBAR_ACTION_BUTTON}
           />
         }
       >

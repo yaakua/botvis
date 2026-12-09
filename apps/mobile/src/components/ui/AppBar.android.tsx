@@ -199,11 +199,34 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         ) : undefined) ??
         props.leading ??
         // Only a real button: any leading content takes the bar's navigation slot.
-        (sidebarToggle && !props.sheet ? (
+        (sidebarToggle && !props.sheet && props.leadingAction ? (
+          <View collapsable={false} className="flex-row items-center">
+            <AndroidHeaderIconButton
+              accessibilityLabel={sidebarToggle.accessibilityLabel}
+              icon={sidebarToggle.icon}
+              onPress={sidebarToggle.onPress}
+            />
+            <AndroidHeaderIconButton
+              accessibilityLabel={props.leadingAction.accessibilityLabel}
+              icon={props.leadingAction.icon}
+              selected={props.leadingAction.selected}
+              disabled={props.leadingAction.disabled}
+              onPress={props.leadingAction.onPress}
+            />
+          </View>
+        ) : sidebarToggle && !props.sheet ? (
           <AndroidHeaderIconButton
             accessibilityLabel={sidebarToggle.accessibilityLabel}
             icon={sidebarToggle.icon}
             onPress={sidebarToggle.onPress}
+          />
+        ) : props.leadingAction ? (
+          <AndroidHeaderIconButton
+            accessibilityLabel={props.leadingAction.accessibilityLabel}
+            icon={props.leadingAction.icon}
+            selected={props.leadingAction.selected}
+            disabled={props.leadingAction.disabled}
+            onPress={props.leadingAction.onPress}
           />
         ) : undefined)
       }

@@ -2095,12 +2095,14 @@ code {
 .chat-markdown
   a:not(
     .chat-markdown-file-link,
+    .chat-markdown-code-link,
     :has([data-slot="context-chip-label"]),
     [data-markdown-image-link]
   ):hover,
 .chat-markdown
   a:not(
     .chat-markdown-file-link,
+    .chat-markdown-code-link,
     :has([data-slot="context-chip-label"]),
     [data-markdown-image-link]
   ):focus-visible {
@@ -2108,6 +2110,20 @@ code {
   background-position: left bottom;
   background-repeat: repeat-x;
   background-size: 4px 2px;
+}
+
+.chat-markdown a.chat-markdown-code-link > code {
+  color: var(--info-foreground);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.chat-markdown a.chat-markdown-code-link:hover > code,
+.chat-markdown a.chat-markdown-code-link:focus-visible > code {
+  border-color: color-mix(in srgb, var(--info-foreground) 35%, transparent);
+  background: color-mix(in srgb, var(--info-foreground) 12%, transparent);
 }
 
 :is(.chat-markdown, .composer-tiptap) blockquote {

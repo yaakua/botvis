@@ -853,3 +853,79 @@ it.effect.each(["update", "reinstall"] as const)(
       }
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("prefers the R2 mirror for Codex updates and falls back to upstream on R2 errors", () =>
+  Effect.gen(function* () {
+    const digest = yield* Digest.Digest;
+    const pinnedChecksum = Hex.encode(
+      yield* digest.digest(Digest.sha256, archive).pipe(Effect.orDie),
+    );
+    const upstreamChecksum = Hex.encode(
+      yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
+    );
+    const mirrorBase = "https://downloads.botvis.dev/cli";
+    const mirrorPinnedUrl = `${mirrorBase}/codex/v0.156.1/codex-package-aarch64-apple-darwin.tar.gz`;
+    const pinnedUpstreamUrl =
+      "https://github.com/openai/codex/releases/download/test/package.tar.gz";
+    const mirrorLatestUrl = `${mirrorBase}/codex/latest.json`;
+    const mirrorUpstreamUrl = `${mirrorBase}/codex/v${upstreamVersion}/codex-package-aarch64-apple-darwin.tar.gz`;
+    const requests: string[] = [];
+
+    const h = yield* makeHarness({
+      options: { cliMirrorBaseUrl: mirrorBase },
+      responses: {
+        // First download fails on R2 (404) and must fall back to the release URL.
+        [mirrorPinnedUrl]: () => {
+          requests.push(mirrorPinnedUrl);
+          return new Response("Not Found", { status: 404 });
+        },
+        [pinnedUpstreamUrl]: () => {
+          requests.push(pinnedUpstreamUrl);
+          return new Response(archive);
+        },
+        // Update discovery succeeds via R2 latest.json and downloads from R2 directly.
+        [mirrorLatestUrl]: () => {
+          requests.push(mirrorLatestUrl);
+          return Response.json({
+            version: upstreamVersion,
+            targets: {
+              "darwin-arm64": {
+                target: "aarch64-apple-darwin",
+                fileName: "codex-package-aarch64-apple-darwin.tar.gz",
+                url: mirrorUpstreamUrl,
+                upstreamUrl: `${upstreamReleaseUrl}/codex-package-aarch64-apple-darwin.tar.gz`,
+                sha256: upstreamChecksum,
+                archiveBytes: upstreamArchive.length,
+              },
+            },
+          });
+        },
+        [mirrorUpstreamUrl]: () => {
+          requests.push(mirrorUpstreamUrl);
+          return new Response(upstreamArchive);
+        },
+      },
+    });
+    expect(pinnedChecksum).toHaveLength(64);
+    yield* h.installation.start;
+    expect(yield* terminalState(h.installation)).toMatchObject({
+      phase: "succeeded",
+      installedVersion: "0.156.1",
+    });
+    expect(requests).toEqual([mirrorPinnedUrl, pinnedUpstreamUrl]);
+
+    yield* h.installation.checkForUpdate;
+    expect((yield* h.installation.state).version).toBe(upstreamVersion);
+    yield* h.installation.start;
+    expect(yield* terminalState(h.installation)).toMatchObject({
+      phase: "succeeded",
+      installedVersion: upstreamVersion,
+    });
+    expect(requests).toEqual([
+      mirrorPinnedUrl,
+      pinnedUpstreamUrl,
+      mirrorLatestUrl,
+      mirrorUpstreamUrl,
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

@@ -25,7 +25,19 @@ const (
 	// DefaultInitialDelay is the startup delay before the first automatic update check.
 	DefaultInitialDelay = 5 * time.Second
 	// DefaultCheckInterval is the interval between automatic background update checks.
-	DefaultCheckInterval = 6 * time.Hour
+	DefaultCheckInterval = 1 * time.Hour
+	// WorkingHoursStartHour is the local-time hour (inclusive, 08:00) when periodic checks begin.
+	WorkingHoursStartHour = 8
+	// WorkingHoursEndHour is the local-time hour (inclusive, 21:00) when periodic checks end.
+	WorkingHoursEndHour = 21
+	// DefaultIdleThreshold is the user-inactivity duration before automatic idle installation fires.
+	DefaultIdleThreshold = 5 * time.Minute
+	// DefaultIdleTickInterval is how frequently the background loop evaluates idle auto-install eligibility.
+	DefaultIdleTickInterval = 30 * time.Second
+	// DefaultPendingIdleGrace is the short grace delay after the last running task finishes before installing.
+	DefaultPendingIdleGrace = 3 * time.Second
+	// autoDownloadRetryCooldown avoids hammering the download endpoint if a background download fails.
+	autoDownloadRetryCooldown = 1 * time.Hour
 
 	defaultAppVersion       = "0.1.0"
 	maxCheckResponseBytes   = 2 * 1024 * 1024
@@ -33,6 +45,13 @@ const (
 	downloadProgressMinStep = 1.0
 	downloadNotifyInterval  = 100 * time.Millisecond
 )
+
+// IsWithinWorkingHours reports whether t (in the user's local timezone) falls within 08:00..21:00 inclusive.
+func IsWithinWorkingHours(t time.Time) bool {
+	local := t.Local()
+	minutes := local.Hour()*60 + local.Minute()
+	return minutes >= WorkingHoursStartHour*60 && minutes <= WorkingHoursEndHour*60
+}
 
 // ReleaseNote matches @t3tools/contracts DesktopUpdateReleaseNote.
 type ReleaseNote struct {
@@ -63,6 +82,9 @@ type State struct {
 	Message                      *string       `json:"message"`
 	ErrorContext                 *string       `json:"errorContext"`
 	CanRetry                     bool          `json:"canRetry"`
+	AutoDownload                 bool          `json:"autoDownload"`
+	AutoInstallOnIdle            bool          `json:"autoInstallOnIdle"`
+	InstallPendingIdle           bool          `json:"installPendingIdle"`
 }
 
 // CheckResult matches @t3tools/contracts DesktopUpdateCheckResult.
@@ -114,8 +136,16 @@ type Options struct {
 	DownloadClient               *http.Client
 	OpenInstallerFunc            func(filePath string) error
 	OpenExternalFunc             func(targetURL string) error
+	SelfInstallFunc              func(ctx context.Context, filePath string) error
+	RequestQuitFunc              func()
+	ExecutablePathFunc           func() (string, error)
 	InitialDelay                 time.Duration
 	CheckInterval                time.Duration
+	IdleThreshold                time.Duration
+	IdleTickInterval             time.Duration
+	PendingIdleGrace             time.Duration
+	AutoDownload                 *bool
+	AutoInstallOnIdle            *bool
 	AutoUpdateDisabled           *bool
 	Now                          func() time.Time
 }
@@ -125,7 +155,7 @@ type subscriber struct {
 	once sync.Once
 }
 
-// Manager handles Stage 1 update detection, download, SHA-256 verification, and installer launch.
+// Manager handles update detection, automatic download, SHA-256 verification, in-place self-update, and idle auto-install.
 type Manager struct {
 	backendURL         string
 	stateDir           string
@@ -136,16 +166,29 @@ type Manager struct {
 	downloadClient     *http.Client
 	openInstaller      func(filePath string) error
 	openExternal       func(targetURL string) error
+	selfInstall        func(ctx context.Context, filePath string) error
+	requestQuit        func()
+	executablePath     func() (string, error)
 	initialDelay       time.Duration
 	checkInterval      time.Duration
+	idleThreshold      time.Duration
+	idleTickInterval   time.Duration
+	pendingIdleGrace   time.Duration
 	now                func() time.Time
 
-	mu               sync.RWMutex
-	state            State
-	checking         bool
-	downloading      bool
-	availableRelease *LatestReleaseResponse
-	downloadedPath   string
+	mu                        sync.RWMutex
+	state                     State
+	checking                  bool
+	downloading               bool
+	installing                bool
+	availableRelease          *LatestReleaseResponse
+	downloadedPath            string
+	runningTasksCount         int
+	lastActivityAt            time.Time
+	tasksBecameIdleAt         time.Time
+	lastAutoDownloadFailedVer string
+	lastAutoDownloadFailedAt  time.Time
+	autoInstallAttemptedVer   string
 
 	subMu  sync.Mutex
 	nextID uint64
@@ -154,6 +197,7 @@ type Manager struct {
 	loopMu     sync.Mutex
 	loopCancel context.CancelFunc
 	loopDone   chan struct{}
+	idleWakeCh chan struct{}
 }
 
 // NewManager constructs an update Manager.
@@ -206,6 +250,10 @@ func NewManager(opts Options) *Manager {
 	if openExternal == nil {
 		openExternal = defaultOpenExternal
 	}
+	executablePath := opts.ExecutablePathFunc
+	if executablePath == nil {
+		executablePath = os.Executable
+	}
 
 	initialDelay := opts.InitialDelay
 	if initialDelay <= 0 {
@@ -215,9 +263,30 @@ func NewManager(opts Options) *Manager {
 	if checkInterval <= 0 {
 		checkInterval = DefaultCheckInterval
 	}
+	idleThreshold := opts.IdleThreshold
+	if idleThreshold <= 0 {
+		idleThreshold = DefaultIdleThreshold
+	}
+	idleTickInterval := opts.IdleTickInterval
+	if idleTickInterval <= 0 {
+		idleTickInterval = DefaultIdleTickInterval
+	}
+	pendingIdleGrace := opts.PendingIdleGrace
+	if pendingIdleGrace <= 0 {
+		pendingIdleGrace = DefaultPendingIdleGrace
+	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
+	}
+
+	autoDownload := true
+	if opts.AutoDownload != nil {
+		autoDownload = *opts.AutoDownload
+	}
+	autoInstallOnIdle := true
+	if opts.AutoInstallOnIdle != nil {
+		autoInstallOnIdle = *opts.AutoInstallOnIdle
 	}
 
 	initialState := State{
@@ -231,6 +300,9 @@ func NewManager(opts Options) *Manager {
 		ReleaseNotes:                 []ReleaseNote{},
 		OmittedReleaseCount:          0,
 		CanRetry:                     false,
+		AutoDownload:                 autoDownload,
+		AutoInstallOnIdle:            autoInstallOnIdle,
+		InstallPendingIdle:           false,
 	}
 	if !enabled {
 		initialState.Status = "disabled"
@@ -241,25 +313,40 @@ func NewManager(opts Options) *Manager {
 		initialState.Message = &msg
 	}
 
-	return &Manager{
-		backendURL:     backendURL,
-		stateDir:       strings.TrimSpace(opts.StateDir),
-		platform:       platform,
-		arch:           arch,
-		enabled:        enabled,
-		httpClient:     httpClient,
-		downloadClient: downloadClient,
-		openInstaller:  openInstaller,
-		openExternal:   openExternal,
-		initialDelay:   initialDelay,
-		checkInterval:  checkInterval,
-		now:            nowFn,
-		state:          initialState,
-		subs:           make(map[uint64]*subscriber),
+	startedAt := nowFn()
+	mgr := &Manager{
+		backendURL:        backendURL,
+		stateDir:          strings.TrimSpace(opts.StateDir),
+		platform:          platform,
+		arch:              arch,
+		enabled:           enabled,
+		httpClient:        httpClient,
+		downloadClient:    downloadClient,
+		openInstaller:     openInstaller,
+		openExternal:      openExternal,
+		requestQuit:       opts.RequestQuitFunc,
+		executablePath:    executablePath,
+		initialDelay:      initialDelay,
+		checkInterval:     checkInterval,
+		idleThreshold:     idleThreshold,
+		idleTickInterval:  idleTickInterval,
+		pendingIdleGrace:  pendingIdleGrace,
+		now:               nowFn,
+		state:             initialState,
+		lastActivityAt:    startedAt,
+		tasksBecameIdleAt: startedAt,
+		subs:              make(map[uint64]*subscriber),
+		idleWakeCh:        make(chan struct{}, 1),
 	}
+	if opts.SelfInstallFunc != nil {
+		mgr.selfInstall = opts.SelfInstallFunc
+	} else {
+		mgr.selfInstall = mgr.defaultSelfInstall
+	}
+	return mgr
 }
 
-// Start launches the automatic background check loop (initial delay + periodic interval).
+// Start launches the automatic background check loop (initial delay + periodic working-hours interval + idle auto-install tick).
 // It is a no-op when updates are disabled or the loop is already running.
 func (m *Manager) Start(ctx context.Context) {
 	if !m.enabled {
@@ -290,16 +377,24 @@ func (m *Manager) Start(ctx context.Context) {
 			return
 		case <-initialTimer.C:
 		}
-		m.runBackgroundCheck(loopCtx)
+		// Run initial check on app startup regardless of time of day.
+		m.runBackgroundCheck(loopCtx, false)
 
-		ticker := time.NewTicker(m.checkInterval)
-		defer ticker.Stop()
+		checkTicker := time.NewTicker(m.checkInterval)
+		defer checkTicker.Stop()
+		idleTicker := time.NewTicker(m.idleTickInterval)
+		defer idleTicker.Stop()
+
 		for {
 			select {
 			case <-loopCtx.Done():
 				return
-			case <-ticker.C:
-				m.runBackgroundCheck(loopCtx)
+			case <-checkTicker.C:
+				m.runBackgroundCheck(loopCtx, true)
+			case <-idleTicker.C:
+				m.maybeAutoInstallIdle(loopCtx)
+			case <-m.idleWakeCh:
+				m.maybeAutoInstallIdle(loopCtx)
 			}
 		}
 	}()
@@ -322,14 +417,178 @@ func (m *Manager) Stop() {
 	}
 }
 
-func (m *Manager) runBackgroundCheck(ctx context.Context) {
+func (m *Manager) wakeIdleLoop() {
+	select {
+	case m.idleWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) runBackgroundCheck(ctx context.Context, enforceWorkingHours bool) {
+	if enforceWorkingHours && !IsWithinWorkingHours(m.now()) {
+		return
+	}
 	m.mu.RLock()
-	skip := m.downloading || m.state.Status == "downloaded"
+	skip := m.downloading || m.installing || m.state.Status == "downloaded"
 	m.mu.RUnlock()
 	if skip {
 		return
 	}
-	m.CheckForUpdate(ctx)
+	res := m.CheckForUpdate(ctx)
+	if !res.Checked {
+		return
+	}
+	m.maybeStartAutoDownload(ctx)
+}
+
+func (m *Manager) maybeStartAutoDownload(ctx context.Context) {
+	m.mu.RLock()
+	shouldDownload := m.enabled &&
+		m.state.AutoDownload &&
+		m.state.Status == "available" &&
+		!m.downloading &&
+		!m.installing &&
+		m.availableRelease != nil &&
+		m.availableRelease.Artifact != nil &&
+		strings.TrimSpace(m.availableRelease.Artifact.URL) != ""
+	availVer := ""
+	if m.state.AvailableVersion != nil {
+		availVer = *m.state.AvailableVersion
+	}
+	if shouldDownload && availVer != "" && m.lastAutoDownloadFailedVer == availVer && m.now().Sub(m.lastAutoDownloadFailedAt) < autoDownloadRetryCooldown {
+		shouldDownload = false
+	}
+	m.mu.RUnlock()
+
+	if !shouldDownload {
+		return
+	}
+
+	dlRes := m.DownloadUpdate(ctx)
+	if !dlRes.Completed {
+		m.mu.Lock()
+		m.lastAutoDownloadFailedVer = availVer
+		m.lastAutoDownloadFailedAt = m.now()
+		m.mu.Unlock()
+		return
+	}
+	m.wakeIdleLoop()
+}
+
+// SetPreferences updates autoDownload and/or autoInstallOnIdle preferences.
+func (m *Manager) SetPreferences(ctx context.Context, autoDownload *bool, autoInstallOnIdle *bool) State {
+	m.mu.Lock()
+	changed := false
+	turnedOnAutoDownload := false
+	if autoDownload != nil && m.state.AutoDownload != *autoDownload {
+		m.state.AutoDownload = *autoDownload
+		changed = true
+		if *autoDownload {
+			turnedOnAutoDownload = true
+			m.lastAutoDownloadFailedVer = ""
+		}
+	}
+	if autoInstallOnIdle != nil && m.state.AutoInstallOnIdle != *autoInstallOnIdle {
+		m.state.AutoInstallOnIdle = *autoInstallOnIdle
+		changed = true
+	}
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+
+	if changed {
+		m.publish(snap)
+		if turnedOnAutoDownload && snap.Status == "available" {
+			go m.maybeStartAutoDownload(context.Background())
+		}
+		m.wakeIdleLoop()
+	}
+	return snap
+}
+
+// SetInstallPendingIdle schedules or cancels automatic installation as soon as running tasks finish.
+func (m *Manager) SetInstallPendingIdle(pending bool) State {
+	m.mu.Lock()
+	if !pending {
+		m.state.InstallPendingIdle = false
+	} else if m.state.Status == "downloaded" && m.state.DownloadedVersion != nil {
+		m.state.InstallPendingIdle = true
+		m.autoInstallAttemptedVer = ""
+	}
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+
+	m.publish(snap)
+	if snap.InstallPendingIdle {
+		m.wakeIdleLoop()
+	}
+	return snap
+}
+
+// SetRunningTasksCount updates the number of active tasks reported by the UI.
+func (m *Manager) SetRunningTasksCount(count int) {
+	if count < 0 {
+		count = 0
+	}
+	now := m.now()
+	m.mu.Lock()
+	prev := m.runningTasksCount
+	m.runningTasksCount = count
+	if count == 0 && prev > 0 {
+		m.tasksBecameIdleAt = now
+	}
+	m.mu.Unlock()
+
+	if count == 0 {
+		m.wakeIdleLoop()
+	}
+}
+
+// RecordUserActivity records recent user pointer/keyboard interaction to avoid interrupting active work.
+func (m *Manager) RecordUserActivity() {
+	now := m.now()
+	m.mu.Lock()
+	m.lastActivityAt = now
+	m.mu.Unlock()
+}
+
+func (m *Manager) maybeAutoInstallIdle(ctx context.Context) {
+	now := m.now()
+	m.mu.Lock()
+	if !m.enabled || m.downloading || m.installing || m.state.Status != "downloaded" || m.state.DownloadedVersion == nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.runningTasksCount > 0 {
+		m.mu.Unlock()
+		return
+	}
+	downloadedVer := *m.state.DownloadedVersion
+	if m.autoInstallAttemptedVer == downloadedVer {
+		m.mu.Unlock()
+		return
+	}
+
+	eligible := false
+	if m.state.InstallPendingIdle {
+		// User explicitly requested installing as soon as tasks finish.
+		if now.Sub(m.tasksBecameIdleAt) >= m.pendingIdleGrace {
+			eligible = true
+		}
+	} else if m.state.AutoInstallOnIdle {
+		// Automatic idle install requires both zero running tasks and user inactivity.
+		if now.Sub(m.tasksBecameIdleAt) >= m.pendingIdleGrace && now.Sub(m.lastActivityAt) >= m.idleThreshold {
+			eligible = true
+		}
+	}
+	if !eligible {
+		m.mu.Unlock()
+		return
+	}
+	m.autoInstallAttemptedVer = downloadedVer
+	m.state.InstallPendingIdle = false
+	m.mu.Unlock()
+
+	m.InstallUpdate(ctx, downloadedVer)
 }
 
 // State returns a deep copy of the current DesktopUpdateState.
@@ -452,6 +711,16 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	checkedAt := m.now().UTC().Format(time.RFC3339Nano)
 	latestVersion := strings.TrimSpace(payload.LatestVersion)
 
+	// Check if a verified copy of the artifact already exists on disk (e.g. from a previous session).
+	var preDownloadedPath string
+	if payload.UpdateAvailable && latestVersion != "" && payload.Artifact != nil {
+		if candidatePath, pathErr := m.resolveDownloadPath(latestVersion, payload.Artifact); pathErr == nil && regularFileExists(candidatePath) {
+			if fileMatchesSHA256(candidatePath, payload.Artifact.SHA256) {
+				preDownloadedPath = candidatePath
+			}
+		}
+	}
+
 	m.mu.Lock()
 	m.state.CheckedAt = &checkedAt
 	m.state.Message = nil
@@ -473,11 +742,18 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 			m.state.Status = "downloaded"
 			pct := 100.0
 			m.state.DownloadPercent = &pct
+		} else if preDownloadedPath != "" {
+			m.downloadedPath = preDownloadedPath
+			m.state.Status = "downloaded"
+			m.state.DownloadedVersion = strPtr(latestVersion)
+			pct := 100.0
+			m.state.DownloadPercent = &pct
 		} else {
 			m.downloadedPath = ""
 			m.state.Status = "available"
 			m.state.DownloadedVersion = nil
 			m.state.DownloadPercent = nil
+			m.state.InstallPendingIdle = false
 		}
 	} else {
 		m.availableRelease = nil
@@ -486,6 +762,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		m.state.AvailableVersion = nil
 		m.state.DownloadedVersion = nil
 		m.state.DownloadPercent = nil
+		m.state.InstallPendingIdle = false
 		m.state.ReleaseNotes = []ReleaseNote{}
 		m.state.OmittedReleaseCount = 0
 	}
@@ -493,6 +770,9 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	m.mu.Unlock()
 
 	m.publish(snap)
+	if snap.Status == "downloaded" {
+		m.wakeIdleLoop()
+	}
 	return CheckResult{Checked: true, State: snap}
 }
 
@@ -523,9 +803,12 @@ func (m *Manager) SetChannel(ctx context.Context, channel string) State {
 	m.state.Channel = channel
 	m.availableRelease = nil
 	m.downloadedPath = ""
+	m.lastAutoDownloadFailedVer = ""
+	m.autoInstallAttemptedVer = ""
 	m.state.AvailableVersion = nil
 	m.state.DownloadedVersion = nil
 	m.state.DownloadPercent = nil
+	m.state.InstallPendingIdle = false
 	m.state.ReleaseNotes = []ReleaseNote{}
 	m.state.OmittedReleaseCount = 0
 	m.state.ErrorContext = nil
@@ -714,6 +997,7 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	donePct := 100.0
 	m.mu.Lock()
 	m.downloadedPath = finalPath
+	m.lastAutoDownloadFailedVer = ""
 	m.state.Status = "downloaded"
 	m.state.AvailableVersion = strPtr(version)
 	m.state.DownloadedVersion = strPtr(version)
@@ -725,6 +1009,7 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	m.mu.Unlock()
 
 	m.publish(snap)
+	m.wakeIdleLoop()
 	return ActionResult{Accepted: true, Completed: true, State: snap}
 }
 
@@ -756,19 +1041,35 @@ func (m *Manager) failDownload(message string, canRetry bool) ActionResult {
 	return ActionResult{Accepted: true, Completed: false, State: snap}
 }
 
-// InstallUpdate verifies the downloaded update file and launches it via the OS opener.
-func (m *Manager) InstallUpdate(_ context.Context, expectedVersion string) ActionResult {
+// InstallUpdate verifies the downloaded update file and applies it in-place (with automatic restart),
+// falling back to launching the installer via the OS opener when in-place replacement is not applicable.
+func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) ActionResult {
 	if !m.enabled {
 		return ActionResult{Accepted: false, Completed: false, State: m.State()}
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	m.mu.RLock()
+	m.mu.Lock()
+	if m.installing {
+		snap := cloneState(m.state)
+		m.mu.Unlock()
+		return ActionResult{Accepted: false, Completed: false, State: snap}
+	}
 	filePath := m.downloadedPath
 	var downloadedVer string
 	if m.state.DownloadedVersion != nil {
 		downloadedVer = *m.state.DownloadedVersion
 	}
-	m.mu.RUnlock()
+	m.installing = true
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		m.installing = false
+		m.mu.Unlock()
+	}()
 
 	if filePath == "" || downloadedVer == "" {
 		return m.failInstall("No downloaded update is ready to install.", false)
@@ -782,11 +1083,35 @@ func (m *Manager) InstallUpdate(_ context.Context, expectedVersion string) Actio
 	if !regularFileExists(filePath) {
 		return m.failInstall("Downloaded update file is missing. Please download the update again.", true)
 	}
+
+	if m.selfInstall != nil {
+		err := m.selfInstall(ctx, filePath)
+		if err == nil {
+			m.mu.Lock()
+			m.state.InstallPendingIdle = false
+			snap := cloneState(m.state)
+			m.mu.Unlock()
+			m.publish(snap)
+			if m.requestQuit != nil {
+				go m.requestQuit()
+			}
+			return ActionResult{Accepted: true, Completed: true, State: snap}
+		}
+		if !errors.Is(err, errFallbackToOpener) {
+			return m.failInstall(fmt.Sprintf("Failed to apply update: %v", err), true)
+		}
+	}
+
 	if err := m.openInstaller(filePath); err != nil {
 		return m.failInstall(fmt.Sprintf("Failed to open update installer: %v", err), true)
 	}
 
-	return ActionResult{Accepted: true, Completed: true, State: m.State()}
+	m.mu.Lock()
+	m.state.InstallPendingIdle = false
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+	m.publish(snap)
+	return ActionResult{Accepted: true, Completed: true, State: snap}
 }
 
 func (m *Manager) failInstall(message string, canRetry bool) ActionResult {
@@ -1092,5 +1417,25 @@ func cloneState(s State) State {
 		Message:                      cloneStrPtr(s.Message),
 		ErrorContext:                 cloneStrPtr(s.ErrorContext),
 		CanRetry:                     s.CanRetry,
+		AutoDownload:                 s.AutoDownload,
+		AutoInstallOnIdle:            s.AutoInstallOnIdle,
+		InstallPendingIdle:           s.InstallPendingIdle,
 	}
+}
+
+func fileMatchesSHA256(filePath string, expectedSHA string) bool {
+	expected := strings.TrimSpace(expectedSHA)
+	if expected == "" {
+		return true
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expected)
 }

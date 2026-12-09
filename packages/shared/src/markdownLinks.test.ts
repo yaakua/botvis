@@ -5,6 +5,7 @@ import { extractMarkdownLinkHrefs, resolveMarkdownFileLinkTarget } from "./markd
 
 import {
   inlineCodeFilePathCandidate,
+  inlineCodeWebUrlCandidate,
   isMarkdownFileLinkLabel,
   parseMarkdownFileLink,
 } from "./markdownLinks.ts";
@@ -65,6 +66,38 @@ describe("inlineCodeFilePathCandidate", () => {
     ["/Users/me/notes with spaces.md", "/Users/me/notes with spaces.md"],
   ])("distinguishes file paths from code and hostnames in %s", (source, candidate) => {
     expect(inlineCodeFilePathCandidate(source)).toBe(candidate);
+  });
+});
+
+describe("inlineCodeWebUrlCandidate", () => {
+  it.each([
+    ["https://asset-hub.local.youidian.com", "https://asset-hub.local.youidian.com"],
+    ["http://localhost:4321", "http://localhost:4321"],
+    ["  https://example.com/docs?q=1#top  ", "https://example.com/docs?q=1#top"],
+    ["http://127.0.0.1:8080/health", "http://127.0.0.1:8080/health"],
+    ["http://[::1]:3000/api", "http://[::1]:3000/api"],
+    ["HTTP://LOCALHOST:3000", "HTTP://LOCALHOST:3000"],
+  ])("recognizes %s as an inline code web URL", (source, expected) => {
+    expect(inlineCodeWebUrlCandidate(source)).toBe(expected);
+  });
+
+  it.each([
+    "http://",
+    "https://",
+    "https://*.example.com",
+    "https://example..com",
+    "https://<host>/api",
+    "https://{domain}/callback",
+    "https://example.com --header foo",
+    "curl https://example.com",
+    "//example.com/path",
+    "file:///tmp/example.txt",
+    "mailto:hello@example.com",
+    "javascript:alert(1)",
+    "apps/web/src/App.tsx",
+    "",
+  ])("rejects non-web or template inline code %s", (source) => {
+    expect(inlineCodeWebUrlCandidate(source)).toBeNull();
   });
 });
 

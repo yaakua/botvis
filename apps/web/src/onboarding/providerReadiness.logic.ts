@@ -1,4 +1,9 @@
 import type { ExecutionEnvironmentPlatformOs, ServerProvider } from "@t3tools/contracts";
+import {
+  claudeMirrorInstallScriptUrl,
+  codexMirrorInstallScriptUrl,
+  DEFAULT_CLI_MIRROR_BASE_URL,
+} from "@t3tools/shared/cliMirror";
 
 export function getOnboardingProviderState(provider: ServerProvider | undefined) {
   if (provider === undefined) return "checking";
@@ -12,15 +17,16 @@ export function getOnboardingProviderState(provider: ServerProvider | undefined)
   return "attention";
 }
 
-// These need no Node/npm and install where provider maintenance recognizes native binaries.
+// These need no Node/npm, download from Botvis's R2 mirror (with official fallback),
+// and install where provider maintenance recognizes native binaries.
 const NATIVE_INSTALL_COMMANDS = {
   claudeAgent: {
-    windows: "irm https://claude.ai/install.ps1 | iex",
-    posix: "curl -fsSL https://claude.ai/install.sh | bash",
+    windows: `irm ${claudeMirrorInstallScriptUrl(DEFAULT_CLI_MIRROR_BASE_URL, "windows")} | iex`,
+    posix: `curl -fsSL ${claudeMirrorInstallScriptUrl(DEFAULT_CLI_MIRROR_BASE_URL, "posix")} | bash`,
   },
   codex: {
-    windows: "irm https://chatgpt.com/codex/install.ps1 | iex",
-    posix: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+    windows: `irm ${codexMirrorInstallScriptUrl(DEFAULT_CLI_MIRROR_BASE_URL, "windows")} | iex`,
+    posix: `curl -fsSL ${codexMirrorInstallScriptUrl(DEFAULT_CLI_MIRROR_BASE_URL, "posix")} | sh`,
   },
 } as const;
 

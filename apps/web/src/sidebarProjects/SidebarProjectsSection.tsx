@@ -281,6 +281,7 @@ export function SidebarProjectsSection(props: {
             <>
               <SidebarSectionHeaderAction
                 label={gt("Manage projects")}
+                tooltip={gt("Manage projects: view, scan, import, or delete")}
                 track="sidebar.manage_projects"
                 onClick={() => {
                   if (isMobile) setOpenMobile(false);
@@ -294,6 +295,7 @@ export function SidebarProjectsSection(props: {
               </SidebarSectionHeaderAction>
               <SidebarSectionHeaderAction
                 label={gt("Add project")}
+                tooltip={gt("Add project: open folder, scan root directory, or clone")}
                 track="sidebar.add_project"
                 onClick={onAddProject}
               >

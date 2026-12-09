@@ -745,6 +745,7 @@ interface ProviderInstanceCardProps {
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
+  readonly listQuickAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
   readonly runtime?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
@@ -826,6 +827,7 @@ export function ProviderInstanceCard({
   onUpdate,
   onDelete,
   headerAction,
+  listQuickAction,
   setup,
   runtime,
   hiddenModels,
@@ -1368,6 +1370,7 @@ export function ProviderInstanceCard({
             </span>
           </div>
           <span className="pointer-events-none relative flex h-5 shrink-0 items-center gap-1 *:pointer-events-auto">
+            {listQuickAction}
             {projectOverride?.value !== undefined ? (
               <span className="flex items-center">
                 <ProjectOverrideInheritance
@@ -2014,7 +2017,26 @@ export function ProviderInstanceCard({
     return (
       <>
         <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-          <SettingsRow title={gt("Status")} status={overviewStatusContent} />
+          <SettingsRow
+            title={gt("Status")}
+            status={overviewStatusContent}
+            control={
+              !readOnly &&
+              enabled &&
+              hasAccountSection &&
+              liveProvider &&
+              (!liveProvider.installed || liveProvider.auth.status === "unauthenticated") ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onSelectDetailSection("account")}
+                >
+                  {!liveProvider.installed ? gt("Install CLI") : gt("Sign in")}
+                </Button>
+              ) : undefined
+            }
+          />
           <SettingsRow
             title={gt("Display name")}
             control={

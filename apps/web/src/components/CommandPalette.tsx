@@ -128,6 +128,7 @@ import { setSidebarViewMode } from "../sidebarViewMode/sidebarViewMode";
 import { readLocalApi } from "../localApi";
 import { threadLinkOrigin } from "../threadLinks/threadLinkOrigin";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
+import { DirectoryScanDialog } from "../projectManagement/DirectoryScanDialog";
 import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
@@ -350,6 +351,10 @@ const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
   const state = useCommandPaletteStore();
+  const [directoryScanTarget, setDirectoryScanTarget] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string | null;
+  } | null>(null);
   const setOpen = (open: boolean) => dispatchCommandPalette({ _tag: "SetOpen", open });
   const openChildSearch = (mode: "files" | "content", context: CommandPaletteReturnContext) =>
     dispatchCommandPalette({ _tag: "OpenChildSearch", mode, context });
@@ -383,9 +388,18 @@ export function CommandPalette({ children }: { children: ReactNode }) {
           openIntent={state.openIntent}
           setOpen={setOpen}
           openChildSearch={openChildSearch}
+          onOpenDirectoryScan={setDirectoryScanTarget}
           initialContext={state.restoredSearch}
         />
       </CommandDialog>
+      <DirectoryScanDialog
+        open={directoryScanTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDirectoryScanTarget(null);
+        }}
+        environmentId={directoryScanTarget?.environmentId ?? null}
+        environmentLabel={directoryScanTarget?.environmentLabel ?? null}
+      />
     </ComposerHandleContext>
   );
 }
@@ -399,6 +413,10 @@ function CommandPaletteDialog(props: {
     mode: "files" | "content",
     context: CommandPaletteReturnContext,
   ) => void;
+  readonly onOpenDirectoryScan: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string | null;
+  }) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const gt = useGT();
@@ -441,6 +459,7 @@ function CommandPaletteDialog(props: {
           openIntent={props.openIntent}
           setOpen={props.setOpen}
           openChildSearch={props.openChildSearch}
+          onOpenDirectoryScan={props.onOpenDirectoryScan}
           initialContext={props.initialContext}
         />
       )}
@@ -455,6 +474,10 @@ function OpenCommandPaletteDialog(props: {
     mode: "files" | "content",
     context: CommandPaletteReturnContext,
   ) => void;
+  readonly onOpenDirectoryScan: (target: {
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string | null;
+  }) => void;
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const gt = useGT();
@@ -1168,6 +1191,31 @@ function OpenCommandPaletteDialog(props: {
         keepOpen: true,
         run: async () => {
           await startAddProjectBrowse(environmentId);
+        },
+      },
+      {
+        kind: "action",
+        value: `action:add-project:${environmentId}:scan-directory`,
+        searchTerms: [
+          "scan",
+          "root",
+          "directory",
+          "folder",
+          "batch",
+          "multiple",
+          "import",
+          "discover",
+          "projects",
+          "repositories",
+        ],
+        title: gt("Scan project root directory"),
+        description: gt("Scan a root folder and import multiple projects at once"),
+        icon: <FolderSearchIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          props.onOpenDirectoryScan({
+            environmentId,
+            environmentLabel: environmentLabelById.get(environmentId) ?? null,
+          });
         },
       },
     ];
