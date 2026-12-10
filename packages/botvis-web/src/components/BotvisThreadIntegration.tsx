@@ -49,6 +49,7 @@ import type {
   ExperimentalWebComposerRecipientContext,
 } from "~/product/WebFeature";
 import { useProjects, useQuietThreadProjection } from "~/state/entities";
+import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -64,6 +65,7 @@ import {
 } from "../api.ts";
 import {
   bumpBotvisEventVersion,
+  getBotvisStoreSnapshot,
   openBotvisHostScheduleDrawer,
   openBotvisQuickCommandLogDrawer,
   openBotvisScheduleDrawer,
@@ -76,6 +78,7 @@ import {
   subscribeBotvisRefresh,
   syncBotvisBots,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -151,15 +154,27 @@ const EMPTY_SNAPSHOT: BotvisSharedSnapshot = {
   loaded: false,
 };
 
-let sharedSnapshot: BotvisSharedSnapshot = EMPTY_SNAPSHOT;
+const sharedSnapshotByEnvKey = new Map<string, BotvisSharedSnapshot>();
 const snapshotListeners = new Set<() => void>();
-let inFlightSnapshotSync: Promise<void> | null = null;
+const inFlightSnapshotSyncByEnvKey = new Map<string, Promise<void>>();
 const inFlightManagedBotProjects = new Map<string, Promise<void>>();
 const inFlightBotSchedules = new Map<string, Promise<void>>();
 const baseUrlByEnvironmentId = new Map<string, string>();
 let cachedRecipientLocale: BotvisLocale = normalizeBotvisLocale(
   typeof navigator !== "undefined" ? navigator.language : undefined,
 );
+
+function normalizeSnapshotEnvKey(environmentId?: EnvironmentId | null): string {
+  if (environmentId !== undefined) {
+    return environmentId ? String(environmentId) : "";
+  }
+  const activeId = getBotvisStoreSnapshot().activeEnvironmentId;
+  return activeId ? String(activeId) : "";
+}
+
+function getSharedSnapshotForEnvKey(envKey: string): BotvisSharedSnapshot {
+  return sharedSnapshotByEnvKey.get(envKey) ?? EMPTY_SNAPSHOT;
+}
 
 function notifySnapshotListeners(): void {
   for (const listener of snapshotListeners) {
@@ -174,21 +189,29 @@ function subscribeSharedSnapshot(listener: () => void): () => void {
   };
 }
 
-function getSharedSnapshot(): BotvisSharedSnapshot {
-  return sharedSnapshot;
-}
-
-export function useBotvisSharedSnapshot(): BotvisSharedSnapshot {
-  return useSyncExternalStore(subscribeSharedSnapshot, getSharedSnapshot, getSharedSnapshot);
+export function useBotvisSharedSnapshot(
+  environmentId?: EnvironmentId | null,
+): BotvisSharedSnapshot {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
+  const envKey = targetEnvironmentId ? String(targetEnvironmentId) : "";
+  const getSnapshot = useCallback(() => getSharedSnapshotForEnvKey(envKey), [envKey]);
+  return useSyncExternalStore(subscribeSharedSnapshot, getSnapshot, getSnapshot);
 }
 
 export async function ensureBotvisSnapshotSynced(
   api: BotvisApiClient,
-  options?: { readonly force?: boolean | undefined },
+  options?: {
+    readonly force?: boolean | undefined;
+    readonly environmentId?: EnvironmentId | null | undefined;
+  },
 ): Promise<void> {
-  if (sharedSnapshot.loaded && !options?.force) return;
-  if (inFlightSnapshotSync && !options?.force) {
-    await inFlightSnapshotSync;
+  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const current = getSharedSnapshotForEnvKey(envKey);
+  if (current.loaded && !options?.force) return;
+  const existingInFlight = inFlightSnapshotSyncByEnvKey.get(envKey);
+  if (existingInFlight && !options?.force) {
+    await existingInFlight;
     return;
   }
   const run = (async () => {
@@ -199,14 +222,16 @@ export async function ensureBotvisSnapshotSynced(
         api.listSchedules().catch(() => null),
       ]);
       if (bots === null && projects === null && schedules === null) return;
-      sharedSnapshot = {
-        ...sharedSnapshot,
-        bots: bots ?? sharedSnapshot.bots,
-        projects: projects ?? sharedSnapshot.projects,
-        schedules: schedules ?? sharedSnapshot.schedules,
+      const latest = getSharedSnapshotForEnvKey(envKey);
+      sharedSnapshotByEnvKey.set(envKey, {
+        ...latest,
+        bots: bots ?? latest.bots,
+        projects: projects ?? latest.projects,
+        schedules: schedules ?? latest.schedules,
         loaded: true,
-      };
-      if (bots !== null) {
+      });
+      const activeEnvKey = normalizeSnapshotEnvKey();
+      if (bots !== null && envKey === activeEnvKey) {
         syncBotvisBots(bots);
       }
       notifySnapshotListeners();
@@ -214,70 +239,84 @@ export async function ensureBotvisSnapshotSynced(
       // Leave snapshot intact on transient errors.
     }
   })().finally(() => {
-    if (inFlightSnapshotSync === run) {
-      inFlightSnapshotSync = null;
+    if (inFlightSnapshotSyncByEnvKey.get(envKey) === run) {
+      inFlightSnapshotSyncByEnvKey.delete(envKey);
     }
   });
-  inFlightSnapshotSync = run;
+  inFlightSnapshotSyncByEnvKey.set(envKey, run);
   await run;
 }
 
 function ensureManagedProjectsForBot(
   api: BotvisApiClient,
   botId: string,
-  options?: { readonly force?: boolean | undefined },
+  options?: {
+    readonly force?: boolean | undefined;
+    readonly environmentId?: EnvironmentId | null | undefined;
+  },
 ): void {
   if (!botId) return;
-  if (!options?.force && sharedSnapshot.managedProjectIdsByBot[botId]) return;
-  if (inFlightManagedBotProjects.has(botId)) return;
+  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const current = getSharedSnapshotForEnvKey(envKey);
+  if (!options?.force && current.managedProjectIdsByBot[botId]) return;
+  const inFlightKey = `${envKey}::${botId}`;
+  if (inFlightManagedBotProjects.has(inFlightKey)) return;
   const run = api
     .getBotProjects(botId)
     .then((res) => {
-      sharedSnapshot = {
-        ...sharedSnapshot,
+      const latest = getSharedSnapshotForEnvKey(envKey);
+      sharedSnapshotByEnvKey.set(envKey, {
+        ...latest,
         managedProjectIdsByBot: {
-          ...sharedSnapshot.managedProjectIdsByBot,
+          ...latest.managedProjectIdsByBot,
           [botId]: new Set(res.projects.map((project) => project.id)),
         },
-      };
+      });
       notifySnapshotListeners();
     })
     .catch(() => {
       // Fall back to all active projects if scoped list fails.
     })
     .finally(() => {
-      inFlightManagedBotProjects.delete(botId);
+      inFlightManagedBotProjects.delete(inFlightKey);
     });
-  inFlightManagedBotProjects.set(botId, run);
+  inFlightManagedBotProjects.set(inFlightKey, run);
 }
 
 function ensureSchedulesForBot(
   api: BotvisApiClient,
   botId: string,
-  options?: { readonly force?: boolean | undefined },
+  options?: {
+    readonly force?: boolean | undefined;
+    readonly environmentId?: EnvironmentId | null | undefined;
+  },
 ): void {
   if (!botId) return;
-  if (!options?.force && sharedSnapshot.schedulesByBot[botId]) return;
-  if (inFlightBotSchedules.has(botId)) return;
+  const envKey = normalizeSnapshotEnvKey(options?.environmentId);
+  const current = getSharedSnapshotForEnvKey(envKey);
+  if (!options?.force && current.schedulesByBot[botId]) return;
+  const inFlightKey = `${envKey}::${botId}`;
+  if (inFlightBotSchedules.has(inFlightKey)) return;
   const run = api
     .listBotSchedules(botId)
     .then((schedules) => {
-      sharedSnapshot = {
-        ...sharedSnapshot,
+      const latest = getSharedSnapshotForEnvKey(envKey);
+      sharedSnapshotByEnvKey.set(envKey, {
+        ...latest,
         schedulesByBot: {
-          ...sharedSnapshot.schedulesByBot,
+          ...latest.schedulesByBot,
           [botId]: schedules,
         },
-      };
+      });
       notifySnapshotListeners();
     })
     .catch(() => {
       // Keep existing cached schedules on transient errors.
     })
     .finally(() => {
-      inFlightBotSchedules.delete(botId);
+      inFlightBotSchedules.delete(inFlightKey);
     });
-  inFlightBotSchedules.set(botId, run);
+  inFlightBotSchedules.set(inFlightKey, run);
 }
 
 interface ThreadContextCacheState {
@@ -295,8 +334,16 @@ let threadContextCache: ThreadContextCacheState = {
 const threadContextListeners = new Set<() => void>();
 const inFlightThreadContext = new Map<string, Promise<ThreadBotvisContextResponse | null>>();
 
-function makeThreadContextKey(threadId: string, projectId?: string | null): string {
-  return `${threadId}::${projectId?.trim() ?? ""}`;
+function makeThreadContextKey(
+  threadId: string,
+  projectId?: string | null,
+  environmentId?: EnvironmentId | null,
+): string {
+  return `${environmentId ? String(environmentId) : ""}::${threadId}::${projectId?.trim() ?? ""}`;
+}
+
+function makeThreadLatestKey(threadId: string, environmentId?: EnvironmentId | null): string {
+  return `${environmentId ? String(environmentId) : ""}::${threadId}`;
 }
 
 function notifyThreadContextListeners(): void {
@@ -320,15 +367,20 @@ export async function refreshBotvisThreadContext(
   api: BotvisApiClient,
   threadId: string,
   projectId?: string | null,
+  environmentId?: EnvironmentId | null,
 ): Promise<ThreadBotvisContextResponse | null> {
   const trimmedThreadId = threadId.trim();
   if (!trimmedThreadId || trimmedThreadId.startsWith("botvis:draft:")) {
     return null;
   }
 
+  const latestKey = makeThreadLatestKey(trimmedThreadId, environmentId);
   const effectiveProjectId =
-    projectId?.trim() || threadContextCache.projectHintByThreadId[trimmedThreadId] || null;
-  const key = makeThreadContextKey(trimmedThreadId, effectiveProjectId);
+    projectId?.trim() ||
+    threadContextCache.projectHintByThreadId[latestKey] ||
+    threadContextCache.projectHintByThreadId[trimmedThreadId] ||
+    null;
+  const key = makeThreadContextKey(trimmedThreadId, effectiveProjectId, environmentId);
   const existingInFlight = inFlightThreadContext.get(key);
   if (existingInFlight) {
     return existingInFlight;
@@ -344,11 +396,11 @@ export async function refreshBotvisThreadContext(
         },
         latestByThreadId: {
           ...threadContextCache.latestByThreadId,
-          [trimmedThreadId]: response,
+          [latestKey]: response,
         },
         projectHintByThreadId: {
           ...threadContextCache.projectHintByThreadId,
-          ...(effectiveProjectId !== null ? { [trimmedThreadId]: effectiveProjectId } : {}),
+          ...(effectiveProjectId !== null ? { [latestKey]: effectiveProjectId } : {}),
         },
       };
       notifyThreadContextListeners();
@@ -368,11 +420,12 @@ export async function refreshBotvisThreadContext(
 export function useBotvisThreadContext(
   threadId: string | null | undefined,
   projectId?: string | null | undefined,
+  environmentId?: EnvironmentId | null | undefined,
 ): {
   readonly context: ThreadBotvisContextResponse | null;
   readonly refresh: () => Promise<void>;
 } {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const state = useSyncExternalStore(
     subscribeThreadContextStore,
     getThreadContextSnapshot,
@@ -383,18 +436,25 @@ export function useBotvisThreadContext(
 
   const refresh = useCallback(async () => {
     if (!normalizedThreadId || normalizedThreadId.startsWith("botvis:draft:")) return;
-    await refreshBotvisThreadContext(api, normalizedThreadId, normalizedProjectId);
-  }, [api, normalizedProjectId, normalizedThreadId]);
+    await refreshBotvisThreadContext(api, normalizedThreadId, normalizedProjectId, environmentId);
+  }, [api, environmentId, normalizedProjectId, normalizedThreadId]);
 
-  useBotvisRefreshEffect(refresh);
+  useBotvisRefreshEffect(refresh, environmentId);
 
   const context = useMemo(() => {
     if (!normalizedThreadId || normalizedThreadId.startsWith("botvis:draft:")) {
       return null;
     }
-    const exactKey = makeThreadContextKey(normalizedThreadId, normalizedProjectId);
-    return state.byExactKey[exactKey] ?? state.latestByThreadId[normalizedThreadId] ?? null;
-  }, [normalizedProjectId, normalizedThreadId, state.byExactKey, state.latestByThreadId]);
+    const exactKey = makeThreadContextKey(normalizedThreadId, normalizedProjectId, environmentId);
+    const latestKey = makeThreadLatestKey(normalizedThreadId, environmentId);
+    return state.byExactKey[exactKey] ?? state.latestByThreadId[latestKey] ?? null;
+  }, [
+    environmentId,
+    normalizedProjectId,
+    normalizedThreadId,
+    state.byExactKey,
+    state.latestByThreadId,
+  ]);
 
   return { context, refresh };
 }
@@ -409,28 +469,30 @@ const lastDispatchedTargetByRecipientId = new Map<string, DispatchedTargetRecord
 
 function getBotvisApiForEnvironment(environmentId: EnvironmentId): BotvisApiClient {
   const baseUrl = baseUrlByEnvironmentId.get(String(environmentId)) ?? "";
-  return createBotvisApiClient({ baseUrl });
+  return createBotvisApiClient({ baseUrl, fetchImpl: createEnvironmentFetch(environmentId) });
 }
 
 export function subscribeBotvisComposerRecipients(
   environmentId: EnvironmentId,
   onChange: () => void,
 ): () => void {
+  const envKey = String(environmentId);
   const api = getBotvisApiForEnvironment(environmentId);
-  void ensureBotvisSnapshotSynced(api);
+  void ensureBotvisSnapshotSynced(api, { environmentId });
 
   const stopSnapshot = subscribeSharedSnapshot(onChange);
   const stopContext = subscribeThreadContextStore(onChange);
   const stopRefresh = subscribeBotvisRefresh(() => {
-    void ensureBotvisSnapshotSynced(api, { force: true });
-    for (const botId of Object.keys(sharedSnapshot.managedProjectIdsByBot)) {
-      ensureManagedProjectsForBot(api, botId, { force: true });
+    void ensureBotvisSnapshotSynced(api, { force: true, environmentId });
+    const snapshot = getSharedSnapshotForEnvKey(envKey);
+    for (const botId of Object.keys(snapshot.managedProjectIdsByBot)) {
+      ensureManagedProjectsForBot(api, botId, { force: true, environmentId });
     }
-    for (const botId of Object.keys(sharedSnapshot.schedulesByBot)) {
-      ensureSchedulesForBot(api, botId, { force: true });
+    for (const botId of Object.keys(snapshot.schedulesByBot)) {
+      ensureSchedulesForBot(api, botId, { force: true, environmentId });
     }
     onChange();
-  });
+  }, environmentId);
 
   return () => {
     stopSnapshot();
@@ -469,8 +531,12 @@ function getBotRecipientIcon(bot: BotRosterItem): RecipientIconComponent {
   return BotRecipientIcon;
 }
 
-function getProjectRecipientIcon(project: ProjectInstance): RecipientIconComponent {
+function getProjectRecipientIcon(
+  project: ProjectInstance,
+  environmentId: EnvironmentId,
+): RecipientIconComponent {
   const cacheKey = [
+    String(environmentId),
     project.id,
     project.name,
     project.realPath ?? "",
@@ -493,7 +559,13 @@ function getProjectRecipientIcon(project: ProjectInstance): RecipientIconCompone
   const ProjectRecipientIcon: RecipientIconComponent = function ProjectRecipientIcon({
     className,
   }) {
-    return <BotvisProjectIcon project={target} className={cn("size-4 shrink-0", className)} />;
+    return (
+      <BotvisProjectIcon
+        project={target}
+        environmentId={environmentId}
+        className={cn("size-4 shrink-0", className)}
+      />
+    );
   };
   projectRecipientIconCache.set(cacheKey, ProjectRecipientIcon);
   return ProjectRecipientIcon;
@@ -502,37 +574,38 @@ function getProjectRecipientIcon(project: ProjectInstance): RecipientIconCompone
 export function botvisComposerRecipients(
   context: ExperimentalWebComposerRecipientContext,
 ): ReadonlyArray<ExperimentalWebComposerRecipient> {
+  const envKey = String(context.environmentId);
   const api = getBotvisApiForEnvironment(context.environmentId);
-  if (!sharedSnapshot.loaded) {
-    void ensureBotvisSnapshotSynced(api);
+  const snapshot = getSharedSnapshotForEnvKey(envKey);
+  if (!snapshot.loaded) {
+    void ensureBotvisSnapshotSynced(api, { environmentId: context.environmentId });
   }
 
   const rawThreadId = context.threadId ? String(context.threadId) : null;
-  const threadCtx = rawThreadId ? (threadContextCache.latestByThreadId[rawThreadId] ?? null) : null;
+  const latestKey = rawThreadId ? makeThreadLatestKey(rawThreadId, context.environmentId) : null;
+  const threadCtx = latestKey ? (threadContextCache.latestByThreadId[latestKey] ?? null) : null;
   const currentBotId =
     threadCtx?.bot?.id ??
     (rawThreadId?.startsWith("botvis:draft:") ? rawThreadId.slice("botvis:draft:".length) : null);
   const currentProjectId =
     threadCtx?.project?.id ??
-    (rawThreadId ? (threadContextCache.projectHintByThreadId[rawThreadId] ?? null) : null);
+    (latestKey ? (threadContextCache.projectHintByThreadId[latestKey] ?? null) : null);
   const currentWorkspaceRoot = threadCtx?.project?.workspaceRoot ?? null;
 
-  if (currentBotId && !sharedSnapshot.managedProjectIdsByBot[currentBotId]) {
-    ensureManagedProjectsForBot(api, currentBotId);
+  if (currentBotId && !snapshot.managedProjectIdsByBot[currentBotId]) {
+    ensureManagedProjectsForBot(api, currentBotId, { environmentId: context.environmentId });
   }
-  if (currentBotId && !sharedSnapshot.schedulesByBot[currentBotId]) {
-    ensureSchedulesForBot(api, currentBotId);
+  if (currentBotId && !snapshot.schedulesByBot[currentBotId]) {
+    ensureSchedulesForBot(api, currentBotId, { environmentId: context.environmentId });
   }
 
-  const uiStoreBots = sharedSnapshot.bots;
+  const uiStoreBots = snapshot.bots;
   const managedProjectIds = currentBotId
-    ? (sharedSnapshot.managedProjectIdsByBot[currentBotId] ?? null)
+    ? (snapshot.managedProjectIdsByBot[currentBotId] ?? null)
     : null;
-  const botSchedules = currentBotId ? (sharedSnapshot.schedulesByBot[currentBotId] ?? []) : [];
+  const botSchedules = currentBotId ? (snapshot.schedulesByBot[currentBotId] ?? []) : [];
   const allSchedules =
-    sharedSnapshot.schedules.length > 0
-      ? [...botSchedules, ...sharedSnapshot.schedules]
-      : botSchedules;
+    snapshot.schedules.length > 0 ? [...botSchedules, ...snapshot.schedules] : botSchedules;
 
   return buildBotvisComposerRecipients({
     threadId: rawThreadId,
@@ -540,14 +613,14 @@ export function botvisComposerRecipients(
     currentProjectWorkspaceRoot: currentWorkspaceRoot,
     currentBotId,
     bots: uiStoreBots,
-    projects: sharedSnapshot.projects,
+    projects: snapshot.projects,
     managedProjectIds,
     schedules: allSchedules,
     locale: cachedRecipientLocale,
     botIcon: BotIcon,
     getBotIcon: getBotRecipientIcon,
     projectIcon: FolderGit2Icon,
-    getProjectIcon: getProjectRecipientIcon,
+    getProjectIcon: (project) => getProjectRecipientIcon(project, context.environmentId),
     scheduleIcon: CalendarClockIcon,
     sendToBot: async (bot, text) => {
       const targetThreadId =
@@ -568,9 +641,9 @@ export function botvisComposerRecipients(
           taskId: result.taskId,
         });
       }
-      bumpBotvisEventVersion();
+      bumpBotvisEventVersion(context.environmentId);
       if (rawThreadId && !rawThreadId.startsWith("botvis:draft:")) {
-        await refreshBotvisThreadContext(api, rawThreadId, currentProjectId);
+        await refreshBotvisThreadContext(api, rawThreadId, currentProjectId, context.environmentId);
       }
       return { repliesHere: false };
     },
@@ -626,7 +699,7 @@ function useSyncBotvisComposerMetadata(
   threadId: string,
   projectId: string | null,
 ): void {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const locale = useBotvisLocale();
   const baseUrl = useEnvironmentHttpBaseUrl(environmentId);
 
@@ -636,18 +709,19 @@ function useSyncBotvisComposerMetadata(
     cachedRecipientLocale = locale;
     baseUrlByEnvironmentId.set(String(environmentId), baseUrl ?? "");
     if (threadId && projectId) {
+      const latestKey = makeThreadLatestKey(threadId, environmentId);
       threadContextCache = {
         ...threadContextCache,
         projectHintByThreadId: {
           ...threadContextCache.projectHintByThreadId,
-          [threadId]: projectId,
+          [latestKey]: projectId,
         },
       };
     }
     if (localeChanged) {
       notifySnapshotListeners();
     }
-    void ensureBotvisSnapshotSynced(api);
+    void ensureBotvisSnapshotSynced(api, { environmentId });
   }, [api, baseUrl, environmentId, locale, projectId, threadId]);
 }
 
@@ -690,7 +764,7 @@ export function BotModeSidebarStatusPanel(props: {
 }) {
   const t = useBotvisText();
   const navigate = useNavigate();
-  const api = useBotvisApi();
+  const api = useBotvisApi(props.environmentId);
   const botStore = useBotvisStore();
   const [panelDataByBot, setPanelDataByBot] = useState<
     Readonly<Record<string, BotPanelDataSnapshot>>
@@ -785,7 +859,7 @@ export function BotModeSidebarStatusPanel(props: {
     }
   }, [api, props.botId]);
 
-  useBotvisRefreshEffect(loadBotPanelData);
+  useBotvisRefreshEffect(loadBotPanelData, props.environmentId);
 
   const mergedBotTasks = useMemo(() => {
     const map = new Map<string, ReturnType<typeof convertTasksToInboxTasks>[number]>();
@@ -956,10 +1030,11 @@ export function BotModeSidebarStatusPanel(props: {
       openBotvisQuickCommandLogDrawer({
         commandId,
         runId,
+        environmentId: props.environmentId,
         onSendToAi: onInsertPrompt,
       });
     },
-    [onInsertPrompt],
+    [onInsertPrompt, props.environmentId],
   );
 
   const handleStopBackgroundTaskCb = useCallback(
@@ -1040,6 +1115,7 @@ export function BotModeSidebarStatusPanel(props: {
     (task: SessionBackgroundTaskItem) => {
       openBotvisSessionBackgroundLogDrawer({
         task,
+        environmentId: props.environmentId,
         onStop: handleStopBackgroundTaskCb,
         onRestart: async (bgTask) => {
           await handleRestartBackgroundTaskCb(bgTask);
@@ -1049,7 +1125,13 @@ export function BotModeSidebarStatusPanel(props: {
         onBackgroundChanged: loadBotPanelData,
       });
     },
-    [handleRestartBackgroundTaskCb, handleStopBackgroundTaskCb, loadBotPanelData, onInsertPrompt],
+    [
+      handleRestartBackgroundTaskCb,
+      handleStopBackgroundTaskCb,
+      loadBotPanelData,
+      onInsertPrompt,
+      props.environmentId,
+    ],
   );
 
   const effectiveManagedProjects = useMemo(
@@ -1251,14 +1333,18 @@ function MemoryProposalsInlineBar(props: {
 export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAccessoryProps) {
   const t = useBotvisText();
   const navigate = useNavigate();
-  const api = useBotvisApi();
-  const snapshot = useBotvisSharedSnapshot();
+  const api = useBotvisApi(props.environmentId);
+  const snapshot = useBotvisSharedSnapshot(props.environmentId);
   const rawThreadId = String(props.threadId);
   const rawProjectId = props.projectId ? String(props.projectId) : null;
 
   useSyncBotvisComposerMetadata(props.environmentId, rawThreadId, rawProjectId);
 
-  const { context, refresh } = useBotvisThreadContext(rawThreadId, rawProjectId);
+  const { context, refresh } = useBotvisThreadContext(
+    rawThreadId,
+    rawProjectId,
+    props.environmentId,
+  );
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
   const [busyQuickCommandId, setBusyQuickCommandId] = useState<string | null>(null);
   const [activeProjectAction, setActiveProjectAction] = useState<{
@@ -1510,7 +1596,12 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
               projects={snapshot.projects}
               busy={busyQuickCommandId === proposal.id}
               onResolve={handleResolveQuickCommand}
-              onViewCommand={(commandId) => openBotvisQuickCommandLogDrawer({ commandId })}
+              onViewCommand={(commandId) =>
+                openBotvisQuickCommandLogDrawer({
+                  commandId,
+                  environmentId: props.environmentId,
+                })
+              }
             />
           ))}
         </div>
@@ -1547,13 +1638,13 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
 export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFooterProps) {
   const t = useBotvisText();
   const navigate = useNavigate();
-  const api = useBotvisApi();
-  const snapshot = useBotvisSharedSnapshot();
+  const api = useBotvisApi(props.environmentId);
+  const snapshot = useBotvisSharedSnapshot(props.environmentId);
   const rawThreadId = String(props.threadId);
   const rawMessageId = String(props.messageId);
   const rawRunId = props.runId ? String(props.runId) : null;
 
-  const { context, refresh } = useBotvisThreadContext(rawThreadId);
+  const { context, refresh } = useBotvisThreadContext(rawThreadId, null, props.environmentId);
   const projection =
     useQuietThreadProjection({
       environmentId: props.environmentId,
@@ -1868,7 +1959,12 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
           projects={snapshot.projects}
           busy={busyAction}
           onResolve={handleResolveQuickCommand}
-          onViewCommand={(commandId) => openBotvisQuickCommandLogDrawer({ commandId })}
+          onViewCommand={(commandId) =>
+            openBotvisQuickCommandLogDrawer({
+              commandId,
+              environmentId: props.environmentId,
+            })
+          }
         />
       ) : null}
 

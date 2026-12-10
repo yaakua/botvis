@@ -32,7 +32,6 @@ import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { useProjects } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
@@ -84,6 +83,7 @@ import {
   syncBotvisConversations,
   upsertBotvisConversation,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -195,6 +195,11 @@ const TEMPLATE_ZH_MAP: Readonly<
 };
 
 export function BotvisHubView() {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  return <BotvisHubViewContent key={activeEnvironmentId ?? "__none__"} />;
+}
+
+function BotvisHubViewContent() {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const locale = useBotvisLocale();
@@ -215,14 +220,14 @@ export function BotvisHubView() {
   const { bots: liveBots, threads: liveThreads } = useLiveBotRoster();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const workspaceProjects = useProjects();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const activeEnvironmentId = useBotvisEnvironmentId();
 
   const workspaceSyncCandidates = useMemo(() => {
     const seen = new Set<string>();
     const list: Array<{ readonly name: string; readonly path: string }> = [];
     for (const project of workspaceProjects) {
       if (project.isScratch) continue;
-      if (primaryEnvironmentId && project.environmentId !== primaryEnvironmentId) continue;
+      if (activeEnvironmentId && project.environmentId !== activeEnvironmentId) continue;
       const trimmedPath = project.workspaceRoot.trim();
       if (
         !trimmedPath ||
@@ -235,7 +240,7 @@ export function BotvisHubView() {
       list.push({ name: project.title, path: trimmedPath });
     }
     return list;
-  }, [primaryEnvironmentId, workspaceProjects]);
+  }, [activeEnvironmentId, workspaceProjects]);
 
   const attemptedWorkspaceSyncRef = useRef<Set<string>>(new Set());
 

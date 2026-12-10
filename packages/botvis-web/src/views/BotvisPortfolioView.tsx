@@ -26,7 +26,6 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { AnimatedNumber, SlidingTabIndicator } from "~/components/ui/motion";
 import { useProjects } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { refreshProjectFaviconUrl } from "~/state/assets";
 import {
   Select,
@@ -54,6 +53,7 @@ import {
   bumpBotvisEventVersion,
   openBotvisTaskDrawer,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
@@ -116,7 +116,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
   const api = useBotvisApi();
   const t = useBotvisText();
   const workspaceProjects = useProjects();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryEnvironmentId = useBotvisEnvironmentId();
 
   const workspaceSyncCandidates = useMemo(() => {
     const seen = new Set<string>();

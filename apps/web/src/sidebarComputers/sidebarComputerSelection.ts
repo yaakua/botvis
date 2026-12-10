@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import { environmentCatalog } from "../connection/catalog";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { setActiveHostEnvironmentId } from "../state/activeHost";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import {
@@ -61,6 +62,9 @@ const getState = () => state;
 
 /** Shows one computer, or all of them, in the sidebar, Bots, Tasks and Workers. */
 export function selectSidebarComputer(choice: ComputerChoice) {
+  if (choice !== "all") {
+    setActiveHostEnvironmentId(choice);
+  }
   if (choice === state.saved) return;
   // A selection made on one computer can hold threads the next one hides.
   useThreadSelectionStore.getState().clearSelection();

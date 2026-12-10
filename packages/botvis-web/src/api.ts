@@ -3197,6 +3197,124 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       readonly onEvent: (event: DomainEvent) => void;
       readonly onStatus?: (status: BotvisSseStatus) => void;
     }): BotvisSseSubscription {
+      const useFetchStream = options.fetchImpl !== undefined || options.headers !== undefined;
+
+      if (useFetchStream) {
+        let closed = false;
+        let activeController: AbortController | null = null;
+        let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+        let attempt = 0;
+
+        const scheduleReconnect = () => {
+          if (closed) return;
+          handlers.onStatus?.("offline");
+          const delayMs = Math.min(15_000, 1_500 * Math.pow(1.6, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            void connectFetch();
+          }, delayMs);
+        };
+
+        const dispatchFrame = (frame: string) => {
+          if (!frame.trim() || closed) return;
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split(/\r?\n/)) {
+            if (rawLine.startsWith(":")) continue;
+            if (rawLine.startsWith("data:")) {
+              dataLines.push(rawLine.slice(5).replace(/^ /, ""));
+            }
+          }
+          if (dataLines.length === 0) return;
+          const payload = dataLines.join("\n").trim();
+          if (!payload || payload === "[DONE]") return;
+          try {
+            const parsed = JSON.parse(payload) as DomainEvent;
+            handlers.onEvent(parsed);
+          } catch {
+            // Ignore heartbeat / non-JSON comment frames.
+          }
+        };
+
+        const connectFetch = async () => {
+          if (closed) return;
+          handlers.onStatus?.("connecting");
+          const controller = new AbortController();
+          activeController = controller;
+          const headers: Record<string, string> = {
+            Accept: "text/event-stream",
+            ...(options.headers ? options.headers() : {}),
+          };
+          try {
+            const response = await fetchImpl(`${baseUrl}${BOTVIS_EVENTS_STREAM_PATH}`, {
+              method: "GET",
+              headers,
+              signal: controller.signal,
+            });
+            if (closed || controller.signal.aborted) return;
+            if (!response.ok) {
+              scheduleReconnect();
+              return;
+            }
+            attempt = 0;
+            handlers.onStatus?.("connected");
+
+            if (!response.body) {
+              const fullText = await response.text();
+              for (const frame of fullText.split(/\r?\n\r?\n/)) {
+                if (closed) return;
+                dispatchFrame(frame);
+              }
+              scheduleReconnect();
+              return;
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            for (;;) {
+              if (closed) break;
+              const { value, done } = await reader.read();
+              if (done || closed) break;
+              buffer += decoder.decode(value, { stream: true });
+              const frames = buffer.split(/\r?\n\r?\n/);
+              buffer = frames.pop() ?? "";
+              for (const frame of frames) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            buffer += decoder.decode();
+            if (!closed && buffer.trim()) {
+              for (const frame of buffer.split(/\r?\n\r?\n/)) {
+                if (closed) break;
+                dispatchFrame(frame);
+              }
+            }
+            if (!closed) {
+              scheduleReconnect();
+            }
+          } catch {
+            if (closed || controller.signal.aborted) return;
+            scheduleReconnect();
+          }
+        };
+
+        void connectFetch();
+
+        return {
+          close: () => {
+            closed = true;
+            if (reconnectTimer !== null) {
+              clearTimeout(reconnectTimer);
+              reconnectTimer = null;
+            }
+            activeController?.abort();
+            activeController = null;
+          },
+        };
+      }
+
       if (typeof EventSource === "undefined") {
         handlers.onStatus?.("offline");
         return { close: () => {} };

@@ -5,13 +5,13 @@ import type { Conversation, InboxTask, ProjectInstance } from "@botvis/contracts
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { usePrimaryEnvironment } from "~/state/environments";
 
 import type { BotRosterItem } from "../api.ts";
 import {
   openBotvisTaskDrawer,
   setBotvisWorkspaceMode,
   useBotvisApi,
+  useBotvisEnvironment,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
@@ -40,7 +40,7 @@ export function BotTasksTab({
   const api = useBotvisApi();
   const t = useBotvisText();
   const navigate = useNavigate();
-  const primaryEnvironment = usePrimaryEnvironment();
+  const primaryEnvironment = useBotvisEnvironment();
 
   const [activityTaskIds, setActivityTaskIds] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState<TaskFilter>(() =>

@@ -113,8 +113,6 @@ import { useBotvisMobileText } from "../botvis/i18n";
 import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import { bumpBotvisMobileRefresh } from "../botvis/state";
 import { useMobileBotvisComposerRecipients } from "../botvis/use-botvis-composer-recipients";
-import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
-import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   ComposerDictationCancelAction,
   ComposerDictationDraftContent,
@@ -134,8 +132,6 @@ import {
 
 export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
-
-const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 
 export interface ThreadComposerProps {
   readonly isDraft?: boolean;
@@ -404,6 +400,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       currentModelSelection.instanceId,
       props.serverConfig?.providers ?? [],
       props.serverConfig?.usageLimitSources ?? [],
+      // oxlint-disable-next-line react/purity -- event handler invoked on user action, not during render
       Date.now(),
     );
     onShowUsageLimits(report);
@@ -436,9 +433,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     ownerKey: composerDraftKey,
     environmentId: props.environmentId,
     threadShells: useVisibleThreadShells(),
-    environments: offersLinkedEnvironments(props.serverConfig)
-      ? mentionableEnvironments
-      : NO_MACHINES,
+    environments: mentionableEnvironments,
     linkedEnvironments: useLinkedEnvironments(props.environmentId),
     currentThreadId: props.selectedThread.id,
     projectCwd: props.projectCwd,
@@ -626,10 +621,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       );
       if (rerouteMessage !== null && "recipient" in rerouteMessage) {
         const mention = `@${rerouteMessage.recipient.name}`;
-        if (
-          draftAtSend.attachments.length > 0 ||
-          (draftAtSend.context?.records.length ?? 0) > 0
-        ) {
+        if (draftAtSend.attachments.length > 0 || (draftAtSend.context?.records.length ?? 0) > 0) {
           inFlightThreadIdsRef.current.delete(threadKey);
           Dialog.alert(
             tBotvis(`Messages to ${mention} take text only`, `发给 ${mention} 的消息仅支持纯文本`),

@@ -11,11 +11,13 @@ import { ProviderInstanceIcon } from "~/components/chat/ProviderInstanceIcon";
 import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
 import type { TraitsSelectionInput } from "~/components/chat/TraitsPicker";
 import { Button } from "~/components/ui/button";
-import { usePrimarySettings } from "~/hooks/useSettings";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { providerInstanceEntriesFor, type ProviderInstanceEntry } from "~/providerInstances";
-import { useEnvironmentProviders, usePrimaryEnvironment } from "~/state/environments";
+import { useEnvironmentProviders } from "~/state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
+
+import { useBotvisEnvironment } from "../context/BotvisContext.tsx";
 
 import { pickFirstValidModelWithQuota } from "../defaultAgentModel.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -27,7 +29,7 @@ import {
 } from "./scheduleExecutor.logic.ts";
 
 export interface ScheduleExecutorContextValue {
-  readonly environmentId: ReturnType<typeof usePrimaryEnvironment> extends infer E
+  readonly environmentId: ReturnType<typeof useBotvisEnvironment> extends infer E
     ? E extends { readonly environmentId: infer Id }
       ? Id | null
       : null
@@ -39,8 +41,8 @@ export interface ScheduleExecutorContextValue {
 }
 
 export function useScheduleExecutorContext() {
-  const primaryEnvironment = usePrimaryEnvironment();
-  const primarySettings = usePrimarySettings();
+  const primaryEnvironment = useBotvisEnvironment();
+  const primarySettings = useEnvironmentSettings(primaryEnvironment?.environmentId ?? null);
   const providersByEnvironment = useEnvironmentProviders();
 
   const serverProviders =

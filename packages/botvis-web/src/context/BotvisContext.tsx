@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { Conversation, DomainEvent } from "@botvis/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 
-import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
+import { useResolvedActiveHostEnvironmentId } from "~/state/activeHost";
+import { createEnvironmentFetch } from "~/state/environmentFetch";
+import {
+  useEnvironment,
+  useEnvironmentHttpBaseUrl,
+  type EnvironmentPresentation,
+} from "~/state/environments";
 
 import {
   createBotvisApiClient,
@@ -122,11 +129,13 @@ export type BotvisQuickCommandLogTarget =
       readonly kind?: "saved" | undefined;
       readonly commandId: string;
       readonly runId?: string | null | undefined;
+      readonly environmentId?: EnvironmentId | null | undefined;
       readonly onSendToAi?: ((prompt: string) => void) | undefined;
     }
   | {
       readonly kind: "session_background";
       readonly task: SessionBackgroundTaskItem;
+      readonly environmentId?: EnvironmentId | null | undefined;
       readonly onStop?: ((task: SessionBackgroundTaskItem) => Promise<void>) | undefined;
       readonly onRestart?:
         | ((task: SessionBackgroundTaskItem) => Promise<SessionBackgroundTaskItem | null>)
@@ -145,6 +154,7 @@ export interface BotvisBadgeCounts {
 }
 
 interface BotvisUiStoreState {
+  readonly activeEnvironmentId: EnvironmentId | null;
   readonly sseStatus: BotvisSseStatus;
   readonly eventVersion: number;
   readonly lastEvent: DomainEvent | null;
@@ -170,8 +180,10 @@ interface BotvisUiStoreState {
 
 const listeners = new Set<() => void>();
 const refreshListeners = new Set<() => void>();
+const environmentRefreshListeners = new Map<string, Set<() => void>>();
 
 let storeState: BotvisUiStoreState = {
+  activeEnvironmentId: null,
   sseStatus: "offline",
   eventVersion: 0,
   lastEvent: null,
@@ -207,9 +219,25 @@ function emitChange() {
   }
 }
 
-function emitRefresh() {
-  for (const listener of refreshListeners) {
-    listener();
+function emitRefresh(environmentKey?: string | null) {
+  if (environmentKey) {
+    const scoped = environmentRefreshListeners.get(environmentKey);
+    if (scoped) {
+      for (const listener of scoped) {
+        listener();
+      }
+    }
+  } else {
+    for (const scoped of environmentRefreshListeners.values()) {
+      for (const listener of scoped) {
+        listener();
+      }
+    }
+  }
+  if (!environmentKey || environmentKey === (storeState.activeEnvironmentId ?? "")) {
+    for (const listener of refreshListeners) {
+      listener();
+    }
   }
 }
 
@@ -237,7 +265,25 @@ export function getBotvisStoreSnapshot(): BotvisUiStoreState {
   return getStoreSnapshot();
 }
 
-export function subscribeBotvisRefresh(listener: () => void): () => void {
+export function subscribeBotvisRefresh(
+  listener: () => void,
+  environmentId?: EnvironmentId | null,
+): () => void {
+  if (environmentId) {
+    const key = String(environmentId);
+    let set = environmentRefreshListeners.get(key);
+    if (!set) {
+      set = new Set();
+      environmentRefreshListeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) {
+        environmentRefreshListeners.delete(key);
+      }
+    };
+  }
   refreshListeners.add(listener);
   return () => {
     refreshListeners.delete(listener);
@@ -248,41 +294,93 @@ function getStoreSnapshot(): BotvisUiStoreState {
   return storeState;
 }
 
-let activeStreamBaseUrl: string | null = null;
-let activeStreamClose: (() => void) | null = null;
-let streamRefCount = 0;
-
-function retainEventStream(baseUrl: string) {
-  streamRefCount += 1;
-  if (activeStreamClose !== null && activeStreamBaseUrl === baseUrl) {
-    return;
-  }
-  activeStreamClose?.();
-  activeStreamBaseUrl = baseUrl;
-  const api = createBotvisApiClient({ baseUrl });
-  const sub = api.subscribeEvents({
-    onStatus: (sseStatus) => {
-      setStoreState((prev) => (prev.sseStatus === sseStatus ? prev : { ...prev, sseStatus }));
-    },
-    onEvent: (event) => {
-      setStoreState((prev) => ({
-        ...prev,
-        eventVersion: prev.eventVersion + 1,
-        lastEvent: event,
-      }));
-      emitRefresh();
-    },
-  });
-  activeStreamClose = () => sub.close();
+interface ActiveEventStreamEntry {
+  readonly baseUrl: string;
+  readonly close: () => void;
+  refCount: number;
 }
 
-function releaseEventStream() {
-  streamRefCount = Math.max(0, streamRefCount - 1);
-  if (streamRefCount === 0 && activeStreamClose !== null) {
-    activeStreamClose();
-    activeStreamClose = null;
-    activeStreamBaseUrl = null;
+const activeStreamsByEnvKey = new Map<string, ActiveEventStreamEntry>();
+
+function retainEventStream(
+  environmentId: EnvironmentId | null,
+  baseUrl: string,
+  options?: { readonly trackGlobalStatus?: boolean | undefined },
+) {
+  const envKey = environmentId ? String(environmentId) : "";
+  const existing = activeStreamsByEnvKey.get(envKey);
+  if (existing && existing.baseUrl === baseUrl) {
+    existing.refCount += 1;
+    return () => releaseEventStream(envKey);
   }
+  existing?.close();
+  const fetchImpl = createEnvironmentFetch(environmentId);
+  const api = createBotvisApiClient({ baseUrl, fetchImpl });
+  const sub = api.subscribeEvents({
+    onStatus: (sseStatus) => {
+      if (options?.trackGlobalStatus || envKey === (storeState.activeEnvironmentId ?? "")) {
+        setStoreState((prev) => (prev.sseStatus === sseStatus ? prev : { ...prev, sseStatus }));
+      }
+    },
+    onEvent: (event) => {
+      if (envKey === (storeState.activeEnvironmentId ?? "")) {
+        setStoreState((prev) => ({
+          ...prev,
+          eventVersion: prev.eventVersion + 1,
+          lastEvent: event,
+        }));
+      }
+      emitRefresh(envKey || null);
+    },
+  });
+  activeStreamsByEnvKey.set(envKey, {
+    baseUrl,
+    close: () => sub.close(),
+    refCount: (existing?.refCount ?? 0) + 1,
+  });
+  return () => releaseEventStream(envKey);
+}
+
+function releaseEventStream(envKey: string) {
+  const existing = activeStreamsByEnvKey.get(envKey);
+  if (!existing) return;
+  existing.refCount = Math.max(0, existing.refCount - 1);
+  if (existing.refCount === 0) {
+    existing.close();
+    activeStreamsByEnvKey.delete(envKey);
+  }
+}
+
+export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId | null) {
+  setStoreState((prev) => {
+    if (prev.activeEnvironmentId === nextEnvironmentId) {
+      return prev;
+    }
+    return {
+      ...prev,
+      activeEnvironmentId: nextEnvironmentId,
+      sseStatus: "connecting",
+      lastEvent: null,
+      bots: [],
+      botsLoaded: false,
+      conversations: [],
+      localBotReadState: {},
+      selectedBotId: null,
+      draftConversationByBot: {},
+      botSettingsOpen: false,
+      badges: {
+        unreadTasks: 0,
+        needsActionTasks: 0,
+        pendingApprovals: 0,
+        pendingCandidates: 0,
+        runningTasks: 0,
+      },
+      activeTaskId: null,
+      activeScheduleTarget: null,
+      handoffTarget: null,
+      activeQuickCommandLogTarget: null,
+    };
+  });
 }
 
 export function openBotvisTaskDrawer(taskId: string) {
@@ -635,9 +733,9 @@ export function upsertBotvisConversation(conversation: Conversation) {
   });
 }
 
-export function bumpBotvisEventVersion() {
+export function bumpBotvisEventVersion(environmentId?: EnvironmentId | null) {
   setStoreState((prev) => ({ ...prev, eventVersion: prev.eventVersion + 1 }));
-  emitRefresh();
+  emitRefresh(environmentId ? String(environmentId) : null);
 }
 
 export function updateBotvisBadges(partial: Partial<BotvisBadgeCounts>) {
@@ -650,15 +748,38 @@ export function updateBotvisBadges(partial: Partial<BotvisBadgeCounts>) {
   }));
 }
 
-export function useBotvisBaseUrl(): string {
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironmentId);
+export function useBotvisEnvironmentId(): EnvironmentId | null {
+  return useResolvedActiveHostEnvironmentId();
+}
+
+export function useBotvisEnvironment(
+  environmentId?: EnvironmentId | null,
+): EnvironmentPresentation | null {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
+  return useEnvironment(targetEnvironmentId);
+}
+
+export function useBotvisBaseUrl(environmentId?: EnvironmentId | null): string {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(targetEnvironmentId);
   return httpBaseUrl ?? "";
 }
 
-export function useBotvisApi(): BotvisApiClient {
-  const baseUrl = useBotvisBaseUrl();
-  return useMemo(() => createBotvisApiClient({ baseUrl }), [baseUrl]);
+export function useBotvisApi(environmentId?: EnvironmentId | null): BotvisApiClient {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(targetEnvironmentId);
+  const baseUrl = httpBaseUrl ?? "";
+  return useMemo(
+    () =>
+      createBotvisApiClient({
+        baseUrl,
+        fetchImpl: createEnvironmentFetch(targetEnvironmentId),
+      }),
+    [baseUrl, targetEnvironmentId],
+  );
 }
 
 export function useBotvisStore(): BotvisUiStoreState {
@@ -668,8 +789,14 @@ export function useBotvisStore(): BotvisUiStoreState {
 /**
  * Runs an async Botvis control-plane loader on mount (scheduled as a microtask)
  * and whenever the external Botvis SSE stream notifies of new domain events.
+ * When `environmentId` is supplied, subscribes to that specific environment's SSE stream.
  */
-export function useBotvisRefreshEffect(loader: () => Promise<void>) {
+export function useBotvisRefreshEffect(
+  loader: () => Promise<void>,
+  environmentId?: EnvironmentId | null,
+) {
+  const scopedBaseUrl = useEnvironmentHttpBaseUrl(environmentId ?? null);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Botvis SSE refresh events while mounted
   useEffect(() => {
     let active = true;
@@ -678,12 +805,17 @@ export function useBotvisRefreshEffect(loader: () => Promise<void>) {
       void loader();
     };
     queueMicrotask(run);
-    const unsubscribe = subscribeBotvisRefresh(run);
+    const releaseStream =
+      environmentId && scopedBaseUrl !== null
+        ? retainEventStream(environmentId, scopedBaseUrl)
+        : null;
+    const unsubscribe = subscribeBotvisRefresh(run, environmentId);
     return () => {
       active = false;
       unsubscribe();
+      releaseStream?.();
     };
-  }, [loader]);
+  }, [environmentId, loader, scopedBaseUrl]);
 }
 
 /**
@@ -691,19 +823,24 @@ export function useBotvisRefreshEffect(loader: () => Promise<void>) {
  * refreshes shared sidebar badge counts on mount and SSE events.
  */
 export function useBotvisLiveSync() {
-  const baseUrl = useBotvisBaseUrl();
-  const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const baseUrl = useBotvisBaseUrl(activeEnvironmentId);
+  const api = useBotvisApi(activeEnvironmentId);
   const state = useBotvisStore();
+  const syncGenerationRef = useRef(0);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains EventSource SSE stream for the mounted lifecycle
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets environment-scoped state and retains SSE stream for the active host
   useEffect(() => {
-    retainEventStream(baseUrl);
+    syncGenerationRef.current += 1;
+    resetBotvisForEnvironmentSwitch(activeEnvironmentId);
+    const release = retainEventStream(activeEnvironmentId, baseUrl, { trackGlobalStatus: true });
     return () => {
-      releaseEventStream();
+      release();
     };
-  }, [baseUrl]);
+  }, [activeEnvironmentId, baseUrl]);
 
   const refreshBadges = useCallback(async () => {
+    const generation = syncGenerationRef.current;
     try {
       const [inbox, approvals, rootGroups, bots, conversations] = await Promise.all([
         api.listInboxTasks().catch(() => null),
@@ -712,6 +849,9 @@ export function useBotvisLiveSync() {
         api.listBots().catch(() => null),
         api.listConversations().catch(() => null),
       ]);
+      if (syncGenerationRef.current !== generation) {
+        return;
+      }
       let pendingCandidates = 0;
       if (rootGroups && rootGroups.length > 0) {
         const candidateLists = await Promise.all(
@@ -719,6 +859,9 @@ export function useBotvisLiveSync() {
             .slice(0, 6)
             .map((group) => api.listRootGroupCandidates(group.id, "pending").catch(() => [])),
         );
+        if (syncGenerationRef.current !== generation) {
+          return;
+        }
         for (const list of candidateLists) {
           pendingCandidates += list.filter((c) => c.reviewState === "pending").length;
         }

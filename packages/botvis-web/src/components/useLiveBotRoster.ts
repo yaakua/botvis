@@ -3,10 +3,9 @@ import { ThreadId } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadProjection, useThreadShells } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { environmentThreadDetails } from "~/state/threads";
 
-import { useBotvisStore } from "../context/BotvisContext.tsx";
+import { useBotvisEnvironmentId, useBotvisStore } from "../context/BotvisContext.tsx";
 import {
   extractLiveTurnProgressPreview,
   isThreadStatusRunning,
@@ -15,25 +14,29 @@ import {
 
 export function useLiveBotRoster() {
   const { bots, conversations, selectedBotId, selectedConversationByBot } = useBotvisStore();
-  const threads = useThreadShells(true);
-  const primaryEnvId = usePrimaryEnvironmentId();
+  const allThreads = useThreadShells(true);
+  const activeEnvId = useBotvisEnvironmentId();
+  const threads = useMemo(
+    () => (activeEnvId ? allThreads.filter((t) => t.environmentId === activeEnvId) : allThreads),
+    [activeEnvId, allThreads],
+  );
 
   const selectedConversationId = selectedBotId
     ? (selectedConversationByBot[selectedBotId] ?? null)
     : null;
   const activeSelectedThreadRef = useMemo(() => {
-    if (!primaryEnvId || !selectedConversationId) return null;
+    if (!activeEnvId || !selectedConversationId) return null;
     const expectedPrefix = `botvis:conv:${selectedConversationId}`;
     const matching = threads.find(
       (thread) =>
-        thread.environmentId === primaryEnvId &&
+        thread.environmentId === activeEnvId &&
         (thread.id === expectedPrefix || thread.id.startsWith(`${expectedPrefix}:`)),
     );
     return {
-      environmentId: primaryEnvId,
+      environmentId: activeEnvId,
       threadId: matching ? matching.id : ThreadId.make(expectedPrefix),
     };
-  }, [primaryEnvId, selectedConversationId, threads]);
+  }, [activeEnvId, selectedConversationId, threads]);
 
   // Subscribes to structural turn-item updates (reasoning, commands, tools) on the currently open Bot thread.
   const activeProjection = useQuietThreadProjection(activeSelectedThreadRef)?.projection ?? null;

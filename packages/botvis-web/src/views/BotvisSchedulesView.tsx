@@ -60,7 +60,6 @@ import {
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { useProjects } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -88,6 +87,7 @@ import {
   openBotvisTaskDrawer,
   setBotvisWorkspaceMode,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -160,7 +160,7 @@ export function BotvisSchedulesContent({
   const locale = useBotvisLocale();
   const navigate = useNavigate();
   const { chatReturnTarget } = useBotvisStore();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const primaryEnvironmentId = useBotvisEnvironmentId();
   const activeEnvironmentId = initialEnvironmentId ?? primaryEnvironmentId;
   const hostProjects = useProjects();
   const executorCtx = useScheduleExecutorContext();

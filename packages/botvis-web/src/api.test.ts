@@ -984,4 +984,61 @@ describe("Quick Commands API client & SSE log stream", () => {
       },
     ]);
   });
+
+  it("streams domain events via fetchImpl with auth headers for remote environments", async () => {
+    const encoder = new TextEncoder();
+    let capturedUrl = "";
+    let capturedHeaders: Record<string, string> = {};
+    let aborted = false;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input);
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(": heartbeat\n\n"));
+          controller.enqueue(
+            encoder.encode(
+              'data: {"id":"evt-1","type":"bot.updated","createdAt":"2026-01-01T00:00:00Z","payload":{"botId":"bot-remote"}}\n\n',
+            ),
+          );
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
+    const api = createBotvisApiClient({
+      baseUrl: "https://remote.example.test",
+      fetchImpl: mockFetch,
+      headers: () => ({ Authorization: "Bearer remote-token" }),
+    });
+
+    const statuses: string[] = [];
+    const received = await new Promise<{ id: string; type: string }>((resolve) => {
+      const sub = api.subscribeEvents({
+        onStatus: (status) => {
+          statuses.push(status);
+        },
+        onEvent: (event) => {
+          sub.close();
+          resolve({ id: event.id, type: event.type });
+        },
+      });
+    });
+
+    expect(capturedUrl).toBe(
+      "https://remote.example.test/api/extensions/botvis.core/events/stream",
+    );
+    expect(capturedHeaders.Accept).toBe("text/event-stream");
+    expect(capturedHeaders.Authorization).toBe("Bearer remote-token");
+    expect(statuses).toContain("connected");
+    expect(received).toEqual({ id: "evt-1", type: "bot.updated" });
+    expect(aborted).toBe(true);
+  });
 });

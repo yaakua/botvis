@@ -25,6 +25,7 @@ import { memo, useState } from "react";
 
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
+import { selectSidebarComputer } from "~/sidebarComputers/sidebarComputerSelection";
 import { setActiveHostEnvironmentId, useActiveHostEnvironmentId } from "~/state/activeHost";
 import { authEnvironment } from "~/state/auth";
 import {
@@ -178,6 +179,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
     label: string,
   ) => {
     setActiveHostEnvironmentId(environmentId);
+    selectSidebarComputer(environmentId);
     setPopoverOpen(false);
     if (activeHost && activeHost.environmentId !== environmentId) {
       toastManager.add({

@@ -222,7 +222,6 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { MultiProjectComposerBar } from "../botvis/MultiProjectComposerBar";
-import { isBotConversationThreadId } from "../botvis/projectIdentity";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
@@ -1900,8 +1899,7 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
-                      {isBotConversationThreadId(props.selectedThread.id) &&
-                      !props.draftMode &&
+                      {!props.draftMode &&
                       !isProviderSubagent &&
                       props.composerDraftKey !== null ? (
                         <View

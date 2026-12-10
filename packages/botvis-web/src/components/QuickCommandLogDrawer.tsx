@@ -26,9 +26,10 @@ import { SessionBackgroundLogViewer } from "./SessionBackgroundLogViewer.tsx";
 import { buildSessionBackgroundSaveDraft } from "./sessionBackgroundTasks.logic.ts";
 
 export function QuickCommandLogDrawer() {
-  const api = useBotvisApi();
   const t = useBotvisText();
   const { activeQuickCommandLogTarget } = useBotvisStore();
+  const targetEnvironmentId = activeQuickCommandLogTarget?.environmentId;
+  const api = useBotvisApi(targetEnvironmentId);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [saveDraft, setSaveDraft] = useState<QuickCommandEditorDraft | null>(null);
   const [saveBotId, setSaveBotId] = useState<string | null>(null);
@@ -43,7 +44,7 @@ export function QuickCommandLogDrawer() {
     }
   }, [activeQuickCommandLogTarget, api]);
 
-  useBotvisRefreshEffect(loadProjects);
+  useBotvisRefreshEffect(loadProjects, targetEnvironmentId);
 
   const projectsById = useMemo(() => new Map(projects.map((proj) => [proj.id, proj])), [projects]);
   const isBackgroundTarget = activeQuickCommandLogTarget?.kind === "session_background";
@@ -81,6 +82,7 @@ export function QuickCommandLogDrawer() {
               {activeQuickCommandLogTarget.kind === "session_background" ? (
                 <SessionBackgroundLogViewer
                   key={activeQuickCommandLogTarget.task.id}
+                  environmentId={targetEnvironmentId}
                   task={activeQuickCommandLogTarget.task}
                   projectsById={projectsById}
                   triggeredBy="bot_ui"
@@ -107,6 +109,7 @@ export function QuickCommandLogDrawer() {
               ) : (
                 <QuickCommandLogViewer
                   key={`${activeQuickCommandLogTarget.commandId}:${activeQuickCommandLogTarget.runId ?? ""}`}
+                  environmentId={targetEnvironmentId}
                   commandId={activeQuickCommandLogTarget.commandId}
                   initialRunId={activeQuickCommandLogTarget.runId}
                   projectsById={projectsById}
@@ -127,6 +130,7 @@ export function QuickCommandLogDrawer() {
       </Sheet>
 
       <QuickCommandEditorDialog
+        environmentId={targetEnvironmentId}
         open={saveDraft !== null}
         onOpenChange={(open) => {
           if (!open) {

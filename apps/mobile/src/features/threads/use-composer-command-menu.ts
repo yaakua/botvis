@@ -558,8 +558,14 @@ export function useComposerCommandMenu({
           : {}),
         ...(recipient.projectIcon ? { projectIcon: recipient.projectIcon } : {}),
       }));
+      const environmentItems = environmentId
+        ? matchComposerEnvironmentItems(
+            { environments, environmentId, query: trigger.query },
+            messages,
+          )
+        : [];
       if (disableWorkspacePathSearch) {
-        return recipientItems;
+        return [...recipientItems, ...environmentItems];
       }
       const threadItems = environmentId
         ? matchComposerThreadItems(
@@ -571,12 +577,6 @@ export function useComposerCommandMenu({
               query: trigger.query,
               now,
             },
-            messages,
-          )
-        : [];
-      const environmentItems = environmentId
-        ? matchComposerEnvironmentItems(
-            { environments, environmentId, query: trigger.query },
             messages,
           )
         : [];

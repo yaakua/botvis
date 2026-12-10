@@ -1,13 +1,15 @@
 import { useMemo, useSyncExternalStore } from "react";
 
-import { usePrimarySettings } from "~/hooks/useSettings";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 import {
   isProviderInstanceHealthy,
   providerInstanceEntriesFor,
   type ProviderInstanceEntry,
 } from "~/providerInstances";
-import { useEnvironmentProviders, usePrimaryEnvironment } from "~/state/environments";
+import { useEnvironmentProviders } from "~/state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
+
+import { useBotvisEnvironment } from "./context/BotvisContext.tsx";
 
 export interface ModelSelectionLike {
   readonly instanceId: string;
@@ -449,22 +451,22 @@ export function resolveBotChatModelSelection(input: {
 }
 
 export function useGlobalDefaultAgentModel(): ResolvedGlobalAgentModel {
-  const primaryEnvironment = usePrimaryEnvironment();
-  const primarySettings = usePrimarySettings();
+  const activeEnvironment = useBotvisEnvironment();
+  const environmentSettings = useEnvironmentSettings(activeEnvironment?.environmentId ?? null);
   const providersByEnvironment = useEnvironmentProviders();
 
   const serverProviders =
-    (primaryEnvironment?.serverConfig
-      ? providersByEnvironment.get(primaryEnvironment.environmentId)
+    (activeEnvironment?.serverConfig
+      ? providersByEnvironment.get(activeEnvironment.environmentId)
       : undefined) ?? EMPTY_SERVER_PROVIDERS;
 
   const entries = useMemo(
-    () => providerInstanceEntriesFor(serverProviders, primarySettings, null),
-    [primarySettings, serverProviders],
+    () => providerInstanceEntriesFor(serverProviders, environmentSettings, null),
+    [environmentSettings, serverProviders],
   );
 
   return useMemo(
-    () => resolveGlobalDefaultAgentModel(primarySettings.defaultModelSelection, entries),
-    [entries, primarySettings.defaultModelSelection],
+    () => resolveGlobalDefaultAgentModel(environmentSettings.defaultModelSelection, entries),
+    [entries, environmentSettings.defaultModelSelection],
   );
 }

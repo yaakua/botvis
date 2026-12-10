@@ -11,10 +11,9 @@ import {
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useQuietThreadProjection } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 
 import type { BotRosterItem } from "../api.ts";
-import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { useBotvisApi, useBotvisEnvironmentId } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
@@ -64,7 +63,7 @@ export function BotvisBotChatView({
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const api = useBotvisApi();
-  const primaryEnvId = usePrimaryEnvironmentId();
+  const primaryEnvId = useBotvisEnvironmentId();
   const executorCtx = useScheduleExecutorContext();
 
   const [ensuredThreadByConv, setEnsuredThreadByConv] = useState<Readonly<Record<string, string>>>(
@@ -241,6 +240,8 @@ export function BotvisBotChatView({
 
   const { context: threadContext, refresh: refreshThreadContext } = useBotvisThreadContext(
     isDraft ? null : String(activeThreadId),
+    null,
+    primaryEnvId,
   );
 
   const projectsById = useMemo(

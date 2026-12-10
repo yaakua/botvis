@@ -45,7 +45,10 @@ export interface QuickCommandEditorDraft {
   readonly description?: string | null | undefined;
 }
 
+import type { EnvironmentId } from "@t3tools/contracts";
+
 export interface QuickCommandEditorDialogProps {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly command?: QuickCommand | null | undefined;
@@ -72,6 +75,7 @@ const CATEGORY_LABELS: Readonly<Record<QuickCommandCategory, readonly [string, s
 };
 
 interface QuickCommandEditorFormProps {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly command: QuickCommand | null;
   readonly initialDraft: QuickCommandEditorDraft | null;
   readonly allowScopeSelection: boolean;
@@ -87,6 +91,7 @@ interface QuickCommandEditorFormProps {
 }
 
 function QuickCommandEditorForm({
+  environmentId,
   command,
   initialDraft,
   allowScopeSelection,
@@ -100,7 +105,7 @@ function QuickCommandEditorForm({
   onClose,
   onSaved,
 }: QuickCommandEditorFormProps) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const t = useBotvisText();
   const isEdit = command !== null;
 
@@ -603,6 +608,7 @@ function QuickCommandEditorForm({
 }
 
 export function QuickCommandEditorDialog({
+  environmentId,
   open,
   onOpenChange,
   command = null,
@@ -631,6 +637,7 @@ export function QuickCommandEditorDialog({
         {open ? (
           <QuickCommandEditorForm
             key={`${command?.id ?? "new"}:${lockedProjectId ?? ""}:${defaultScope}:${defaultProjectIds.join(",")}:${draftKey}`}
+            environmentId={environmentId}
             command={command}
             initialDraft={initialDraft}
             allowScopeSelection={allowScopeSelection}

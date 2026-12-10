@@ -36,7 +36,7 @@ import {
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { usePrimarySettings } from "~/hooks/useSettings";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 
 import type { BotRosterItem, BotUpsertInput, BotvisProviderInfo } from "../api.ts";
 import {
@@ -54,7 +54,11 @@ import {
 import { hashAvatarKey, processCustomBotAvatarFile } from "../customBotAvatar.ts";
 import { BotAvatarCustomControls } from "./BotAvatarCustomControls.tsx";
 import { BotGroupPicker, useBotGroupSelection } from "./BotGroupPicker.tsx";
-import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
+import {
+  bumpBotvisEventVersion,
+  useBotvisApi,
+  useBotvisEnvironmentId,
+} from "../context/BotvisContext.tsx";
 import { DEFAULT_BOT_ID } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
@@ -156,11 +160,12 @@ export function BotEditorForm({
   onDeleted,
 }: BotEditorFormProps) {
   const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
   const locale = useBotvisLocale();
   const t = useBotvisText();
   const gt = useGT();
   const m = useMessages();
-  const primarySettings = usePrimarySettings();
+  const primarySettings = useEnvironmentSettings(activeEnvironmentId);
 
   const initialAppearance = bot
     ? resolveBotAppearance(bot.avatar, bot.id)

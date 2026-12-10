@@ -48,6 +48,7 @@ import {
 } from "./sessionBackgroundTasks.logic.ts";
 
 export interface SessionBackgroundLogViewerProps {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly task: SessionBackgroundTaskItem;
   readonly projectsById?: ReadonlyMap<string, ProjectInstance> | undefined;
   readonly triggeredBy?: SessionBackgroundTriggeredBy | undefined;
@@ -118,6 +119,7 @@ function ProviderOutputSurface({
 }
 
 function SessionBackgroundLogViewerInner({
+  environmentId,
   task,
   projectsById,
   triggeredBy = "user",
@@ -128,7 +130,7 @@ function SessionBackgroundLogViewerInner({
   onSaveAsQuickCommand,
   onBackgroundChanged,
 }: SessionBackgroundLogViewerProps) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const locale = useBotvisLocale();
   const t = useBotvisText();
 

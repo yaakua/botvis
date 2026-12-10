@@ -1,9 +1,17 @@
-import type { EnvironmentId, ProjectIconOverride, ThreadId } from "@t3tools/contracts";
+import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
+import {
+  COMPOSER_CONTEXT_MAX_RECORDS,
+  type EnvironmentId,
+  type ProjectIconOverride,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import * as Haptics from "expo-haptics";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Modal, Pressable, ScrollView, type TextInputInstance, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -13,9 +21,15 @@ import { SearchField } from "../../components/ui/SearchField";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
+import { environmentComposerContext } from "../../lib/composerContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
-import { useComposerDraft } from "../../state/use-composer-drafts";
+import { useMentionableEnvironments } from "../../state/environments";
+import {
+  getComposerDraftSnapshot,
+  setComposerDraftContext,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
 import { ActionPillButton } from "./ActionPillButton";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { localizeBuiltInBotDescription, resolveBotRoleLabel, useBotvisMobileText } from "./i18n";
@@ -68,7 +82,7 @@ function parseMentionDeepLinkParams(url: string): {
   };
 }
 
-type MentionPickerTab = "projects" | "bots" | "schedules";
+type MentionPickerTab = "projects" | "bots" | "computers" | "schedules";
 
 function PickerProjectRow(props: {
   readonly environmentId: EnvironmentId;
@@ -400,6 +414,19 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     () => filterProjectsByQuery(partitionedUnmanaged, pickerQuery),
     [partitionedUnmanaged, pickerQuery],
   );
+  const mentionableEnvironments = useMentionableEnvironments();
+  const remoteComputers = useMemo(
+    () => mentionableEnvironments.filter((env) => env.environmentId !== props.environmentId),
+    [mentionableEnvironments, props.environmentId],
+  );
+  const filteredRemoteComputers = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return remoteComputers;
+    return remoteComputers.filter(
+      (env) =>
+        env.label.toLowerCase().includes(q) || String(env.environmentId).toLowerCase().includes(q),
+    );
+  }, [pickerQuery, remoteComputers]);
   const filteredBots = useMemo(
     () =>
       filterBotsByQuery(snapshot.bots, pickerQuery, {
@@ -433,6 +460,26 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     if (props.disabled) return;
     void Haptics.selectionAsync();
     const nextPrompt = addInlineMention(draft.text, targetName);
+    props.onInsertPrompt(nextPrompt);
+    setPickerVisible(false);
+  };
+
+  const handleSelectRemoteComputer = (computer: ComposerEnvironmentCandidate) => {
+    if (props.disabled) return;
+    void Haptics.selectionAsync();
+    const record = environmentComposerContext(computer.environmentId, computer.label);
+    const currentDraft = getComposerDraftSnapshot(threadKey);
+    const existing = currentDraft.context?.records ?? [];
+    const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
+    if (!alreadyAttached && existing.length < COMPOSER_CONTEXT_MAX_RECORDS) {
+      setComposerDraftContext(threadKey, {
+        version: 1,
+        records: [...existing, record],
+      });
+    }
+    const refToken = formatComposerContextReference(record);
+    const trimmed = currentDraft.text.trimEnd();
+    const nextPrompt = trimmed.length === 0 ? `${refToken} ` : `${trimmed} ${refToken} `;
     props.onInsertPrompt(nextPrompt);
     setPickerVisible(false);
   };
@@ -609,9 +656,10 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                     setActiveTab(tab);
                   }}
                   options={[
-                    { value: "projects", label: t("Managed Projects", "管辖项目") },
-                    { value: "bots", label: t("Bots", "协作 Bot") },
-                    { value: "schedules", label: t("Schedules", "定时任务") },
+                    { value: "projects", label: t("Projects", "项目") },
+                    { value: "bots", label: t("Bots", "Bot") },
+                    { value: "computers", label: t("Computers", "远程电脑") },
+                    { value: "schedules", label: t("Schedules", "定时") },
                   ]}
                 />
 
@@ -626,7 +674,9 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                         ? t("Search projects, paths, or tags", "搜索项目、路径或技术栈")
                         : activeTab === "bots"
                           ? t("Search Bots by name or role", "搜索 Bot 名称或角色")
-                          : t("Search schedules or cron", "搜索定时任务或 Cron")
+                          : activeTab === "computers"
+                            ? t("Search connected remote computers", "搜索已连接的远程电脑")
+                            : t("Search schedules or cron", "搜索定时任务或 Cron")
                     }
                     accessibilityLabel={t("Search mentions", "搜索可提及对象")}
                     clearAccessibilityLabel={t("Clear search", "清空搜索")}
@@ -742,6 +792,67 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                         onSelect={() => handleSelectInlineMention(bot.name)}
                       />
                     ))
+                  )
+                ) : activeTab === "computers" ? (
+                  filteredRemoteComputers.length === 0 ? (
+                    <EmptyState
+                      title={t("No remote computers found", "暂无已连接的远程电脑")}
+                      detail={t(
+                        "Connect another computer in Settings to @mention it here.",
+                        "在设置中添加并连接其他电脑后，可在此快速 @ 远程电脑。",
+                      )}
+                    />
+                  ) : (
+                    filteredRemoteComputers.map((computer) => {
+                      const record = environmentComposerContext(
+                        computer.environmentId,
+                        computer.label,
+                      );
+                      const attached = (draft.context?.records ?? []).some(
+                        (entry) => entry.contextId === record.contextId,
+                      );
+                      return (
+                        <Pressable
+                          key={computer.environmentId}
+                          accessibilityRole="button"
+                          accessibilityLabel={`@${computer.label}`}
+                          onPress={() => handleSelectRemoteComputer(computer)}
+                          className={cn(
+                            "flex-row items-center gap-3 rounded-2xl border p-3.5 active:opacity-80",
+                            attached
+                              ? "border-primary bg-primary/10"
+                              : "border-border-subtle bg-grouped-card",
+                          )}
+                        >
+                          <SymbolView
+                            name={ENVIRONMENT_MACHINE_SYMBOLS[computer.machine]}
+                            size={18}
+                            tintColorClassName={
+                              attached ? "accent-primary-text" : "accent-icon-muted"
+                            }
+                          />
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <Text
+                              textRole="footnote"
+                              numberOfLines={1}
+                              className="font-t3-bold text-foreground"
+                            >
+                              {computer.label}
+                            </Text>
+                            <Text
+                              textRole="caption"
+                              numberOfLines={1}
+                              className="text-foreground-muted"
+                            >
+                              {t("Remote computer", "远程电脑")}
+                            </Text>
+                          </View>
+                          {attached ? (
+                            <StatusPill label={t("Added", "已附带")} tone="info" />
+                          ) : null}
+                        </Pressable>
+                      );
+                    })
                   )
                 ) : filteredSchedules.owned.length === 0 && filteredSchedules.other.length === 0 ? (
                   <EmptyState

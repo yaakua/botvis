@@ -214,6 +214,92 @@ export const executeAuthenticatedEnvironmentJsonRequest = (input: {
   readonly timeoutMs?: number | undefined;
 }) => withEnvironmentRequestSpan(input.prepared, executeEnvironmentJsonRequest(input));
 
+export interface ResolvedEnvironmentFetchAuth {
+  readonly requestUrl: string;
+  readonly headers: EnvironmentHttpAuthHeaders;
+  readonly credentials?: "include" | undefined;
+  readonly accessToken?: string | undefined;
+}
+
+/**
+ * Resolves the target URL, auth headers (Bearer / DPoP), and cookie credentials for a raw `fetch`
+ * call against a prepared environment connection. Supports DPoP token renewal on 401 via
+ * `rejectedAccessToken`.
+ */
+export const resolveEnvironmentFetchAuth = Effect.fn(
+  "clientRuntime.state.resolveEnvironmentFetchAuth",
+)(function* (input: {
+  readonly prepared: Pick<
+    PreparedConnection,
+    "environmentId" | "httpBaseUrl" | "httpAuthorization" | "target"
+  >;
+  readonly method: HttpMethod.HttpMethod;
+  readonly requestUrl: string;
+  readonly rejectedAccessToken?: string | undefined;
+}): Effect.fn.Return<ResolvedEnvironmentFetchAuth, RemoteEnvironmentAuthFetchError> {
+  const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+  const remoteAuthorization = yield* Effect.serviceOption(
+    RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+  );
+  let httpBaseUrl = input.prepared.httpBaseUrl;
+  let authorization = input.prepared.httpAuthorization;
+  let resolvedUrl = input.requestUrl;
+
+  if (authorization?._tag === "Dpop") {
+    if (Option.isNone(remoteAuthorization)) {
+      return yield* new RemoteEnvironmentAuthFetchError({
+        ...translatableMessage(
+          msg("No relay authorization service is available for the environment request."),
+        ),
+        cause: input.prepared.target._tag,
+      });
+    }
+    const authFetchError = (cause: unknown) =>
+      new RemoteEnvironmentAuthFetchError({
+        ...translatableMessage(msg("Could not authorize the environment request.")),
+        cause,
+      });
+    const direct = authorization.directConnection;
+    if (direct !== undefined) {
+      authorization = yield* remoteAuthorization.value
+        .authorizeDirectDpopHttp(direct, input.rejectedAccessToken)
+        .pipe(Effect.mapError(authFetchError));
+    } else {
+      const current = yield* remoteAuthorization.value
+        .authorizeDpopHttp({
+          expectedEnvironmentId: input.prepared.environmentId,
+          ...(input.rejectedAccessToken === undefined
+            ? {}
+            : { rejectedAccessToken: input.rejectedAccessToken }),
+        })
+        .pipe(Effect.mapError(authFetchError));
+      if (input.prepared.target._tag === "RelayConnectionTarget") {
+        const previousBase = httpBaseUrl.replace(/\/+$/, "");
+        httpBaseUrl = current.httpBaseUrl;
+        if (previousBase.length > 0 && resolvedUrl.startsWith(previousBase)) {
+          const suffix = resolvedUrl.slice(previousBase.length);
+          resolvedUrl = resolveEnvironmentPathUrl(httpBaseUrl, suffix || "/");
+        }
+      }
+      authorization = current.httpAuthorization;
+    }
+  }
+
+  const headers = yield* buildEnvironmentAuthHeaders(
+    authorization,
+    input.method,
+    resolvedUrl,
+    signer,
+  );
+
+  return {
+    requestUrl: resolvedUrl,
+    headers,
+    ...(authorization === null ? { credentials: "include" as const } : {}),
+    ...(authorization?._tag === "Dpop" ? { accessToken: authorization.accessToken } : {}),
+  };
+});
+
 /** Sends a JSON request with this client's own credentials on the supervised environment. */
 export const executeConnectedEnvironmentJsonRequest = Effect.fn(
   "clientRuntime.state.executeConnectedEnvironmentJsonRequest",

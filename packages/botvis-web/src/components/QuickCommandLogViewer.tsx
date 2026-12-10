@@ -59,7 +59,10 @@ import {
   type HighlightedAnsiTextSegment,
 } from "./quickCommands.logic.ts";
 
+import type { EnvironmentId } from "@t3tools/contracts";
+
 export interface QuickCommandLogViewerProps {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly commandId: string;
   readonly initialRunId?: string | null | undefined;
   readonly initialCommand?: QuickCommand | null | undefined;
@@ -118,6 +121,7 @@ const EMPTY_STREAM_STATE: StreamedRunViewState = {
 };
 
 function QuickCommandLogViewerInner({
+  environmentId,
   commandId,
   initialRunId = null,
   initialCommand = null,
@@ -127,7 +131,7 @@ function QuickCommandLogViewerInner({
   triggeredBy = "bot_ui",
   compact = false,
 }: QuickCommandLogViewerProps) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const t = useBotvisText();
   const locale = useBotvisLocale();
 

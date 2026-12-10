@@ -216,6 +216,7 @@ function useActiveProjectWorkspace(
 }
 
 interface ProjectQuickCommandsStateSnapshot {
+  readonly scopeKey: string;
   readonly workspaceRoot: string;
   readonly commands: QuickCommand[];
   readonly activeRuns: QuickCommandRun[];
@@ -225,16 +226,18 @@ interface ProjectQuickCommandsStateSnapshot {
 }
 
 function useProjectQuickCommandsState(
+  environmentId: EnvironmentId,
   workspaceRoot: string | null,
   threadId: string,
   options?: { readonly includeCatalogProjects?: boolean },
 ) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(environmentId);
   const includeCatalogProjects = options?.includeCatalogProjects === true;
+  const scopeKey = workspaceRoot ? `${String(environmentId)}::${workspaceRoot}` : null;
   const [snapshot, setSnapshot] = useState<ProjectQuickCommandsStateSnapshot | null>(null);
 
   const loadData = useCallback(async () => {
-    if (!workspaceRoot) return;
+    if (!workspaceRoot || !scopeKey) return;
     try {
       const [cmdRes, propRes, bgRes, catalogRes] = await Promise.all([
         api.listQuickCommands({ workspaceRoot }).catch(() => null),
@@ -251,9 +254,10 @@ function useProjectQuickCommandsState(
 
       setSnapshot((prev) => {
         const base =
-          prev && prev.workspaceRoot === workspaceRoot
+          prev && prev.scopeKey === scopeKey
             ? prev
             : {
+                scopeKey,
                 workspaceRoot,
                 commands: [],
                 activeRuns: [],
@@ -262,6 +266,7 @@ function useProjectQuickCommandsState(
                 catalogProjects: [],
               };
         return {
+          scopeKey,
           workspaceRoot,
           commands: cmdRes !== null ? filterToProjectQuickCommands(cmdRes.commands) : base.commands,
           activeRuns: cmdRes !== null ? cmdRes.activeRuns : base.activeRuns,
@@ -276,11 +281,11 @@ function useProjectQuickCommandsState(
     } catch {
       // Preserve last known state if the control plane is temporarily unreachable.
     }
-  }, [api, includeCatalogProjects, threadId, workspaceRoot]);
+  }, [api, includeCatalogProjects, scopeKey, threadId, workspaceRoot]);
 
-  useBotvisRefreshEffect(loadData);
+  useBotvisRefreshEffect(loadData, environmentId);
 
-  const active = workspaceRoot && snapshot?.workspaceRoot === workspaceRoot ? snapshot : null;
+  const active = scopeKey && snapshot?.scopeKey === scopeKey ? snapshot : null;
 
   return {
     commands: active?.commands ?? [],
@@ -303,7 +308,7 @@ function useProjectSessionBackgroundTasks(input: {
   readonly reload: () => Promise<void>;
   readonly onError?: ((message: string) => void) | undefined;
 }) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(input.environmentId);
   const t = useBotvisText();
   const threadState = useEnvironmentThread(input.environmentId, input.threadId);
   const threadProjection = threadState.data._tag === "Some" ? threadState.data.value : null;
@@ -487,7 +492,7 @@ function QuickCommandRunConfirmDialog({
 }
 
 export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurfaceProps) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(props.environmentId);
   const t = useBotvisText();
   const { threadRef, threadKey, project, workspaceRoot } = useActiveProjectWorkspace(
     props.environmentId,
@@ -495,7 +500,7 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
     props.threadId,
   );
   const { commands, activeRuns, pendingProposals, backgroundRuns, catalogProjects, reload } =
-    useProjectQuickCommandsState(workspaceRoot, props.threadId, {
+    useProjectQuickCommandsState(props.environmentId, workspaceRoot, props.threadId, {
       includeCatalogProjects: true,
     });
   const focused = useFocusedProjectQuickCommand(threadKey);
@@ -1159,6 +1164,7 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
       <div className="flex min-h-0 flex-1 flex-col p-3">
         {focusedBackgroundTask ? (
           <SessionBackgroundLogViewer
+            environmentId={props.environmentId}
             key={focusedBackgroundTask.id}
             task={focusedBackgroundTask}
             projectsById={projectsById}
@@ -1185,6 +1191,7 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
           />
         ) : selected.command ? (
           <QuickCommandLogViewer
+            environmentId={props.environmentId}
             commandId={selected.command.id}
             initialRunId={selected.initialRunId}
             initialCommand={selected.command}
@@ -1211,6 +1218,7 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
       </div>
 
       <QuickCommandEditorDialog
+        environmentId={props.environmentId}
         open={editorOpen}
         onOpenChange={(open) => {
           setEditorOpen(open);
@@ -1286,7 +1294,7 @@ export function ProjectQuickCommandsHeaderAccessory(props: ExperimentalWebThread
     props.threadId,
   );
   const { commands, activeRuns, pendingProposals, backgroundRuns, reload } =
-    useProjectQuickCommandsState(workspaceRoot, props.threadId);
+    useProjectQuickCommandsState(props.environmentId, workspaceRoot, props.threadId);
   const { sessionBackgroundTasks } = useProjectSessionBackgroundTasks({
     environmentId: props.environmentId,
     threadId: props.threadId,
@@ -1360,7 +1368,7 @@ export function ProjectQuickCommandsHeaderAccessory(props: ExperimentalWebThread
 }
 
 export function ProjectQuickCommandsDetailsAccessory(props: ExperimentalWebRightPanelSurfaceProps) {
-  const api = useBotvisApi();
+  const api = useBotvisApi(props.environmentId);
   const t = useBotvisText();
   const { threadRef, threadKey, project, workspaceRoot } = useActiveProjectWorkspace(
     props.environmentId,
@@ -1368,7 +1376,7 @@ export function ProjectQuickCommandsDetailsAccessory(props: ExperimentalWebRight
     props.threadId,
   );
   const { commands, activeRuns, pendingProposals, backgroundRuns, reload } =
-    useProjectQuickCommandsState(workspaceRoot, props.threadId);
+    useProjectQuickCommandsState(props.environmentId, workspaceRoot, props.threadId);
   const {
     sessionBackgroundTasks,
     busyBackgroundTaskId,
