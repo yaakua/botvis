@@ -29,6 +29,7 @@ import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
   "diff",
+  "swarm",
   "files",
   "file",
   "preview",

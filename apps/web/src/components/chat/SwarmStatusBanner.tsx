@@ -103,9 +103,11 @@ export function ThreadSwarmStatusBar(props: {
   readonly enabled: boolean;
 }) {
   const { environmentId, threadId, threadRef, enabled } = props;
-  const panelOpen = useRightPanelStore((state) => selectThreadPanelOpen(state, threadRef));
+  const panelOpen = useRightPanelStore((state) =>
+    selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, "inline"),
+  );
   const activeSurface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state, threadRef),
+    selectActiveRightPanelSurface(state.byThreadKey, threadRef),
   );
   const boardOpen = panelOpen && activeSurface?.kind === "swarm";
   const { swarm } = useSwarmState({

@@ -80,15 +80,20 @@ function extractProviderAndAccount(entry: ProviderInstanceEntry): {
   };
 }
 
+const EFFORT_OPTION_IDS = new Set(["reasoningEffort", "effort", "thinkingLevel", "thinkingEffort"]);
+
 function extractEffortLabel(modelSelection: ModelSelection | undefined): string | null {
   const options = modelSelection?.options;
-  if (!options || typeof options !== "object") return null;
-  const candidate =
-    options.reasoningEffort ??
-    options.effort ??
-    options.thinkingLevel ??
-    options.thinkingEffort ??
-    null;
+  if (!options) return null;
+  let candidate: unknown = null;
+  if (Array.isArray(options)) {
+    for (const option of options) {
+      if (EFFORT_OPTION_IDS.has(option.id)) {
+        candidate = option.value;
+        break;
+      }
+    }
+  }
   if (typeof candidate !== "string") return null;
   const trimmed = candidate.trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -147,10 +152,7 @@ function formatFallbackProviderId(instanceId: ProviderInstanceId): string {
   const raw = String(instanceId).trim();
   if (!raw) return "";
   const prefix = raw.split(":")[0] ?? raw;
-  return (
-    PROVIDER_DISPLAY_NAMES[prefix as keyof typeof PROVIDER_DISPLAY_NAMES] ??
-    prefix
-  );
+  return PROVIDER_DISPLAY_NAMES[prefix as keyof typeof PROVIDER_DISPLAY_NAMES] ?? prefix;
 }
 
 function toTimestampMs(value: DateTime.Utc | string | null | undefined): number | null {
@@ -165,8 +167,15 @@ function toTimestampMs(value: DateTime.Utc | string | null | undefined): number 
 /**
  * Formats an elapsed duration in milliseconds concisely (e.g. "12s", "3m01s", "1h02m").
  */
-export function formatAssistantTurnDurationMs(durationMs: number | null | undefined): string | null {
-  if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) {
+export function formatAssistantTurnDurationMs(
+  durationMs: number | null | undefined,
+): string | null {
+  if (
+    durationMs === null ||
+    durationMs === undefined ||
+    !Number.isFinite(durationMs) ||
+    durationMs < 0
+  ) {
     return null;
   }
   const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
@@ -198,7 +207,11 @@ export function formatAssistantTurnDuration(input: {
 export function formatAssistantContextUsage(
   contextWindow: ContextWindowSnapshot | null | undefined,
 ): AssistantContextUsageSummary | null {
-  if (!contextWindow || !Number.isFinite(contextWindow.usedTokens) || contextWindow.usedTokens <= 0) {
+  if (
+    !contextWindow ||
+    !Number.isFinite(contextWindow.usedTokens) ||
+    contextWindow.usedTokens <= 0
+  ) {
     return null;
   }
   const percentageText =

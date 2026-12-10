@@ -223,10 +223,16 @@ export function BotvisSidebarSection() {
   const pinnedIdsRef = useRef(pinnedIds);
   const layoutRef = useRef(layout);
   const seededServerRef = useRef(false);
-  pinnedIdsRef.current = pinnedIds;
-  layoutRef.current = layout;
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest pinned/layout refs for async server preference sync
   useEffect(() => {
+    pinnedIdsRef.current = pinnedIds;
+    layoutRef.current = layout;
+  }, [layout, pinnedIds]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs bot sidebar preferences with server API on mount and eventVersion updates
+  useEffect(() => {
+    if (eventVersion < 0) return;
     let cancelled = false;
     void api
       .getBotSidebarPreferences()
@@ -925,17 +931,7 @@ export function BotvisSidebarSection() {
                           aria-hidden="true"
                           className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
                         />
-                      ) : status.kind === "attention" ? (
-                      <span
-                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                        />
-                        <span className="truncate">{status.compactLabel}</span>
-                      </span>
-                    ) : status.kind === "unread" ? (
+                      ) : status.kind === "unread" ? (
                         <span
                           aria-hidden="true"
                           className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sky-500 ring-2 ring-sidebar"
@@ -1116,9 +1112,7 @@ export function BotvisSidebarSection() {
                   <span className="tabular-nums">{status.compactLabel}</span>
                 </span>
               ) : status.kind === "attention" ? (
-                <span
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-opacity group-hover/bot-row:opacity-0"
-                >
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-opacity group-hover/bot-row:opacity-0">
                   <span
                     aria-hidden="true"
                     className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
@@ -1578,17 +1572,7 @@ export function BotvisSidebarSection() {
                         >
                           {status.count}
                         </span>
-                      ) : status.kind === "attention" ? (
-                      <span
-                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                        />
-                        <span className="truncate">{status.compactLabel}</span>
-                      </span>
-                    ) : status.kind === "unread" ? (
+                      ) : status.kind === "unread" ? (
                         <span
                           aria-label={status.fullLabel ?? undefined}
                           className="absolute top-0.5 right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
@@ -1621,9 +1605,7 @@ export function BotvisSidebarSection() {
                         <span className="truncate">{status.compactLabel}</span>
                       </span>
                     ) : status.kind === "attention" ? (
-                      <span
-                        className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]"
-                      >
+                      <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]">
                         <span
                           aria-hidden="true"
                           className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
