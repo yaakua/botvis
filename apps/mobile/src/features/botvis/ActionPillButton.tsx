@@ -1,9 +1,13 @@
+import * as Haptics from "expo-haptics";
 import { Pressable, type GestureResponderEvent } from "react-native";
+import Animated from "react-native-reanimated";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSpringPressScale } from "../../components/ui/MotionPrimitives";
 import { cn } from "../../lib/cn";
+import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 
 export interface ActionPillButtonProps {
   readonly label: string;
@@ -22,6 +26,10 @@ export function ActionPillButton(props: ActionPillButtonProps) {
   const size = props.size ?? "sm";
   const isDisabled = Boolean(props.disabled || props.loading);
   const iconSize = size === "md" ? 14 : 12;
+  const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
+    MOBILE_PRESS_SCALE.pill,
+    isDisabled,
+  );
 
   const containerClass =
     tone === "primary"
@@ -51,29 +59,36 @@ export function ActionPillButton(props: ActionPillButtonProps) {
         : "accent-icon";
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityState={{ disabled: isDisabled, busy: Boolean(props.loading) }}
-      disabled={isDisabled}
-      hitSlop={4}
-      onPress={props.onPress}
-      className={cn(
-        "shrink-0 flex-row items-center justify-center gap-1 active:opacity-75",
-        size === "md"
-          ? "min-h-[36px] rounded-full px-3.5 py-1.5"
-          : "min-h-[28px] rounded-[8px] px-2.5 py-1",
-        containerClass,
-      )}
-    >
-      {props.loading ? (
-        <AppActivityIndicator colorClassName={iconTintClass} />
-      ) : props.icon ? (
-        <SymbolView name={props.icon} size={iconSize} tintColorClassName={iconTintClass} />
-      ) : null}
-      <Text textRole="caption" numberOfLines={1} className={textClass}>
-        {props.label}
-      </Text>
-    </Pressable>
+    <Animated.View style={animatedStyle} className="shrink-0">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.accessibilityLabel ?? props.label}
+        accessibilityState={{ disabled: isDisabled, busy: Boolean(props.loading) }}
+        disabled={isDisabled}
+        hitSlop={4}
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
+        onPress={(event) => {
+          void Haptics.selectionAsync().catch(() => {});
+          props.onPress(event);
+        }}
+        className={cn(
+          "shrink-0 flex-row items-center justify-center gap-1 active:opacity-85",
+          size === "md"
+            ? "min-h-[36px] rounded-full px-3.5 py-1.5"
+            : "min-h-[28px] rounded-[8px] px-2.5 py-1",
+          containerClass,
+        )}
+      >
+        {props.loading ? (
+          <AppActivityIndicator colorClassName={iconTintClass} />
+        ) : props.icon ? (
+          <SymbolView name={props.icon} size={iconSize} tintColorClassName={iconTintClass} />
+        ) : null}
+        <Text textRole="caption" numberOfLines={1} className={textClass}>
+          {props.label}
+        </Text>
+      </Pressable>
+    </Animated.View>
   );
 }

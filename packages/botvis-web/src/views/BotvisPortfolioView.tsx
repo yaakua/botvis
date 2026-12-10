@@ -24,6 +24,7 @@ import type {
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { AnimatedNumber, SlidingTabIndicator } from "~/components/ui/motion";
 import { useProjects } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { refreshProjectFaviconUrl } from "~/state/assets";
@@ -722,22 +723,23 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
         <div
           role="tablist"
           aria-label={t("Portfolio views", "项目库视图")}
-          className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5"
+          className="relative isolate inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5"
         >
+          <SlidingTabIndicator variant="hairline" />
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "confirmed"}
             onClick={() => setActiveTab("confirmed")}
-            className={`inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+            className={`relative z-1 inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
               activeTab === "confirmed"
-                ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70 in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none in-[[data-sliding-indicator-ready]]:ring-0"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <span>{t("Confirmed Projects", "已确认项目")}</span>
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {projects.length}
+              <AnimatedNumber value={projects.length} />
             </span>
           </button>
           <button
@@ -745,9 +747,9 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
             role="tab"
             aria-selected={activeTab === "pending"}
             onClick={() => setActiveTab("pending")}
-            className={`inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+            className={`relative z-1 inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
               activeTab === "pending"
-                ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70 in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none in-[[data-sliding-indicator-ready]]:ring-0"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -756,7 +758,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
             ) : null}
             <span>{t("Pending Candidates", "待审候选")}</span>
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {pendingCandidates.length}
+              <AnimatedNumber value={pendingCandidates.length} />
             </span>
           </button>
         </div>

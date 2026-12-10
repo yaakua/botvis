@@ -30,7 +30,9 @@ import {
 } from "./demoWorkspace";
 import {
   type BotLocalReadOverride,
+  DEFAULT_BOT_SIDEBAR_PREFERENCES,
   isThreadStatusRunning,
+  normalizeBotSidebarPreferences,
   resolveMarkReadTimestamp,
 } from "./botsList.logic";
 import { useBotvisMobileLocale, type BotvisMobileLocale } from "./i18n";
@@ -42,11 +44,14 @@ import {
 import {
   computeBotsTabStatusCounts,
   computeProjectsTabStatusCounts,
+  computeSessionsTabStatusCounts,
   resolveWorkspaceTabStatusBadge,
   type WorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
 import type {
   BotRosterItem,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   Conversation,
   ProjectInstance,
   Schedule,
@@ -236,6 +241,93 @@ export function useBotvisMobileLocalReadState(
     [environmentId],
   );
   return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+}
+
+const sidebarPreferencesByEnv = new Map<EnvironmentId, BotSidebarPreferences>();
+const sidebarPreferencesRevByEnv = new Map<EnvironmentId, number>();
+const sidebarPreferencesListeners = new Set<() => void>();
+
+function notifySidebarPreferencesListeners(): void {
+  for (const listener of sidebarPreferencesListeners) {
+    listener();
+  }
+}
+
+function subscribeSidebarPreferences(listener: () => void): () => void {
+  sidebarPreferencesListeners.add(listener);
+  return () => {
+    sidebarPreferencesListeners.delete(listener);
+  };
+}
+
+function applyServerSidebarPreferences(
+  environmentId: EnvironmentId,
+  prefs: BotSidebarPreferences | null,
+  expectedRev: number,
+): void {
+  if (!prefs) return;
+  const currentRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
+  if (currentRev !== expectedRev) {
+    // A local mutation occurred while this snapshot request was in flight.
+    return;
+  }
+  const normalized = normalizeBotSidebarPreferences(prefs);
+  const existing = sidebarPreferencesByEnv.get(environmentId);
+  if (
+    existing &&
+    existing.updatedAt === normalized.updatedAt &&
+    JSON.stringify(existing.pinnedBotIds) === JSON.stringify(normalized.pinnedBotIds) &&
+    JSON.stringify(existing.layout) === JSON.stringify(normalized.layout)
+  ) {
+    return;
+  }
+  sidebarPreferencesByEnv.set(environmentId, normalized);
+  notifySidebarPreferencesListeners();
+}
+
+export function updateBotvisMobileSidebarPreferences(
+  environmentId: EnvironmentId,
+  updater: (prev: BotSidebarPreferences) => {
+    readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+    readonly layout?: BotSidebarLayout | undefined;
+  },
+): BotSidebarPreferences {
+  const current = sidebarPreferencesByEnv.get(environmentId) ?? DEFAULT_BOT_SIDEBAR_PREFERENCES;
+  const patch = updater(current);
+  const next = normalizeBotSidebarPreferences({
+    pinnedBotIds: patch.pinnedBotIds ?? current.pinnedBotIds,
+    layout: patch.layout ?? current.layout,
+    updatedAt: new Date().toISOString(),
+  });
+  const nextRev = (sidebarPreferencesRevByEnv.get(environmentId) ?? 0) + 1;
+  sidebarPreferencesRevByEnv.set(environmentId, nextRev);
+  sidebarPreferencesByEnv.set(environmentId, next);
+  notifySidebarPreferencesListeners();
+
+  void botvisMobileApi
+    .updateBotSidebarPreferences(environmentId, {
+      ...(patch.pinnedBotIds !== undefined ? { pinnedBotIds: next.pinnedBotIds } : {}),
+      ...(patch.layout !== undefined ? { layout: next.layout } : {}),
+    })
+    .then((saved) => {
+      applyServerSidebarPreferences(environmentId, saved, nextRev);
+    })
+    .catch(() => undefined);
+
+  return next;
+}
+
+export function useBotvisMobileSidebarPreferences(
+  environmentId: EnvironmentId | null,
+): BotSidebarPreferences {
+  const getSnapshot = useCallback(
+    () =>
+      environmentId
+        ? (sidebarPreferencesByEnv.get(environmentId) ?? DEFAULT_BOT_SIDEBAR_PREFERENCES)
+        : DEFAULT_BOT_SIDEBAR_PREFERENCES,
+    [environmentId],
+  );
+  return useSyncExternalStore(subscribeSidebarPreferences, getSnapshot, getSnapshot);
 }
 
 export interface BotvisHeaderSummary {
@@ -668,16 +760,19 @@ export function useBotvisWorkspaceSnapshot(
     }
     let cancelled = false;
     const seq = ++requestSeqRef.current;
+    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
     void Promise.all([
       botvisMobileApi.listBots(environmentId),
       botvisMobileApi.listConversations(environmentId),
       botvisMobileApi.listProjects(environmentId),
       botvisMobileApi.listSchedules(environmentId),
+      botvisMobileApi.getBotSidebarPreferences(environmentId),
     ])
-      .then(async ([bots, conversations, rawProjects, schedules]) => {
+      .then(async ([bots, conversations, rawProjects, schedules, sidebarPrefs]) => {
         if (cancelled || seq !== requestSeqRef.current) {
           return;
         }
+        applyServerSidebarPreferences(environmentId, sidebarPrefs, prefRev);
         const syncedProjects = await syncMissingWorkspaceProjectsOnce(
           environmentId,
           rawProjects,
@@ -764,6 +859,7 @@ export function useBotvisWorkspaceSnapshot(
     }
     const targetVersion = versionRef.current;
     const seq = ++requestSeqRef.current;
+    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
     setIsManualRefreshing(true);
     const result = await fetchWorkspaceSnapshotResult(
       environmentId,
@@ -772,6 +868,7 @@ export function useBotvisWorkspaceSnapshot(
     );
     if (seq === requestSeqRef.current) {
       if (result.ok) {
+        applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
         const nextSnapshot: WorkspaceSnapshotData = {
           environmentId,
           bots: result.bots,
@@ -804,6 +901,7 @@ export function useBotvisWorkspaceSnapshot(
     silentRefreshInFlightRef.current = true;
     const targetVersion = versionRef.current;
     const seq = ++requestSeqRef.current;
+    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
     try {
       const result = await fetchWorkspaceSnapshotResult(
         environmentId,
@@ -811,6 +909,7 @@ export function useBotvisWorkspaceSnapshot(
         attemptedSyncPathsRef.current,
       );
       if (seq === requestSeqRef.current && result.ok) {
+        applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
         const nextSnapshot: WorkspaceSnapshotData = {
           environmentId,
           bots: result.bots,
@@ -915,6 +1014,7 @@ export function useBotvisWorkspaceSnapshot(
 export interface WorkspaceTabStatusBadges {
   readonly bots: WorkspaceTabStatusBadge;
   readonly projects: WorkspaceTabStatusBadge;
+  readonly threads: WorkspaceTabStatusBadge;
 }
 
 export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
@@ -923,7 +1023,7 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
   const workspaceProjects = useProjects();
   const serverConfigs = useServerConfigs();
-  const threadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const threadShells = useThreadShells();
 
   return useMemo(() => {
     const scratchRootsByEnv = new Map<string, string | undefined>();
@@ -944,10 +1044,15 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
       threads: threadShells,
       scratchRootsByEnv,
     });
+    const sessionsCounts = computeSessionsTabStatusCounts({
+      environmentId: primaryEnv.environmentId,
+      threads: threadShells,
+    });
 
     return {
       bots: resolveWorkspaceTabStatusBadge(botsCounts),
       projects: resolveWorkspaceTabStatusBadge(projectsCounts),
+      threads: resolveWorkspaceTabStatusBadge(sessionsCounts),
     };
   }, [
     cachedSnapshot.bots,
@@ -1167,15 +1272,17 @@ async function fetchWorkspaceSnapshotResult(
       readonly conversations: Conversation[];
       readonly projects: ProjectInstance[];
       readonly schedules: Schedule[];
+      readonly sidebarPreferences: BotSidebarPreferences | null;
     }
   | { readonly ok: false; readonly error: string }
 > {
   try {
-    const [bots, conversations, rawProjects, schedules] = await Promise.all([
+    const [bots, conversations, rawProjects, schedules, sidebarPreferences] = await Promise.all([
       botvisMobileApi.listBots(environmentId),
       botvisMobileApi.listConversations(environmentId),
       botvisMobileApi.listProjects(environmentId),
       botvisMobileApi.listSchedules(environmentId),
+      botvisMobileApi.getBotSidebarPreferences(environmentId),
     ]);
     const syncedProjects = await syncMissingWorkspaceProjectsOnce(
       environmentId,
@@ -1192,6 +1299,7 @@ async function fetchWorkspaceSnapshotResult(
       conversations: sortConversationsNewestFirst(conversations),
       projects: nextProjects,
       schedules,
+      sidebarPreferences,
     };
   } catch (err) {
     return { ok: false, error: formatBotvisError(err) };

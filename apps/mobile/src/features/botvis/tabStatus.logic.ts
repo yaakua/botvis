@@ -3,8 +3,13 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId } from "@t3tools/contracts";
 
-import { isBotCompletionUnread, type BotLocalReadOverride } from "./botsList.logic";
+import {
+  isBotCompletionUnread,
+  mergeBotsWithLiveThreads,
+  type BotLocalReadOverride,
+} from "./botsList.logic";
 import {
   extractBotConversationIdFromThreadId,
   isBotConversationThreadId,
@@ -111,7 +116,9 @@ export function resolveWorkspaceTabStatusBadge(
 export function computeBotsTabStatusCounts(input: {
   readonly environmentId: string | null;
   readonly bots: ReadonlyArray<BotRosterItem>;
-  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+  readonly conversations: ReadonlyArray<
+    Pick<Conversation, "id" | "botId"> & { readonly title?: string | undefined }
+  >;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly localReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly now?: string;
@@ -126,10 +133,17 @@ export function computeBotsTabStatusCounts(input: {
   const liveByBot = new Map<string, { running: number; abnormal: number }>();
   let unmappedRunning = 0;
   let unmappedAbnormal = 0;
+  let unmappedUnread = 0;
 
   for (const thread of input.threads) {
     if (input.environmentId !== null && thread.environmentId !== input.environmentId) continue;
     if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (
+      thread.lineage?.relationshipToParent === "subagent" ||
+      thread.lineage?.sideChat === true
+    ) {
+      continue;
+    }
     if (!isBotConversationThreadId(thread.id)) continue;
 
     const convId = extractBotConversationIdFromThreadId(thread.id);
@@ -145,15 +159,29 @@ export function computeBotsTabStatusCounts(input: {
       liveByBot.set(botId, current);
     } else {
       if (isActive) unmappedRunning += 1;
-      if (isAbnormal) unmappedAbnormal += 1;
+      else if (isAbnormal) unmappedAbnormal += 1;
+      else if (classifyProjectSession(thread, { now: input.now }) === "unread") {
+        unmappedUnread += 1;
+      }
     }
   }
 
+  const mergedBots = mergeBotsWithLiveThreads({
+    bots: input.bots,
+    conversations: input.conversations.map((conv) => ({
+      id: conv.id,
+      botId: conv.botId,
+      title: conv.title ?? "",
+    })),
+    threads: input.threads,
+    environmentId: (input.environmentId as EnvironmentId | null) ?? null,
+  });
+
   let runningCount = unmappedRunning;
   let abnormalCount = unmappedAbnormal;
-  let unreadCount = 0;
+  let unreadCount = unmappedUnread;
 
-  for (const bot of input.bots) {
+  for (const bot of mergedBots) {
     if (bot.enabled === false) continue;
     const live = liveByBot.get(bot.id);
     const botRunning = Math.max(bot.running + bot.waiting, live?.running ?? 0);
@@ -164,6 +192,41 @@ export function computeBotsTabStatusCounts(input: {
     runningCount += botRunning;
     abnormalCount += botAbnormal;
     if (isUnread && botRunning === 0 && botAbnormal === 0) {
+      unreadCount += 1;
+    }
+  }
+
+  return {
+    runningCount,
+    abnormalCount,
+    unreadCount,
+  };
+}
+
+export function computeSessionsTabStatusCounts(input: {
+  readonly environmentId: string | null;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly now?: string;
+}): WorkspaceTabStatusCounts {
+  let runningCount = 0;
+  let abnormalCount = 0;
+  let unreadCount = 0;
+
+  for (const thread of input.threads) {
+    if (input.environmentId !== null && thread.environmentId !== input.environmentId) continue;
+    if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
+    if (
+      thread.lineage?.relationshipToParent === "subagent" ||
+      thread.lineage?.sideChat === true
+    ) {
+      continue;
+    }
+    const category = classifyProjectSession(thread, { now: input.now });
+    if (category === "running") {
+      runningCount += 1;
+    } else if (category === "abnormal") {
+      abnormalCount += 1;
+    } else if (category === "unread") {
       unreadCount += 1;
     }
   }

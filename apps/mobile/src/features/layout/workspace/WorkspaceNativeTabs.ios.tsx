@@ -1,4 +1,4 @@
-import { useGT, useMessages } from "gt-react-native";
+import { useMessages } from "gt-react-native";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
 import {
   useEffect,
@@ -158,15 +158,14 @@ export function WorkspaceNativeTabs(props: {
   /** The sidebar column draws the tabs itself, so they leave with it. */
   readonly tabsInSidebarColumn?: boolean;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
   const tabBadges = useWorkspaceTabStatusBadges();
   const order = useEnabledNavigationTabs();
   const primaryTabs: readonly NavigationTab[] = order
-    .filter((tab) => tab !== "schedules")
-    .slice(0, 3);
+    .filter((tab) => tab !== "schedules" && tab !== "projects")
+    .slice(0, 2);
   const selectTab = useSelectWorkspaceTab();
   useWorkspaceTabDeepLink();
   const [provenance, setProvenance] = useState(0);
@@ -184,7 +183,8 @@ export function WorkspaceNativeTabs(props: {
   const floatingTabs = useFloatingWorkspaceTabs();
   const { width } = useWindowDimensions();
   const { colors } = useControlTheme();
-  const selectedTab = workspace.state.selectedTab;
+  const selectedTab =
+    workspace.state.selectedTab === "projects" ? "threads" : workspace.state.selectedTab;
   const selectedSlot = primaryTabs.indexOf(selectedTab);
   const selectedScreenKey =
     selectedSlot >= 0 ? NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot]! : NATIVE_WORKSPACE_TAB_SLOTS[0]!;
@@ -244,7 +244,8 @@ export function WorkspaceNativeTabs(props: {
             if (slot === "settings") return null;
             const tab = primaryTabs[index];
             if (!tab) return null;
-            const badge = tab === "bots" || tab === "projects" ? tabBadges[tab] : null;
+            const badge =
+              tab === "bots" ? tabBadges.bots : tab === "threads" ? tabBadges.projects : null;
             const baseLabel = m(WORKSPACE_TAB_LABELS[tab]);
             const accessibilityLabel = badge
               ? formatTabBadgeAccessibilityLabel(baseLabel, badge, t)

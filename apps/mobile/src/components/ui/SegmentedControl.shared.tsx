@@ -1,12 +1,14 @@
+import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { I18nManager, Platform, Pressable, View } from "react-native";
 import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
-  withTiming,
+  withSpring,
 } from "react-native-reanimated";
 
+import { MOBILE_SPRING } from "./MotionPrimitives";
 import { segmentedControlColors } from "./segmentedControlColors";
 import { AppText } from "./AppText";
 import { useControlTheme } from "./useControlTheme";
@@ -26,7 +28,7 @@ export function SegmentedControl<Value extends string | number>(
   const direction = I18nManager.isRTL ? -1 : 1;
   // The index animates, not the offset, so a resize moves the selection without sliding it.
   const selectedPosition = useDerivedValue(() =>
-    withTiming(selectedIndex, { duration: reduceMotion ? 0 : 160 }),
+    reduceMotion ? selectedIndex : withSpring(selectedIndex, MOBILE_SPRING.smooth),
   );
   const selectionStyle = useAnimatedStyle(() => ({
     width: segmentWidth,
@@ -71,7 +73,12 @@ export function SegmentedControl<Value extends string | number>(
               accessibilityRole={props.role ?? "button"}
               accessibilityLabel={option.accessibilityLabel ?? option.label}
               accessibilityState={{ selected }}
-              onPress={() => props.onSelect(option.value)}
+              onPress={() => {
+                if (!selected) {
+                  void Haptics.selectionAsync().catch(() => {});
+                }
+                props.onSelect(option.value);
+              }}
               className="flex-1 items-center justify-center rounded-full px-2 py-1 active:opacity-70"
               style={{ minHeight: minHeight - 6 }}
             >

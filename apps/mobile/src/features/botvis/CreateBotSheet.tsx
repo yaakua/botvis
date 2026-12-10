@@ -114,11 +114,12 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
         if (!submitting) props.onClose();
       }}
     >
-      <SafeAreaProvider>
-        <SafeAreaView
-          edges={Platform.OS === "ios" ? ["bottom"] : ["top", "bottom"]}
-          className="flex-1 bg-sheet"
-        >
+      <SafeAreaProvider style={{ flex: 1 }}>
+        <View className="flex-1 bg-sheet">
+          <SafeAreaView
+            edges={Platform.OS === "ios" ? ["bottom"] : ["top", "bottom"]}
+            style={{ flex: 1 }}
+          >
           <SheetHeader
             title={t("New Bot", "创建 Bot")}
             subtitle={t(
@@ -340,7 +341,8 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
               />
             </View>
           </KeyboardAvoidingView>
-        </SafeAreaView>
+          </SafeAreaView>
+        </View>
       </SafeAreaProvider>
     </Modal>
   );

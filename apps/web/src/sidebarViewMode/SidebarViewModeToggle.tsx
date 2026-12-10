@@ -3,6 +3,7 @@ import { BotIcon, FolderIcon } from "lucide-react";
 
 import { useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
 import { SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
+import { SlidingTabIndicator } from "../components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import { useSidebarViewMode } from "./sidebarViewMode";
@@ -25,8 +26,9 @@ export function SidebarViewModeToggle() {
         data-sidebar-view-switcher-full=""
         role="tablist"
         aria-label={gt("Sidebar view")}
-        className="flex h-7 w-full items-center gap-0.5 rounded-md border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
+        className="relative isolate flex h-7 w-full items-center gap-0.5 rounded-md border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
       >
+        <SlidingTabIndicator variant="compact" />
         <button
           type="button"
           role="tab"
@@ -35,9 +37,9 @@ export function SidebarViewModeToggle() {
           data-track="sidebar.view_mode.bots"
           onClick={() => setMode("bots")}
           className={cn(
-            "inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            "relative z-1 inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             !isProjects
-              ? "bg-background font-medium text-sidebar-foreground shadow-2xs"
+              ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
               : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
           )}
         >
@@ -52,9 +54,9 @@ export function SidebarViewModeToggle() {
           data-track="sidebar.view_mode.projects"
           onClick={() => setMode("projects")}
           className={cn(
-            "inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            "relative z-1 inline-flex h-full min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-sm px-1 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             isProjects
-              ? "bg-background font-medium text-sidebar-foreground shadow-2xs"
+              ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
               : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
           )}
         >

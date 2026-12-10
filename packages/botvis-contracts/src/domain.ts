@@ -323,6 +323,25 @@ export interface ParsedMentions {
   projectTokens?: string[] | undefined;
 }
 
+export interface BotSidebarGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly collapsed: boolean;
+}
+
+export interface BotSidebarLayout {
+  readonly groups: ReadonlyArray<BotSidebarGroup>;
+  readonly botGroupById: Readonly<Record<string, string>>;
+  readonly botOrder: ReadonlyArray<string>;
+}
+
+export interface BotSidebarPreferences {
+  readonly pinnedBotIds: ReadonlyArray<string>;
+  readonly layout: BotSidebarLayout;
+  readonly updatedAt: string | null;
+}
+
 export interface RouteInput {
   text: string;
   projects: ProjectInstance[];

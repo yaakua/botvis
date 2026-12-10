@@ -1,7 +1,11 @@
 import { useGT, useMessages } from "gt-react-native";
+import { View } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import { AppText as Text } from "../../components/ui/AppText";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { cn } from "../../lib/cn";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -13,10 +17,75 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+import {
+  buildThreadHeaderIosSubtitle,
+  buildThreadHeaderMoreMenu,
+  resolveEnvironmentConnectionDotClass,
+} from "./threadHeader.logic";
+
+function ThreadHeaderTitleContent(props: {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly environmentLabel?: string | null;
+  readonly connectionState?: string | null;
+}) {
+  const { scale } = useAndroidControlSizing();
+  const envLabel = props.environmentLabel?.trim() ?? "";
+  const contextSubtitle = props.subtitle.trim();
+  const hasSecondRow = envLabel.length > 0 || contextSubtitle.length > 0;
+
+  return (
+    <View className="min-w-0 justify-center">
+      <Text
+        textRole="title"
+        numberOfLines={1}
+        ellipsizeMode="tail"
+        className="text-header-foreground"
+      >
+        {props.title}
+      </Text>
+      {hasSecondRow ? (
+        <View className="mt-0.5 min-w-0 flex-row items-center gap-1.5">
+          {envLabel.length > 0 ? (
+            <View className="max-w-[62%] shrink-0 flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-1.5 py-[1px]">
+              <View
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  resolveEnvironmentConnectionDotClass(props.connectionState),
+                )}
+              />
+              <Text
+                allowFontScaling={false}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                className="shrink font-t3-medium text-foreground-secondary"
+                style={{ fontSize: 11 * scale, lineHeight: Math.round(14 * scale) }}
+              >
+                {envLabel}
+              </Text>
+            </View>
+          ) : null}
+          {contextSubtitle.length > 0 ? (
+            <Text
+              textRole="label"
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              className="min-w-0 flex-1 text-foreground-muted"
+            >
+              {contextSubtitle}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
 
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
+  readonly environmentLabel?: string | null;
+  readonly connectionState?: string | null;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
@@ -37,6 +106,7 @@ export function ThreadHeader(props: {
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+
   const actions: AppBarAction[] = props.botMode
     ? props.onOpenBotConversations
       ? [
@@ -48,38 +118,52 @@ export function ThreadHeader(props: {
           },
         ]
       : []
-    : props.hasThreadCwd
+    : props.onOpenProjectSessions
       ? [
           {
-            accessibilityLabel: filesVisible ? gt("Close files") : gt("Open files"),
-            icon: "folder",
-            selected: filesVisible,
-            disabled: !props.gitControls.canOpenFiles,
+            accessibilityLabel: gt("Project sessions"),
+            icon: "sidebar.right",
+            selected: props.projectSessionsOpen,
             separateBackground: false,
-            onPress: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
+            onPress: props.onOpenProjectSessions,
           },
         ]
       : [];
-  const menus = props.botMode
-    ? []
-    : [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+
+  const moreMenu = props.botMode
+    ? null
+    : buildThreadHeaderMoreMenu({
+        title: gt("More actions"),
+        hasThreadCwd: props.hasThreadCwd,
+        filesVisible,
+        canOpenFiles: props.gitControls.canOpenFiles,
+        openFilesLabel: gt("Open files"),
+        closeFilesLabel: gt("Close files"),
+        onToggleFiles: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
+        gitMenu,
+        terminalMenu,
+      });
+
+  const menus: AppBarMenu[] = moreMenu ? [moreMenu] : [];
+  const iosSubtitle = buildThreadHeaderIosSubtitle({
+    environmentLabel: props.environmentLabel,
+    subtitle: props.subtitle,
+  });
 
   return (
     <AppBar
       title={props.title}
-      subtitle={props.subtitle}
+      titleContent={
+        <ThreadHeaderTitleContent
+          title={props.title}
+          subtitle={props.subtitle}
+          environmentLabel={props.environmentLabel}
+          connectionState={props.connectionState}
+        />
+      }
+      subtitle={iosSubtitle}
       onBackToList={goBack}
       onCompose={props.draft ? undefined : (props.onComposeOverride ?? startNewTask)}
-      leadingAction={
-        !props.botMode && props.onOpenProjectSessions
-          ? {
-              accessibilityLabel: gt("Project sessions"),
-              icon: "sidebar.left",
-              selected: props.projectSessionsOpen,
-              onPress: props.onOpenProjectSessions,
-            }
-          : undefined
-      }
       backInSplitView={
         props.onReturnToThread
           ? {

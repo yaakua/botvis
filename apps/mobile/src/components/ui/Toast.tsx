@@ -1,17 +1,17 @@
 import { useGT } from "gt-react-native";
 import { cn } from "../../lib/cn";
-import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
+import { MOBILE_MOTION, MOBILE_SHAPE, MOBILE_SPRING_PHYSICS } from "../../lib/designTokens";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { AccessibilityInfo, Platform, StyleSheet, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
-  Easing,
   FadeOut,
   ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
   type EntryAnimationsValues,
 } from "react-native-reanimated";
@@ -141,9 +141,8 @@ function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
 }
 
 const SWIPE_TIMING = { duration: 160, reduceMotion: ReduceMotion.System };
-const ENTER_TIMING = {
-  duration: MOBILE_MOTION.enter,
-  easing: Easing.out(Easing.cubic),
+const TOAST_SPRING = {
+  ...MOBILE_SPRING_PHYSICS.smooth,
   reduceMotion: ReduceMotion.System,
 };
 const TOAST_EXITING = FadeOut.duration(MOBILE_MOTION.exit).reduceMotion(ReduceMotion.System);
@@ -156,7 +155,7 @@ function SwipeableToast(props: ToastProps & { readonly onDismiss: () => void }) 
     "worklet";
     return {
       initialValues: { originY: values.targetOriginY + values.targetHeight + 12 },
-      animations: { originY: withTiming(values.targetOriginY, ENTER_TIMING) },
+      animations: { originY: withSpring(values.targetOriginY, TOAST_SPRING) },
       callback: (finished: boolean) => {
         if (finished) runOnJS(finishEntering)();
       },
@@ -191,7 +190,7 @@ function SwipeableToast(props: ToastProps & { readonly onDismiss: () => void }) 
           }),
         );
       } else {
-        translation.set(withTiming(0, SWIPE_TIMING));
+        translation.set(withSpring(0, TOAST_SPRING));
       }
     },
   });

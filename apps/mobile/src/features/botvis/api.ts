@@ -17,12 +17,14 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   createDemoBot,
   getDemoBots,
+  getDemoBotSidebarPreferences,
   getDemoConversations,
   getDemoProjects,
   getDemoScheduleOccurrences,
   getDemoSchedules,
   isBotvisDemoEnvironmentId,
   triggerDemoSchedule,
+  updateDemoBotSidebarPreferences,
   updateDemoSchedule,
 } from "./demoWorkspace";
 import type {
@@ -31,6 +33,8 @@ import type {
   BotProjectsResponse,
   BotProjectScope,
   BotRosterItem,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   BotStarterPrompt,
   Conversation,
   EnsureConversationThreadResponse,
@@ -258,6 +262,106 @@ export const botvisMobileApi = {
     return unwrapArray<Record<string, unknown>>(raw, "bots").map((item, idx) =>
       normalizeBotRosterItem(item, idx),
     );
+  },
+
+  async getBotSidebarPreferences(
+    environmentId: EnvironmentId,
+  ): Promise<BotSidebarPreferences | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return getDemoBotSidebarPreferences();
+    }
+    try {
+      const raw = asRecord(
+        await requestEnvironmentJson<unknown>(environmentId, {
+          path: `${BOTVIS_HTTP_BASE_PATH}/bot-sidebar-preferences`,
+          method: "GET",
+        }),
+      );
+      const layoutRec = asRecord(raw.layout);
+      return {
+        pinnedBotIds: Array.isArray(raw.pinnedBotIds) ? raw.pinnedBotIds.map(String) : [],
+        layout: {
+          groups: Array.isArray(layoutRec.groups)
+            ? layoutRec.groups
+                .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+                .map((g) => ({
+                  id: String(g.id ?? ""),
+                  name: String(g.name ?? ""),
+                  parentId: typeof g.parentId === "string" && g.parentId ? g.parentId : null,
+                  collapsed: g.collapsed === true,
+                }))
+            : [],
+          botGroupById:
+            layoutRec.botGroupById &&
+            typeof layoutRec.botGroupById === "object" &&
+            !Array.isArray(layoutRec.botGroupById)
+              ? Object.fromEntries(
+                  Object.entries(layoutRec.botGroupById as Record<string, unknown>)
+                    .filter(([, value]) => typeof value === "string")
+                    .map(([key, value]) => [key, value as string]),
+                )
+              : {},
+          botOrder: Array.isArray(layoutRec.botOrder) ? layoutRec.botOrder.map(String) : [],
+        },
+        updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async updateBotSidebarPreferences(
+    environmentId: EnvironmentId,
+    input: {
+      readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+      readonly layout?: BotSidebarLayout | undefined;
+    },
+  ): Promise<BotSidebarPreferences | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return updateDemoBotSidebarPreferences(input);
+    }
+    try {
+      const raw = asRecord(
+        await requestEnvironmentJson<unknown>(environmentId, {
+          path: `${BOTVIS_HTTP_BASE_PATH}/bot-sidebar-preferences`,
+          method: "PUT",
+          body: {
+            ...(input.pinnedBotIds !== undefined ? { pinnedBotIds: input.pinnedBotIds } : {}),
+            ...(input.layout !== undefined ? { layout: input.layout } : {}),
+          },
+        }),
+      );
+      const layoutRec = asRecord(raw.layout);
+      return {
+        pinnedBotIds: Array.isArray(raw.pinnedBotIds) ? raw.pinnedBotIds.map(String) : [],
+        layout: {
+          groups: Array.isArray(layoutRec.groups)
+            ? layoutRec.groups
+                .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === "object"))
+                .map((g) => ({
+                  id: String(g.id ?? ""),
+                  name: String(g.name ?? ""),
+                  parentId: typeof g.parentId === "string" && g.parentId ? g.parentId : null,
+                  collapsed: g.collapsed === true,
+                }))
+            : [],
+          botGroupById:
+            layoutRec.botGroupById &&
+            typeof layoutRec.botGroupById === "object" &&
+            !Array.isArray(layoutRec.botGroupById)
+              ? Object.fromEntries(
+                  Object.entries(layoutRec.botGroupById as Record<string, unknown>)
+                    .filter(([, value]) => typeof value === "string")
+                    .map(([key, value]) => [key, value as string]),
+                )
+              : {},
+          botOrder: Array.isArray(layoutRec.botOrder) ? layoutRec.botOrder.map(String) : [],
+        },
+        updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
+      };
+    } catch {
+      return null;
+    }
   },
 
   async createBot(environmentId: EnvironmentId, input: CreateBotInput): Promise<BotRosterItem> {

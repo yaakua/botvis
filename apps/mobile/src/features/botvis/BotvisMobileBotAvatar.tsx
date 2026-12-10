@@ -1,4 +1,16 @@
-import { useId } from "react";
+import { useEffect, useId } from "react";
+import { View } from "react-native";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 import Svg, {
   Circle,
   Defs,
@@ -214,120 +226,632 @@ export interface BotvisMobileBotAvatarProps {
   readonly botId: string;
   readonly size: number;
   readonly state?: BotMobileCharacterState | undefined;
+  readonly active?: boolean | undefined;
   readonly accessibilityLabel?: string | undefined;
 }
 
+interface BotHandColors {
+  readonly fill: string;
+  readonly shade: string;
+}
+
+const BRAND_HAND: BotHandColors = { fill: "#F7F5EE", shade: "#DFDCD1" };
+
+function useBotCharacterMotion(input: {
+  readonly state: BotMobileCharacterState;
+  readonly active: boolean;
+  readonly seed: string;
+  readonly pixels: number;
+}) {
+  const { state, active, seed, pixels } = input;
+  const reducedMotion = useReducedMotion();
+  const isWorking = state === "working";
+  const isWaiting = state === "waiting";
+  const isAttention = state === "attention";
+  const isLiveActive = !isWorking && active && state === "idle";
+  const compact = pixels < 40;
+
+  const scaleFactor = pixels / 128;
+  const phaseDelayMs = (hashString(seed || "bot") % 12) * 140;
+
+  const poseY = useSharedValue(0);
+  const poseX = useSharedValue(0);
+  const poseRotate = useSharedValue(0);
+  const poseScaleX = useSharedValue(1);
+  const poseScaleY = useSharedValue(1);
+  const gazeX = useSharedValue(0);
+  const gazeY = useSharedValue(0);
+  const blinkScaleY = useSharedValue(1);
+  const typingOpacity = useSharedValue(0.35);
+  const propRotate = useSharedValue(0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives UI-thread Reanimated character state & live conversing motion
+  useEffect(() => {
+    const restX = isWaiting ? -6 * scaleFactor : isAttention ? -5 * scaleFactor : 0;
+    const restY = isWorking ? -2 * scaleFactor : isAttention ? -1.5 * scaleFactor : 0;
+    const restRot = isWorking ? -2 : 0;
+
+    poseX.set(withTiming(restX, { duration: 260, easing: Easing.out(Easing.cubic) }));
+    poseY.set(withTiming(restY, { duration: 260, easing: Easing.out(Easing.cubic) }));
+    poseRotate.set(withTiming(restRot, { duration: 260, easing: Easing.out(Easing.cubic) }));
+    poseScaleX.set(1);
+    poseScaleY.set(1);
+    gazeX.set(0);
+    gazeY.set(0);
+    blinkScaleY.set(1);
+    typingOpacity.set(0.35);
+    propRotate.set(0);
+
+    if (reducedMotion) {
+      return;
+    }
+
+    const easeInOut = Easing.inOut(Easing.sin);
+    const gazeEase = Easing.inOut(Easing.cubic);
+
+    if (isWorking) {
+      // Brisk working breath + subtle tilt matching PC's cbc-breathe-working
+      poseY.set(
+        withDelay(
+          phaseDelayMs % 600,
+          withRepeat(
+            withSequence(
+              withTiming(-3.6 * scaleFactor, { duration: 1050, easing: easeInOut }),
+              withTiming(-1.4 * scaleFactor, { duration: 1050, easing: easeInOut }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+      poseRotate.set(
+        withDelay(
+          phaseDelayMs % 600,
+          withRepeat(
+            withSequence(
+              withTiming(-0.8, { duration: 1050, easing: easeInOut }),
+              withTiming(-2.4, { duration: 1050, easing: easeInOut }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+      poseScaleX.set(
+        withDelay(
+          phaseDelayMs % 600,
+          withRepeat(
+            withSequence(
+              withTiming(1.022, { duration: 1050, easing: easeInOut }),
+              withTiming(0.992, { duration: 1050, easing: easeInOut }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+      poseScaleY.set(
+        withDelay(
+          phaseDelayMs % 600,
+          withRepeat(
+            withSequence(
+              withTiming(0.982, { duration: 1050, easing: easeInOut }),
+              withTiming(1.01, { duration: 1050, easing: easeInOut }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+
+      // Scanning eye gaze left-right while looking down at laptop (cbc-gaze-working)
+      const dx = 4.6 * scaleFactor;
+      const dy = 1.6 * scaleFactor;
+      gazeX.set(
+        withDelay(
+          phaseDelayMs % 900,
+          withRepeat(
+            withSequence(
+              withTiming(-dx, { duration: 480, easing: gazeEase }),
+              withDelay(280, withTiming(dx, { duration: 540, easing: gazeEase })),
+              withDelay(260, withTiming(-dx * 0.75, { duration: 460, easing: gazeEase })),
+              withDelay(220, withTiming(dx * 0.85, { duration: 500, easing: gazeEase })),
+              withDelay(320, withTiming(0, { duration: 420, easing: gazeEase })),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+      gazeY.set(
+        withDelay(
+          phaseDelayMs % 900,
+          withRepeat(
+            withSequence(
+              withTiming(dy * 0.4, { duration: 750, easing: gazeEase }),
+              withTiming(-dy * 1.4, { duration: 580, easing: gazeEase }),
+              withDelay(360, withTiming(dy * 0.5, { duration: 680, easing: gazeEase })),
+              withTiming(0, { duration: 580, easing: gazeEase }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+
+      // Brisk working blinks (cbc-blink-working)
+      blinkScaleY.set(
+        withDelay(
+          (phaseDelayMs + 500) % 1400,
+          withRepeat(
+            withSequence(
+              withDelay(1550, withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withTiming(1, { duration: 110, easing: Easing.out(Easing.quad) }),
+              withDelay(1850, withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withTiming(1, { duration: 110, easing: Easing.out(Easing.quad) }),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+
+      // Pulsing typing cursor on laptop lid (cbc-typing)
+      typingOpacity.set(
+        withRepeat(
+          withSequence(
+            withTiming(1, { duration: 360, easing: Easing.inOut(Easing.quad) }),
+            withTiming(0.28, { duration: 360, easing: Easing.inOut(Easing.quad) }),
+            withTiming(0.85, { duration: 320, easing: Easing.inOut(Easing.quad) }),
+            withTiming(0.28, { duration: 420, easing: Easing.inOut(Easing.quad) }),
+          ),
+          -1,
+          false,
+        ),
+      );
+    } else if (isWaiting) {
+      // Gentle clock ring / waiting sway
+      propRotate.set(
+        withDelay(
+          260,
+          withRepeat(
+            withSequence(
+              withTiming(7, { duration: 140, easing: Easing.inOut(Easing.quad) }),
+              withTiming(-6, { duration: 140, easing: Easing.inOut(Easing.quad) }),
+              withTiming(4, { duration: 120, easing: Easing.inOut(Easing.quad) }),
+              withTiming(0, { duration: 120, easing: Easing.out(Easing.quad) }),
+              withDelay(3200, withTiming(0, { duration: 0 })),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+    } else if (isAttention) {
+      // Gentle sign wave
+      propRotate.set(
+        withDelay(
+          220,
+          withRepeat(
+            withSequence(
+              withTiming(-6, { duration: 220, easing: Easing.inOut(Easing.quad) }),
+              withTiming(4, { duration: 220, easing: Easing.inOut(Easing.quad) }),
+              withTiming(0, { duration: 200, easing: Easing.out(Easing.quad) }),
+              withDelay(2800, withTiming(0, { duration: 0 })),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+    } else if (isLiveActive || !compact) {
+      // Subtle occasional blink (and very soft breath when active)
+      if (isLiveActive) {
+        poseY.set(
+          withRepeat(
+            withSequence(
+              withTiming(-1.4 * scaleFactor, { duration: 2200, easing: easeInOut }),
+              withTiming(0, { duration: 2200, easing: easeInOut }),
+            ),
+            -1,
+            false,
+          ),
+        );
+      }
+      blinkScaleY.set(
+        withDelay(
+          (phaseDelayMs + 1200) % 4200,
+          withRepeat(
+            withSequence(
+              withDelay(5200, withTiming(0.12, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withTiming(1, { duration: 115, easing: Easing.out(Easing.quad) }),
+              withDelay(2800, withTiming(1, { duration: 0 })),
+            ),
+            -1,
+            false,
+          ),
+        ),
+      );
+    }
+
+    return () => {
+      cancelAnimation(poseY);
+      cancelAnimation(poseX);
+      cancelAnimation(poseRotate);
+      cancelAnimation(poseScaleX);
+      cancelAnimation(poseScaleY);
+      cancelAnimation(gazeX);
+      cancelAnimation(gazeY);
+      cancelAnimation(blinkScaleY);
+      cancelAnimation(typingOpacity);
+      cancelAnimation(propRotate);
+    };
+  }, [
+    blinkScaleY,
+    compact,
+    gazeX,
+    gazeY,
+    isAttention,
+    isLiveActive,
+    isWaiting,
+    isWorking,
+    phaseDelayMs,
+    poseRotate,
+    poseScaleX,
+    poseScaleY,
+    poseX,
+    poseY,
+    propRotate,
+    reducedMotion,
+    scaleFactor,
+    typingOpacity,
+  ]);
+
+  const poseStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: poseX.value },
+      { translateY: poseY.value },
+      { rotate: `${poseRotate.value}deg` },
+      { scaleX: poseScaleX.value },
+      { scaleY: poseScaleY.value },
+    ],
+  }));
+
+  const eyesStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: gazeX.value },
+      { translateY: gazeY.value },
+      { scaleY: blinkScaleY.value },
+    ],
+  }));
+
+  const typingStyle = useAnimatedStyle(() => ({
+    opacity: typingOpacity.value,
+  }));
+
+  const propStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${propRotate.value}deg` }],
+  }));
+
+  return { poseStyle, eyesStyle, typingStyle, propStyle };
+}
+
+function BotStatusPropOverlay(props: {
+  readonly state: BotMobileCharacterState;
+  readonly pixels: number;
+  readonly viewBoxY: number;
+  readonly hand: BotHandColors;
+  readonly typingStyle: ReturnType<typeof useBotCharacterMotion>["typingStyle"];
+  readonly propStyle: ReturnType<typeof useBotCharacterMotion>["propStyle"];
+}) {
+  const { state, pixels, viewBoxY, hand, typingStyle, propStyle } = props;
+  if (state === "idle" || state === "limited") {
+    return null;
+  }
+  const viewBox = `0 ${viewBoxY} 128 128`;
+  const scale = pixels / 128;
+
+  if (state === "working") {
+    const barLeft = 36 * scale;
+    const barTop = (90.5 - viewBoxY) * scale;
+    const barWidth = Math.max(4, 14 * scale);
+    const barHeight = Math.max(1.5, 2.8 * scale);
+    return (
+      <View
+        pointerEvents="none"
+        style={{ position: "absolute", inset: 0, width: pixels, height: pixels }}
+      >
+        <Svg width={pixels} height={pixels} viewBox={viewBox}>
+          <Path
+            d="M29 91Q29 86 34 86H94Q99 86 99 91L96 115H32Z"
+            fill="#90A4BE"
+            stroke="#E1EBF9"
+            strokeWidth={1.3}
+          />
+          <Path d="M24 115H104Q104 122 97 122H31Q24 122 24 115Z" fill="#6F86A5" />
+          <Circle cx="64" cy="100" r="3.5" fill="#F4F8FF" />
+        </Svg>
+        {pixels >= 36 ? (
+          <Animated.View
+            style={[
+              {
+                position: "absolute",
+                left: barLeft,
+                top: barTop,
+                width: barWidth,
+                height: barHeight,
+                borderRadius: barHeight / 2,
+                backgroundColor: "#D6E8FA",
+              },
+              typingStyle,
+            ]}
+          />
+        ) : null}
+      </View>
+    );
+  }
+
+  if (state === "waiting") {
+    return (
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", inset: 0, width: pixels, height: pixels }, propStyle]}
+      >
+        <Svg width={pixels} height={pixels} viewBox={viewBox}>
+          <G translateX={102} translateY={59} scale={1.15}>
+            <G translateX={-102} translateY={-58}>
+              <Circle
+                cx="102"
+                cy="58"
+                r="18"
+                fill="#8FA7C4"
+                stroke="#FFFFFF"
+                strokeOpacity={0.9}
+                strokeWidth={3}
+              />
+              <Circle cx="102" cy="58" r="13.5" fill="#F8FAFC" />
+              <Path
+                d="M102 49V58L96 64"
+                fill="none"
+                stroke="#607B9B"
+                strokeWidth={3.6}
+                strokeLinecap="round"
+              />
+              <Circle cx="102" cy="58" r="2.2" fill="#607B9B" />
+            </G>
+          </G>
+        </Svg>
+      </Animated.View>
+    );
+  }
+
+  if (state === "attention" || state === "done" || state === "failed") {
+    const signColor =
+      state === "attention" ? "#F59E0B" : state === "done" ? "#1FA463" : "#E5484D";
+    return (
+      <Animated.View
+        pointerEvents="none"
+        style={[{ position: "absolute", inset: 0, width: pixels, height: pixels }, propStyle]}
+      >
+        <Svg width={pixels} height={pixels} viewBox={viewBox}>
+          <G originX={100} originY={70} rotation={8}>
+            <Rect x="97.5" y="74" width="5.5" height="34" rx="2.75" fill="#9A6A3A" />
+            <Rect
+              x="80"
+              y="45"
+              width="41"
+              height="33"
+              rx="7.5"
+              fill={signColor}
+              stroke="#FFFFFF"
+              strokeOpacity={0.9}
+              strokeWidth={3}
+            />
+            {state === "attention" ? (
+              <>
+                <Path
+                  d="M94.5 56.5Q95 51 100.5 51Q106.5 51 106.5 56.3Q106.5 59.8 102.2 61.6Q100.5 62.4 100.5 65"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth={5.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <Circle cx="100.5" cy="71.5" r="3.3" fill="#FFFFFF" />
+              </>
+            ) : state === "done" ? (
+              <Path
+                d="M90.5 62.5L97 69L109.5 55.5"
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ) : (
+              <Path
+                d="M93 54.5L107 68.5M107 54.5L93 68.5"
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={6}
+                strokeLinecap="round"
+              />
+            )}
+            <Circle
+              cx="100.2"
+              cy="93"
+              r="6.6"
+              fill={hand.fill}
+              stroke={hand.shade}
+              strokeWidth={1.2}
+            />
+          </G>
+        </Svg>
+      </Animated.View>
+    );
+  }
+
+  return null;
+}
+
 function BotvisMobileBrandCharacter(props: {
+  readonly botId: string;
   readonly size: number;
   readonly state: BotMobileCharacterState;
+  readonly active: boolean;
   readonly accessibilityLabel?: string | undefined;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const id = `mb-brand-${uid}`;
   const pixels = Number.isFinite(props.size) ? Math.max(20, props.size) : 44;
   const framesBody = pixels < 40 && props.state !== "limited";
+  const viewBoxY = framesBody ? BRAND_BODY_CENTER_Y - 64 : 0;
+  const viewBox = `0 ${viewBoxY} 128 128`;
+  const motion = useBotCharacterMotion({
+    state: props.state,
+    active: props.active,
+    seed: props.botId,
+    pixels,
+  });
+
+  const eyesOffsetY = props.state === "working" ? 5.5 : props.state === "waiting" ? -2 : 0;
+  const eyesOffsetX = props.state === "waiting" ? 2.5 : 0;
 
   return (
-    <Svg
+    <View
       accessibilityLabel={props.accessibilityLabel}
-      width={pixels}
-      height={pixels}
-      viewBox={framesBody ? `0 ${BRAND_BODY_CENTER_Y - 64} 128 128` : "0 0 128 128"}
+      style={{ width: pixels, height: pixels, overflow: "visible" }}
     >
-      <Defs>
-        <LinearGradient
-          id={`${id}-body`}
-          x1="28"
-          y1="20"
-          x2="104"
-          y2="116"
-          gradientUnits="userSpaceOnUse"
+      <Animated.View style={[{ width: pixels, height: pixels }, motion.poseStyle]}>
+        <Svg width={pixels} height={pixels} viewBox={viewBox}>
+          <Defs>
+            <LinearGradient
+              id={`${id}-body`}
+              x1="28"
+              y1="20"
+              x2="104"
+              y2="116"
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0%" stopColor="#FFFFFF" />
+              <Stop offset="65%" stopColor="#F5F3EC" />
+              <Stop offset="100%" stopColor="#E4E0D4" />
+            </LinearGradient>
+            <LinearGradient
+              id={`${id}-visor`}
+              x1="64"
+              y1="54"
+              x2="64"
+              y2="88"
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0%" stopColor="#262830" />
+              <Stop offset="100%" stopColor="#14151A" />
+            </LinearGradient>
+            <LinearGradient
+              id={`${id}-badge`}
+              x1="92"
+              y1="88"
+              x2="114"
+              y2="114"
+              gradientUnits="userSpaceOnUse"
+            >
+              <Stop offset="0%" stopColor="#FFB830" />
+              <Stop offset="100%" stopColor="#F5820D" />
+            </LinearGradient>
+          </Defs>
+          {pixels >= 40 ? (
+            <Ellipse cx="64" cy="119" rx="39" ry="3" fill="#000000" fillOpacity={0.08} />
+          ) : null}
+          <Rect
+            x="16"
+            y="24"
+            width="96"
+            height="94"
+            rx="38"
+            fill={`url(#${id}-body)`}
+            stroke="#D6D2C7"
+            strokeWidth="1.5"
+          />
+          <G translateX={eyesOffsetX} translateY={eyesOffsetY}>
+            <G originX={64} originY={71} rotation={-4}>
+              <Rect
+                x="32"
+                y="54"
+                width="64"
+                height="34"
+                rx="17"
+                fill={`url(#${id}-visor)`}
+                stroke="#111216"
+                strokeWidth="1.2"
+              />
+            </G>
+          </G>
+          {pixels >= 40 ? (
+            <G>
+              <Circle
+                cx="102"
+                cy="101"
+                r="14.5"
+                fill={`url(#${id}-badge)`}
+                stroke="#1A1B20"
+                strokeWidth="2.6"
+              />
+              <Path
+                d="M102 93.4L104.2 98.1L109.4 98.7L105.5 102.2L106.6 107.3L102 104.7L97.4 107.3L98.5 102.2L94.6 98.7L99.8 98.1Z"
+                fill="#FFFFFF"
+              />
+            </G>
+          ) : null}
+        </Svg>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            { position: "absolute", inset: 0, width: pixels, height: pixels },
+            motion.eyesStyle,
+          ]}
         >
-          <Stop offset="0%" stopColor="#FFFFFF" />
-          <Stop offset="65%" stopColor="#F5F3EC" />
-          <Stop offset="100%" stopColor="#E4E0D4" />
-        </LinearGradient>
-        <LinearGradient
-          id={`${id}-visor`}
-          x1="64"
-          y1="54"
-          x2="64"
-          y2="88"
-          gradientUnits="userSpaceOnUse"
-        >
-          <Stop offset="0%" stopColor="#262830" />
-          <Stop offset="100%" stopColor="#14151A" />
-        </LinearGradient>
-        <LinearGradient
-          id={`${id}-signal`}
-          x1="76"
-          y1="61"
-          x2="76"
-          y2="83"
-          gradientUnits="userSpaceOnUse"
-        >
-          <Stop offset="0%" stopColor="#FF643D" />
-          <Stop offset="100%" stopColor="#F04318" />
-        </LinearGradient>
-        <LinearGradient
-          id={`${id}-badge`}
-          x1="92"
-          y1="88"
-          x2="114"
-          y2="114"
-          gradientUnits="userSpaceOnUse"
-        >
-          <Stop offset="0%" stopColor="#FFB830" />
-          <Stop offset="100%" stopColor="#F5820D" />
-        </LinearGradient>
-      </Defs>
-      <Ellipse cx="64" cy="119" rx="39" ry="3" fill="#000000" fillOpacity={0.08} />
-      <Rect
-        x="16"
-        y="24"
-        width="96"
-        height="94"
-        rx="38"
-        fill={`url(#${id}-body)`}
-        stroke="#D6D2C7"
-        strokeWidth="1.5"
+          <Svg width={pixels} height={pixels} viewBox={viewBox}>
+            <Defs>
+              <LinearGradient
+                id={`${id}-signal`}
+                x1="76"
+                y1="61"
+                x2="76"
+                y2="83"
+                gradientUnits="userSpaceOnUse"
+              >
+                <Stop offset="0%" stopColor="#FF643D" />
+                <Stop offset="100%" stopColor="#F04318" />
+              </LinearGradient>
+            </Defs>
+            <G translateX={eyesOffsetX} translateY={eyesOffsetY}>
+              <G originX={64} originY={71} rotation={-4}>
+                <Circle cx="52" cy="71" r="6.2" fill="#FAF9F5" />
+                <Rect x="70.5" y="60.5" width="11" height="21" rx="5.5" fill={`url(#${id}-signal)`} />
+              </G>
+            </G>
+          </Svg>
+        </Animated.View>
+      </Animated.View>
+      <BotStatusPropOverlay
+        state={props.state}
+        pixels={pixels}
+        viewBoxY={viewBoxY}
+        hand={BRAND_HAND}
+        typingStyle={motion.typingStyle}
+        propStyle={motion.propStyle}
       />
-      <G originX={64} originY={71} rotation={-4}>
-        <Rect
-          x="32"
-          y="54"
-          width="64"
-          height="34"
-          rx="17"
-          fill={`url(#${id}-visor)`}
-          stroke="#111216"
-          strokeWidth="1.2"
-        />
-        <Circle cx="52" cy="71" r="6.2" fill="#FAF9F5" />
-        <Rect x="70.5" y="60.5" width="11" height="21" rx="5.5" fill={`url(#${id}-signal)`} />
-      </G>
-      <G>
-        <Circle
-          cx="102"
-          cy="101"
-          r="14.5"
-          fill={`url(#${id}-badge)`}
-          stroke="#1A1B20"
-          strokeWidth="2.6"
-        />
-        <Path
-          d="M102 93.4L104.2 98.1L109.4 98.7L105.5 102.2L106.6 107.3L102 104.7L97.4 107.3L98.5 102.2L94.6 98.7L99.8 98.1Z"
-          fill="#FFFFFF"
-        />
-      </G>
-    </Svg>
+    </View>
   );
 }
 
 function ConfigurableMobileBotCharacter(props: {
+  readonly botId: string;
   readonly appearance: BotMobileAppearance;
   readonly size: number;
   readonly state: BotMobileCharacterState;
+  readonly active: boolean;
   readonly accessibilityLabel?: string | undefined;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -336,61 +860,115 @@ function ConfigurableMobileBotCharacter(props: {
   const color = COLOR_BY_ID.get(props.appearance.color) ?? BOT_COLORS[4]!;
   const pixels = Number.isFinite(props.size) ? Math.max(20, props.size) : 44;
   const framesBody = pixels < 40 && props.state !== "limited";
+  const viewBoxY = framesBody ? shape.centerY - 64 : 0;
+  const viewBox = `0 ${viewBoxY} 128 128`;
+  const motion = useBotCharacterMotion({
+    state: props.state,
+    active: props.active,
+    seed: props.botId,
+    pixels,
+  });
 
   const eyeFill = color.darkBody ? "#FAF9F5" : "#17181D";
   const glintFill = color.darkBody ? "#17181D" : "#FFFFFF";
   const glintOpacity = color.darkBody ? 0.28 : 0.88;
-  const faceDx = shape.face.x - 64;
-  const faceDy = shape.face.y - 73;
+  const stateEyeDx = props.state === "waiting" ? 3 : 0;
+  const stateEyeDy = props.state === "working" ? 6.5 : props.state === "waiting" ? -2 : 0;
+  const stateEyeTilt =
+    props.state === "attention" || props.state === "done" || props.state === "failed" ? -10 : 0;
+  const faceDx = shape.face.x - 64 + stateEyeDx;
+  const faceDy = shape.face.y - 73 + stateEyeDy;
 
   return (
-    <Svg
+    <View
       accessibilityLabel={props.accessibilityLabel}
-      width={pixels}
-      height={pixels}
-      viewBox={framesBody ? `0 ${shape.centerY - 64} 128 128` : "0 0 128 128"}
+      style={{ width: pixels, height: pixels, overflow: "visible" }}
     >
-      <Defs>
-        <LinearGradient id={`${id}-body`} x1="15%" y1="0%" x2="88%" y2="100%">
-          <Stop offset="0%" stopColor={color.fill} />
-          <Stop offset="100%" stopColor={color.shade} />
-        </LinearGradient>
-        <RadialGradient id={`${id}-sheen`} cx="30%" cy="22%" r="62%">
-          <Stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.26} />
-          <Stop offset="55%" stopColor="#FFFFFF" stopOpacity={0.06} />
-          <Stop offset="100%" stopColor="#FFFFFF" stopOpacity={0} />
-        </RadialGradient>
-      </Defs>
-      <Ellipse cx="64" cy="119" rx="39" ry="3" fill="#000000" fillOpacity={0.08} />
-      <Path d={shape.path} fill={`url(#${id}-body)`} />
-      <Path d={shape.path} fill={`url(#${id}-sheen)`} />
-      <G translateX={faceDx} translateY={faceDy}>
-        <G originX={64} originY={73} rotation={shape.face.tilt}>
-          <Rect x="47.5" y="62.5" width="10.5" height="21" rx="5.25" fill={eyeFill} />
-          <Circle cx="51.2" cy="67.8" r="2.1" fill={glintFill} fillOpacity={glintOpacity} />
-          <Rect x="70" y="62" width="10.5" height="22" rx="5.25" fill={eyeFill} />
-          <Circle cx="73.7" cy="67.4" r="2.1" fill={glintFill} fillOpacity={glintOpacity} />
-        </G>
-      </G>
-    </Svg>
+      <Animated.View style={[{ width: pixels, height: pixels }, motion.poseStyle]}>
+        <Svg width={pixels} height={pixels} viewBox={viewBox}>
+          <Defs>
+            <LinearGradient id={`${id}-body`} x1="15%" y1="0%" x2="88%" y2="100%">
+              <Stop offset="0%" stopColor={color.fill} />
+              <Stop offset="100%" stopColor={color.shade} />
+            </LinearGradient>
+            <RadialGradient id={`${id}-sheen`} cx="30%" cy="22%" r="62%">
+              <Stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.26} />
+              <Stop offset="55%" stopColor="#FFFFFF" stopOpacity={0.06} />
+              <Stop offset="100%" stopColor="#FFFFFF" stopOpacity={0} />
+            </RadialGradient>
+          </Defs>
+          {pixels >= 40 ? (
+            <Ellipse cx="64" cy="119" rx="39" ry="3" fill="#000000" fillOpacity={0.08} />
+          ) : null}
+          <Path d={shape.path} fill={`url(#${id}-body)`} />
+          {pixels >= 40 ? <Path d={shape.path} fill={`url(#${id}-sheen)`} /> : null}
+        </Svg>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            { position: "absolute", inset: 0, width: pixels, height: pixels },
+            motion.eyesStyle,
+          ]}
+        >
+          <Svg width={pixels} height={pixels} viewBox={viewBox}>
+            <G translateX={faceDx} translateY={faceDy}>
+              <G originX={64} originY={73} rotation={shape.face.tilt + stateEyeTilt}>
+                <Rect x="47.5" y="62.5" width="10.5" height="21" rx="5.25" fill={eyeFill} />
+                {pixels >= 40 ? (
+                  <Circle
+                    cx="51.2"
+                    cy="67.8"
+                    r="2.1"
+                    fill={glintFill}
+                    fillOpacity={glintOpacity}
+                  />
+                ) : null}
+                <Rect x="70" y="62" width="10.5" height="22" rx="5.25" fill={eyeFill} />
+                {pixels >= 40 ? (
+                  <Circle
+                    cx="73.7"
+                    cy="67.4"
+                    r="2.1"
+                    fill={glintFill}
+                    fillOpacity={glintOpacity}
+                  />
+                ) : null}
+              </G>
+            </G>
+          </Svg>
+        </Animated.View>
+      </Animated.View>
+      <BotStatusPropOverlay
+        state={props.state}
+        pixels={pixels}
+        viewBoxY={viewBoxY}
+        hand={{ fill: color.fill, shade: color.shade }}
+        typingStyle={motion.typingStyle}
+        propStyle={motion.propStyle}
+      />
+    </View>
   );
 }
 
 /**
- * PC-matching Botvis character avatar rendered natively via react-native-svg.
+ * PC-matching Botvis character avatar rendered natively via react-native-svg
+ * with Reanimated UI-thread live motion and state props (laptop/clock/sign).
  */
 export function BotvisMobileBotAvatar({
   avatar,
   botId,
   size,
   state = "idle",
+  active = false,
   accessibilityLabel,
 }: BotvisMobileBotAvatarProps) {
   if (isBotvisBrandAvatar(avatar, botId)) {
     return (
       <BotvisMobileBrandCharacter
+        botId={botId}
         size={size}
         state={state}
+        active={active}
         accessibilityLabel={accessibilityLabel}
       />
     );
@@ -398,9 +976,11 @@ export function BotvisMobileBotAvatar({
 
   return (
     <ConfigurableMobileBotCharacter
+      botId={botId}
       appearance={resolveBotAppearance(avatar, botId)}
       size={size}
       state={state}
+      active={active}
       accessibilityLabel={accessibilityLabel}
     />
   );

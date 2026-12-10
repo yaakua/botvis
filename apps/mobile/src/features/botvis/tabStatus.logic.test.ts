@@ -9,6 +9,7 @@ import {
   TAB_STATUS_BADGE_COLORS,
   computeBotsTabStatusCounts,
   computeProjectsTabStatusCounts,
+  computeSessionsTabStatusCounts,
   formatTabBadgeAccessibilityLabel,
   formatTabBadgeCount,
   resolveWorkspaceTabStatusBadge,
@@ -58,6 +59,8 @@ function makeThread(overrides: Partial<EnvironmentThreadShell> = {}): Environmen
     hasPendingUserInput: false,
     runtime: null,
     latestRun: null,
+    lineage: { kind: "root" },
+    source: { latestVisibleMessage: null },
     ...overrides,
   } as EnvironmentThreadShell;
 }
@@ -229,5 +232,83 @@ describe("tabStatus.logic", () => {
     expect(formatTabBadgeAccessibilityLabel("项目", badge, (_en, zh) => zh)).toBe(
       "项目, 1 异常, 2 处理中, 3 未读",
     );
+  });
+
+  it("reflects newly completed bot turns immediately in unread badge count before roster refresh", () => {
+    const bots = [
+      makeBot({
+        id: "bot-1",
+        lastReadAt: "2026-04-02T09:00:00.000Z",
+        lastCompletedAt: "2026-04-02T08:00:00.000Z",
+        hasUnreadCompletion: false,
+      }),
+    ];
+    const threads = [
+      makeThread({
+        id: "botvis:conv:conv-live" as ThreadId,
+        latestRun: {
+          status: "completed",
+          completedAt: "2026-04-02T10:00:00.000Z",
+        } as EnvironmentThreadShell["latestRun"],
+      }),
+    ];
+
+    const counts = computeBotsTabStatusCounts({
+      environmentId: "env-1",
+      bots,
+      conversations: [{ id: "conv-live", botId: "bot-1" }],
+      threads,
+      localReadState: {},
+    });
+
+    expect(counts).toEqual({
+      runningCount: 0,
+      abnormalCount: 0,
+      unreadCount: 1,
+    });
+  });
+
+  it("counts unmapped live bot completions when roster has not mounted yet and computes session counts", () => {
+    const threads = [
+      makeThread({
+        id: "botvis:conv:conv-unmapped" as ThreadId,
+        latestRun: {
+          status: "completed",
+          completedAt: "2026-04-02T10:00:00.000Z",
+        } as EnvironmentThreadShell["latestRun"],
+        lastVisitedAt: "2026-04-02T09:00:00.000Z",
+      }),
+      makeThread({
+        id: "t-proj-running" as ThreadId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+    ];
+
+    expect(
+      computeBotsTabStatusCounts({
+        environmentId: "env-1",
+        bots: [],
+        conversations: [],
+        threads,
+        localReadState: {},
+        now: "2026-04-02T10:05:00.000Z",
+      }),
+    ).toEqual({
+      runningCount: 0,
+      abnormalCount: 0,
+      unreadCount: 1,
+    });
+
+    expect(
+      computeSessionsTabStatusCounts({
+        environmentId: "env-1",
+        threads,
+        now: "2026-04-02T10:05:00.000Z",
+      }),
+    ).toEqual({
+      runningCount: 1,
+      abnormalCount: 0,
+      unreadCount: 1,
+    });
   });
 });

@@ -7,7 +7,10 @@ import {
   classifyProjectSession,
   resolveProjectSessionDotClassName,
   resolveProjectSessionStatusTone,
+  resolveSessionsViewMode,
+  summarizeSessionStatusCounts,
 } from "./projectSessions.logic";
+import { shouldRecedeThreadRow } from "../threads/thread-row-emphasis";
 
 const NOW = "2026-12-09T12:00:00.000Z";
 
@@ -200,18 +203,34 @@ describe("projectSessions.logic", () => {
     expect(resolveProjectSessionStatusTone(running, t, { now: NOW })).toMatchObject({
       label: "运行中",
       textClassName: "text-emerald-500",
+      dotClassName: "bg-emerald-500",
     });
     expect(resolveProjectSessionStatusTone(approval, t, { now: NOW })).toMatchObject({
       label: "待审批",
       textClassName: "text-[#e54826]",
+      dotClassName: "bg-[#e54826]",
     });
     expect(resolveProjectSessionStatusTone(unread, t, { now: NOW })).toMatchObject({
       label: "未读",
       textClassName: "text-sky-500",
+      dotClassName: "bg-sky-500",
     });
 
     expect(resolveProjectSessionDotClassName(running, { now: NOW })).toBe("bg-emerald-500");
     expect(resolveProjectSessionDotClassName(approval, { now: NOW })).toBe("bg-[#e54826]");
     expect(resolveProjectSessionDotClassName(unread, { now: NOW })).toBe("bg-sky-500");
+
+    expect(
+      summarizeSessionStatusCounts([running, approval, unread, makeThread("idle")], { now: NOW }),
+    ).toEqual({
+      activeCount: 1,
+      abnormalCount: 1,
+      unreadCount: 1,
+    });
+    expect(shouldRecedeThreadRow({ status: "working", selected: false })).toBe(false);
+    expect(shouldRecedeThreadRow({ status: "waiting", selected: false })).toBe(false);
+    expect(resolveSessionsViewMode(undefined)).toBe("sessions");
+    expect(resolveSessionsViewMode("projects")).toBe("projects");
+    expect(resolveSessionsViewMode("sessions")).toBe("sessions");
   });
 });

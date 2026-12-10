@@ -236,6 +236,38 @@ func (m *mockControlPlane) ListBotRoster(ctx context.Context) ([]domain.BotRoste
 	return []domain.BotRosterItem{}, nil
 }
 
+func (m *mockControlPlane) GetBotSidebarPreferences(ctx context.Context) (domain.BotSidebarPreferences, error) {
+	return domain.BotSidebarPreferences{
+		PinnedBotIDs: []string{"bot-default"},
+		Layout: domain.BotSidebarLayout{
+			Groups:       []domain.BotSidebarGroup{},
+			BotGroupByID: map[string]string{},
+			BotOrder:     []string{},
+		},
+	}, nil
+}
+
+func (m *mockControlPlane) UpdateBotSidebarPreferences(ctx context.Context, input domain.UpdateBotSidebarPreferencesInput) (domain.BotSidebarPreferences, error) {
+	pinned := []string{"bot-default"}
+	if input.PinnedBotIDs != nil {
+		pinned = *input.PinnedBotIDs
+	}
+	layout := domain.BotSidebarLayout{
+		Groups:       []domain.BotSidebarGroup{},
+		BotGroupByID: map[string]string{},
+		BotOrder:     []string{},
+	}
+	if input.Layout != nil {
+		layout = *input.Layout
+	}
+	ts := "2026-12-09T02:45:00.000Z"
+	return domain.BotSidebarPreferences{
+		PinnedBotIDs: pinned,
+		Layout:       layout,
+		UpdatedAt:    &ts,
+	}, nil
+}
+
 func (m *mockControlPlane) MarkBotRead(ctx context.Context, botID string, input domain.MarkBotReadInput) (domain.MarkBotReadResult, error) {
 	readAt := "2026-12-09T02:45:00.000Z"
 	if input.ReadAt != nil && *input.ReadAt != "" {

@@ -24,11 +24,12 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
+import { summarizeProviderAccountQuota } from "@t3tools/shared/providerAccountSwitch";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -109,6 +110,7 @@ import { useComposerCommandMenu } from "./use-composer-command-menu";
 import { botvisMobileApi } from "../botvis/api";
 import { parseMobileRecipientRerouteMessage } from "../botvis/composerRecipients.logic";
 import { useBotvisMobileText } from "../botvis/i18n";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import { bumpBotvisMobileRefresh } from "../botvis/state";
 import { useMobileBotvisComposerRecipients } from "../botvis/use-botvis-composer-recipients";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
@@ -476,12 +478,55 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
   const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
-  // Animate only while typing; a thread switch or restored draft lands in place.
+  // Keep the two-row composer open by default so model and thinking effort stay visible.
   const compactEditor = useCompactComposerEditor(
     bodyText,
     draftMessage,
     Platform.OS === "ios" && isFocused,
+    { alwaysExpanded: true },
   );
+  const footerProjectTitle =
+    project && !isInternalBotvisChatProject(project) ? project.title.trim() || null : null;
+  const footerAccountLabel = (() => {
+    if (!selectedProviderStatus) return null;
+    const explicit =
+      selectedProviderStatus.displayName?.trim() ||
+      selectedProviderStatus.auth.email?.trim() ||
+      selectedProviderStatus.auth.label?.trim();
+    if (explicit) return explicit;
+    if (String(selectedProviderStatus.instanceId) !== String(selectedProviderStatus.driver)) {
+      return String(selectedProviderStatus.instanceId);
+    }
+    return null;
+  })();
+  const [footerNow] = useState(() => Date.now());
+  const footerQuotaNow = (() => {
+    const checkedAtMs = Date.parse(selectedProviderStatus?.usageLimits?.checkedAt ?? "");
+    return Number.isFinite(checkedAtMs) ? Math.max(checkedAtMs, footerNow) : footerNow;
+  })();
+  const footerQuota = selectedProviderStatus
+    ? summarizeProviderAccountQuota(
+        selectedProviderStatus,
+        footerQuotaNow,
+        currentModelSelection.model,
+      )
+    : null;
+  const footerQuotaDotClassName = footerQuota
+    ? footerQuota.exhausted || footerQuota.remainingPercent < 15
+      ? "bg-[#e54826]"
+      : footerQuota.remainingPercent < 35
+        ? "bg-amber-500"
+        : "bg-emerald-500"
+    : null;
+  const footerQuotaTextClassName = footerQuota
+    ? footerQuota.exhausted || footerQuota.remainingPercent < 15
+      ? "text-[#e54826]"
+      : footerQuota.remainingPercent < 35
+        ? "text-amber-500"
+        : "text-foreground-muted"
+    : "text-foreground-muted";
+  const showsFooterMeta =
+    footerProjectTitle !== null || footerAccountLabel !== null || footerQuota !== null;
   const showsCompactDictation = isVoiceInputPresented;
   const isToolbarVisible = isVoiceInputPresented;
   const hasEditingAttachments =
@@ -1182,6 +1227,82 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             </ComposerDictationToolbar>
           </Animated.View>
         </ComposerSurface>
+
+        {showsFooterMeta ? (
+          <View className="mt-1.5 flex-row items-center justify-between gap-2 px-1.5">
+            {footerProjectTitle ? (
+              <View className="min-w-0 shrink flex-row items-center gap-1">
+                <SymbolView
+                  name="folder"
+                  size={11}
+                  tintColorClassName="accent-icon-muted"
+                  type="monochrome"
+                />
+                <Text
+                  className="min-w-0 shrink text-2xs font-t3-medium text-foreground-muted"
+                  numberOfLines={1}
+                >
+                  {footerProjectTitle}
+                </Text>
+              </View>
+            ) : (
+              <View className="flex-1" />
+            )}
+            <View className="min-w-0 shrink flex-row items-center gap-2">
+              {footerAccountLabel ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={footerAccountLabel}
+                  hitSlop={6}
+                  onPress={openSettings}
+                  className="min-w-0 shrink flex-row items-center gap-1 active:opacity-70"
+                >
+                  <SymbolView
+                    name="person.crop.circle"
+                    size={11}
+                    tintColorClassName="accent-icon-muted"
+                    type="monochrome"
+                  />
+                  <Text
+                    className="max-w-[132px] shrink text-2xs text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {footerAccountLabel}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {footerQuota ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    footerQuota.exhausted
+                      ? tBotvis("Limit reached", "额度已用尽")
+                      : tBotvis("{pct}% left", "可用 {pct}%").replace(
+                          "{pct}",
+                          String(footerQuota.remainingPercent),
+                        )
+                  }
+                  hitSlop={6}
+                  disabled={!usageLimitsOffered}
+                  onPress={openUsageLimits}
+                  className="shrink-0 flex-row items-center gap-1 active:opacity-70"
+                >
+                  {footerQuotaDotClassName ? (
+                    <View className={`size-1.5 rounded-full ${footerQuotaDotClassName}`} />
+                  ) : null}
+                  <Text className={`text-2xs tabular-nums ${footerQuotaTextClassName}`}>
+                    {footerQuota.exhausted
+                      ? tBotvis("Limit reached", "额度已用尽")
+                      : tBotvis("{pct}% left", "可用 {pct}%").replace(
+                          "{pct}",
+                          String(footerQuota.remainingPercent),
+                        )}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
 
         {props.connectionState === "connected" && operateDenied ? (
           <Text className="pt-2 text-xs text-foreground-muted">

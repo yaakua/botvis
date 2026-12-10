@@ -6,6 +6,7 @@ import { BackHandler, Keyboard } from "react-native";
 import { AppBar } from "../../../components/ui/AppBar";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
+import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
@@ -63,10 +64,14 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     <AppBar
       title={props.accessibilityLabel}
       titleContent={
-        <WorkspaceBrandTitle
-          accessibilityLabel={props.accessibilityLabel}
-          onOpenEnvironments={props.onOpenEnvironments}
-        />
+        activeTab === "threads" ? (
+          <BotsHeaderControls mode="sessions" onOpenEnvironments={props.onOpenEnvironments} />
+        ) : (
+          <WorkspaceBrandTitle
+            accessibilityLabel={props.accessibilityLabel}
+            onOpenEnvironments={props.onOpenEnvironments}
+          />
+        )
       }
       search={{
         value: search.value,

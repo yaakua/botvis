@@ -28,6 +28,7 @@ import type {
 } from "@botvis/contracts";
 
 import { Button } from "~/components/ui/button";
+import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { useProjects } from "~/state/entities";
@@ -748,8 +749,9 @@ export function BotvisHubView() {
           <div
             role="tablist"
             aria-label={gt("Bot conversations")}
-            className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+            className="relative isolate flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           >
+            <SlidingTabIndicator variant="accent" activeSelector='[data-conv-tab="active"]' />
             {activeBotConversations.map((conv, index) => {
               const isActive = !isDraftConversation && conv.id === selectedConversationId;
               const isChildConv = isScheduleChildConversationId(conv.id);
@@ -769,9 +771,10 @@ export function BotvisHubView() {
                 <div
                   key={conv.id}
                   data-conversation-status={convStatus}
-                  className={`group inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors [-webkit-app-region:no-drag] ${
+                  data-conv-tab={isActive ? "active" : undefined}
+                  className={`group relative z-1 inline-flex max-w-[14rem] shrink-0 items-center rounded-md text-xs transition-colors [-webkit-app-region:no-drag] ${
                     isActive
-                      ? "bg-accent font-medium text-foreground"
+                      ? "bg-accent font-medium text-foreground in-[[data-sliding-indicator-ready]]:bg-transparent"
                       : convStatus === "unread"
                         ? "font-medium text-foreground/90 hover:bg-accent/50 hover:text-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
@@ -817,7 +820,10 @@ export function BotvisHubView() {
             })}
 
             {isDraftConversation ? (
-              <div className="inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground [-webkit-app-region:no-drag]">
+              <div
+                data-conv-tab="active"
+                className="relative z-1 inline-flex max-w-[12rem] shrink-0 items-center rounded-md bg-accent text-xs font-medium text-foreground in-[[data-sliding-indicator-ready]]:bg-transparent [-webkit-app-region:no-drag]"
+              >
                 <button
                   type="button"
                   role="tab"
@@ -995,16 +1001,17 @@ export function BotvisHubView() {
         <div
           role="tablist"
           aria-label={gt("Workspace view")}
-          className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs"
+          className="relative isolate inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-xs"
         >
+          <SlidingTabIndicator variant="default" />
           <button
             type="button"
             role="tab"
             aria-selected={workspaceMode === "bot"}
             onClick={() => setBotvisWorkspaceMode("bot")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+            className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "bot"
-                ? "bg-background font-medium text-foreground shadow-xs"
+                ? "bg-background font-medium text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -1019,9 +1026,9 @@ export function BotvisHubView() {
               rememberCurrentBotChat();
               setBotvisWorkspaceMode("tasks");
             }}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+            className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "tasks"
-                ? "bg-background font-medium text-foreground shadow-xs"
+                ? "bg-background font-medium text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -1033,9 +1040,9 @@ export function BotvisHubView() {
             role="tab"
             aria-selected={workspaceMode === "projects"}
             onClick={() => setBotvisWorkspaceMode("projects")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+            className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "projects"
-                ? "bg-background font-medium text-foreground shadow-xs"
+                ? "bg-background font-medium text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >

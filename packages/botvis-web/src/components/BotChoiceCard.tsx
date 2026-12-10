@@ -4,6 +4,7 @@ import type { BotChoiceCard, BotChoiceOption, BotChoiceSelectionMode } from "@bo
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { AnimatedNumber } from "~/components/ui/motion";
 import { useBotvisText } from "../i18n.ts";
 
 export function extractMessageChoiceCard(
@@ -163,7 +164,7 @@ export function BotChoiceCardView({ card, disabled = false, onSubmit }: BotChoic
               aria-checked={isSelected}
               disabled={disabled}
               onClick={() => toggleOption(option.id)}
-              className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+              className={`flex w-full cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,transform] duration-200 ease-(--ease-spring-snappy) active:scale-[0.99] motion-reduce:transition-none disabled:pointer-events-none disabled:opacity-50 ${
                 isSelected
                   ? "border-primary/50 bg-primary/6 text-foreground"
                   : "border-border/70 bg-background/40 text-foreground hover:border-border hover:bg-accent/40"
@@ -171,19 +172,19 @@ export function BotChoiceCardView({ card, disabled = false, onSubmit }: BotChoic
             >
               <span
                 aria-hidden="true"
-                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center border transition-colors ${
+                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center border transition-[border-color,background-color,transform] duration-240 ease-(--ease-spring-bouncy) motion-reduce:transition-none ${
                   isSingle ? "rounded-full" : "rounded-[4px]"
                 } ${
                   isSelected
-                    ? "border-primary bg-primary text-primary-foreground"
+                    ? "scale-100 border-primary bg-primary text-primary-foreground"
                     : "border-muted-foreground/40 bg-background"
                 }`}
               >
                 {isSelected ? (
                   isSingle ? (
-                    <span className="size-1.5 rounded-full bg-current" />
+                    <span className="motion-blur-pop size-1.5 rounded-full bg-current" />
                   ) : (
-                    <CheckIcon className="size-3 stroke-[2.5]" />
+                    <CheckIcon className="motion-blur-pop size-3 stroke-[2.5]" />
                   )
                 ) : null}
               </span>
@@ -222,12 +223,31 @@ export function BotChoiceCardView({ card, disabled = false, onSubmit }: BotChoic
       ) : null}
 
       <div className="flex items-center justify-between gap-2 pt-0.5">
-        <span className="text-xs text-muted-foreground">
-          {selectedIds.length > 0
-            ? t(`Selected ${selectedIds.length}`, `已选 ${selectedIds.length} 项`)
-            : isSingle
-              ? t("Pick an option or enter a note", "选择一项或直接输入补充")
-              : t("Pick one or more options", "可多选，或直接输入补充")}
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          {selectedIds.length > 0 ? (
+            isZh ? (
+              <>
+                已选{" "}
+                <AnimatedNumber
+                  value={selectedIds.length}
+                  className="font-medium text-foreground"
+                />{" "}
+                项
+              </>
+            ) : (
+              <>
+                Selected{" "}
+                <AnimatedNumber
+                  value={selectedIds.length}
+                  className="font-medium text-foreground"
+                />
+              </>
+            )
+          ) : isSingle ? (
+            t("Pick an option or enter a note", "选择一项或直接输入补充")
+          ) : (
+            t("Pick one or more options", "可多选，或直接输入补充")
+          )}
         </span>
         <Button
           type="button"

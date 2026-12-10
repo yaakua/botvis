@@ -42,7 +42,7 @@ import { Platform, Pressable, Text as RNText, useWindowDimensions, View } from "
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
-import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -88,7 +88,6 @@ import {
   resolveThreadListV2SwipeActions,
   layoutThreadListV2RowMenuActions,
   threadListV2RowAccessibilityLabel,
-  type ThreadListV2Status,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldRecedeThreadRow } from "./thread-row-emphasis";
@@ -96,64 +95,11 @@ import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
-
-interface StatusLabel {
-  // Null when the icon and timer carry the status on their own.
-  readonly label: string | null;
-  readonly icon: AppSymbolName;
-  readonly className: string;
-  readonly iconTintClassName: string;
-}
-const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListV2Status, StatusLabel>> = {
-  approval: {
-    label: msg("Approval", { $context: "thread status, waiting for approval" }),
-    icon: "exclamationmark.shield",
-    className: "text-warning-foreground",
-    iconTintClassName: "accent-warning-foreground",
-  },
-  input: {
-    label: msg("Input", { $context: "thread status, waiting for user input" }),
-    icon: "questionmark.bubble",
-    className: "text-adaptive-indigo-600-300",
-    iconTintClassName: "accent-adaptive-indigo-600-300",
-  },
-  request: {
-    label: msg("Request", { $context: "thread status, a guest request is waiting" }),
-    icon: "person.crop.circle",
-    className: "text-adaptive-fuchsia-600-300",
-    iconTintClassName: "accent-adaptive-fuchsia-600-300",
-  },
-  working: {
-    label: null,
-    icon: "circle.dashed",
-    className: "text-adaptive-sky-600-400",
-    iconTintClassName: "accent-adaptive-sky-600-400",
-  },
-  waiting: {
-    label: null,
-    icon: "circle.dashed.inset.filled",
-    className: "text-foreground-muted",
-    iconTintClassName: "accent-foreground-muted",
-  },
-  failed: {
-    label: msg("Failed", { $context: "thread status" }),
-    icon: "exclamationmark.circle",
-    className: "text-danger-foreground",
-    iconTintClassName: "accent-danger-foreground",
-  },
-  limited: {
-    label: msg("Limited", { $context: "thread status, usage limit reached" }),
-    icon: "exclamationmark.circle",
-    className: "text-warning-foreground",
-    iconTintClassName: "accent-warning-foreground",
-  },
-};
-const DONE_STATUS_LABEL: StatusLabel = {
-  label: msg("Done", { $context: "thread status, turn finished" }),
-  icon: "checkmark.circle",
-  className: "text-adaptive-emerald-700-300",
-  iconTintClassName: "accent-adaptive-emerald-700-300",
-};
+import { useBotvisMobileText } from "../botvis/i18n";
+import {
+  isProjectThreadActive,
+  resolveProjectSessionStatusTone,
+} from "../botvis/projectSessions.logic";
 
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
@@ -811,6 +757,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     Platform.OS === "android" ? androidTitleLineHeight : titleTypography.lineHeight * fontScale;
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisMobileText();
   const {
     thread,
     variant,
@@ -870,19 +817,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rawStatus = resolveThreadListV2Status(thread);
   const status = resolveThreadListV2RowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
-  const workingLabel = STATUS_LABEL_BY_STATUS[status];
-  const showsWoke = status === "ready" && props.wokeAt !== null;
-  const statusEntry =
-    (status === "working" && workingLabel !== undefined && thread.goal?.status === "active"
-      ? {
-          ...workingLabel,
-          label: msg("Goal", { $context: "thread status, working toward a goal" }),
-        }
-      : workingLabel) ?? (isUnread ? DONE_STATUS_LABEL : undefined);
-  const statusLabel = statusEntry && {
-    ...statusEntry,
-    label: statusEntry.label === null ? null : m(statusEntry.label),
-  };
+  const isActive = status === "working" || status === "waiting" || isProjectThreadActive(thread);
+  const showsWoke = status === "ready" && !isActive && props.wokeAt !== null;
+  const showsStatusPill = status !== "ready" || isActive || isUnread;
+  const statusTone = showsStatusPill ? resolveProjectSessionStatusTone(thread, t) : null;
+  const durationStartedAt =
+    status === "working" || (status === "ready" && isActive)
+      ? resolveThreadWorkingStartedAt(thread)
+      : status === "waiting"
+        ? (thread.latestRun?.completedAt ?? null)
+        : undefined;
   const recede = shouldRecedeThreadRow({ status, selected });
   const isRegeneratingTitle = thread.titleRegeneration != null;
   // List items keep marked text so they stay the same objects across a language switch.
@@ -894,13 +838,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       title: thread.title,
       variant,
       woke: showsWoke,
-      // Working and waiting rows show only an icon and a duration, so name them for speech.
-      statusLabel:
-        statusLabel &&
-        (statusLabel.label ??
-          (status === "waiting"
-            ? gt("Waiting", { $context: "thread status" })
-            : gt("Working", { $context: "thread status" }))),
+      statusLabel: statusTone?.label,
       timeLabel,
       snoozeWakeLabel: snoozedRow ? snoozeWakeLabelText : undefined,
       providerNameLabel,
@@ -1414,64 +1352,65 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ) : null}
           {showsWoke ? (
             <Pressable
-              className="-m-2.5 flex-row items-center gap-1 p-2.5"
+              className="-m-2.5 p-2.5"
               accessibilityRole="button"
               accessibilityLabel={gt("Dismiss Woke notification")}
               onPress={handleAcknowledgeWoke}
               onLongPress={() => undefined}
               style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
             >
-              <SymbolView
-                name="bell.badge"
-                size={13}
-                tintColorClassName={
-                  selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
-                }
-                type="monochrome"
-                weight="semibold"
-              />
-              <Text
+              <View
                 className={cn(
-                  "text-xs font-t3-bold",
-                  selected
-                    ? selectedThreadRowColors.foregroundClassName
-                    : "text-warning-foreground",
+                  "flex-row items-center gap-1 rounded-full px-2 py-0.5",
+                  selected ? "bg-white/20" : "bg-sky-500/15",
                 )}
               >
-                {gt("Woke", { $context: "thread came back from snooze" })}
-              </Text>
+                <SymbolView
+                  name="bell.badge"
+                  size={11}
+                  tintColorClassName={
+                    selected ? selectedThreadRowColors.iconTintClassName : "accent-sky-500"
+                  }
+                  type="monochrome"
+                  weight="semibold"
+                />
+                <Text
+                  className={cn(
+                    "text-2xs font-t3-bold",
+                    selected ? selectedThreadRowColors.foregroundClassName : "text-sky-500",
+                  )}
+                >
+                  {gt("Woke", { $context: "thread came back from snooze" })}
+                </Text>
+              </View>
             </Pressable>
-          ) : statusLabel ? (
-            <View className="flex-row items-center gap-1">
-              <SymbolView
-                name={statusLabel.icon}
-                size={13}
-                tintColorClassName={
-                  selected
-                    ? selectedThreadRowColors.iconTintClassName
-                    : statusLabel.iconTintClassName
-                }
-                type="monochrome"
-                weight="semibold"
-              />
+          ) : statusTone ? (
+            <View
+              className={cn(
+                "flex-row items-center gap-1 rounded-full px-2 py-0.5",
+                selected ? "bg-white/20" : statusTone.pillClassName,
+              )}
+            >
+              {statusTone.dotClassName ? (
+                <View
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    selected ? "bg-white" : statusTone.dotClassName,
+                  )}
+                />
+              ) : null}
               <Text
                 className={cn(
-                  "text-xs font-t3-bold",
-                  selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
+                  "text-2xs font-t3-bold",
+                  selected ? selectedThreadRowColors.foregroundClassName : statusTone.textClassName,
                 )}
               >
-                {statusLabel.label}
-                {status === "working" ? (
+                {statusTone.label}
+                {durationStartedAt !== undefined ? (
                   <ThreadListV2Duration
                     environmentId={thread.environmentId}
-                    startedAt={resolveThreadWorkingStartedAt(thread)}
-                    leadingSpace={statusLabel.label !== null}
-                  />
-                ) : status === "waiting" ? (
-                  <ThreadListV2Duration
-                    environmentId={thread.environmentId}
-                    startedAt={thread.latestRun?.completedAt ?? null}
-                    leadingSpace={statusLabel.label !== null}
+                    startedAt={durationStartedAt}
+                    leadingSpace
                   />
                 ) : null}
               </Text>
@@ -1501,6 +1440,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         </View>
       ) : null}
       <View className="mt-1 flex-row items-center gap-2" style={{ paddingLeft: titleTextInset }}>
+        {props.project?.title ? (
+          <View
+            className={cn(
+              "max-w-[140px] shrink rounded-md px-1.5 py-0.5",
+              selected ? "bg-white/15" : "bg-subtle",
+            )}
+          >
+            <Text
+              className={cn(
+                "text-2xs font-t3-medium",
+                selected
+                  ? selectedThreadRowColors.foregroundClassName
+                  : rowAppearance.mutedForegroundClassName,
+              )}
+              numberOfLines={1}
+            >
+              {props.project.title}
+            </Text>
+          </View>
+        ) : null}
         {(rawStatus === "failed" || rawStatus === "limited") && thread.runtime?.lastError ? (
           <Text
             className={cn(

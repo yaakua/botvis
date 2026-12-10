@@ -2,6 +2,9 @@
 import type {
   AgentAccount,
   BotProfile,
+  BotSidebarGroup,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   Conversation,
   DomainEvent,
   InboxTask,
@@ -31,10 +34,165 @@ export interface BotRosterItem extends BotProfile {
 }
 
 export const BOT_READ_WATERMARKS_META_KEY = "botvis:bot-read-watermarks:v1";
+export const BOT_SIDEBAR_PREFERENCES_META_KEY = "botvis:bot-sidebar-preferences:v1";
+const DEFAULT_PINNED_BOT_ID = "bot-default";
 
 export interface BotReadWatermarks {
   readonly baselineAt: string | null;
   readonly byBotId: Readonly<Record<string, string>>;
+}
+
+function normalizePinnedBotIdsForStore(raw: unknown): string[] {
+  const seen = new Set<string>([DEFAULT_PINNED_BOT_ID]);
+  const result = [DEFAULT_PINNED_BOT_ID];
+  if (!Array.isArray(raw)) return result;
+  for (const id of raw) {
+    if (typeof id === "string") {
+      const trimmed = id.trim();
+      if (trimmed.length > 0 && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
+function normalizeBotSidebarLayoutForStore(raw: unknown): BotSidebarLayout {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { groups: [], botGroupById: {}, botOrder: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const candidateGroups: BotSidebarGroup[] = [];
+  const seenGroupIds = new Set<string>();
+  for (const entry of rawGroups) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!id || !name || seenGroupIds.has(id)) continue;
+    seenGroupIds.add(id);
+    const parentId =
+      typeof rec.parentId === "string" && rec.parentId.trim().length > 0
+        ? rec.parentId.trim()
+        : null;
+    candidateGroups.push({
+      id,
+      name,
+      parentId,
+      collapsed: rec.collapsed === true,
+    });
+  }
+
+  const level1Ids = new Set(
+    candidateGroups.filter((group) => group.parentId === null).map((group) => group.id),
+  );
+  const validGroups: BotSidebarGroup[] = [];
+  const validGroupIds = new Set<string>();
+  for (const group of candidateGroups) {
+    if (group.parentId === null) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    } else if (group.parentId !== group.id && level1Ids.has(group.parentId)) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    }
+  }
+
+  const botGroupById: Record<string, string> = {};
+  if (
+    obj.botGroupById &&
+    typeof obj.botGroupById === "object" &&
+    !Array.isArray(obj.botGroupById)
+  ) {
+    for (const [botId, groupId] of Object.entries(obj.botGroupById as Record<string, unknown>)) {
+      if (botId.length > 0 && typeof groupId === "string" && validGroupIds.has(groupId)) {
+        botGroupById[botId] = groupId;
+      }
+    }
+  }
+
+  const botOrder: string[] = [];
+  const seenBotIds = new Set<string>();
+  if (Array.isArray(obj.botOrder)) {
+    for (const id of obj.botOrder) {
+      if (typeof id === "string" && id.length > 0 && !seenBotIds.has(id)) {
+        seenBotIds.add(id);
+        botOrder.push(id);
+      }
+    }
+  }
+
+  return {
+    groups: validGroups,
+    botGroupById,
+    botOrder,
+  };
+}
+
+export function normalizeBotSidebarPreferences(
+  raw: unknown,
+  fallbackUpdatedAt: string | null = null,
+): BotSidebarPreferences {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
+      layout: { groups: [], botGroupById: {}, botOrder: [] },
+      updatedAt: fallbackUpdatedAt,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    pinnedBotIds: normalizePinnedBotIdsForStore(obj.pinnedBotIds),
+    layout: normalizeBotSidebarLayoutForStore(obj.layout),
+    updatedAt: isValidIsoTimestamp(obj.updatedAt) ? obj.updatedAt : fallbackUpdatedAt,
+  };
+}
+
+export function readBotSidebarPreferences(store: BotvisProjectionsStore): BotSidebarPreferences {
+  const raw =
+    typeof store.getMeta === "function" ? store.getMeta(BOT_SIDEBAR_PREFERENCES_META_KEY) : null;
+  if (!raw) {
+    return {
+      pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
+      layout: { groups: [], botGroupById: {}, botOrder: [] },
+      updatedAt: null,
+    };
+  }
+  try {
+    return normalizeBotSidebarPreferences(JSON.parse(raw), null);
+  } catch {
+    return {
+      pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
+      layout: { groups: [], botGroupById: {}, botOrder: [] },
+      updatedAt: null,
+    };
+  }
+}
+
+export function writeBotSidebarPreferences(
+  store: BotvisProjectionsStore,
+  input: {
+    readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+    readonly layout?: BotSidebarLayout | undefined;
+  },
+  now: () => Date = () => new Date(),
+): BotSidebarPreferences {
+  const current = readBotSidebarPreferences(store);
+  const next: BotSidebarPreferences = {
+    pinnedBotIds:
+      input.pinnedBotIds !== undefined
+        ? normalizePinnedBotIdsForStore(input.pinnedBotIds)
+        : current.pinnedBotIds,
+    layout:
+      input.layout !== undefined ? normalizeBotSidebarLayoutForStore(input.layout) : current.layout,
+    updatedAt: now().toISOString(),
+  };
+  if (typeof store.setMeta === "function") {
+    store.setMeta(BOT_SIDEBAR_PREFERENCES_META_KEY, JSON.stringify(next));
+  }
+  return next;
 }
 
 function isValidIsoTimestamp(value: unknown): value is string {

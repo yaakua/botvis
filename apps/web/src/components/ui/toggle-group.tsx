@@ -4,6 +4,7 @@ import type { VariantProps } from "class-variance-authority";
 import * as React from "react";
 
 import { cn } from "~/lib/utils";
+import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Toggle as ToggleComponent, type toggleVariants } from "~/components/ui/toggle";
 
 const ToggleGroupContext = React.createContext<VariantProps<typeof toggleVariants>>({
@@ -29,6 +30,7 @@ function ToggleGroup({
   const size =
     sizeProp === undefined ? (variant === "segmented" ? "segmented" : "default") : sizeProp;
   const value = { size, variant };
+  const showSlidingPill = variant === "segmented" && !props.multiple;
   return (
     <ToggleGroupPrimitive
       className={cn(
@@ -37,7 +39,7 @@ function ToggleGroup({
           ? "*:pointer-coarse:after:min-w-auto"
           : "*:pointer-coarse:after:min-h-auto",
         variant === "segmented"
-          ? "gap-0.5 rounded-lg bg-input/40 p-0.5"
+          ? "relative isolate gap-0.5 rounded-lg bg-input/40 p-0.5"
           : variant === "default"
             ? "gap-0.5"
             : orientation === "horizontal"
@@ -52,6 +54,12 @@ function ToggleGroup({
       orientation={orientation}
       {...props}
     >
+      {showSlidingPill ? (
+        <SlidingTabIndicator
+          variant="segmented"
+          activeSelector='[data-slot="toggle"][data-pressed]'
+        />
+      ) : null}
       <ToggleGroupContext value={value}>{children}</ToggleGroupContext>
     </ToggleGroupPrimitive>
   );

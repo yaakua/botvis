@@ -51,7 +51,10 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon data-slot="select-icon">
+      <SelectPrimitive.Icon
+        data-slot="select-icon"
+        className="transition-transform duration-240 ease-(--ease-spring-snappy) in-data-popup-open:rotate-180 motion-reduce:transition-none"
+      >
         {icon ?? <ChevronDownIcon className="-me-1 size-3.5 opacity-70" />}
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
@@ -129,7 +132,7 @@ function SelectPopup({
       >
         <SelectPrimitive.Popup
           // Electron drag hit-testing ignores z-index; items over a drag region would swallow clicks.
-          className="origin-(--transform-origin) rounded-lg text-foreground outline-none [-webkit-app-region:no-drag]"
+          className="origin-(--transform-origin) rounded-lg text-foreground outline-none transition-[scale,opacity,filter] duration-220 ease-(--ease-spring-smooth) will-change-[scale,opacity] motion-reduce:transition-none data-starting-style:scale-95 data-starting-style:opacity-0 data-starting-style:blur-[2px] data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-140 [-webkit-app-region:no-drag]"
           data-slot="select-popup"
           {...props}
         >

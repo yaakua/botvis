@@ -17,6 +17,8 @@ import type {
   BotProfile,
   BotProjectExecutionMode,
   BotProjectScope,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   BotSkill,
   BotStarterPrompt,
   BotTemplate,
@@ -852,7 +854,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
   async function request<T>(
     path: string,
     init?: {
-      readonly method?: "GET" | "POST" | "PATCH" | "DELETE";
+      readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
       readonly body?: unknown;
       readonly idempotencyKey?: string;
     },
@@ -1319,6 +1321,23 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         bot: normalizeBotRosterItem((raw.bot ?? raw) as Record<string, unknown>),
         generated: Boolean(raw.generated),
       };
+    },
+
+    async getBotSidebarPreferences(): Promise<BotSidebarPreferences> {
+      return request<BotSidebarPreferences>(BOTVIS_HTTP_ROUTES.botSidebarPreferences);
+    },
+
+    async updateBotSidebarPreferences(input: {
+      readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+      readonly layout?: BotSidebarLayout | undefined;
+    }): Promise<BotSidebarPreferences> {
+      return request<BotSidebarPreferences>(BOTVIS_HTTP_ROUTES.botSidebarPreferences, {
+        method: "PUT",
+        body: {
+          ...(input.pinnedBotIds !== undefined ? { pinnedBotIds: input.pinnedBotIds } : {}),
+          ...(input.layout !== undefined ? { layout: input.layout } : {}),
+        },
+      });
     },
 
     async markBotRead(

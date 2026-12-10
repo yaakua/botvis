@@ -6,14 +6,23 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_BOT_ID,
+  EMPTY_BOT_SIDEBAR_LAYOUT,
+  createBotGroup,
+  deleteBotGroup,
   extractLatestThreadMessagePreview,
   extractLiveTurnProgressPreview,
   formatBotPreviewText,
   isBotCompletionUnread,
   mergeBotsWithLiveThreads,
+  moveBotToGroup,
+  normalizeBotSidebarLayout,
+  partitionBotsForSidebar,
+  renameBotGroup,
   resolveBotRowPreview,
   resolveBotRowStatus,
   resolveMarkReadTimestamp,
+  toggleBotGroupCollapsed,
 } from "./botsList.logic";
 import type { BotRosterItem } from "./types";
 
@@ -461,5 +470,54 @@ describe("live Bot preview resolution", () => {
         t,
       }),
     ).toBe("关键词调研、新词挖掘与竞品/市场分析");
+  });
+
+  it("partitions pinned bots, 2-level directory groups, and ungrouped bots matching PC", () => {
+    const entries = [
+      { bot: makeBot({ id: DEFAULT_BOT_ID, name: "Botvis", createdAt: "2026-12-01T00:00:00Z" }) },
+      { bot: makeBot({ id: "bot-pin", name: "Pinned Helper", createdAt: "2026-12-02T00:00:00Z" }) },
+      { bot: makeBot({ id: "bot-g1", name: "Level 1 Bot", createdAt: "2026-12-03T00:00:00Z" }) },
+      { bot: makeBot({ id: "bot-g2", name: "Level 2 Bot", createdAt: "2026-12-04T00:00:00Z" }) },
+      { bot: makeBot({ id: "bot-free", name: "Ungrouped Bot", createdAt: "2026-12-05T00:00:00Z" }) },
+    ];
+
+    let layout = createBotGroup(EMPTY_BOT_SIDEBAR_LAYOUT, { id: "g1", name: "Work" });
+    layout = createBotGroup(layout, { id: "g2", name: "Frontend", parentId: "g1" });
+    layout = createBotGroup(layout, { id: "g3", name: "TooDeep", parentId: "g2" });
+    layout = moveBotToGroup(layout, "bot-g1", "g1");
+    layout = moveBotToGroup(layout, "bot-g2", "g2");
+    layout = renameBotGroup(layout, "g2", "Mobile UI");
+
+    const partitioned = partitionBotsForSidebar(entries, {
+      pinnedBotIds: ["bot-pin"],
+      layout,
+      updatedAt: "2026-12-10T00:00:00Z",
+    });
+
+    expect(partitioned.pinnedEntries.map((e) => e.bot.id)).toEqual([DEFAULT_BOT_ID, "bot-pin"]);
+    expect(partitioned.level1Groups.map((g) => g.id)).toEqual(["g1"]);
+    expect(partitioned.childGroupsByParent.get("g1")?.map((g) => g.name)).toEqual(["Mobile UI"]);
+    expect(partitioned.botsByGroupId.get("g1")?.map((e) => e.bot.id)).toEqual(["bot-g1"]);
+    expect(partitioned.botsByGroupId.get("g2")?.map((e) => e.bot.id)).toEqual(["bot-g2"]);
+    expect(partitioned.ungroupedEntries.map((e) => e.bot.id)).toEqual(["bot-free"]);
+
+    const collapsed = toggleBotGroupCollapsed(layout, "g1");
+    expect(collapsed.groups.find((g) => g.id === "g1")?.collapsed).toBe(true);
+
+    const afterDeleteChild = deleteBotGroup(layout, "g2");
+    expect(afterDeleteChild.botGroupById["bot-g2"]).toBe("g1");
+
+    const normalized = normalizeBotSidebarLayout({
+      groups: [
+        { id: "l1", name: "L1", parentId: null, collapsed: false },
+        { id: "l2", name: "L2", parentId: "l1", collapsed: false },
+        { id: "l3", name: "L3", parentId: "l2", collapsed: false },
+      ],
+      botGroupById: { b1: "l2", b2: "l3" },
+      botOrder: ["b1", "b1", "b2"],
+    });
+    expect(normalized.groups.map((g) => g.id)).toEqual(["l1", "l2"]);
+    expect(normalized.botGroupById).toEqual({ b1: "l2" });
+    expect(normalized.botOrder).toEqual(["b1", "b2"]);
   });
 });

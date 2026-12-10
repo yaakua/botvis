@@ -203,6 +203,7 @@ export function resolveProjectSessionStatusTone(
       label: t("Approval", "待审批"),
       pillClassName: "bg-[#e54826]/15",
       textClassName: "text-[#e54826]",
+      dotClassName: "bg-[#e54826]",
     };
   }
   if (status === "input") {
@@ -210,6 +211,7 @@ export function resolveProjectSessionStatusTone(
       label: t("Input", "待输入"),
       pillClassName: "bg-[#e54826]/15",
       textClassName: "text-[#e54826]",
+      dotClassName: "bg-[#e54826]",
     };
   }
   if (status === "request") {
@@ -217,13 +219,21 @@ export function resolveProjectSessionStatusTone(
       label: t("Request", "待处理"),
       pillClassName: "bg-[#e54826]/15",
       textClassName: "text-[#e54826]",
+      dotClassName: "bg-[#e54826]",
     };
   }
-  if (status === "working" || isProjectThreadActive(thread)) {
+  if (status === "working" || status === "waiting" || isProjectThreadActive(thread)) {
+    const label =
+      status === "working" && thread.goal?.status === "active"
+        ? t("Goal", "目标")
+        : status === "waiting"
+          ? t("Waiting", "等待中")
+          : t("Running", "运行中");
     return {
-      label: t("Running", "运行中"),
+      label,
       pillClassName: "bg-emerald-500/15",
       textClassName: "text-emerald-500",
+      dotClassName: "bg-emerald-500",
     };
   }
   if (status === "failed" || status === "limited") {
@@ -231,6 +241,7 @@ export function resolveProjectSessionStatusTone(
       label: status === "limited" ? t("Limited", "受限") : t("Failed", "失败"),
       pillClassName: "bg-[#e54826]/15",
       textClassName: "text-[#e54826]",
+      dotClassName: "bg-[#e54826]",
     };
   }
   if (isProjectThreadUnread(thread, options)) {
@@ -238,11 +249,47 @@ export function resolveProjectSessionStatusTone(
       label: t("Unread", "未读"),
       pillClassName: "bg-sky-500/15",
       textClassName: "text-sky-500",
+      dotClassName: "bg-sky-500",
     };
   }
   return {
     label: t("Idle", "空闲"),
     pillClassName: "bg-subtle",
     textClassName: "text-foreground-muted",
+    dotClassName: "bg-foreground-tertiary",
   };
+}
+
+export type SessionsViewMode = "sessions" | "projects";
+
+export function resolveSessionsViewMode(saved: unknown): SessionsViewMode {
+  return saved === "projects" ? "projects" : "sessions";
+}
+
+export interface SessionStatusSummaryCounts {
+  readonly activeCount: number;
+  readonly abnormalCount: number;
+  readonly unreadCount: number;
+}
+
+export function summarizeSessionStatusCounts(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: { readonly now?: string },
+): SessionStatusSummaryCounts {
+  let activeCount = 0;
+  let abnormalCount = 0;
+  let unreadCount = 0;
+
+  for (const thread of threads) {
+    const category = classifyProjectSession(thread, options);
+    if (category === "running") {
+      activeCount += 1;
+    } else if (category === "abnormal") {
+      abnormalCount += 1;
+    } else if (category === "unread") {
+      unreadCount += 1;
+    }
+  }
+
+  return { activeCount, abnormalCount, unreadCount };
 }

@@ -633,7 +633,6 @@ function ThreadRouteContent(
   const delegatedFromThread = useThreadShell(delegatedFromRef);
   const headerSubtitle = [
     selectedThreadProject?.title ?? null,
-    selectedEnvironmentConnection?.environmentLabel ?? null,
     // A linked environment's delegated task names its parent; other linked work its origin.
     delegatedFrom !== null
       ? gt("Subagent of {title}", { title: delegatedFromThread?.title ?? delegatedFrom.title })
@@ -1123,6 +1122,8 @@ function ThreadRouteContent(
                   threadStatusLabel ??
                   (isBotThread ? (activeBotConversation?.title ?? headerSubtitle) : headerSubtitle)
                 }
+                environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+                connectionState={routeConnectionState}
                 gitControls={threadGitControlProps}
                 hasThreadCwd={isBotThread ? false : selectedThreadCwd !== null}
                 inspectorMode={inspectorMode}

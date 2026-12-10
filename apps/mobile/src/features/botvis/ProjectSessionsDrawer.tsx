@@ -96,7 +96,7 @@ export function ProjectSessionsDrawer(props: ProjectSessionsDrawerProps) {
   });
   const translateX = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [-drawerWidth, 0],
+    outputRange: [drawerWidth, 0],
   });
 
   return (
@@ -108,7 +108,7 @@ export function ProjectSessionsDrawer(props: ProjectSessionsDrawerProps) {
       onRequestClose={props.onClose}
     >
       <SafeAreaProvider style={{ flex: 1 }}>
-        <View className="flex-1 flex-row">
+        <View className="flex-1 flex-row justify-end">
           <Animated.View
             style={[
               StyleSheet.absoluteFill,
@@ -128,9 +128,9 @@ export function ProjectSessionsDrawer(props: ProjectSessionsDrawerProps) {
               width: drawerWidth,
               transform: [{ translateX }],
             }}
-            className="h-full border-r border-border bg-sheet shadow-2xl"
+            className="h-full border-l border-border bg-sheet shadow-2xl"
           >
-            <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "left"]}>
+            <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom", "right"]}>
           <View className="flex-row items-center gap-2.5 border-b border-border-subtle px-4 py-3">
             <ProjectFavicon
               environmentId={project.environmentId}

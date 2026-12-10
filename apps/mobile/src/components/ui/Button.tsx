@@ -1,8 +1,11 @@
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { Pressable } from "react-native";
+import Animated from "react-native-reanimated";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { AppText } from "./AppText";
+import { useSpringPressScale } from "./MotionPrimitives";
 import { cn } from "../../lib/cn";
+import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 
 export interface ButtonProps {
   readonly label: string;
@@ -28,40 +31,48 @@ const TONE_CLASS_NAMES = {
 export function Button(props: ButtonProps) {
   const [containerClassName, labelClassName] = TONE_CLASS_NAMES[props.tone ?? "secondary"];
   const disabled = Boolean(props.disabled || props.loading);
+  const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
+    MOBILE_PRESS_SCALE.button,
+    disabled,
+  );
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityHint={props.accessibilityHint}
-      accessibilityState={{ disabled, busy: Boolean(props.loading) }}
-      disabled={disabled}
-      onPress={props.onPress}
-      className={cn(
-        "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
-        props.size === "compact" ? "min-h-10 px-5" : "min-h-12 px-6",
-        props.fullWidth ? "w-full" : "self-start",
-        disabled ? "bg-subtle-strong" : containerClassName,
-      )}
-    >
-      {props.loading ? (
-        <AppActivityIndicator colorClassName="accent-foreground-muted" />
-      ) : props.icon ? (
-        <SymbolView
-          name={props.icon}
-          size={18}
-          tintColorClassName={
-            disabled ? "accent-foreground-muted" : labelClassName.replace("text-", "accent-")
-          }
-        />
-      ) : null}
-      <AppText
+    <Animated.View style={animatedStyle} className={props.fullWidth ? "w-full" : "self-start"}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.accessibilityLabel ?? props.label}
+        accessibilityHint={props.accessibilityHint}
+        accessibilityState={{ disabled, busy: Boolean(props.loading) }}
+        disabled={disabled}
+        onPress={props.onPress}
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
         className={cn(
-          "min-w-0 shrink text-center font-t3-medium",
-          disabled ? "text-foreground-muted" : labelClassName,
+          "flex-row items-center justify-center gap-2 rounded-full active:opacity-85",
+          props.size === "compact" ? "min-h-10 px-5" : "min-h-12 px-6",
+          props.fullWidth ? "w-full" : "self-start",
+          disabled ? "bg-subtle-strong" : containerClassName,
         )}
       >
-        {props.label}
-      </AppText>
-    </Pressable>
+        {props.loading ? (
+          <AppActivityIndicator colorClassName="accent-foreground-muted" />
+        ) : props.icon ? (
+          <SymbolView
+            name={props.icon}
+            size={18}
+            tintColorClassName={
+              disabled ? "accent-foreground-muted" : labelClassName.replace("text-", "accent-")
+            }
+          />
+        ) : null}
+        <AppText
+          className={cn(
+            "min-w-0 shrink text-center font-t3-medium",
+            disabled ? "text-foreground-muted" : labelClassName,
+          )}
+        >
+          {props.label}
+        </AppText>
+      </Pressable>
+    </Animated.View>
   );
 }

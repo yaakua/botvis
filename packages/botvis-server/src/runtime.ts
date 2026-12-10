@@ -8,6 +8,8 @@ import type {
   BotProjectActionProposal,
   BotProjectExecutionMode,
   BotProjectScope,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   BotTemplate,
   Conversation,
   ConversationMessage,
@@ -102,8 +104,10 @@ import {
   createSupervisorDataStoreAdapter,
   filterProjects,
   isTimestampAfter,
+  readBotSidebarPreferences,
   seedBotReadWatermarkBaselineIfNeeded,
   updateBotReadWatermark,
+  writeBotSidebarPreferences,
 } from "./runtime-helpers.ts";
 import {
   applyTaskRoute,
@@ -517,6 +521,23 @@ export class BotvisControlPlane {
 
   listBotRoster() {
     return buildBotRoster(this.store, this.orchestrator);
+  }
+
+  getBotSidebarPreferences(): BotSidebarPreferences {
+    return readBotSidebarPreferences(this.store);
+  }
+
+  updateBotSidebarPreferences(input: {
+    readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+    readonly layout?: BotSidebarLayout | undefined;
+  }): BotSidebarPreferences {
+    const updated = writeBotSidebarPreferences(this.store, input, this.now);
+    this.publishDomainEvent("bot", "sidebar-preferences", "bot.sidebar_preferences_updated", {
+      pinnedCount: updated.pinnedBotIds.length,
+      groupCount: updated.layout.groups.length,
+      updatedAt: updated.updatedAt,
+    });
+    return updated;
   }
 
   markBotRead(

@@ -34,6 +34,8 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
 import { BotsHeaderControls } from "./BotsHeaderControls";
+import { SessionsViewModeToggle } from "./SessionsViewModeToggle";
+import type { SessionsViewMode } from "./use-sessions-view-mode";
 import {
   ProjectSessionsSheet,
   formatWorkspacePathTail,
@@ -185,8 +187,12 @@ function buildProjectCardEntries(input: {
 export function ProjectsTabScreen(
   props: {
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
+    readonly hostTab?: "projects" | "threads";
+    readonly viewMode?: SessionsViewMode;
+    readonly onChangeViewMode?: (mode: SessionsViewMode) => void;
   } = {},
 ) {
+  const hostTab = props.hostTab ?? "projects";
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const navigation = useNavigation();
@@ -212,10 +218,10 @@ export function ProjectsTabScreen(
   const searchQuery =
     Platform.OS === "android"
       ? localSearchQuery
-      : (workspace?.state.tabs.projects.query ?? localSearchQuery);
+      : (workspace?.state.tabs[hostTab].query ?? localSearchQuery);
   const setSearchQuery = (query: string) => {
     if (Platform.OS !== "android" && workspace) {
-      workspace.dispatch({ type: "query", query, tab: "projects" });
+      workspace.dispatch({ type: "query", query, tab: hostTab });
     } else {
       setLocalSearchQuery(query);
     }
@@ -320,7 +326,7 @@ export function ProjectsTabScreen(
       ) : (
         <WorkspaceListHeader
           accessibilityLabel={t("Botvis, Projects", "Botvis, 项目")}
-          tab="projects"
+          tab={hostTab}
           onOpenEnvironments={openEnvironments}
           onOpenSettings={workspace ? () => selectTab("settings") : undefined}
           sidebar={props.sidebar}
@@ -356,31 +362,37 @@ export function ProjectsTabScreen(
         className="border-b border-border-subtle bg-screen px-3.5 pb-2"
       >
         <View className="flex-row flex-wrap items-center justify-between gap-1.5">
-          <View className="flex-row items-center gap-1">
-            <Chip
-              variant="neutral"
-              label={t(`All (${allEntries.length})`, `全部项目 ${allEntries.length}`)}
-              selected={filterMode === "all"}
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => {});
-                setFilterMode("all");
-              }}
-            />
-            <Chip
-              variant="neutral"
-              label={t(`Active ${activeProjectsCount}`, `有动态 ${activeProjectsCount}`)}
-              selected={filterMode === "active"}
-              onPress={() => {
-                void Haptics.selectionAsync().catch(() => {});
-                setFilterMode("active");
-              }}
-            />
+          <View className="flex-row flex-wrap items-center gap-1.5">
+            {props.viewMode && props.onChangeViewMode ? (
+              <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
+            ) : null}
+            <View className="flex-row items-center gap-1">
+              <Chip
+                variant="neutral"
+                label={t(`All (${allEntries.length})`, `全部项目 ${allEntries.length}`)}
+                selected={filterMode === "all"}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterMode("all");
+                }}
+              />
+              <Chip
+                variant="neutral"
+                label={t(`Active ${activeProjectsCount}`, `有动态 ${activeProjectsCount}`)}
+                selected={filterMode === "active"}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setFilterMode("active");
+                }}
+              />
+            </View>
           </View>
           {totalAbnormalSessions > 0 || totalActiveSessions > 0 || totalUnreadSessions > 0 ? (
             <View className="flex-row flex-wrap items-center gap-1.5">
               {totalAbnormalSessions > 0 ? (
                 <StatusPill
                   size="compact"
+                  dotClassName="bg-[#e54826]"
                   label={t(`Alert ${totalAbnormalSessions}`, `待处理 ${totalAbnormalSessions}`)}
                   pillClassName="bg-[#e54826]/15"
                   textClassName="text-[#e54826]"
@@ -389,6 +401,7 @@ export function ProjectsTabScreen(
               {totalActiveSessions > 0 ? (
                 <StatusPill
                   size="compact"
+                  dotClassName="bg-emerald-500"
                   label={t(`Running ${totalActiveSessions}`, `运行中 ${totalActiveSessions}`)}
                   pillClassName="bg-emerald-500/15"
                   textClassName="text-emerald-500"
@@ -397,6 +410,7 @@ export function ProjectsTabScreen(
               {totalUnreadSessions > 0 ? (
                 <StatusPill
                   size="compact"
+                  dotClassName="bg-sky-500"
                   label={t(`Unread ${totalUnreadSessions}`, `未读 ${totalUnreadSessions}`)}
                   pillClassName="bg-sky-500/15"
                   textClassName="text-sky-500"

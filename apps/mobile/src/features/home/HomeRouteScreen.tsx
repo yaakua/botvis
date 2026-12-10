@@ -41,12 +41,15 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { ProjectsTabScreen } from "../botvis/ProjectsTabScreen";
+import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
 
 export function HomeRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { viewMode, setViewMode } = useSessionsViewMode();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
@@ -161,6 +164,21 @@ export function HomeRouteScreen() {
     );
   }
 
+  if (viewMode === "projects") {
+    return (
+      <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
+        <>
+          <ProjectsTabScreen
+            hostTab="threads"
+            viewMode={viewMode}
+            onChangeViewMode={setViewMode}
+          />
+          <ThreadUndoNotice visible={visible} />
+        </>
+      </AndroidHomeFabLayout>
+    );
+  }
+
   return (
     <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
       <>
@@ -233,6 +251,8 @@ export function HomeRouteScreen() {
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectKey={selectedProjectKey}
           threads={threads}
+          viewMode={viewMode}
+          onChangeViewMode={setViewMode}
           visible={visible}
         />
         <ThreadUndoNotice visible={visible} />

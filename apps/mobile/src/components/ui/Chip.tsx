@@ -1,11 +1,14 @@
 import { GlassView } from "expo-glass-effect";
 import { Pressable, View } from "react-native";
+import Animated from "react-native-reanimated";
 import { withUniwind } from "uniwind";
 
 import { cn } from "../../lib/cn";
+import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
+import { useSpringPressScale } from "./MotionPrimitives";
 
 const ChipGlass = withUniwind(GlassView, {
   style: { fromClassName: "className" },
@@ -27,6 +30,10 @@ export function Chip(props: {
 }) {
   const small = props.size === "small";
   const neutral = props.variant === "neutral";
+  const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
+    MOBILE_PRESS_SCALE.pill,
+    Boolean(props.disabled || !props.onPress),
+  );
   const layout = cn(
     "flex-row items-center gap-1.5",
     neutral
@@ -97,17 +104,21 @@ export function Chip(props: {
       </View>
     );
   return props.onPress ? (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityState={{ selected: props.selected, disabled: Boolean(props.disabled) }}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      hitSlop={6}
-      className={props.disabled ? "opacity-45" : "active:opacity-70"}
-    >
-      {body}
-    </Pressable>
+    <Animated.View style={animatedStyle}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.accessibilityLabel ?? props.label}
+        accessibilityState={{ selected: props.selected, disabled: Boolean(props.disabled) }}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
+        hitSlop={6}
+        className={props.disabled ? "opacity-45" : "active:opacity-85"}
+      >
+        {body}
+      </Pressable>
+    </Animated.View>
   ) : (
     body
   );

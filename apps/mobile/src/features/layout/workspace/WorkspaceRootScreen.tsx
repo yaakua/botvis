@@ -29,7 +29,6 @@ import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
 import { openQuickSettingsDrawer } from "../../botvis/state";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
-import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import {
   WorkspaceTabsContext,
@@ -59,7 +58,9 @@ function WorkspaceRootTitle(props: {
   const headerItemsWidth = use(HeaderItemsWidthContext);
   const enabled = useEnabledNavigationTabs();
   const isBotvisWorkspaceHeader =
-    (state.selectedTab === "bots" || state.selectedTab === "projects") &&
+    (state.selectedTab === "bots" ||
+      state.selectedTab === "projects" ||
+      state.selectedTab === "threads") &&
     !settingsOpen &&
     enabled.length > 0;
   const maxWidth = Math.max(
@@ -75,7 +76,13 @@ function WorkspaceRootTitle(props: {
     return (
       <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
         <BotsHeaderControls
-          mode={state.selectedTab === "projects" ? "projects" : "bots"}
+          mode={
+            state.selectedTab === "projects"
+              ? "projects"
+              : state.selectedTab === "threads"
+                ? "sessions"
+                : "bots"
+          }
           maxWidth={maxWidth}
           onOpenEnvironments={props.onOpenEnvironments}
         />
@@ -196,8 +203,6 @@ function WorkspaceRootContent() {
             <WorkspaceNoTabs />
           ) : state.selectedTab === "bots" ? (
             <BotsTabScreen />
-          ) : state.selectedTab === "projects" ? (
-            <ProjectsTabScreen />
           ) : state.selectedTab === "schedules" ? (
             <SchedulesTabScreen />
           ) : (

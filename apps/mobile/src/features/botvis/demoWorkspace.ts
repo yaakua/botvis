@@ -3,6 +3,8 @@ import { useSyncExternalStore } from "react";
 
 import type {
   BotRosterItem,
+  BotSidebarLayout,
+  BotSidebarPreferences,
   Conversation,
   ProjectInstance,
   Schedule,
@@ -638,6 +640,50 @@ export function createDemoBot(input: {
 
 export function getDemoProjects(): ProjectInstance[] {
   return [...DEMO_PROJECTS_INITIAL];
+}
+
+let demoSidebarPreferencesState: BotSidebarPreferences = {
+  pinnedBotIds: ["bot-default", "demo-bot-botvis", "demo-bot-release"],
+  layout: {
+    groups: [
+      { id: "demo-grp-eng", name: "Engineering", parentId: null, collapsed: false },
+      { id: "demo-grp-ops", name: "Operations", parentId: null, collapsed: false },
+    ],
+    botGroupById: {
+      "demo-bot-frontend": "demo-grp-eng",
+      "demo-bot-infra": "demo-grp-ops",
+    },
+    botOrder: ["demo-bot-frontend", "demo-bot-infra"],
+  },
+  updatedAt: NOW_ISO,
+};
+
+export function getDemoBotSidebarPreferences(): BotSidebarPreferences {
+  return {
+    pinnedBotIds: [...demoSidebarPreferencesState.pinnedBotIds],
+    layout: {
+      groups: demoSidebarPreferencesState.layout.groups.map((g) => ({ ...g })),
+      botGroupById: { ...demoSidebarPreferencesState.layout.botGroupById },
+      botOrder: [...demoSidebarPreferencesState.layout.botOrder],
+    },
+    updatedAt: demoSidebarPreferencesState.updatedAt,
+  };
+}
+
+export function updateDemoBotSidebarPreferences(input: {
+  readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+  readonly layout?: BotSidebarLayout | undefined;
+}): BotSidebarPreferences {
+  demoSidebarPreferencesState = {
+    pinnedBotIds:
+      input.pinnedBotIds !== undefined
+        ? [...input.pinnedBotIds]
+        : demoSidebarPreferencesState.pinnedBotIds,
+    layout: input.layout !== undefined ? input.layout : demoSidebarPreferencesState.layout,
+    updatedAt: new Date().toISOString(),
+  };
+  notifyDemoListeners();
+  return getDemoBotSidebarPreferences();
 }
 
 export function getDemoConversations(): Conversation[] {

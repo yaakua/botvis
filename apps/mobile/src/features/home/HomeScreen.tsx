@@ -1,8 +1,13 @@
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { StatusPill } from "../../components/StatusPill";
 import { ActionPillButton } from "../botvis/ActionPillButton";
+import { SessionsViewModeToggle } from "../botvis/SessionsViewModeToggle";
+import { useBotvisMobileText } from "../botvis/i18n";
 import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
+import { summarizeSessionStatusCounts } from "../botvis/projectSessions.logic";
+import type { SessionsViewMode } from "../botvis/use-sessions-view-mode";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -156,6 +161,8 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly viewMode?: SessionsViewMode;
+  readonly onChangeViewMode?: (mode: SessionsViewMode) => void;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -199,6 +206,7 @@ function renderHomeScrollView(props: ScrollViewProps) {
 export function HomeScreen(props: HomeScreenProps) {
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisMobileText();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabs();
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
@@ -694,59 +702,162 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
+  const sessionStatusSummary = useMemo(
+    () => summarizeSessionStatusCounts(props.threads, { now }),
+    [props.threads, now],
+  );
   const v2ListHeader = (
     <>
       {listHeader}
       {Platform.OS === "ios" && workspace ? (
-        <View
-          className="flex-row items-center gap-2"
-          style={{ marginHorizontal: -(sidebarSurface ? 8 : 0) }}
-        >
-          <View className="min-w-0 flex-1">
-            <ThreadListFilters
-              gutter={0}
-              environments={props.environments}
-              projects={pickableProjectGroups(
-                sortHomeProjectScopes({
-                  scopes: projectScopes,
-                  threads: props.threads,
-                  pendingTasks: [],
-                  projectSortOrder: "updated_at",
-                }),
-              ).map((scope) => ({
-                key: scope.key,
-                label: scope.title,
-              }))}
-              selectedEnvironmentId={props.selectedEnvironmentId}
-              selectedProjectKey={props.selectedProjectKey}
-              onEnvironmentChange={props.onEnvironmentChange}
-              onProjectChange={props.onProjectChange}
-            />
-          </View>
-          {props.catalogState.hasConnections ? (
-            <View className="shrink-0 pr-3.5 pb-1.5">
-              <ActionPillButton
-                tone="secondary"
-                size="sm"
-                icon="plus"
-                label={gt("New session", { $context: "button to start a new session" })}
-                onPress={props.onStartNewTask}
-              />
+        <View className="gap-1.5 pb-1.5" style={{ marginHorizontal: -(sidebarSurface ? 8 : 0) }}>
+          {!sidebarSurface && props.viewMode && props.onChangeViewMode ? (
+            <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
+              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+                <SessionsViewModeToggle
+                  value={props.viewMode}
+                  onChange={props.onChangeViewMode}
+                />
+                {sessionStatusSummary.abnormalCount > 0 ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-[#e54826]"
+                    label={t(
+                      `Alert ${sessionStatusSummary.abnormalCount}`,
+                      `待处理 ${sessionStatusSummary.abnormalCount}`,
+                    )}
+                    pillClassName="bg-[#e54826]/15"
+                    textClassName="text-[#e54826]"
+                  />
+                ) : null}
+                {sessionStatusSummary.activeCount > 0 ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-emerald-500"
+                    label={t(
+                      `Running ${sessionStatusSummary.activeCount}`,
+                      `运行中 ${sessionStatusSummary.activeCount}`,
+                    )}
+                    pillClassName="bg-emerald-500/15"
+                    textClassName="text-emerald-500"
+                  />
+                ) : null}
+                {sessionStatusSummary.unreadCount > 0 ? (
+                  <StatusPill
+                    size="compact"
+                    dotClassName="bg-sky-500"
+                    label={t(
+                      `Unread ${sessionStatusSummary.unreadCount}`,
+                      `未读 ${sessionStatusSummary.unreadCount}`,
+                    )}
+                    pillClassName="bg-sky-500/15"
+                    textClassName="text-sky-500"
+                  />
+                ) : null}
+              </View>
+              {props.catalogState.hasConnections ? (
+                <ActionPillButton
+                  tone="secondary"
+                  size="sm"
+                  icon="plus"
+                  label={gt("New session", { $context: "button to start a new session" })}
+                  onPress={props.onStartNewTask}
+                />
+              ) : null}
             </View>
           ) : null}
+          <View className="flex-row items-center gap-2">
+            <View className="min-w-0 flex-1">
+              <ThreadListFilters
+                gutter={0}
+                environments={props.environments}
+                projects={pickableProjectGroups(
+                  sortHomeProjectScopes({
+                    scopes: projectScopes,
+                    threads: props.threads,
+                    pendingTasks: [],
+                    projectSortOrder: "updated_at",
+                  }),
+                ).map((scope) => ({
+                  key: scope.key,
+                  label: scope.title,
+                }))}
+                selectedEnvironmentId={props.selectedEnvironmentId}
+                selectedProjectKey={props.selectedProjectKey}
+                onEnvironmentChange={props.onEnvironmentChange}
+                onProjectChange={props.onProjectChange}
+              />
+            </View>
+            {props.catalogState.hasConnections &&
+            (sidebarSurface || !props.viewMode || !props.onChangeViewMode) ? (
+              <View className="shrink-0 pr-3.5">
+                <ActionPillButton
+                  tone="secondary"
+                  size="sm"
+                  icon="plus"
+                  label={gt("New session", { $context: "button to start a new session" })}
+                  onPress={props.onStartNewTask}
+                />
+              </View>
+            ) : null}
+          </View>
         </View>
-      ) : props.catalogState.hasConnections && !sidebarSurface ? (
-        <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-3.5 pb-2">
-          <Text textRole="caption" className="text-foreground-muted">
-            {gt("{count} sessions", { count: props.threads.length })}
-          </Text>
-          <ActionPillButton
-            tone="secondary"
-            size="sm"
-            icon="plus"
-            label={gt("New session", { $context: "button to start a new session" })}
-            onPress={props.onStartNewTask}
-          />
+      ) : !sidebarSurface ? (
+        <View className="flex-row flex-wrap items-center justify-between gap-1.5 border-b border-border-subtle px-3.5 pb-2">
+          <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
+            {props.viewMode && props.onChangeViewMode ? (
+              <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
+            ) : (
+              <Text textRole="caption" className="text-foreground-muted">
+                {gt("{count} sessions", { count: props.threads.length })}
+              </Text>
+            )}
+            {sessionStatusSummary.abnormalCount > 0 ? (
+              <StatusPill
+                size="compact"
+                dotClassName="bg-[#e54826]"
+                label={t(
+                  `Alert ${sessionStatusSummary.abnormalCount}`,
+                  `待处理 ${sessionStatusSummary.abnormalCount}`,
+                )}
+                pillClassName="bg-[#e54826]/15"
+                textClassName="text-[#e54826]"
+              />
+            ) : null}
+            {sessionStatusSummary.activeCount > 0 ? (
+              <StatusPill
+                size="compact"
+                dotClassName="bg-emerald-500"
+                label={t(
+                  `Running ${sessionStatusSummary.activeCount}`,
+                  `运行中 ${sessionStatusSummary.activeCount}`,
+                )}
+                pillClassName="bg-emerald-500/15"
+                textClassName="text-emerald-500"
+              />
+            ) : null}
+            {sessionStatusSummary.unreadCount > 0 ? (
+              <StatusPill
+                size="compact"
+                dotClassName="bg-sky-500"
+                label={t(
+                  `Unread ${sessionStatusSummary.unreadCount}`,
+                  `未读 ${sessionStatusSummary.unreadCount}`,
+                )}
+                pillClassName="bg-sky-500/15"
+                textClassName="text-sky-500"
+              />
+            ) : null}
+          </View>
+          {props.catalogState.hasConnections ? (
+            <ActionPillButton
+              tone="secondary"
+              size="sm"
+              icon="plus"
+              label={gt("New session", { $context: "button to start a new session" })}
+              onPress={props.onStartNewTask}
+            />
+          ) : null}
         </View>
       ) : null}
     </>

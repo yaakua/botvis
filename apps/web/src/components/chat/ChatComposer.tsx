@@ -138,6 +138,9 @@ import { ComposerBanner } from "./ComposerBanner";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
+import { MobileComposerMentionBar } from "./MobileComposerMentionBar";
+import { buildMobileMentionInsertion } from "./MobileComposerMentionBar.logic";
+import type { ExperimentalWebComposerRecipient } from "../../product/WebFeature";
 import {
   attachmentsToReleaseOnUploadCapabilityLoss,
   composerOtherFilesForPresentation,
@@ -2250,8 +2253,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
     const normalizedIndex = highlightedIndex >= 0 ? highlightedIndex : key === "ArrowDown" ? -1 : 0;
     const offset = key === "ArrowDown" ? 1 : -1;
-    const nextIndex =
-      (normalizedIndex + offset + selectableItems.length) % selectableItems.length;
+    const nextIndex = (normalizedIndex + offset + selectableItems.length) % selectableItems.length;
     const nextItem = selectableItems[nextIndex];
     setComposerHighlightedItemId(nextItem?.id ?? null);
   };
@@ -2458,6 +2460,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
+  const mobileMentionCursorRef = useRef<number | null>(null);
+  const handleBeforeOpenMobileMentionPicker = useStableCallback(() => {
+    mobileMentionCursorRef.current = isComposerCollapsedMobile
+      ? promptRef.current.length
+      : readComposerSnapshot().expandedCursor;
+  });
+  const handleSelectMobileMentionRecipient = useStableCallback(
+    (recipient: ExperimentalWebComposerRecipient) => {
+      if (composerBlurFrameRef.current !== null) {
+        window.cancelAnimationFrame(composerBlurFrameRef.current);
+        composerBlurFrameRef.current = null;
+      }
+      if (isComposerCollapsedMobile) {
+        setIsComposerFocused(true);
+      }
+      const cursor = mobileMentionCursorRef.current ?? readComposerSnapshot().expandedCursor;
+      mobileMentionCursorRef.current = null;
+      const insertion = buildMobileMentionInsertion(promptRef.current, cursor, recipient);
+      applyPromptReplacement(insertion.rangeStart, insertion.rangeEnd, insertion.replacement);
+    },
+  );
 
   // Escape dismisses the suggestion so Tab moves focus again.
   const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
@@ -3800,6 +3823,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onToggleMenu={toggleStashMenuStable}
         />
       </ComposerBanner.Dock>
+      {isMobileViewport && !projectSelectionRequired && !showComposerTopDrawer ? (
+        <MobileComposerMentionBar
+          environmentId={environmentId}
+          threadId={activeThreadId}
+          disabled={!canOperateThread}
+          onBeforeOpen={handleBeforeOpenMobileMentionPicker}
+          onSelectRecipient={handleSelectMobileMentionRecipient}
+        />
+      ) : null}
       <div className="relative">
         <ComposerSurface.Main
           ref={composerMainSurfaceRef}

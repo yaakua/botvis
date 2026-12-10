@@ -6,6 +6,7 @@ import {
   type BotProfile,
   type BotProjectExecutionMode,
   type BotProjectScope,
+  type BotSidebarLayout,
   type ConversationScope,
   type DynamicExecutorSpec,
   type InboxTaskPriority,
@@ -72,6 +73,31 @@ const decodeChatAttachments = Schema.decodeUnknownOption(Schema.Array(ChatAttach
 export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute("bots.list", "GET", BOTVIS_HTTP_ROUTES.bots, ({ cp }) =>
     jsonResponse({ bots: cp.listBotRoster() }),
+  ),
+
+  defineBotvisRoute(
+    "bots.sidebar-preferences.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.botSidebarPreferences,
+    ({ cp }) => jsonResponse(cp.getBotSidebarPreferences()),
+  ),
+
+  defineBotvisRoute(
+    "bots.sidebar-preferences.put",
+    "PUT",
+    BOTVIS_HTTP_ROUTES.botSidebarPreferences,
+    (ctx) => {
+      const body = ctx.readBody<{
+        pinnedBotIds?: ReadonlyArray<string>;
+        layout?: BotSidebarLayout;
+      }>();
+      return jsonResponse(
+        ctx.cp.updateBotSidebarPreferences({
+          ...(body.pinnedBotIds !== undefined ? { pinnedBotIds: body.pinnedBotIds } : {}),
+          ...(body.layout !== undefined ? { layout: body.layout } : {}),
+        }),
+      );
+    },
   ),
 
   defineBotvisRoute("bots.templates", "GET", BOTVIS_HTTP_ROUTES.botTemplates, ({ cp }) =>

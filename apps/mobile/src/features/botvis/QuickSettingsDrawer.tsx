@@ -1,11 +1,11 @@
 import { useNavigation } from "@react-navigation/native";
+import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
 import {
   Animated,
   Easing,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,6 +17,8 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { BotvisLogoMark } from "../../components/BotvisLogoMark";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useLanguagePreference } from "../../i18n/I18nProvider";
+import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { cn } from "../../lib/cn";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
@@ -86,6 +88,7 @@ export function QuickSettingsDrawer() {
   const drawerWidth = Math.min(Math.round(windowWidth * 0.82), 320);
 
   const primaryEnv = usePrimaryBotvisEnvironment();
+  const languagePreference = useLanguagePreference();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const noServerTargets = selectedTargets.length === 0;
@@ -96,15 +99,18 @@ export function QuickSettingsDrawer() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer mount/unmount around slide animation
   useEffect(() => {
-    if (visible) {
+    if (visible && !mounted) {
       setMounted(true);
+      return;
+    }
+    if (visible && mounted) {
       Animated.timing(progress, {
         toValue: 1,
         duration: 220,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
-    } else if (mounted) {
+    } else if (!visible && mounted) {
       Animated.timing(progress, {
         toValue: 0,
         duration: 180,
@@ -124,6 +130,7 @@ export function QuickSettingsDrawer() {
 
   const navigateDirect = (
     route:
+      | "Settings"
       | "SettingsEnvironments"
       | "SettingsLanguage"
       | "SettingsAppearance"
@@ -136,6 +143,11 @@ export function QuickSettingsDrawer() {
     closeQuickSettingsDrawer();
     navigation.navigate(route);
   };
+
+  const languageValue =
+    languagePreference === SYSTEM_LANGUAGE || !SUPPORTED_LOCALES.includes(languagePreference)
+      ? t("System", "跟随系统")
+      : nativeLanguageName(languagePreference);
 
   const envStatusText = primaryEnv.isConnected
     ? t("Connected", "已连接")
@@ -155,6 +167,7 @@ export function QuickSettingsDrawer() {
       id: "language",
       icon: "globe",
       label: t("Language", "语言"),
+      value: languageValue,
       onPress: () => navigateDirect("SettingsLanguage"),
     },
     {
@@ -184,6 +197,12 @@ export function QuickSettingsDrawer() {
       label: t("Providers", "模型服务商"),
       disabled: noServerTargets,
       onPress: () => navigateDirect("SettingsProviderAccounts"),
+    },
+    {
+      id: "all-settings",
+      icon: "gearshape",
+      label: t("All Settings", "全部设置"),
+      onPress: () => navigateDirect("Settings"),
     },
     {
       id: "about",
@@ -229,14 +248,12 @@ export function QuickSettingsDrawer() {
           <Animated.View
             style={{
               width: drawerWidth,
+              height: "100%",
               transform: [{ translateX }],
             }}
-            className="h-full border-r border-border-subtle bg-screen shadow-2xl"
           >
-            <SafeAreaView
-              edges={Platform.OS === "ios" ? ["top", "bottom"] : ["top", "bottom"]}
-              className="flex-1"
-            >
+            <View className="flex-1 border-r border-border-subtle bg-screen shadow-2xl">
+              <SafeAreaView edges={["top", "bottom", "left"]} style={{ flex: 1 }}>
               {/* Drawer Header */}
               <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
                 <View className="flex-row items-center gap-2.5">
@@ -342,7 +359,8 @@ export function QuickSettingsDrawer() {
                   </View>
                 </View>
               </ScrollView>
-            </SafeAreaView>
+              </SafeAreaView>
+            </View>
           </Animated.View>
         </View>
       </SafeAreaProvider>

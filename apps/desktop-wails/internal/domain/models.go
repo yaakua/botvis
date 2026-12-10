@@ -250,6 +250,34 @@ type MarkBotReadResult struct {
 	HasUnreadCompletion bool    `json:"hasUnreadCompletion"`
 }
 
+// BotSidebarGroup defines a collapsible sidebar directory group (up to 2 levels).
+type BotSidebarGroup struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	ParentID  *string `json:"parentId"`
+	Collapsed bool    `json:"collapsed"`
+}
+
+// BotSidebarLayout stores directory groups, bot-to-group assignments, and manual bot order.
+type BotSidebarLayout struct {
+	Groups       []BotSidebarGroup `json:"groups"`
+	BotGroupByID map[string]string `json:"botGroupById"`
+	BotOrder     []string          `json:"botOrder"`
+}
+
+// BotSidebarPreferences stores pinned bots and directory layout synced between PC and mobile.
+type BotSidebarPreferences struct {
+	PinnedBotIDs []string         `json:"pinnedBotIds"`
+	Layout       BotSidebarLayout `json:"layout"`
+	UpdatedAt    *string          `json:"updatedAt"`
+}
+
+// UpdateBotSidebarPreferencesInput patches pinned bots and/or directory layout.
+type UpdateBotSidebarPreferencesInput struct {
+	PinnedBotIDs *[]string         `json:"pinnedBotIds,omitempty"`
+	Layout       *BotSidebarLayout `json:"layout,omitempty"`
+}
+
 // Conversation represents a chat thread scoped globally, to a portfolio, or to a project.
 type Conversation struct {
 	ID        string  `json:"id"`

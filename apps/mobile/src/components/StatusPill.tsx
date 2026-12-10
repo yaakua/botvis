@@ -7,6 +7,7 @@ export interface StatusTone {
   readonly label: string;
   readonly pillClassName: string;
   readonly textClassName: string;
+  readonly dotClassName?: string;
 }
 
 export function StatusPill(
@@ -18,11 +19,14 @@ export function StatusPill(
   return (
     <View
       className={cn(
-        "rounded-full",
-        size === "compact" ? "px-2.5 py-1" : "px-3 py-1.5",
+        "flex-row items-center gap-1 rounded-full",
+        size === "compact" ? "px-2 py-0.5" : "px-3 py-1.5",
         props.pillClassName,
       )}
     >
+      {props.dotClassName ? (
+        <View className={cn("size-1.5 shrink-0 rounded-full", props.dotClassName)} />
+      ) : null}
       <Text
         className={cn(
           "font-t3-bold",

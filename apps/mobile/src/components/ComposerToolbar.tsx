@@ -15,8 +15,10 @@ import {
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 
 import { cn } from "../lib/cn";
+import { MOBILE_PRESS_SCALE } from "../lib/designTokens";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
+import { useSpringPressScale } from "./ui/MotionPrimitives";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
 
 const COMPOSER_TOOLBAR_GAP = 8;
@@ -286,20 +288,26 @@ export function ComposerActionButton(props: {
   const { scale, smallIconSize } = useAndroidControlSizing();
   const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
+  const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
+    MOBILE_PRESS_SCALE.icon,
+    Boolean(props.disabled),
+  );
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
-      className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
+      className="size-[44px] shrink-0 items-center justify-center active:opacity-85"
       style={props.size === "large" ? { width: 62 } : undefined}
       disabled={props.disabled}
       onPress={props.onPress}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
       onLongPress={props.onLongPress}
       onTouchStart={props.onTouchStart}
     >
-      <View
-        style={{ width: circleSize, height: circleSize }}
+      <Animated.View
+        style={[{ width: circleSize, height: circleSize }, animatedStyle]}
         className={cn(
           "items-center justify-center rounded-full",
           props.variant === "danger"
@@ -329,7 +337,7 @@ export function ComposerActionButton(props: {
             type="monochrome"
           />
         </View>
-      </View>
+      </Animated.View>
     </Pressable>
   );
 }
@@ -352,6 +360,10 @@ export function ComposerToolbarButton(props: {
 }) {
   const variant = props.variant ?? "default";
   const isCircle = !props.label && props.showChevron === false;
+  const { animatedStyle, onPressIn, onPressOut } = useSpringPressScale(
+    isCircle ? MOBILE_PRESS_SCALE.icon : MOBILE_PRESS_SCALE.pill,
+    Boolean(props.disabled),
+  );
   const iconTintClassName =
     variant === "primary"
       ? props.disabled
@@ -362,79 +374,83 @@ export function ComposerToolbarButton(props: {
         : "accent-icon";
 
   return (
-    <Pressable
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityRole="button"
-      disabled={props.disabled}
-      onPress={props.onPress}
-      className={cn(
-        "h-11 max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-70",
-        variant === "primary" && "shadow-lg shadow-adaptive-black-a10-a25 disabled:shadow-none",
-        isCircle ? "w-11" : "gap-2 px-3.5",
-        variant === "primary"
-          ? props.disabled
-            ? "bg-subtle-strong"
-            : "bg-primary"
-          : variant === "danger"
-            ? "bg-danger"
-            : props.active
+    <Animated.View style={animatedStyle}>
+      <Pressable
+        accessibilityLabel={props.accessibilityLabel ?? props.label}
+        accessibilityRole="button"
+        disabled={props.disabled}
+        onPress={props.onPress}
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
+        className={cn(
+          "h-11 max-w-[172px] flex-row items-center justify-center rounded-full border active:opacity-85",
+          variant === "primary" && "shadow-lg shadow-adaptive-black-a10-a25 disabled:shadow-none",
+          isCircle ? "w-11" : "gap-2 px-3.5",
+          variant === "primary"
+            ? props.disabled
               ? "bg-subtle-strong"
-              : "bg-subtle",
-        variant === "default"
-          ? props.active
-            ? "border-border"
-            : "border-border-subtle"
-          : variant === "danger"
-            ? "border-danger-border"
-            : props.disabled
-              ? "border-border-subtle"
-              : "border-primary-foreground/20",
-        props.className,
-      )}
-      style={({ pressed }) => [
-        {
-          maxWidth: props.maxWidth,
-          minWidth: props.minWidth,
-          opacity: props.disabled ? 0.55 : pressed ? 0.72 : 1,
-        },
-        props.style,
-      ]}
-    >
-      {props.iconNode ? (
-        <View className="h-4 w-4 items-center justify-center">{props.iconNode}</View>
-      ) : props.icon ? (
-        <SymbolView
-          name={props.icon}
-          size={16}
-          tintColorClassName={iconTintClassName}
-          type="monochrome"
-        />
-      ) : null}
-      {props.label ? (
-        <Text
-          className={cn(
-            "shrink text-center text-sm font-t3-bold",
-            variant === "primary"
-              ? props.disabled
-                ? "text-foreground-muted"
-                : "text-primary-foreground"
-              : "text-foreground",
-          )}
-          ellipsizeMode="tail"
-          numberOfLines={1}
-          style={{ textTransform: props.textTransform ?? "none" }}
-        >
-          {props.label}
-        </Text>
-      ) : null}
-      {props.showChevron === false ? null : (
-        <SymbolView
-          name="chevron.down"
-          size={11}
-          tintColorClassName={iconTintClassName}
-          type="monochrome"
-        />
-      )}
-    </Pressable>
+              : "bg-primary"
+            : variant === "danger"
+              ? "bg-danger"
+              : props.active
+                ? "bg-subtle-strong"
+                : "bg-subtle",
+          variant === "default"
+            ? props.active
+              ? "border-border"
+              : "border-border-subtle"
+            : variant === "danger"
+              ? "border-danger-border"
+              : props.disabled
+                ? "border-border-subtle"
+                : "border-primary-foreground/20",
+          props.className,
+        )}
+        style={({ pressed }) => [
+          {
+            maxWidth: props.maxWidth,
+            minWidth: props.minWidth,
+            opacity: props.disabled ? 0.55 : pressed ? 0.85 : 1,
+          },
+          props.style,
+        ]}
+      >
+        {props.iconNode ? (
+          <View className="h-4 w-4 items-center justify-center">{props.iconNode}</View>
+        ) : props.icon ? (
+          <SymbolView
+            name={props.icon}
+            size={16}
+            tintColorClassName={iconTintClassName}
+            type="monochrome"
+          />
+        ) : null}
+        {props.label ? (
+          <Text
+            className={cn(
+              "shrink text-center text-sm font-t3-bold",
+              variant === "primary"
+                ? props.disabled
+                  ? "text-foreground-muted"
+                  : "text-primary-foreground"
+                : "text-foreground",
+            )}
+            ellipsizeMode="tail"
+            numberOfLines={1}
+            style={{ textTransform: props.textTransform ?? "none" }}
+          >
+            {props.label}
+          </Text>
+        ) : null}
+        {props.showChevron === false ? null : (
+          <SymbolView
+            name="chevron.down"
+            size={11}
+            tintColorClassName={iconTintClassName}
+            type="monochrome"
+          />
+        )}
+      </Pressable>
+    </Animated.View>
   );
 }

@@ -1236,6 +1236,182 @@ func (s *Service) MarkBotRead(ctx context.Context, botID string, input domain.Ma
 	}, nil
 }
 
+const botSidebarPreferencesMetaKey = "botvis:bot-sidebar-preferences:v1"
+const defaultPinnedBotID = "bot-default"
+
+func normalizePinnedBotIDs(ids []string) []string {
+	seen := map[string]struct{}{defaultPinnedBotID: {}}
+	out := []string{defaultPinnedBotID}
+	for _, raw := range ids {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func normalizeBotSidebarLayout(in domain.BotSidebarLayout) domain.BotSidebarLayout {
+	candidates := make([]domain.BotSidebarGroup, 0, len(in.Groups))
+	seenGroupIDs := make(map[string]struct{}, len(in.Groups))
+	for _, g := range in.Groups {
+		id := strings.TrimSpace(g.ID)
+		name := strings.TrimSpace(g.Name)
+		if id == "" || name == "" {
+			continue
+		}
+		if _, ok := seenGroupIDs[id]; ok {
+			continue
+		}
+		seenGroupIDs[id] = struct{}{}
+		var parentID *string
+		if g.ParentID != nil {
+			trimmedParent := strings.TrimSpace(*g.ParentID)
+			if trimmedParent != "" {
+				parentID = &trimmedParent
+			}
+		}
+		candidates = append(candidates, domain.BotSidebarGroup{
+			ID:        id,
+			Name:      name,
+			ParentID:  parentID,
+			Collapsed: g.Collapsed,
+		})
+	}
+
+	level1IDs := make(map[string]struct{}, len(candidates))
+	for _, g := range candidates {
+		if g.ParentID == nil {
+			level1IDs[g.ID] = struct{}{}
+		}
+	}
+
+	validGroups := make([]domain.BotSidebarGroup, 0, len(candidates))
+	validGroupIDs := make(map[string]struct{}, len(candidates))
+	for _, g := range candidates {
+		if g.ParentID == nil {
+			validGroups = append(validGroups, g)
+			validGroupIDs[g.ID] = struct{}{}
+		} else if *g.ParentID != g.ID {
+			if _, ok := level1IDs[*g.ParentID]; ok {
+				validGroups = append(validGroups, g)
+				validGroupIDs[g.ID] = struct{}{}
+			}
+		}
+	}
+
+	botGroupByID := make(map[string]string, len(in.BotGroupByID))
+	for botID, groupID := range in.BotGroupByID {
+		trimmedBotID := strings.TrimSpace(botID)
+		trimmedGroupID := strings.TrimSpace(groupID)
+		if trimmedBotID == "" {
+			continue
+		}
+		if _, ok := validGroupIDs[trimmedGroupID]; ok {
+			botGroupByID[trimmedBotID] = trimmedGroupID
+		}
+	}
+
+	botOrder := make([]string, 0, len(in.BotOrder))
+	seenBotIDs := make(map[string]struct{}, len(in.BotOrder))
+	for _, botID := range in.BotOrder {
+		trimmed := strings.TrimSpace(botID)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seenBotIDs[trimmed]; ok {
+			continue
+		}
+		seenBotIDs[trimmed] = struct{}{}
+		botOrder = append(botOrder, trimmed)
+	}
+
+	return domain.BotSidebarLayout{
+		Groups:       validGroups,
+		BotGroupByID: botGroupByID,
+		BotOrder:     botOrder,
+	}
+}
+
+func defaultBotSidebarPreferences() domain.BotSidebarPreferences {
+	return domain.BotSidebarPreferences{
+		PinnedBotIDs: []string{defaultPinnedBotID},
+		Layout: domain.BotSidebarLayout{
+			Groups:       []domain.BotSidebarGroup{},
+			BotGroupByID: map[string]string{},
+			BotOrder:     []string{},
+		},
+		UpdatedAt: nil,
+	}
+}
+
+// GetBotSidebarPreferences reads the persisted pinned bots & directory layout from app_metadata.
+func (s *Service) GetBotSidebarPreferences(ctx context.Context) (domain.BotSidebarPreferences, error) {
+	raw, found, err := s.st.GetMeta(ctx, botSidebarPreferencesMetaKey)
+	if err != nil {
+		return domain.BotSidebarPreferences{}, err
+	}
+	if !found || strings.TrimSpace(raw) == "" {
+		return defaultBotSidebarPreferences(), nil
+	}
+	var parsed domain.BotSidebarPreferences
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return defaultBotSidebarPreferences(), nil
+	}
+	var updatedAt *string
+	if parsed.UpdatedAt != nil && isValidISOTimestamp(*parsed.UpdatedAt) {
+		ts := strings.TrimSpace(*parsed.UpdatedAt)
+		updatedAt = &ts
+	}
+	return domain.BotSidebarPreferences{
+		PinnedBotIDs: normalizePinnedBotIDs(parsed.PinnedBotIDs),
+		Layout:       normalizeBotSidebarLayout(parsed.Layout),
+		UpdatedAt:    updatedAt,
+	}, nil
+}
+
+// UpdateBotSidebarPreferences persists pinned bots and directory layout in app_metadata.
+func (s *Service) UpdateBotSidebarPreferences(ctx context.Context, input domain.UpdateBotSidebarPreferencesInput) (domain.BotSidebarPreferences, error) {
+	current, err := s.GetBotSidebarPreferences(ctx)
+	if err != nil {
+		return domain.BotSidebarPreferences{}, err
+	}
+	pinned := current.PinnedBotIDs
+	if input.PinnedBotIDs != nil {
+		pinned = normalizePinnedBotIDs(*input.PinnedBotIDs)
+	}
+	layout := current.Layout
+	if input.Layout != nil {
+		layout = normalizeBotSidebarLayout(*input.Layout)
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
+	next := domain.BotSidebarPreferences{
+		PinnedBotIDs: pinned,
+		Layout:       layout,
+		UpdatedAt:    &nowISO,
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return domain.BotSidebarPreferences{}, fmt.Errorf("marshal bot sidebar preferences: %w", err)
+	}
+	if err := s.st.SetMeta(ctx, botSidebarPreferencesMetaKey, string(encoded)); err != nil {
+		return domain.BotSidebarPreferences{}, err
+	}
+	if ev, evErr := s.st.Events().Append(ctx, "bot", "sidebar-preferences", "bot.sidebar_preferences_updated", map[string]any{
+		"pinnedCount": len(next.PinnedBotIDs),
+		"groupCount":  len(next.Layout.Groups),
+		"updatedAt":   nowISO,
+	}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+	return next, nil
+}
+
 // GetBotActivity returns a bot's roster summary along with its tasks, runs, approvals, conversations, and memories.
 func (s *Service) GetBotActivity(ctx context.Context, botID string) (domain.BotActivity, error) {
 	roster, err := s.ListBotRoster(ctx)

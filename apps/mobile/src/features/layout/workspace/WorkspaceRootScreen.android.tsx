@@ -14,7 +14,6 @@ import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { openSettings } from "../../settings/settings-navigation";
-import { ProjectsTabScreen } from "../../botvis/ProjectsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
@@ -104,9 +103,11 @@ function WorkspaceRoot() {
                                 : gt("Sessions")
                         }
                         titleContent={
-                          paneTab === "bots" || paneTab === "projects" ? (
+                          paneTab === "bots" ||
+                          paneTab === "projects" ||
+                          paneTab === "threads" ? (
                             <BotsHeaderControls
-                              mode={paneTab}
+                              mode={paneTab === "threads" ? "sessions" : paneTab}
                               onOpenEnvironments={() =>
                                 openSettings(navigation, "SettingsEnvironments")
                               }
@@ -118,8 +119,6 @@ function WorkspaceRoot() {
                     </>
                   ) : paneTab === "bots" ? (
                     <BotsTabScreen />
-                  ) : paneTab === "projects" ? (
-                    <ProjectsTabScreen />
                   ) : paneTab === "schedules" ? (
                     <SchedulesTabScreen />
                   ) : (

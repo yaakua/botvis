@@ -751,6 +751,8 @@ type RouterService interface {
 	ListBotTemplates(ctx context.Context) []BotTemplate
 	ResolveBotProjects(ctx context.Context, botID string) (BotManagedProjectsResult, error)
 	ListBotRoster(ctx context.Context) ([]BotRosterItem, error)
+	GetBotSidebarPreferences(ctx context.Context) (BotSidebarPreferences, error)
+	UpdateBotSidebarPreferences(ctx context.Context, input UpdateBotSidebarPreferencesInput) (BotSidebarPreferences, error)
 	MarkBotRead(ctx context.Context, botID string, input MarkBotReadInput) (MarkBotReadResult, error)
 	GetBotActivity(ctx context.Context, botID string) (BotActivity, error)
 	PlanRoute(ctx context.Context, input RouteInput) (RoutePlan, error)

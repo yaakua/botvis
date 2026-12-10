@@ -33,8 +33,9 @@ export function useSelectWorkspaceTab() {
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   return (tab: WorkspaceTab | "settings") => {
     Keyboard.dismiss();
-    openWorkspaceTab(tab);
-    if (tab !== "settings") dispatch?.({ type: "select", tab });
+    const targetTab = tab === "projects" ? "threads" : tab;
+    openWorkspaceTab(targetTab);
+    if (targetTab !== "settings") dispatch?.({ type: "select", tab: targetTab });
   };
 }
 

@@ -25,6 +25,7 @@ import type {
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { AnimatedNumber, SlidingTabIndicator } from "~/components/ui/motion";
 import {
   Select,
   SelectItem,
@@ -301,8 +302,9 @@ export function BotvisApprovalsAndOpsContent({
         <div
           role="tablist"
           aria-label={t("Operations sections", "运维与治理模块")}
-          className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5"
+          className="relative isolate inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5"
         >
+          <SlidingTabIndicator variant="hairline" />
           {tabs.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -313,9 +315,9 @@ export function BotvisApprovalsAndOpsContent({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
-                className={`inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+                className={`relative z-1 inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
                   active
-                    ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                    ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70 in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none in-[[data-sliding-indicator-ready]]:ring-0"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -326,7 +328,7 @@ export function BotvisApprovalsAndOpsContent({
                 ) : null}
                 {item.count !== undefined ? (
                   <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {item.count}
+                    <AnimatedNumber value={item.count} />
                   </span>
                 ) : null}
               </button>

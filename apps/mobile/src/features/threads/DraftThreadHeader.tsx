@@ -13,6 +13,10 @@ import type {
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  useRemoteConnections,
+  useRemoteEnvironmentRuntime,
+} from "../../state/use-remote-environment-registry";
 import { vcsActionManager, vcsEnvironment } from "../../state/vcs";
 import { useVcsActionState } from "../../state/use-vcs-action-state";
 import { ThreadHeader } from "./ThreadHeader";
@@ -26,6 +30,12 @@ export function DraftThreadHeader(props: {
   const messages = useMessages();
   const navigation = useNavigation();
   const environmentId = props.thread.environmentId;
+  const { connectedEnvironments } = useRemoteConnections();
+  const environmentRuntime = useRemoteEnvironmentRuntime(environmentId);
+  const environmentLabel =
+    connectedEnvironments.find((env) => env.environmentId === environmentId)?.environmentLabel ??
+    null;
+  const connectionState = environmentRuntime?.connectionState ?? null;
   const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const canWriteGit = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const status = useEnvironmentQuery(
@@ -51,7 +61,9 @@ export function DraftThreadHeader(props: {
     <ThreadHeader
       draft
       title={gt("New thread")}
-      subtitle=""
+      subtitle={props.project.title}
+      environmentLabel={environmentLabel}
+      connectionState={connectionState}
       hasThreadCwd={props.cwd !== null}
       inspectorMode={null}
       onOpenFilesInspector={openFiles}

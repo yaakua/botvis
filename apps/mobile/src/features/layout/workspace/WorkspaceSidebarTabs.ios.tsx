@@ -45,8 +45,8 @@ export function WorkspaceSidebarTabs(props: {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const tabs = visibleNavigationTabs(order, hidden)
-    .filter((tab) => tab !== "schedules")
-    .slice(0, 3);
+    .filter((tab) => tab !== "schedules" && tab !== "projects")
+    .slice(0, 2);
   const tabLabels = {
     bots: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.bots), tabBadges.bots, t),
     projects: formatTabBadgeAccessibilityLabel(
@@ -54,7 +54,7 @@ export function WorkspaceSidebarTabs(props: {
       tabBadges.projects,
       t,
     ),
-    threads: m(WORKSPACE_TAB_LABELS.threads),
+    threads: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.threads), tabBadges.projects, t),
     schedules: m(WORKSPACE_TAB_LABELS.schedules),
     settings: gt("Settings"),
   } as const;
@@ -65,8 +65,8 @@ export function WorkspaceSidebarTabs(props: {
     tabBadgeColors.bots = tabBadges.bots.badgeColor;
   }
   if (tabBadges.projects.badgeText && tabBadges.projects.badgeColor) {
-    tabBadgeTexts.projects = tabBadges.projects.badgeText;
-    tabBadgeColors.projects = tabBadges.projects.badgeColor;
+    tabBadgeTexts.threads = tabBadges.projects.badgeText;
+    tabBadgeColors.threads = tabBadges.projects.badgeColor;
   }
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
@@ -81,7 +81,7 @@ export function WorkspaceSidebarTabs(props: {
       tabBadgeColors={tabBadgeColors}
       selectedTab={selectedNavigationTab(
         order,
-        workspace.state.selectedTab,
+        workspace.state.selectedTab === "projects" ? "threads" : workspace.state.selectedTab,
         workspace.settingsOpen,
         hidden,
       )}

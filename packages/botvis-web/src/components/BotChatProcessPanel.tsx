@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   AlertCircleIcon,
   BotIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
   FileEditIcon,
   GlobeIcon,
@@ -15,6 +14,7 @@ import {
   WrenchIcon,
 } from "lucide-react";
 
+import { AnimatedDisclosure, AnimatedNumber } from "~/components/ui/motion";
 import { tickTextContent } from "~/lib/tickTextContent";
 import {
   computeProcessStats,
@@ -42,10 +42,14 @@ function DiffStats({
   return (
     <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums">
       {additions > 0 ? (
-        <span className="text-emerald-600 dark:text-emerald-400">+{additions}</span>
+        <span className="text-emerald-600 dark:text-emerald-400">
+          <AnimatedNumber value={additions} prefix="+" />
+        </span>
       ) : null}
       {deletions > 0 ? (
-        <span className="text-rose-600 dark:text-rose-400">-{deletions}</span>
+        <span className="text-rose-600 dark:text-rose-400">
+          <AnimatedNumber value={deletions} prefix="-" />
+        </span>
       ) : null}
     </span>
   );
@@ -192,25 +196,27 @@ function ProcessStepRow({
             live={isStepRunning}
           />
           {hasDetail ? (
-            expanded ? (
-              <ChevronDownIcon className="size-3.5 text-muted-foreground/70" />
-            ) : (
-              <ChevronRightIcon className="size-3.5 text-muted-foreground/70 group-hover:text-foreground" />
-            )
+            <ChevronRightIcon
+              className={`size-3.5 text-muted-foreground/70 transition-transform duration-240 ease-(--ease-spring-snappy) motion-reduce:transition-none group-hover:text-foreground ${
+                expanded ? "rotate-90" : ""
+              }`}
+            />
           ) : null}
         </span>
       </button>
 
-      {expanded && hasDetail ? (
-        <div className="mt-1 mb-1.5 ml-5 rounded-lg border border-border/60 bg-muted/35 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground">
-          <pre
-            className={`max-h-72 overflow-auto whitespace-pre-wrap break-words ${
-              isCodeLike ? "font-mono text-[11.5px]" : "font-sans"
-            }`}
-          >
-            {step.detail}
-          </pre>
-        </div>
+      {hasDetail ? (
+        <AnimatedDisclosure open={expanded}>
+          <div className="mt-1 mb-1.5 ml-5 rounded-lg border border-border/60 bg-muted/35 px-3 py-2 text-[12px] leading-relaxed text-muted-foreground">
+            <pre
+              className={`max-h-72 overflow-auto whitespace-pre-wrap break-words ${
+                isCodeLike ? "font-mono text-[11.5px]" : "font-sans"
+              }`}
+            >
+              {step.detail}
+            </pre>
+          </div>
+        </AnimatedDisclosure>
       ) : null}
     </div>
   );
@@ -258,21 +264,21 @@ function ProcessActionGroupRow({
             durationMs={group.durationMs}
             live={isGroupRunning}
           />
-          {expanded ? (
-            <ChevronDownIcon className="size-3.5 text-muted-foreground/70" />
-          ) : (
-            <ChevronRightIcon className="size-3.5 text-muted-foreground/70 group-hover:text-foreground" />
-          )}
+          <ChevronRightIcon
+            className={`size-3.5 text-muted-foreground/70 transition-transform duration-240 ease-(--ease-spring-snappy) motion-reduce:transition-none group-hover:text-foreground ${
+              expanded ? "rotate-90" : ""
+            }`}
+          />
         </span>
       </button>
 
-      {expanded ? (
+      <AnimatedDisclosure open={expanded}>
         <div className="mt-0.5 mb-1 ml-4 space-y-0.5 border-l border-border/60 pl-2">
           {group.steps.map((step) => (
             <ProcessStepRow key={step.id} step={step} turnLive={turnLive} isChinese={isChinese} />
           ))}
         </div>
-      ) : null}
+      </AnimatedDisclosure>
     </div>
   );
 }
@@ -345,11 +351,11 @@ export function BotChatProcessPanel({
         onClick={() => setUserExpanded(!showAll)}
         className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
       >
-        {isHeaderExpanded ? (
-          <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
-        ) : (
-          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
-        )}
+        <ChevronRightIcon
+          className={`size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-240 ease-(--ease-spring-snappy) motion-reduce:transition-none ${
+            isHeaderExpanded ? "rotate-90" : ""
+          }`}
+        />
         <span className="truncate">{summaryLabel}</span>
         <DiffStats additions={totalStats.additions} deletions={totalStats.deletions} />
         {isPendingOrStreaming && (startedAt || durationMs !== undefined) ? (
@@ -365,26 +371,28 @@ export function BotChatProcessPanel({
         ) : null}
       </button>
 
-      {visibleItems.length > 0 ? (
-        <div className="space-y-0.5 pl-1">
-          {visibleItems.map((item) =>
-            item.kind === "step" ? (
-              <ProcessStepRow
-                key={item.step.id}
-                step={item.step}
-                turnLive={isPendingOrStreaming}
-                isChinese={isChinese}
-              />
-            ) : (
-              <ProcessActionGroupRow
-                key={item.id}
-                group={item}
-                turnLive={isPendingOrStreaming}
-                isChinese={isChinese}
-              />
-            ),
-          )}
-        </div>
+      {userExpanded !== null || visibleItems.length > 0 ? (
+        <AnimatedDisclosure open={visibleItems.length > 0}>
+          <div className="space-y-0.5 pl-1">
+            {(visibleItems.length > 0 ? visibleItems : groupedItems).map((item) =>
+              item.kind === "step" ? (
+                <ProcessStepRow
+                  key={item.step.id}
+                  step={item.step}
+                  turnLive={isPendingOrStreaming}
+                  isChinese={isChinese}
+                />
+              ) : (
+                <ProcessActionGroupRow
+                  key={item.id}
+                  group={item}
+                  turnLive={isPendingOrStreaming}
+                  isChinese={isChinese}
+                />
+              ),
+            )}
+          </div>
+        </AnimatedDisclosure>
       ) : null}
     </div>
   );

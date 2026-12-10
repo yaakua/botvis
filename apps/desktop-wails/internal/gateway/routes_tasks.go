@@ -21,6 +21,8 @@ var validBatchTaskActions = map[string]bool{
 
 func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+botvisBasePath+"/bots", s.handleListBots)
+	mux.HandleFunc("GET "+botvisBasePath+"/bot-sidebar-preferences", s.handleGetBotSidebarPreferences)
+	mux.HandleFunc("PUT "+botvisBasePath+"/bot-sidebar-preferences", s.handleUpdateBotSidebarPreferences)
 	mux.HandleFunc("GET "+botvisBasePath+"/bot-templates", s.handleListBotTemplates)
 	mux.HandleFunc("POST "+botvisBasePath+"/bots", s.handleCreateBot)
 	mux.HandleFunc("PATCH "+botvisBasePath+"/bots/{botId}", s.handleUpdateBot)
@@ -58,6 +60,46 @@ func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"bots": nonNilSlice(bots),
 	})
+}
+
+func (s *Server) handleGetBotSidebarPreferences(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	prefs, err := s.cp.GetBotSidebarPreferences(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	prefs.PinnedBotIDs = nonNilSlice(prefs.PinnedBotIDs)
+	prefs.Layout.Groups = nonNilSlice(prefs.Layout.Groups)
+	prefs.Layout.BotOrder = nonNilSlice(prefs.Layout.BotOrder)
+	if prefs.Layout.BotGroupByID == nil {
+		prefs.Layout.BotGroupByID = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, prefs)
+}
+
+func (s *Server) handleUpdateBotSidebarPreferences(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	var body domain.UpdateBotSidebarPreferencesInput
+	if !decodeJSONObject(w, r, &body) {
+		return
+	}
+	prefs, err := s.cp.UpdateBotSidebarPreferences(r.Context(), body)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	prefs.PinnedBotIDs = nonNilSlice(prefs.PinnedBotIDs)
+	prefs.Layout.Groups = nonNilSlice(prefs.Layout.Groups)
+	prefs.Layout.BotOrder = nonNilSlice(prefs.Layout.BotOrder)
+	if prefs.Layout.BotGroupByID == nil {
+		prefs.Layout.BotGroupByID = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, prefs)
 }
 
 func (s *Server) handleListBotTemplates(w http.ResponseWriter, r *http.Request) {

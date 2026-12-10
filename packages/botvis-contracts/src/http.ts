@@ -33,6 +33,7 @@ export const BOTVIS_HTTP_ROUTES = {
   taskBatch: `${BOTVIS_HTTP_BASE_PATH}/tasks/batch`,
   taskTimeline: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/timeline`,
   bots: `${BOTVIS_HTTP_BASE_PATH}/bots`,
+  botSidebarPreferences: `${BOTVIS_HTTP_BASE_PATH}/bot-sidebar-preferences`,
   botById: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId`,
   botRead: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/read`,
   botChatProfile: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/chat-profile`,

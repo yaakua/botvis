@@ -18,6 +18,7 @@ import {
   syntheticFileNameForLanguageId,
 } from "../../pierre-icons";
 import { Button } from "../ui/button";
+import { CopySweepFlash, MorphingIcon } from "../ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HighlightedCodeLines } from "./HighlightedCodeLines";
 import {
@@ -49,6 +50,7 @@ export function MarkdownCodeBlockFrame({
   title,
   actions,
   headerProps,
+  copiedFlash = false,
   children,
 }: {
   as?: React.ElementType;
@@ -59,15 +61,17 @@ export function MarkdownCodeBlockFrame({
   title?: React.ReactNode;
   actions?: React.ReactNode;
   headerProps?: React.HTMLAttributes<HTMLDivElement>;
+  copiedFlash?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <Wrapper
       dir="ltr"
-      className="chat-markdown-codeblock my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:border-transparent dark:bg-input/32"
+      className="chat-markdown-codeblock relative my-[0.65rem] text-start overflow-hidden rounded-lg border border-border/70 bg-secondary leading-snug dark:border-transparent dark:bg-input/32"
       data-language={language}
       data-wrap={wrapped ? "true" : "false"}
     >
+      <CopySweepFlash active={copiedFlash} />
       <div
         {...headerProps}
         className={cn(
@@ -199,7 +203,11 @@ export function MarkdownCodeBlock({
           />
         }
       >
-        {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+        <MorphingIcon
+          active={copied}
+          idle={<CopyIcon className="size-3" />}
+          activeIcon={<CheckIcon className="size-3 text-success" />}
+        />
       </TooltipTrigger>
       <TooltipPopup side="top">{copyLabel}</TooltipPopup>
     </Tooltip>
@@ -223,6 +231,7 @@ export function MarkdownCodeBlock({
       fenceTitle={fenceTitle}
       theme={theme}
       wrapped={wrapped}
+      copiedFlash={copied}
       headerProps={THREAD_FIND_IGNORE_PROPS}
       actions={
         <span

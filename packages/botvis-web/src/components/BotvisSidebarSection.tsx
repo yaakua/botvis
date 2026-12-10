@@ -1,7 +1,9 @@
 import {
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -212,12 +214,58 @@ export function BotvisSidebarSection() {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
-  const { localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
+  const { eventVersion, localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
   const t = useBotvisText();
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readStoredPinnedBotIds());
   const [layout, setLayout] = useState<BotSidebarLayout>(() => readStoredSidebarLayout());
+  const pinnedIdsRef = useRef(pinnedIds);
+  const layoutRef = useRef(layout);
+  const seededServerRef = useRef(false);
+  pinnedIdsRef.current = pinnedIds;
+  layoutRef.current = layout;
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getBotSidebarPreferences()
+      .then((prefs) => {
+        if (cancelled) return;
+        const normalizedPinned = normalizePinnedBotIds(prefs.pinnedBotIds);
+        const normalizedLayout = normalizeBotSidebarLayout(prefs.layout);
+        if (prefs.updatedAt !== null) {
+          setPinnedIds(normalizedPinned);
+          setLayout(normalizedLayout);
+          writeStoredPinnedBotIds(normalizedPinned);
+          writeStoredSidebarLayout(normalizedLayout);
+          return;
+        }
+        if (seededServerRef.current) return;
+        const localPinned = pinnedIdsRef.current;
+        const localLayout = layoutRef.current;
+        const hasLocalCustomization =
+          localPinned.some((id) => id !== DEFAULT_BOT_ID) ||
+          localLayout.groups.length > 0 ||
+          Object.keys(localLayout.botGroupById).length > 0 ||
+          localLayout.botOrder.length > 0;
+        if (hasLocalCustomization) {
+          seededServerRef.current = true;
+          void api
+            .updateBotSidebarPreferences({
+              pinnedBotIds: localPinned,
+              layout: localLayout,
+            })
+            .catch(() => {
+              seededServerRef.current = false;
+            });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [api, eventVersion]);
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
@@ -232,6 +280,7 @@ export function BotvisSidebarSection() {
       const next = updater(prev);
       if (next !== prev) {
         writeStoredSidebarLayout(next);
+        void api.updateBotSidebarPreferences({ layout: next }).catch(() => {});
       }
       return next;
     });
@@ -401,6 +450,7 @@ export function BotvisSidebarSection() {
         prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId],
       );
       writeStoredPinnedBotIds(next);
+      void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
       return next;
     });
   };
@@ -511,6 +561,7 @@ export function BotvisSidebarSection() {
         if (!prev.includes(target.id)) return prev;
         const next = normalizePinnedBotIds(prev.filter((id) => id !== target.id));
         writeStoredPinnedBotIds(next);
+        void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
         return next;
       });
       updateLayout((prev) => {
@@ -1464,6 +1515,7 @@ export function BotvisSidebarSection() {
                         position,
                       });
                       writeStoredPinnedBotIds(next);
+                      void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
                       return next;
                     });
                     clearDragState();

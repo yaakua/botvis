@@ -38,6 +38,7 @@ import type {
 import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { addBrowserSurface } from "~/components/preview/addBrowserSurface";
 import { Button } from "~/components/ui/button";
+import { AnimatedNumber, RadialProgressRing, SlidingTabIndicator } from "~/components/ui/motion";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { readThreadPreviewState } from "~/previewStateStore";
@@ -1290,7 +1291,7 @@ export function BotTaskStatusBar({
                             : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {item.badgeCount}
+                    <AnimatedNumber value={item.badgeCount} />
                   </span>
                 ) : null}
               </button>
@@ -1337,6 +1338,19 @@ export function BotTaskStatusBar({
               <CalendarClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
             ) : effectiveTab === "commands" ? (
               <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : botTasks.length > 0 ? (
+              <RadialProgressRing
+                size={16}
+                strokeWidth={2}
+                progress={
+                  botTasks.filter((task) => task.status === "done").length / botTasks.length
+                }
+                className={
+                  botTasks.every((task) => task.status === "done")
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-primary"
+                }
+              />
             ) : (
               <ListTodoIcon className="size-3.5 shrink-0 text-muted-foreground" />
             )}
@@ -1401,28 +1415,33 @@ export function BotTaskStatusBar({
         <div
           role="tablist"
           aria-label={gt("Bot right panel tabs")}
-          className={`grid gap-1 rounded-lg border border-border/70 bg-muted/40 p-0.5 ${
+          className={`relative isolate grid gap-1 rounded-lg border border-border/70 bg-muted/40 p-0.5 ${
             botId ? "grid-cols-3" : "grid-cols-2"
           }`}
         >
+          <SlidingTabIndicator variant="default" />
           <button
             type="button"
             role="tab"
             data-botvis-status-tab="tasks"
             aria-selected={effectiveTab === "tasks"}
             onClick={() => setActiveTab("tasks")}
-            className={`flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative z-1 flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
               effectiveTab === "tasks"
-                ? "bg-background text-foreground shadow-xs"
+                ? "bg-background text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <ListTodoIcon className="size-3 shrink-0" />
             <span className="truncate">{gt("Tasks")}</span>
             <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] tabular-nums text-muted-foreground">
-              {summary.inProgressTasks.length > 0
-                ? summary.inProgressTasks.length
-                : botTasks.length}
+              <AnimatedNumber
+                value={
+                  summary.inProgressTasks.length > 0
+                    ? summary.inProgressTasks.length
+                    : botTasks.length
+                }
+              />
             </span>
           </button>
 
@@ -1432,9 +1451,9 @@ export function BotTaskStatusBar({
             data-botvis-status-tab="schedules"
             aria-selected={effectiveTab === "schedules"}
             onClick={() => setActiveTab("schedules")}
-            className={`flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative z-1 flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
               effectiveTab === "schedules"
-                ? "bg-background text-foreground shadow-xs"
+                ? "bg-background text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -1447,7 +1466,7 @@ export function BotTaskStatusBar({
                   : "bg-muted text-muted-foreground"
               }`}
             >
-              {totalScheduleCount}
+              <AnimatedNumber value={totalScheduleCount} />
             </span>
           </button>
 
@@ -1458,9 +1477,9 @@ export function BotTaskStatusBar({
               data-botvis-status-tab="commands"
               aria-selected={effectiveTab === "commands"}
               onClick={() => setActiveTab("commands")}
-              className={`flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+              className={`relative z-1 flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
                 effectiveTab === "commands"
-                  ? "bg-background text-foreground shadow-xs"
+                  ? "bg-background text-foreground shadow-xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -1478,7 +1497,9 @@ export function BotTaskStatusBar({
                       : "bg-muted text-muted-foreground"
                 }`}
               >
-                {qcSummary.badgeCount > 0 ? qcSummary.badgeCount : qcSummary.totalCount}
+                <AnimatedNumber
+                  value={qcSummary.badgeCount > 0 ? qcSummary.badgeCount : qcSummary.totalCount}
+                />
               </span>
             </button>
           ) : null}

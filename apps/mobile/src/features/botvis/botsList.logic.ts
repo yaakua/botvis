@@ -6,7 +6,13 @@ import type { EnvironmentId, OrchestrationV2TurnItem } from "@t3tools/contracts"
 
 import type { BotMobileCharacterState } from "./BotvisMobileBotAvatar";
 import { extractBotConversationIdFromThreadId } from "./projectIdentity";
-import type { BotRosterItem, Conversation } from "./types";
+import type {
+  BotRosterItem,
+  BotSidebarGroup,
+  BotSidebarLayout,
+  BotSidebarPreferences,
+  Conversation,
+} from "./types";
 
 export type BotLocalReadOverride =
   | { readonly mode: "read"; readonly readAt: string }
@@ -657,5 +663,380 @@ export function resolveBotRowStatus(
     kind: "idle",
     count: 0,
     characterState: "idle",
+  };
+}
+
+export const DEFAULT_BOT_ID = "bot-default";
+
+export const EMPTY_BOT_SIDEBAR_LAYOUT: BotSidebarLayout = {
+  groups: [],
+  botGroupById: {},
+  botOrder: [],
+};
+
+export const DEFAULT_BOT_SIDEBAR_PREFERENCES: BotSidebarPreferences = {
+  pinnedBotIds: [DEFAULT_BOT_ID],
+  layout: EMPTY_BOT_SIDEBAR_LAYOUT,
+  updatedAt: null,
+};
+
+export function normalizePinnedBotIds(ids: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>([DEFAULT_BOT_ID]);
+  const result = [DEFAULT_BOT_ID];
+  for (const id of ids) {
+    if (typeof id === "string") {
+      const trimmed = id.trim();
+      if (trimmed.length > 0 && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
+export function getBotGroupDepth(
+  groups: ReadonlyArray<BotSidebarGroup>,
+  groupId: string,
+): 1 | 2 | null {
+  const group = groups.find((entry) => entry.id === groupId);
+  if (!group) return null;
+  if (group.parentId === null) return 1;
+  const parent = groups.find((entry) => entry.id === group.parentId);
+  if (!parent || parent.parentId !== null) return null;
+  return 2;
+}
+
+export function normalizeBotSidebarLayout(raw: unknown): BotSidebarLayout {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return EMPTY_BOT_SIDEBAR_LAYOUT;
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const candidateGroups: BotSidebarGroup[] = [];
+  const seenGroupIds = new Set<string>();
+  for (const entry of rawGroups) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (!id || !name || seenGroupIds.has(id)) continue;
+    seenGroupIds.add(id);
+    const parentId =
+      typeof rec.parentId === "string" && rec.parentId.trim().length > 0
+        ? rec.parentId.trim()
+        : null;
+    candidateGroups.push({
+      id,
+      name,
+      parentId,
+      collapsed: rec.collapsed === true,
+    });
+  }
+
+  const level1Ids = new Set(
+    candidateGroups.filter((group) => group.parentId === null).map((group) => group.id),
+  );
+  const validGroups: BotSidebarGroup[] = [];
+  const validGroupIds = new Set<string>();
+  for (const group of candidateGroups) {
+    if (group.parentId === null) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    } else if (group.parentId !== group.id && level1Ids.has(group.parentId)) {
+      validGroups.push(group);
+      validGroupIds.add(group.id);
+    }
+  }
+
+  const botGroupById: Record<string, string> = {};
+  if (
+    obj.botGroupById &&
+    typeof obj.botGroupById === "object" &&
+    !Array.isArray(obj.botGroupById)
+  ) {
+    for (const [botId, groupId] of Object.entries(obj.botGroupById as Record<string, unknown>)) {
+      if (botId.length > 0 && typeof groupId === "string" && validGroupIds.has(groupId)) {
+        botGroupById[botId] = groupId;
+      }
+    }
+  }
+
+  const botOrder: string[] = [];
+  const seenBotIds = new Set<string>();
+  if (Array.isArray(obj.botOrder)) {
+    for (const id of obj.botOrder) {
+      if (typeof id === "string" && id.length > 0 && !seenBotIds.has(id)) {
+        seenBotIds.add(id);
+        botOrder.push(id);
+      }
+    }
+  }
+
+  return {
+    groups: validGroups,
+    botGroupById,
+    botOrder,
+  };
+}
+
+export function normalizeBotSidebarPreferences(
+  raw: BotSidebarPreferences | null | undefined,
+): BotSidebarPreferences {
+  if (!raw) {
+    return DEFAULT_BOT_SIDEBAR_PREFERENCES;
+  }
+  return {
+    pinnedBotIds: normalizePinnedBotIds(raw.pinnedBotIds),
+    layout: normalizeBotSidebarLayout(raw.layout),
+    updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt.length > 0 ? raw.updatedAt : null,
+  };
+}
+
+export function orderBotsStably<T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> }>(
+  entries: ReadonlyArray<T>,
+  botOrder: ReadonlyArray<string>,
+): T[] {
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < botOrder.length; i += 1) {
+    const id = botOrder[i];
+    if (id !== undefined && !indexById.has(id)) {
+      indexById.set(id, i);
+    }
+  }
+  return entries
+    .map((entry, fallbackIndex) => ({
+      entry,
+      orderIndex: indexById.get(entry.bot.id),
+      createdAtMs: entry.bot.createdAt ? Date.parse(entry.bot.createdAt) : Number.NaN,
+      fallbackIndex,
+    }))
+    .sort((a, b) => {
+      if (a.orderIndex === undefined && b.orderIndex !== undefined) return -1;
+      if (a.orderIndex !== undefined && b.orderIndex === undefined) return 1;
+      if (a.orderIndex !== undefined && b.orderIndex !== undefined) {
+        return a.orderIndex - b.orderIndex;
+      }
+      const aValid = !Number.isNaN(a.createdAtMs);
+      const bValid = !Number.isNaN(b.createdAtMs);
+      if (aValid && bValid && a.createdAtMs !== b.createdAtMs) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      if (aValid !== bValid) {
+        return aValid ? -1 : 1;
+      }
+      const aRaw = a.entry.bot.createdAt ?? "";
+      const bRaw = b.entry.bot.createdAt ?? "";
+      if (aRaw !== bRaw) {
+        return bRaw.localeCompare(aRaw);
+      }
+      return a.fallbackIndex - b.fallbackIndex;
+    })
+    .map((item) => item.entry);
+}
+
+export function createBotGroup(
+  layout: BotSidebarLayout,
+  input: { readonly id: string; readonly name: string; readonly parentId?: string | null },
+): BotSidebarLayout {
+  const trimmedName = input.name.trim();
+  const trimmedId = input.id.trim();
+  if (!trimmedName || !trimmedId) return layout;
+  if (layout.groups.some((group) => group.id === trimmedId)) return layout;
+
+  const parentId = input.parentId ?? null;
+  if (parentId !== null) {
+    const parentDepth = getBotGroupDepth(layout.groups, parentId);
+    if (parentDepth !== 1) return layout;
+  }
+
+  const nextGroups = layout.groups.map((group) =>
+    parentId !== null && group.id === parentId && group.collapsed
+      ? { ...group, collapsed: false }
+      : group,
+  );
+
+  return {
+    ...layout,
+    groups: [
+      ...nextGroups,
+      {
+        id: trimmedId,
+        name: trimmedName,
+        parentId,
+        collapsed: false,
+      },
+    ],
+  };
+}
+
+export function renameBotGroup(
+  layout: BotSidebarLayout,
+  groupId: string,
+  name: string,
+): BotSidebarLayout {
+  const trimmed = name.trim();
+  if (!trimmed) return layout;
+  let changed = false;
+  const nextGroups = layout.groups.map((group) => {
+    if (group.id !== groupId || group.name === trimmed) return group;
+    changed = true;
+    return { ...group, name: trimmed };
+  });
+  return changed ? { ...layout, groups: nextGroups } : layout;
+}
+
+export function toggleBotGroupCollapsed(
+  layout: BotSidebarLayout,
+  groupId: string,
+): BotSidebarLayout {
+  let changed = false;
+  const nextGroups = layout.groups.map((group) => {
+    if (group.id !== groupId) return group;
+    changed = true;
+    return { ...group, collapsed: !group.collapsed };
+  });
+  return changed ? { ...layout, groups: nextGroups } : layout;
+}
+
+export function deleteBotGroup(layout: BotSidebarLayout, groupId: string): BotSidebarLayout {
+  const target = layout.groups.find((group) => group.id === groupId);
+  if (!target) return layout;
+
+  const removedIds = new Set<string>([groupId]);
+  for (const group of layout.groups) {
+    if (group.parentId === groupId) {
+      removedIds.add(group.id);
+    }
+  }
+
+  const nextGroups = layout.groups.filter((group) => !removedIds.has(group.id));
+  const fallbackParentId = target.parentId;
+  const nextBotGroupById: Record<string, string> = {};
+  for (const [botId, assignedGroupId] of Object.entries(layout.botGroupById)) {
+    if (removedIds.has(assignedGroupId)) {
+      if (fallbackParentId !== null && !removedIds.has(fallbackParentId)) {
+        nextBotGroupById[botId] = fallbackParentId;
+      }
+      continue;
+    }
+    nextBotGroupById[botId] = assignedGroupId;
+  }
+
+  return {
+    ...layout,
+    groups: nextGroups,
+    botGroupById: nextBotGroupById,
+  };
+}
+
+export function moveBotToGroup(
+  layout: BotSidebarLayout,
+  botId: string,
+  targetGroupId: string | null,
+): BotSidebarLayout {
+  if (targetGroupId !== null && !layout.groups.some((group) => group.id === targetGroupId)) {
+    return layout;
+  }
+  const currentGroupId = layout.botGroupById[botId] ?? null;
+  const nextBotGroupById = { ...layout.botGroupById };
+  if (targetGroupId === null) {
+    delete nextBotGroupById[botId];
+  } else {
+    nextBotGroupById[botId] = targetGroupId;
+  }
+  const nextGroups =
+    targetGroupId !== null
+      ? layout.groups.map((group) =>
+          group.id === targetGroupId && group.collapsed ? { ...group, collapsed: false } : group,
+        )
+      : layout.groups;
+
+  if (currentGroupId === targetGroupId && nextGroups === layout.groups) {
+    return layout;
+  }
+
+  return {
+    ...layout,
+    groups: nextGroups,
+    botGroupById: nextBotGroupById,
+  };
+}
+
+export interface PartitionedBotSidebar<T> {
+  readonly pinnedEntries: ReadonlyArray<T>;
+  readonly level1Groups: ReadonlyArray<BotSidebarGroup>;
+  readonly childGroupsByParent: ReadonlyMap<string, ReadonlyArray<BotSidebarGroup>>;
+  readonly botsByGroupId: ReadonlyMap<string, ReadonlyArray<T>>;
+  readonly ungroupedEntries: ReadonlyArray<T>;
+}
+
+/**
+ * Partitions mobile bot entries into pinned bots (ordered by `pinnedBotIds`),
+ * up to 2 levels of directory groups, and ungrouped bots (stably ordered like PC).
+ */
+export function partitionBotsForSidebar<
+  T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> },
+>(
+  entries: ReadonlyArray<T>,
+  preferences: BotSidebarPreferences,
+): PartitionedBotSidebar<T> {
+  const normalizedPinned = normalizePinnedBotIds(preferences.pinnedBotIds);
+  const normalizedLayout = normalizeBotSidebarLayout(preferences.layout);
+  const pinnedSet = new Set(normalizedPinned);
+
+  const pinnedEntries: T[] = [];
+  const rest: T[] = [];
+  for (const entry of entries) {
+    if (pinnedSet.has(entry.bot.id)) {
+      pinnedEntries.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  pinnedEntries.sort(
+    (a, b) => normalizedPinned.indexOf(a.bot.id) - normalizedPinned.indexOf(b.bot.id),
+  );
+
+  const orderedRest = orderBotsStably(rest, normalizedLayout.botOrder);
+  const validGroupIds = new Set(normalizedLayout.groups.map((group) => group.id));
+  const botsByGroupId = new Map<string, T[]>();
+  const ungroupedEntries: T[] = [];
+
+  for (const entry of orderedRest) {
+    const assigned = normalizedLayout.botGroupById[entry.bot.id];
+    if (assigned && validGroupIds.has(assigned)) {
+      const bucket = botsByGroupId.get(assigned);
+      if (bucket) {
+        bucket.push(entry);
+      } else {
+        botsByGroupId.set(assigned, [entry]);
+      }
+    } else {
+      ungroupedEntries.push(entry);
+    }
+  }
+
+  const level1Groups: BotSidebarGroup[] = [];
+  const childGroupsByParent = new Map<string, BotSidebarGroup[]>();
+  for (const group of normalizedLayout.groups) {
+    if (group.parentId === null) {
+      level1Groups.push(group);
+    } else {
+      const bucket = childGroupsByParent.get(group.parentId);
+      if (bucket) {
+        bucket.push(group);
+      } else {
+        childGroupsByParent.set(group.parentId, [group]);
+      }
+    }
+  }
+
+  return {
+    pinnedEntries,
+    level1Groups,
+    childGroupsByParent,
+    botsByGroupId,
+    ungroupedEntries,
   };
 }

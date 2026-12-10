@@ -158,7 +158,7 @@ function EnvironmentSwitcherModal(props: {
 }
 
 export function BotsHeaderControls(props: {
-  readonly mode?: "bots" | "projects";
+  readonly mode?: "bots" | "projects" | "sessions";
   readonly maxWidth?: number;
   readonly onOpenEnvironments: () => void;
 }) {

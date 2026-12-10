@@ -201,6 +201,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --inset-shadow-control-highlight: 0 1px rgb(255 255 255 / 16%);
   --inset-shadow-control-pressed: 0 1px rgb(0 0 0 / 8%);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring-bouncy: cubic-bezier(0.34, 1.56, 0.64, 1);
   /* The composer's elevation: a soft drop pulled in under the surface, shared
      by the composer, its context strip and attached banners. */
   --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
@@ -2283,19 +2287,23 @@ code {
   color: var(--contrast-foreground) !important;
 }
 
-/* Paragraphs and code blocks arrive in chunks while a response streams. Fade
-   each new block in so the chunk does not pop. @starting-style only applies
-   when an element is first inserted, and the rule is gated on data-streaming,
-   so opening a finished thread never replays the fade. Opacity only, one
-   shot, no layout change. */
+/* Paragraphs and code blocks arrive in chunks while a response streams. Soft
+   blur-fade and slight rise make each chunk land smoothly without popping.
+   @starting-style only applies on first insertion and is gated on data-streaming,
+   so opening a finished thread never replays. */
 @media (prefers-reduced-motion: no-preference) {
   .chat-markdown[data-streaming] > *,
   .chat-markdown[data-streaming] .chat-markdown-shiki,
   .chat-markdown[data-streaming] .chat-markdown-mermaid {
-    transition: opacity 600ms ease-out;
+    transition:
+      opacity 380ms var(--ease-out-expo),
+      transform 380ms var(--ease-out-expo),
+      filter 340ms var(--ease-out-expo);
 
     @starting-style {
       opacity: 0;
+      transform: translateY(4px);
+      filter: blur(2.5px);
     }
   }
 }
@@ -2684,4 +2692,278 @@ code {
 
 .messages-timeline-scroll:focus-visible {
   outline: none;
+}
+
+/* ============================================================================
+   Precision UI Motion System
+   Hardware-accelerated damped springs, sliding pills, odometer digits,
+   blur-fade reveals, check stroke drawing, and tactile copy sweeps.
+   ============================================================================ */
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    /* Stiffness 480, damping 34 (~320ms): tactile presses, switches, icon morphs. */
+    --ease-spring-snappy: linear(
+      0,
+      0.0512,
+      0.1699,
+      0.3166,
+      0.4659,
+      0.6027,
+      0.7194,
+      0.8134,
+      0.8855,
+      0.9381,
+      0.9744,
+      0.9979,
+      1.0117,
+      1.0186,
+      1.0209,
+      1.0203,
+      1.018,
+      1.015,
+      1.0118,
+      1.0089,
+      1
+    );
+    /* Stiffness 360, damping 32 (~380ms): sliding pills, menus, popovers, dialogs. */
+    --ease-spring-smooth: linear(
+      0,
+      0.053,
+      0.1731,
+      0.3182,
+      0.4628,
+      0.5933,
+      0.7035,
+      0.7921,
+      0.8604,
+      0.911,
+      0.9471,
+      0.9719,
+      0.9881,
+      0.998,
+      1.0036,
+      1.0063,
+      1.0072,
+      1.007,
+      1.0062,
+      1.0052,
+      1
+    );
+    /* Stiffness 420, damping 22 (~460ms): checkmark pops, radial completion badges. */
+    --ease-spring-bouncy: linear(
+      0,
+      0.0665,
+      0.2262,
+      0.4271,
+      0.6301,
+      0.8092,
+      0.9504,
+      1.0492,
+      1.1079,
+      1.133,
+      1.1329,
+      1.1163,
+      1.091,
+      1.0631,
+      1.0369,
+      1.0152,
+      0.999,
+      0.9886,
+      0.9831,
+      0.9816,
+      0.9829,
+      0.9859,
+      0.9896,
+      0.9934,
+      1
+    );
+  }
+}
+
+@keyframes motion-copy-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-115%) skewX(-14deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(135%) skewX(-14deg);
+  }
+}
+
+@keyframes motion-check-draw {
+  0% {
+    stroke-dashoffset: 28;
+    opacity: 0.4;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes motion-digit-roll-up {
+  0% {
+    opacity: 0;
+    transform: translateY(65%);
+    filter: blur(1.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0%);
+    filter: blur(0);
+  }
+}
+
+@keyframes motion-digit-roll-down {
+  0% {
+    opacity: 0;
+    transform: translateY(-65%);
+    filter: blur(1.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0%);
+    filter: blur(0);
+  }
+}
+
+@keyframes motion-blur-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes motion-error-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-5px);
+  }
+  36% {
+    transform: translateX(4.5px);
+  }
+  54% {
+    transform: translateX(-3px);
+  }
+  72% {
+    transform: translateX(2px);
+  }
+  88% {
+    transform: translateX(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .motion-copy-sweep-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+  }
+
+  .motion-copy-sweep-overlay::after {
+    content: "";
+    position: absolute;
+    inset-block: -20%;
+    inset-inline-start: 0;
+    width: 65%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--primary) 14%, transparent) 48%,
+      color-mix(in srgb, var(--primary) 6%, transparent) 70%,
+      transparent 100%
+    );
+    animation: motion-copy-sweep 580ms var(--ease-out-expo) forwards;
+  }
+
+  .motion-check-path {
+    stroke-dasharray: 28;
+    stroke-dashoffset: 0;
+    animation: motion-check-draw 260ms var(--ease-out-expo) both;
+  }
+
+  .motion-digit-up {
+    display: inline-block;
+    animation: motion-digit-roll-up 300ms var(--ease-spring-snappy) both;
+  }
+
+  .motion-digit-down {
+    display: inline-block;
+    animation: motion-digit-roll-down 300ms var(--ease-spring-snappy) both;
+  }
+
+  .motion-blur-pop {
+    animation: motion-blur-pop 240ms var(--ease-spring-snappy) both;
+  }
+
+  .motion-error-shake {
+    animation: motion-error-shake 380ms var(--ease-out-expo) both;
+  }
+
+  .motion-sliding-pill {
+    transition:
+      transform 340ms var(--ease-spring-smooth),
+      width 340ms var(--ease-spring-smooth),
+      height 340ms var(--ease-spring-smooth),
+      opacity 180ms ease-out;
+  }
+
+  .motion-disclosure {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows 280ms var(--ease-out-expo),
+      opacity 220ms ease-out;
+  }
+
+  .motion-disclosure[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .motion-disclosure > .motion-disclosure-inner {
+    overflow: hidden;
+    min-height: 0;
+    transition:
+      transform 280ms var(--ease-out-expo),
+      filter 240ms ease-out;
+    transform: translateY(-3px);
+    filter: blur(1.5px);
+  }
+
+  .motion-disclosure[data-open="true"] > .motion-disclosure-inner {
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-disclosure {
+    display: grid;
+    grid-template-rows: 0fr;
+  }
+  .motion-disclosure[data-open="true"] {
+    grid-template-rows: 1fr;
+  }
+  .motion-disclosure > .motion-disclosure-inner {
+    overflow: hidden;
+    min-height: 0;
+  }
 }

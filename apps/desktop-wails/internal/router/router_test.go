@@ -705,6 +705,66 @@ func TestMarkBotReadPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
+	env := setupRouterTestEnv(t)
+	ctx := context.Background()
+
+	initial, err := env.svc.GetBotSidebarPreferences(ctx)
+	if err != nil {
+		t.Fatalf("GetBotSidebarPreferences initial: %v", err)
+	}
+	if initial.UpdatedAt != nil || len(initial.PinnedBotIDs) != 1 || initial.PinnedBotIDs[0] != "bot-default" {
+		t.Fatalf("unexpected initial preferences: %+v", initial)
+	}
+
+	parent := "g1"
+	grandparent := "g2"
+	pinned := []string{"bot-a", "bot-default", "bot-a"}
+	layout := domain.BotSidebarLayout{
+		Groups: []domain.BotSidebarGroup{
+			{ID: "g1", Name: "Work", ParentID: nil, Collapsed: false},
+			{ID: "g2", Name: "Mobile", ParentID: &parent, Collapsed: true},
+			{ID: "g3", Name: "TooDeep", ParentID: &grandparent, Collapsed: false},
+		},
+		BotGroupByID: map[string]string{
+			"bot-x": "g2",
+			"bot-y": "g3",
+		},
+		BotOrder: []string{"bot-x", "bot-x", "bot-y"},
+	}
+
+	saved, err := env.svc.UpdateBotSidebarPreferences(ctx, domain.UpdateBotSidebarPreferencesInput{
+		PinnedBotIDs: &pinned,
+		Layout:       &layout,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBotSidebarPreferences: %v", err)
+	}
+	if saved.UpdatedAt == nil {
+		t.Fatalf("expected UpdatedAt to be set")
+	}
+	if len(saved.PinnedBotIDs) != 2 || saved.PinnedBotIDs[0] != "bot-default" || saved.PinnedBotIDs[1] != "bot-a" {
+		t.Fatalf("unexpected pinned bot ids: %+v", saved.PinnedBotIDs)
+	}
+	if len(saved.Layout.Groups) != 2 || saved.Layout.Groups[0].ID != "g1" || saved.Layout.Groups[1].ID != "g2" {
+		t.Fatalf("expected max-2-level groups, got: %+v", saved.Layout.Groups)
+	}
+	if saved.Layout.BotGroupByID["bot-x"] != "g2" || saved.Layout.BotGroupByID["bot-y"] != "" {
+		t.Fatalf("unexpected botGroupById: %+v", saved.Layout.BotGroupByID)
+	}
+	if len(saved.Layout.BotOrder) != 2 {
+		t.Fatalf("expected deduplicated botOrder, got: %+v", saved.Layout.BotOrder)
+	}
+
+	reloaded, err := env.svc.GetBotSidebarPreferences(ctx)
+	if err != nil {
+		t.Fatalf("GetBotSidebarPreferences reload: %v", err)
+	}
+	if reloaded.UpdatedAt == nil || *reloaded.UpdatedAt != *saved.UpdatedAt {
+		t.Fatalf("expected persisted UpdatedAt=%v, got %v", saved.UpdatedAt, reloaded.UpdatedAt)
+	}
+}
+
 func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T) {
 	env := setupRouterTestEnv(t)
 	ctx := context.Background()

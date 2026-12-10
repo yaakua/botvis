@@ -32,6 +32,7 @@ import type {
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { CopySweepFlash, MorphingIcon } from "~/components/ui/motion";
 import {
   Dialog,
   DialogDescription,
@@ -678,100 +679,111 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             </div>
           ) : (
             <div className="space-y-2">
-              {secrets.map((secret) => (
-                <div
-                  key={secret.id}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-background p-3"
-                >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-semibold text-foreground">{secret.label}</span>
-                      <Badge size="sm" variant="info">
-                        {secret.scope}
-                      </Badge>
-                      <Badge size="sm" variant="secondary">
-                        {secret.kind}
-                      </Badge>
-                      {secret.requireApproval ? (
-                        <Badge size="sm" variant="warning">
-                          <ShieldAlertIcon className="size-3" />
-                          {t("Approval Required", "需审批")}
+              {secrets.map((secret) => {
+                const isCopied = copiedRef === secret.secretRef;
+                return (
+                  <div
+                    key={secret.id}
+                    className="group flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border bg-background p-3 transition-[border-color,background-color] duration-200 hover:border-border/90"
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-semibold text-foreground">
+                          {secret.label}
+                        </span>
+                        <Badge size="sm" variant="info">
+                          {secret.scope}
                         </Badge>
-                      ) : null}
+                        <Badge size="sm" variant="secondary">
+                          {secret.kind}
+                        </Badge>
+                        {secret.requireApproval ? (
+                          <Badge size="sm" variant="warning">
+                            <ShieldAlertIcon className="size-3" />
+                            {t("Approval Required", "需审批")}
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <code className="relative overflow-hidden rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground">
+                          <CopySweepFlash active={isCopied} />
+                          {secret.secretRef}
+                        </code>
+                        <Button
+                          size="xs"
+                          variant={isCopied ? "default" : "outline"}
+                          className={
+                            isCopied
+                              ? "border-foreground bg-foreground text-background shadow-xs hover:bg-foreground/90"
+                              : undefined
+                          }
+                          onClick={() => handleCopySecretRef(secret.secretRef)}
+                        >
+                          <MorphingIcon
+                            active={isCopied}
+                            idle={<CopyIcon className="size-3" />}
+                            activeIcon={<CheckIcon className="size-3" />}
+                          />
+                          <span key={isCopied ? "copied" : "copy"} className="motion-blur-pop">
+                            {isCopied ? t("Copied", "已复制") : t("Copy Ref", "复制引用")}
+                          </span>
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        <span>
+                          {t("Allowed Bots:", "允许 Bot:")}{" "}
+                          {secret.allowedBotIds.length > 0
+                            ? secret.allowedBotIds
+                                .map((id) => bots.find((b) => b.id === id)?.name ?? id)
+                                .join(", ")
+                            : t("Default by scope", "按范围默认")}
+                        </span>
+                        {secret.allowedSkillIds.length > 0 ? (
+                          <span>
+                            · {t("Allowed Skills:", "允许 Skill:")}{" "}
+                            {secret.allowedSkillIds.join(", ")}
+                          </span>
+                        ) : null}
+                        <span>
+                          · {t("Last used:", "最近使用:")}{" "}
+                          {secret.lastUsedAt
+                            ? formatShortTimestamp(secret.lastUsedAt)
+                            : t("Never", "从未")}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <code className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-foreground">
-                        {secret.secretRef}
-                      </code>
+                    <div className="flex items-center gap-1.5 transition-[opacity,transform] duration-200 ease-(--ease-out-expo) sm:opacity-80 sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                       <Button
                         size="xs"
-                        variant="outline"
-                        onClick={() => handleCopySecretRef(secret.secretRef)}
+                        variant="ghost"
+                        onClick={() =>
+                          setLogSecretFilter((prev) => (prev === secret.id ? "" : secret.id))
+                        }
                       >
-                        {copiedRef === secret.secretRef ? (
-                          <CheckIcon className="size-3" />
-                        ) : (
-                          <CopyIcon className="size-3" />
-                        )}
-                        {copiedRef === secret.secretRef
-                          ? t("Copied", "已复制")
-                          : t("Copy Ref", "复制引用")}
+                        {logSecretFilter === secret.id
+                          ? t("Show All Logs", "查看全部日志")
+                          : t("Logs", "日志")}
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={() => openEditSecret(secret)}>
+                        <Edit3Icon className="size-3" />
+                        {t("Edit", "编辑")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost-destructive"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleDeleteSecret(secret.id)}
+                      >
+                        <Trash2Icon className="size-3" />
+                        {t("Delete", "删除")}
                       </Button>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                      <span>
-                        {t("Allowed Bots:", "允许 Bot:")}{" "}
-                        {secret.allowedBotIds.length > 0
-                          ? secret.allowedBotIds
-                              .map((id) => bots.find((b) => b.id === id)?.name ?? id)
-                              .join(", ")
-                          : t("Default by scope", "按范围默认")}
-                      </span>
-                      {secret.allowedSkillIds.length > 0 ? (
-                        <span>
-                          · {t("Allowed Skills:", "允许 Skill:")}{" "}
-                          {secret.allowedSkillIds.join(", ")}
-                        </span>
-                      ) : null}
-                      <span>
-                        · {t("Last used:", "最近使用:")}{" "}
-                        {secret.lastUsedAt
-                          ? formatShortTimestamp(secret.lastUsedAt)
-                          : t("Never", "从未")}
-                      </span>
-                    </div>
                   </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        setLogSecretFilter((prev) => (prev === secret.id ? "" : secret.id))
-                      }
-                    >
-                      {logSecretFilter === secret.id
-                        ? t("Show All Logs", "查看全部日志")
-                        : t("Logs", "日志")}
-                    </Button>
-                    <Button size="xs" variant="ghost" onClick={() => openEditSecret(secret)}>
-                      <Edit3Icon className="size-3" />
-                      {t("Edit", "编辑")}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost-destructive"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleDeleteSecret(secret.id)}
-                    >
-                      <Trash2Icon className="size-3" />
-                      {t("Delete", "删除")}
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
