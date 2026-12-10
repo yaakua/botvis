@@ -315,7 +315,20 @@ jobs:
           DMG_STAGE="$(mktemp -d)"
           ditto "$APP_BUNDLE" "$DMG_STAGE/Botvis.app"
           ln -s /Applications "$DMG_STAGE/Applications"
-          hdiutil create -volname "Botvis" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+          HDIUTIL_OK=0
+          for attempt in 1 2 3 4 5; do
+            rm -f "$DMG_PATH"
+            if hdiutil create -volname "Botvis" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"; then
+              HDIUTIL_OK=1
+              break
+            fi
+            echo "hdiutil create failed (attempt $attempt/5), retrying in 5s..."
+            sleep 5
+          done
+          if [ "$HDIUTIL_OK" -ne 1 ]; then
+            echo "::error::hdiutil create failed after 5 attempts"
+            exit 1
+          fi
           rm -rf "$DMG_STAGE"
 
           if [ "$SIGN_ID" != "-" ]; then
