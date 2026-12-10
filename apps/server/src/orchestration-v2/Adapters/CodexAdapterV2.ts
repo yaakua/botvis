@@ -887,6 +887,23 @@ function codexCyberAccess(
   return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
 }
 
+function resolveConfiguredCodexReasoningEffort(
+  models: ReadonlyArray<ServerProviderModel>,
+  model: string,
+  configuredEffort: string | undefined,
+): string | undefined {
+  if (!configuredEffort) return undefined;
+  const descriptor = models
+    .find((candidate) => candidate.slug === model)
+    ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "reasoningEffort");
+  if (descriptor?.type === "select" && descriptor.options.length > 0) {
+    return descriptor.options.some((option) => option.id === configuredEffort)
+      ? configuredEffort
+      : undefined;
+  }
+  return configuredEffort;
+}
+
 const CODEX_TURN_INSTRUCTIONS_CONTEXT_KEY = "t3_code_onboarding";
 
 function stripTurnOnlyAdditionalContext(
@@ -916,6 +933,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
+    /** The user's `model_reasoning_effort` from the Codex config, when set and supported. */
+    readonly configuredReasoningEffort?: string;
   }) {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     const approvalPolicy =
@@ -930,6 +949,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     );
     const selectedEffort =
       getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort") ??
+      input.configuredReasoningEffort ??
       codexDefaultReasoningEffortOverride(input.modelSelection.model);
     const effort =
       selectedEffort === undefined ? undefined : yield* decodeTurnReasoningEffort(selectedEffort);
@@ -7838,14 +7858,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-            const configuredReasoningSummary = yield* client
+            const configuredReasoning = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
               .pipe(
-                Effect.map((response) => response.config.model_reasoning_summary ?? undefined),
+                Effect.map((response) => ({
+                  summary: response.config.model_reasoning_summary ?? undefined,
+                  effort: response.config.model_reasoning_effort ?? undefined,
+                })),
                 Effect.catch(() =>
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
                 ),
               );
+            const configuredReasoningSummary = configuredReasoning?.summary;
+            const configuredReasoningEffort = resolveConfiguredCodexReasoningEffort(
+              models,
+              turnInput.modelSelection.model,
+              configuredReasoning?.effort,
+            );
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               nativeThreadId: threadId,
@@ -7864,6 +7893,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ? {}
                 : { turnInstructions: turnInput.turnInstructions }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
+              ...(configuredReasoningEffort === undefined ? {} : { configuredReasoningEffort }),
             });
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);

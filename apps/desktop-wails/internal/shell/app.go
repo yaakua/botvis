@@ -252,7 +252,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		if mainWin == nil {
 			return
 		}
-		revealMainWindow(runtime.GOOS, app.Show, mainWin)
+		// Wails v3 (*macosApp).show calls AppKit directly without main-thread dispatch,
+		// which triggers SIGTRAP on macOS when invoked from event/callback goroutines.
+		revealMainWindow(runtime.GOOS, func() {
+			application.InvokeSync(app.Show)
+		}, mainWin)
 	}
 
 	nativeNotifications = newNativeNotificationManager(ctx, nil, logger, func(id string) {

@@ -486,29 +486,13 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       identities.set(key, index);
     }
   };
-  const visited = new Set<string>();
-  const readFile = Effect.fn("readAntigravityUsage.readFile")(function* (path: string) {
-    const canonical = yield* fileSystem.realPath(path);
-    if (visited.has(canonical)) return null;
-    visited.add(canonical);
-    const fingerprintOf = (file: string) =>
-      Effect.tryPromise({
-        try: () => NodeFSP.stat(file),
-        catch: (cause) => new AntigravityDatabaseDecodeError({ path: file, cause }),
-      }).pipe(
-        Effect.map((stat) => ({ stat, part: `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` })),
-      );
-    const { stat, part } = yield* fingerprintOf(path);
-    const wal = yield* fingerprintOf(`${path}-wal`).pipe(Effect.option);
-    const fingerprint = `${part}/${wal._tag === "Some" ? wal.value.part : "-"}`;
-    const cached = cache?.get(canonical);
-    if (cached?.fingerprint === fingerprint) return cached.data;
-    const data = yield* readDatabase(path, pathService.basename(path, ".db"), stat.mtimeMs).pipe(
-      Effect.provide(NodeSqliteClient.layer({ filename: path, readonly: true })),
-    );
-    cache?.set(canonical, { fingerprint, data });
-    return data;
-  });
+  const ANTIGRAVITY_READ_CONCURRENCY = 4;
+  // Allow 24h of mtime slack for clock skew or fallback timestamps embedded in older files.
+  const ANTIGRAVITY_MTIME_SLACK_MS = 24 * 60 * 60 * 1000;
+  const mtimeCutoffMs =
+    sinceMs > ANTIGRAVITY_MTIME_SLACK_MS ? sinceMs - ANTIGRAVITY_MTIME_SLACK_MS : 0;
+  const seenOnDisk = new Set<string>();
+  const dbEntries: Array<{ readonly root: string; readonly path: string }> = [];
   const walk = Effect.fn("antigravityUsageReader.walk")(function* (
     directory: string,
     root: string,
@@ -536,25 +520,83 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       if (type === "Directory") {
         yield* walk(path, root);
       } else if ((type === "File" || type === null) && name.endsWith(".db")) {
-        const data = yield* readFile(path).pipe(
-          Effect.catch(() => {
-            errors.push(path);
-            return Effect.succeed(null);
-          }),
-        );
-        if (data === null) continue;
-        for (const [id, model] of data.models) {
-          rememberModel(models, id, model);
-        }
-        const fileIndex = files.length;
-        files.push({ root, path, records: [] });
-        pending.push({ data, fileIndex });
+        dbEntries.push({ root, path });
       }
     }
   });
   for (const root of roots) yield* walk(root, root);
+
+  const visited = new Set<string>();
+  const resolvedEntries: Array<{
+    readonly root: string;
+    readonly path: string;
+    readonly canonical: string;
+  }> = [];
+  for (const entry of dbEntries) {
+    const canonical = yield* fileSystem.realPath(entry.path).pipe(
+      Effect.catch(() => {
+        errors.push(entry.path);
+        return Effect.succeed(null);
+      }),
+    );
+    if (canonical === null || visited.has(canonical)) continue;
+    visited.add(canonical);
+    seenOnDisk.add(canonical);
+    resolvedEntries.push({ ...entry, canonical });
+  }
+
+  const readFile = Effect.fn("readAntigravityUsage.readFile")(function* (
+    path: string,
+    canonical: string,
+  ) {
+    const fingerprintOf = (file: string) =>
+      Effect.tryPromise({
+        try: () => NodeFSP.stat(file),
+        catch: (cause) => new AntigravityDatabaseDecodeError({ path: file, cause }),
+      }).pipe(
+        Effect.map((stat) => ({ stat, part: `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` })),
+      );
+    const { stat, part } = yield* fingerprintOf(path);
+    const wal = yield* fingerprintOf(`${path}-wal`).pipe(Effect.option);
+    const fingerprint = `${part}/${wal._tag === "Some" ? wal.value.part : "-"}`;
+    const cached = cache?.get(canonical);
+    if (cached?.fingerprint === fingerprint) return cached.data;
+    const effectiveMtimeMs =
+      wal._tag === "Some" ? Math.max(stat.mtimeMs, wal.value.stat.mtimeMs) : stat.mtimeMs;
+    // Conversations cannot postdate both the database and its WAL beyond slack; older files hold no in-window usage.
+    if (mtimeCutoffMs > 0 && effectiveMtimeMs < mtimeCutoffMs) return null;
+    const data = yield* readDatabase(path, pathService.basename(path, ".db"), stat.mtimeMs).pipe(
+      Effect.provide(NodeSqliteClient.layer({ filename: path, readonly: true })),
+    );
+    cache?.set(canonical, { fingerprint, data });
+    return data;
+  });
+
+  const readResults = yield* Effect.forEach(
+    resolvedEntries,
+    ({ root, path, canonical }) =>
+      readFile(path, canonical).pipe(
+        Effect.map((data) => ({ root, path, data, failed: false as const })),
+        Effect.orElseSucceed(() => ({ root, path, data: null, failed: true as const })),
+      ),
+    { concurrency: ANTIGRAVITY_READ_CONCURRENCY },
+  );
+
+  for (const { root, path, data, failed } of readResults) {
+    if (failed) {
+      errors.push(path);
+      continue;
+    }
+    if (data === null) continue;
+    for (const [id, model] of data.models) {
+      rememberModel(models, id, model);
+    }
+    const fileIndex = files.length;
+    files.push({ root, path, records: [] });
+    pending.push({ data, fileIndex });
+  }
   if (cache !== undefined) {
-    for (const key of cache.keys()) if (!visited.has(key)) cache.delete(key);
+    for (const key of cache.keys()) if (!seenOnDisk.has(key)) cache.delete(key);
   }
   for (const { data, fileIndex } of pending) {
     for (const [index, candidate] of data.candidates.entries()) {

@@ -1,10 +1,14 @@
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  resolveThreadProviderStack,
+  threadRuntimeCanArchive,
+} from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import type { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { EllipsisIcon } from "lucide-react";
+import { ArchiveIcon, EllipsisIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -14,10 +18,17 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 
+import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { makeWorkspaceFileDropHandlers } from "../components/chat/workspaceFileDrop";
+import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useThreadHasUnsentDraft } from "../composerDraftStore";
 import { useNowMinute } from "../hooks/useNowMinute";
-import { resolveSidebarRowAccessibility } from "../components/Sidebar.logic";
+import { shouldShowInstanceBadge } from "../providerInstances";
+import {
+  resolveSidebarThreadTitleStyle,
+  resolveSidebarRowAccessibility,
+} from "../components/Sidebar.logic";
 import { classifySidebarThreadFilterState } from "../sidebarThreadsFilter/sidebarThreadFilter.logic";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { cn } from "../lib/utils";
@@ -36,8 +47,8 @@ import {
   SIDEBAR_LIST_ROW_REST,
   SidebarListRowEnd,
   sidebarListRowActionClassName,
+  sidebarListRowExtraActionClassName,
   sidebarListRowFadingLabelClassName,
-  sidebarListRowTitleClassName,
 } from "./sidebarListRow";
 import { SidebarThreadProjectIcons } from "./SidebarThreadProjectIcons";
 import {
@@ -46,15 +57,26 @@ import {
   type ThreadStatusLabelEntry,
 } from "./ThreadStatusLabel";
 
-function resolveStatusDotClass(input: {
-  readonly statusKind: ThreadStatusLabelEntry["kind"];
-  readonly isRunning: boolean;
-  readonly needsAttention: boolean;
-}): string {
-  if (input.needsAttention) return "bg-warning";
-  if (input.isRunning) return "bg-info";
-  if (input.statusKind === "failed") return "bg-error";
-  return "bg-muted-foreground/60";
+function resolveStatusDotClass(statusKind: ThreadStatusLabelEntry["kind"]): string {
+  switch (statusKind) {
+    case "failed":
+      return "bg-error";
+    case "input":
+      return "bg-indigo-500 dark:bg-indigo-400";
+    case "request":
+      return "bg-guest";
+    case "approval":
+    case "limited":
+      return "bg-warning";
+    case "preparing":
+    case "working":
+      return "bg-info motion-safe:animate-status-pulse";
+    case "done":
+      return "bg-success";
+    case "waiting":
+    case "draft":
+      return "bg-muted-foreground/60";
+  }
 }
 
 type SweepAction = "settle" | "unsettle" | "unsnooze";
@@ -84,6 +106,7 @@ export interface SidebarCompactThreadRowProps {
   readonly project: EnvironmentProject | null;
   readonly projectDisplayName: string | null;
   readonly showProjectBadge?: boolean | undefined;
+  readonly providerEntryByInstanceId?: ReadonlyMap<string, SidebarProviderEntry> | undefined;
   readonly onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
   readonly onThreadActivate: (threadRef: ScopedThreadRef) => void;
   readonly onStartRename: (threadRef: ScopedThreadRef, title: string) => void;
@@ -102,6 +125,7 @@ export interface SidebarCompactThreadRowProps {
     position: { x: number; y: number },
     source: ContextMenuSource,
   ) => void;
+  readonly onArchive?: ((threadRef: ScopedThreadRef) => void) | undefined;
   readonly onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** Upstream's route reveal: until the open thread's row mounts, its project scope may widen. */
   readonly revealRef?: ((row: HTMLElement, threadKey: string) => void) | undefined;
@@ -131,6 +155,68 @@ export function CompactRelativeTime(props: { readonly timestamp: string }) {
   );
 }
 
+function CompactSidebarProviderStack(props: {
+  readonly thread: SidebarThreadSummary;
+  readonly providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry> | undefined;
+}) {
+  if (!props.providerEntryByInstanceId || props.providerEntryByInstanceId.size === 0) return null;
+  const stack = resolveThreadProviderStack(props.thread);
+  const currentInstanceId = stack[stack.length - 1];
+  if (!currentInstanceId) return null;
+  const currentEntry = props.providerEntryByInstanceId.get(currentInstanceId) ?? null;
+  if (currentEntry === null) return null;
+  const showInstanceBadge = shouldShowInstanceBadge(
+    currentEntry,
+    props.providerEntryByInstanceId.values(),
+  );
+  const current = (
+    <ProviderInstanceIcon
+      driverKind={currentEntry.driverKind}
+      displayName={currentEntry.displayName}
+      accentColor={currentEntry.accentColor}
+      acpRegistryAgentId={currentEntry.acpRegistryAgentId}
+      acpRegistryIconUrl={currentEntry.acpRegistryIconUrl}
+      showBadge={showInstanceBadge}
+      size="compact"
+      iconClassName="opacity-75"
+    />
+  );
+  if (stack.length === 1) {
+    return (
+      <span
+        aria-hidden
+        data-testid="sidebar-row-provider-icon"
+        className="inline-flex shrink-0 items-center"
+      >
+        {current}
+      </span>
+    );
+  }
+  return (
+    <span
+      aria-hidden
+      data-testid="sidebar-row-provider-icon"
+      className="inline-flex shrink-0 items-center gap-1"
+    >
+      {stack.slice(0, -1).map((instanceId) => {
+        const entry = props.providerEntryByInstanceId?.get(instanceId);
+        if (entry === undefined) return null;
+        return (
+          <ProviderInstanceIcon
+            key={instanceId}
+            driverKind={entry.driverKind}
+            displayName={entry.displayName}
+            acpRegistryAgentId={entry.acpRegistryAgentId}
+            acpRegistryIconUrl={entry.acpRegistryIconUrl}
+            iconClassName="size-3 opacity-35 grayscale"
+          />
+        );
+      })}
+      <span className="relative z-10 inline-flex items-center">{current}</span>
+    </span>
+  );
+}
+
 /**
  * A one-line sidebar thread row: project icons, status, title, and the time,
  * which hover or keyboard focus swaps for a "…" button that opens upstream's
@@ -149,6 +235,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     onCancelRename,
     onCommitRename,
     onContextMenu,
+    onArchive,
     onFileDropThreads,
     onRenameTitleChange,
     onStartRename,
@@ -170,16 +257,13 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     isWoke: false,
     hasUnsentDraft,
   });
-  const isEmphasizedTitle =
-    props.isActive ||
-    isUnread ||
-    threadStatus === "preparing" ||
-    threadStatus === "working" ||
-    threadStatus === "approval" ||
-    threadStatus === "input" ||
-    threadStatus === "request" ||
-    threadStatus === "failed" ||
-    threadStatus === "limited";
+  const titleStyle = resolveSidebarThreadTitleStyle({
+    status: threadStatus,
+    isUnread,
+    isWoke: false,
+    isActive: props.isActive,
+    isSelected,
+  });
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: statusLabel ? m(statusLabel.label) : null,
@@ -210,6 +294,16 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     const rect = event.currentTarget.getBoundingClientRect();
     setMenuOpen(true);
     onContextMenu(threadRef, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
+  };
+  const canQuickArchive =
+    onArchive !== undefined &&
+    !isRenaming &&
+    !filterState.isRunning &&
+    threadRuntimeCanArchive(thread.runtime);
+  const handleArchiveClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onArchive?.(threadRef);
   };
 
   const renameCommittedRef = useRef(false);
@@ -268,6 +362,12 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   const inFolder = props.variant === "folder" || props.variant === "folder-multiline";
   const showProjectBadge =
     props.showProjectBadge === true && !inFolder && Boolean(props.projectDisplayName);
+  const providerIcon = (
+    <CompactSidebarProviderStack
+      thread={thread}
+      providerEntryByInstanceId={props.providerEntryByInstanceId}
+    />
+  );
 
   const rowMainContent = (
     <>
@@ -277,11 +377,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
           data-testid="sidebar-row-status-dot"
           className={cn(
             "block size-1.5 shrink-0 rounded-full",
-            resolveStatusDotClass({
-              statusKind: statusLabel.kind,
-              isRunning: filterState.isRunning,
-              needsAttention: filterState.needsAttention,
-            }),
+            resolveStatusDotClass(statusLabel.kind),
           )}
         />
       ) : null}
@@ -310,17 +406,44 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         <span
           aria-hidden
           className={cn(
-            sidebarListRowTitleClassName(isEmphasizedTitle),
-            !isEmphasizedTitle && "text-sidebar-muted-foreground/75",
+            "min-w-0 flex-1 truncate text-sm",
+            titleStyle.fontWeightClassName,
+            titleStyle.colorClassName,
+            titleStyle.pulse && "animate-pulse motion-reduce:animate-none",
             inFolder && "text-xs",
           )}
         >
           {thread.title}
         </span>
       )}
+      {!showProjectBadge && !isRenaming ? providerIcon : null}
       <SidebarListRowEnd
         pinned={menuOpen}
         labelClassName={inFolder ? "text-2xs" : undefined}
+        secondaryAction={
+          canQuickArchive ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-thread-selection-safe
+                    data-testid="sidebar-row-archive-button"
+                    aria-label={gt("Archive thread")}
+                    className={cn(sidebarListRowExtraActionClassName(menuOpen), "[&>svg]:size-3.5")}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={handleArchiveClick}
+                  />
+                }
+              >
+                <ArchiveIcon />
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                <T>Archive</T>
+              </TooltipPopup>
+            </Tooltip>
+          ) : null
+        }
         action={
           <button
             type="button"
@@ -430,13 +553,14 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex min-w-0 items-center gap-1.5">{rowMainContent}</span>
-              <span className="flex min-w-0 items-center">
+              <span className="flex min-w-0 items-center gap-1.5">
                 <span
                   data-testid="sidebar-row-project-badge"
-                  className="inline-flex max-w-full items-center truncate rounded border border-sidebar-border/80 bg-sidebar-row-hover/65 px-1.5 py-px text-3xs leading-tight text-sidebar-muted-foreground"
+                  className="inline-flex max-w-full min-w-0 items-center truncate rounded border border-sidebar-border/80 bg-sidebar-row-hover/65 px-1.5 py-px text-3xs leading-tight text-sidebar-muted-foreground"
                 >
                   {props.projectDisplayName}
                 </span>
+                <span className="ml-auto flex shrink-0 items-center">{providerIcon}</span>
               </span>
             </span>
           </>

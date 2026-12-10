@@ -677,4 +677,45 @@ describe("readAntigravityUsage", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("skips uncached databases older than sinceMs while preserving cached entries", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const dir = yield* tempDir;
+      const cache = makeAntigravityUsageCache();
+      const oldBroken = path.join(dir, "old-broken.db");
+      const recent = path.join(dir, "recent.db");
+      const cutoffMs = Date.parse("2026-07-10T00:00:00Z");
+      const oldSeconds = Date.parse("2026-07-01T00:00:00Z") / 1000;
+      const recentSeconds = Date.parse("2026-07-11T00:00:00Z") / 1000;
+
+      yield* fileSystem.writeFileString(oldBroken, "not a sqlite database");
+      yield* Effect.promise(() => NodeFSP.utimes(oldBroken, oldSeconds, oldSeconds));
+      yield* seedDatabase(recent, (db) =>
+        Effect.gen(function* () {
+          yield* db.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
+          yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+            0,
+            new Uint8Array(
+              protoBytes(9, [...protoNumber(1, 246), ...protoNumber(2, 10), ...protoNumber(3, 5)]),
+            ),
+          ]);
+        }),
+      );
+      yield* Effect.promise(() => NodeFSP.utimes(recent, recentSeconds, recentSeconds));
+
+      // Narrow window skips opening old-broken.db because its mtime is before cutoffMs.
+      const narrow = yield* readAntigravityUsage(dir, cutoffMs, cache);
+      assert.deepStrictEqual(narrow.errors, []);
+      assert.strictEqual(records(narrow)[0]?.totals.outputTokens, 5);
+      assert.strictEqual(cache.size, 1);
+
+      // A newer WAL file still brings an older .db back into the window.
+      yield* fileSystem.writeFileString(`${oldBroken}-wal`, "wal");
+      yield* Effect.promise(() => NodeFSP.utimes(`${oldBroken}-wal`, recentSeconds, recentSeconds));
+      const withFreshWal = yield* readAntigravityUsage(dir, cutoffMs, cache);
+      assert.deepStrictEqual(withFreshWal.errors, [oldBroken]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

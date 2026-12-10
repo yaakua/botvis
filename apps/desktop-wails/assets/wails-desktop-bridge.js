@@ -89,6 +89,48 @@
     }
   }
 
+  let sshEventSource = null;
+
+  function ensureSshEventSource() {
+    if (
+      sshEventSource !== null ||
+      !bridgeNonce ||
+      typeof window === "undefined" ||
+      typeof window.EventSource !== "function"
+    ) {
+      return;
+    }
+    const url = `/__botvis_desktop_ipc/sshEvents?nonce=${encodeURIComponent(bridgeNonce)}`;
+    try {
+      const es = new window.EventSource(url);
+      es.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data);
+          if (!parsed || typeof parsed !== "object") return;
+          if (parsed.type === "prompt" && parsed.request && typeof parsed.request === "object") {
+            emit(listeners.sshPasswordPrompt, parsed.request);
+          } else if (parsed.type === "settled" && typeof parsed.requestId === "string") {
+            emit(listeners.sshPasswordPromptSettled, parsed.requestId);
+          }
+        } catch {}
+      };
+      sshEventSource = es;
+    } catch {}
+  }
+
+  function closeSshEventSourceIfUnused() {
+    if (
+      listeners.sshPasswordPrompt.size === 0 &&
+      listeners.sshPasswordPromptSettled.size === 0 &&
+      sshEventSource !== null
+    ) {
+      try {
+        sshEventSource.close();
+      } catch {}
+      sshEventSource = null;
+    }
+  }
+
   let localEnvironmentEnabled = init.localEnvironmentEnabled !== false;
   let fullscreenState = Boolean(init.fullscreen);
   let zoomFactor = typeof init.zoomFactor === "number" && init.zoomFactor > 0 ? init.zoomFactor : 1;
@@ -173,38 +215,8 @@
       overlay.id = "__botvis-wails-context-menu";
       overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:transparent;";
 
-      const menu = document.createElement("div");
       const isDark = document.documentElement.classList.contains("dark");
-      menu.setAttribute("role", "menu");
-      menu.style.cssText = [
-        "position:fixed",
-        "min-width:180px",
-        "max-width:300px",
-        "padding:4px",
-        "border-radius:8px",
-        "box-shadow:0 10px 30px rgba(0,0,0,0.28)",
-        "font:13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif",
-        isDark
-          ? "background:#1e1e20;color:#f4f4f5;border:1px solid rgba(255,255,255,0.12);"
-          : "background:#ffffff;color:#18181b;border:1px solid rgba(0,0,0,0.12);",
-      ].join(";");
-
-      const x = Math.max(
-        8,
-        Math.min(
-          position && typeof position.x === "number" ? position.x : 16,
-          window.innerWidth - 220,
-        ),
-      );
-      const y = Math.max(
-        8,
-        Math.min(
-          position && typeof position.y === "number" ? position.y : 16,
-          window.innerHeight - 240,
-        ),
-      );
-      menu.style.left = `${x}px`;
-      menu.style.top = `${y}px`;
+      const menuStack = [];
 
       let settled = false;
       const close = (result) => {
@@ -215,9 +227,20 @@
         resolve(result);
       };
 
+      const closeMenusFromLevel = (level) => {
+        while (menuStack.length > level) {
+          const popped = menuStack.pop();
+          if (popped) popped.remove();
+        }
+      };
+
       const onKeyDown = (event) => {
         if (event.key === "Escape") {
           event.preventDefault();
+          if (menuStack.length > 1) {
+            closeMenusFromLevel(menuStack.length - 1);
+            return;
+          }
           close(null);
         }
       };
@@ -226,67 +249,124 @@
         if (e.target === overlay) close(null);
       });
 
-      for (const item of items) {
-        if (!item || typeof item !== "object") continue;
-        if (item.separatorBefore) {
-          const sep = document.createElement("div");
-          sep.style.cssText = isDark
-            ? "height:1px;margin:4px 6px;background:rgba(255,255,255,0.1);"
-            : "height:1px;margin:4px 6px;background:rgba(0,0,0,0.08);";
-          menu.appendChild(sep);
-        }
-        if (item.header) {
-          const hdr = document.createElement("div");
-          hdr.textContent = String(item.label || "");
-          hdr.style.cssText =
-            "padding:4px 10px;font-size:11px;font-weight:600;opacity:0.6;user-select:none;";
-          menu.appendChild(hdr);
-          continue;
-        }
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.disabled = Boolean(item.disabled);
-        btn.style.cssText = [
-          "display:flex",
-          "align-items:center",
-          "justify-content:space-between",
-          "gap:12px",
-          "width:100%",
-          "padding:6px 10px",
-          "border:0",
-          "border-radius:5px",
-          "background:transparent",
-          "text-align:left",
-          "font:inherit",
-          item.disabled ? "opacity:0.4;cursor:default;" : "cursor:pointer;",
-          item.destructive ? "color:#ef4444;" : "color:inherit;",
-        ].join(";");
-        const labelSpan = document.createElement("span");
-        labelSpan.textContent = `${item.checked ? "✓ " : ""}${String(item.label || item.id || "")}`;
-        btn.appendChild(labelSpan);
-        if (item.detail) {
-          const detailSpan = document.createElement("span");
-          detailSpan.textContent = String(item.detail);
-          detailSpan.style.cssText = "font-size:11px;opacity:0.6;";
-          btn.appendChild(detailSpan);
-        }
-        if (!item.disabled) {
-          btn.addEventListener("mouseenter", () => {
-            btn.style.background = isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.06)";
-          });
-          btn.addEventListener("mouseleave", () => {
-            btn.style.background = "transparent";
-          });
-          btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            close(item.id);
-          });
-        }
-        menu.appendChild(btn);
-      }
+      const openMenu = (entries, preferredX, preferredY, level, triggerRect) => {
+        closeMenusFromLevel(level);
 
-      overlay.appendChild(menu);
+        const menu = document.createElement("div");
+        menu.setAttribute("role", "menu");
+        menu.style.cssText = [
+          "position:fixed",
+          "min-width:180px",
+          "max-width:300px",
+          "max-height:calc(100vh - 16px)",
+          "overflow-y:auto",
+          "padding:4px",
+          "border-radius:8px",
+          "box-shadow:0 10px 30px rgba(0,0,0,0.28)",
+          "font:13px/1.4 -apple-system,BlinkMacSystemFont,system-ui,sans-serif",
+          isDark
+            ? "background:#1e1e20;color:#f4f4f5;border:1px solid rgba(255,255,255,0.12);"
+            : "background:#ffffff;color:#18181b;border:1px solid rgba(0,0,0,0.12);",
+        ].join(";");
+        menu.style.left = `${preferredX}px`;
+        menu.style.top = `${preferredY}px`;
+
+        for (const item of entries) {
+          if (!item || typeof item !== "object") continue;
+          if (item.separatorBefore && menu.children.length > 0) {
+            const sep = document.createElement("div");
+            sep.style.cssText = isDark
+              ? "height:1px;margin:4px 6px;background:rgba(255,255,255,0.1);"
+              : "height:1px;margin:4px 6px;background:rgba(0,0,0,0.08);";
+            menu.appendChild(sep);
+          }
+          if (item.header) {
+            const hdr = document.createElement("div");
+            hdr.textContent = String(item.label || "");
+            hdr.style.cssText =
+              "padding:4px 10px;font-size:11px;font-weight:600;opacity:0.6;user-select:none;";
+            menu.appendChild(hdr);
+            continue;
+          }
+          const hasChildren = Array.isArray(item.children) && item.children.length > 0;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.disabled = Boolean(item.disabled);
+          btn.style.cssText = [
+            "display:flex",
+            "align-items:center",
+            "justify-content:space-between",
+            "gap:12px",
+            "width:100%",
+            "padding:6px 10px",
+            "border:0",
+            "border-radius:5px",
+            "background:transparent",
+            "text-align:left",
+            "font:inherit",
+            item.disabled ? "opacity:0.4;cursor:default;" : "cursor:pointer;",
+            !hasChildren && item.destructive ? "color:#ef4444;" : "color:inherit;",
+          ].join(";");
+          const labelSpan = document.createElement("span");
+          labelSpan.textContent = `${item.checked ? "✓ " : ""}${String(item.label || item.id || "")}`;
+          btn.appendChild(labelSpan);
+          if (item.detail) {
+            const detailSpan = document.createElement("span");
+            detailSpan.textContent = String(item.detail);
+            detailSpan.style.cssText = "font-size:11px;opacity:0.6;";
+            btn.appendChild(detailSpan);
+          }
+          if (hasChildren) {
+            const chevron = document.createElement("span");
+            chevron.textContent = "›";
+            chevron.style.cssText = "font-size:14px;line-height:1;opacity:0.6;";
+            btn.appendChild(chevron);
+          }
+          if (!item.disabled) {
+            btn.addEventListener("mouseenter", () => {
+              btn.style.background = isDark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.06)";
+              if (hasChildren) {
+                const rect = btn.getBoundingClientRect();
+                openMenu(item.children, rect.right + 4, rect.top, level + 1, rect);
+              } else {
+                closeMenusFromLevel(level + 1);
+              }
+            });
+            btn.addEventListener("mouseleave", () => {
+              btn.style.background = "transparent";
+            });
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (hasChildren) {
+                const rect = btn.getBoundingClientRect();
+                openMenu(item.children, rect.right + 4, rect.top, level + 1, rect);
+                return;
+              }
+              close(item.id);
+            });
+          }
+          menu.appendChild(btn);
+        }
+
+        overlay.appendChild(menu);
+        menuStack[level] = menu;
+
+        const rect = menu.getBoundingClientRect();
+        let left = preferredX;
+        if (triggerRect && left + rect.width > window.innerWidth - 8) {
+          left = Math.max(8, triggerRect.left - rect.width - 4);
+        } else {
+          left = Math.max(8, Math.min(left, window.innerWidth - rect.width - 8));
+        }
+        const top = Math.max(8, Math.min(preferredY, window.innerHeight - rect.height - 8));
+        menu.style.left = `${left}px`;
+        menu.style.top = `${top}px`;
+      };
+
+      const startX = position && typeof position.x === "number" ? position.x : 16;
+      const startY = position && typeof position.y === "number" ? position.y : 16;
       document.body.appendChild(overlay);
+      openMenu(items, startX, startY, 0, null);
     });
   }
 
@@ -419,20 +499,37 @@
     dismissSnapShotAnimation: noopPromiseVoid,
     acknowledgeSnapShot: noopPromiseVoid,
 
-    // SSH environment stubs / IPC hooks
+    // SSH environment IPC hooks
     ensureSshEnvironment: (target, options) =>
       ipcPost("ensureSshEnvironment", { target, ...(options ? { options } : {}) }),
-    disconnectSshEnvironment: noopPromiseVoid,
+    testSshHost: (target) => ipcPost("testSshHost", { target }),
+    openSshTerminal: (target) => ipcPost("openSshTerminal", { target }).then(() => undefined),
+    disconnectSshEnvironment: (target) =>
+      ipcPost("disconnectSshEnvironment", { target }).then(() => undefined),
     fetchSshEnvironmentDescriptor: (httpBaseUrl) =>
       ipcPost("fetchSshEnvironmentDescriptor", { httpBaseUrl }),
     bootstrapSshBearerSession: (httpBaseUrl, credential) =>
       ipcPost("bootstrapSshBearerSession", { httpBaseUrl, credential }),
     fetchSshSessionState: (httpBaseUrl, bearerToken) =>
       ipcPost("fetchSshSessionState", { httpBaseUrl, bearerToken }),
-    onSshPasswordPrompt: (listener) => subscribe(listeners.sshPasswordPrompt, listener),
-    onSshPasswordPromptSettled: (listener) =>
-      subscribe(listeners.sshPasswordPromptSettled, listener),
-    resolveSshPasswordPrompt: noopPromiseVoid,
+    onSshPasswordPrompt: (listener) => {
+      const unsub = subscribe(listeners.sshPasswordPrompt, listener);
+      ensureSshEventSource();
+      return () => {
+        unsub();
+        closeSshEventSourceIfUnused();
+      };
+    },
+    onSshPasswordPromptSettled: (listener) => {
+      const unsub = subscribe(listeners.sshPasswordPromptSettled, listener);
+      ensureSshEventSource();
+      return () => {
+        unsub();
+        closeSshEventSourceIfUnused();
+      };
+    },
+    resolveSshPasswordPrompt: (requestId, password) =>
+      ipcPost("resolveSshPasswordPrompt", { requestId, password }).then(() => undefined),
 
     getServerExposureState: () => ipcPost("getServerExposureState"),
     setServerExposureMode: (mode) => ipcPost("setServerExposureMode", { mode }),

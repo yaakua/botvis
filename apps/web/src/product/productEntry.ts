@@ -11,13 +11,15 @@ import { THREAD_PROJECT_MOVE_WEB_FEATURE } from "../threadProjectMove/feature";
 import { USER_SURVEYS_WEB_FEATURE } from "../userSurvey/feature";
 import { composeExperimentalWebFeatures } from "./WebProduct";
 
-// Botvis replaces the sidebar Bots section and primary nav with its Bot-first sidebar;
-// keep Tasks routes, RPCs, right-panel surfaces, and Instructions settings available.
+// Botvis replaces the sidebar Bots section, primary nav, and right-panel Tasks views
+// with its Bot-first sidebar and Botvis control surfaces; keep Tasks routes, RPCs,
+// and Instructions settings available.
 const {
   sidebarSection: _tasksSidebarSection,
   navigation: _tasksNavigation,
   composerRecipients: _tasksComposerRecipients,
   subscribeComposerRecipients: _tasksSubscribeComposerRecipients,
+  rightPanelSurfaces: _tasksRightPanelSurfaces,
   ...TASKS_WEB_FEATURE_FOR_BOTVIS
 } = TASKS_WEB_FEATURE;
 

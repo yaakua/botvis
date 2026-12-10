@@ -32,6 +32,7 @@ import {
   resultToolkitRegistration,
 } from "../../../apps/server/src/extensionApi.ts";
 import {
+  ensureBotvisConversationThread,
   launchBotvisChatTurn,
   launchBotvisTaskSession,
   patchTaskMetadata,
@@ -39,6 +40,13 @@ import {
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
+import {
+  execOnSshHost,
+  findSshHost,
+  listSshHosts,
+  readFileOnSshHost,
+  writeFileOnSshHost,
+} from "./sshHosts.ts";
 
 export interface BotvisListProjectsArgs {
   readonly query?: string | undefined;
@@ -73,6 +81,23 @@ export interface BotvisListSchedulesArgs {
   readonly limit?: number | undefined;
 }
 
+export interface BotvisCreateScheduleArgs {
+  readonly botId?: string | undefined;
+  readonly name: string;
+  readonly promptTemplate: string;
+  readonly cron: string;
+  readonly timezone?: string | undefined;
+  readonly enabled?: boolean | undefined;
+  readonly projectScopeMode?: ScheduleProjectScopeMode | undefined;
+  readonly targetProjectIds?: ReadonlyArray<string> | undefined;
+  readonly filterTags?: ReadonlyArray<string> | undefined;
+  readonly concurrencyPolicy?: ScheduleConcurrencyPolicy | undefined;
+  readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
+  readonly inheritBotMemory?: boolean | undefined;
+  readonly inheritBotSkills?: boolean | undefined;
+  readonly maxActiveOccurrences?: number | undefined;
+}
+
 export interface BotvisUpdateScheduleArgs {
   readonly scheduleId: string;
   readonly name?: string | undefined;
@@ -87,6 +112,10 @@ export interface BotvisUpdateScheduleArgs {
   readonly misfirePolicy?: ScheduleMisfirePolicy | undefined;
   readonly inheritBotMemory?: boolean | undefined;
   readonly inheritBotSkills?: boolean | undefined;
+}
+
+export interface BotvisDeleteScheduleArgs {
+  readonly scheduleId: string;
 }
 
 export interface BotvisDispatchBotTaskArgs {
@@ -868,7 +897,10 @@ export const dispatchBotvisBotTask = Effect.fn("BotvisMcpTools.dispatchBotTask")
     return yield* Effect.fail(convRes.error);
   }
   const targetConversation = convRes.value;
-  const targetThreadId = `botvis:conv:${targetConversation.id}`;
+  const ensuredThread = yield* ensureBotvisConversationThread(cp, targetConversation.id).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  const targetThreadId = ensuredThread?.threadId ?? `botvis:conv:${targetConversation.id}`;
 
   const task = cp.store.inbox.createTask({
     title,
@@ -1654,7 +1686,12 @@ const SCHEDULE_CONCURRENCY_POLICIES = new Set<ScheduleConcurrencyPolicy>([
 const SCHEDULE_MISFIRE_POLICIES = new Set<ScheduleMisfirePolicy>(["skip", "run_once", "catch_up"]);
 
 function normalizeScheduleLookupToken(raw: string): string {
-  return raw.trim().normalize("NFC").replace(/^botvis-schedule:/i, "").trim().toLowerCase();
+  return raw
+    .trim()
+    .normalize("NFC")
+    .replace(/^botvis-schedule:/i, "")
+    .trim()
+    .toLowerCase();
 }
 
 function resolveBotIdFilter(
@@ -1759,6 +1796,196 @@ function resolveScheduleByIdOrName(
   return matchIn(cp.store.schedules.listSchedules());
 }
 
+function resolveScheduleOwnerBotId(
+  cp: BotvisControlPlane,
+  rawBotId: string | undefined,
+  callerBotId: string | null | undefined,
+): string {
+  const bots = cp.store.listBots();
+  const trimmed = rawBotId?.trim();
+  if (trimmed) {
+    const lower = trimmed.normalize("NFC").toLowerCase();
+    const matched = bots.find(
+      (b) => b.id.toLowerCase() === lower || b.name.trim().normalize("NFC").toLowerCase() === lower,
+    );
+    if (!matched) {
+      throw new Error(
+        `Unknown Bot "${trimmed}". Call botvis_list_bots first to inspect valid Bot IDs and names.`,
+      );
+    }
+    return matched.id;
+  }
+
+  const callerTrimmed = callerBotId?.trim();
+  if (callerTrimmed) {
+    const matched = bots.find((b) => b.id === callerTrimmed);
+    if (matched) return matched.id;
+  }
+
+  throw new Error(
+    "Field 'botId' is required when creating a schedule outside a Bot conversation. Call botvis_list_bots first to inspect valid Bot IDs.",
+  );
+}
+
+function resolveScheduleTargetProjectIds(
+  cp: BotvisControlPlane,
+  rawIds: ReadonlyArray<string>,
+): string[] {
+  const allProjects = cp.store.listProjects();
+  const resolvedIds: string[] = [];
+  const missing: string[] = [];
+  for (const rawToken of rawIds) {
+    const token = rawToken.trim();
+    if (!token) continue;
+    const lower = token.toLowerCase();
+    const matched = allProjects.find(
+      (p) =>
+        p.id === token ||
+        p.name.trim().toLowerCase() === lower ||
+        (p.aliases ?? []).some((a) => a.trim().toLowerCase() === lower),
+    );
+    if (matched) {
+      if (!resolvedIds.includes(matched.id)) resolvedIds.push(matched.id);
+    } else {
+      missing.push(token);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Unknown project(s) in targetProjectIds: ${missing.join(", ")}. Call botvis_list_projects first to inspect valid project IDs.`,
+    );
+  }
+  return resolvedIds;
+}
+
+export function createBotvisSchedule(
+  cp: BotvisControlPlane,
+  args: BotvisCreateScheduleArgs,
+  callerBotId?: string | null,
+) {
+  const trimmedName = args.name?.trim() ?? "";
+  if (!trimmedName) {
+    throw new Error("Field 'name' is required and cannot be empty.");
+  }
+
+  const trimmedPrompt = args.promptTemplate?.trim() ?? "";
+  if (!trimmedPrompt) {
+    throw new Error("Field 'promptTemplate' is required and cannot be empty.");
+  }
+
+  const trimmedCron = args.cron?.trim() ?? "";
+  if (!trimmedCron || !isPlausibleFiveFieldCron(trimmedCron)) {
+    throw new Error(
+      `Invalid 5-field cron expression "${trimmedCron}". Expected standard Unix 5-field cron (min hour dom month dow), e.g. "0 10 1 * *".`,
+    );
+  }
+
+  const botId = resolveScheduleOwnerBotId(cp, args.botId, callerBotId);
+
+  let timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  if (args.timezone !== undefined) {
+    const trimmedTz = args.timezone.trim();
+    if (!trimmedTz) {
+      throw new Error("Field 'timezone' cannot be empty.");
+    }
+    timezone = trimmedTz;
+  }
+
+  if (
+    args.projectScopeMode !== undefined &&
+    !SCHEDULE_PROJECT_SCOPE_MODES.has(args.projectScopeMode)
+  ) {
+    throw new Error(
+      `Invalid projectScopeMode "${String(args.projectScopeMode)}". Allowed: none, inherit_bot, filter, explicit.`,
+    );
+  }
+
+  const targetProjectIds =
+    args.targetProjectIds !== undefined
+      ? resolveScheduleTargetProjectIds(cp, args.targetProjectIds)
+      : undefined;
+
+  const filterTags =
+    args.filterTags !== undefined
+      ? Array.from(new Set(args.filterTags.map((t) => t.trim()).filter(Boolean)))
+      : undefined;
+
+  if (
+    args.concurrencyPolicy !== undefined &&
+    !SCHEDULE_CONCURRENCY_POLICIES.has(args.concurrencyPolicy)
+  ) {
+    throw new Error(
+      `Invalid concurrencyPolicy "${String(args.concurrencyPolicy)}". Allowed: allow, queue, skip.`,
+    );
+  }
+
+  if (args.misfirePolicy !== undefined && !SCHEDULE_MISFIRE_POLICIES.has(args.misfirePolicy)) {
+    throw new Error(
+      `Invalid misfirePolicy "${String(args.misfirePolicy)}". Allowed: skip, run_once, catch_up.`,
+    );
+  }
+
+  const created = cp.store.schedules.createSchedule({
+    name: trimmedName,
+    promptTemplate: trimmedPrompt,
+    cron: trimmedCron,
+    timezone,
+    botId,
+    enabled: args.enabled,
+    projectScopeMode: args.projectScopeMode,
+    targetProjectIds,
+    filterTags,
+    concurrencyPolicy: args.concurrencyPolicy,
+    misfirePolicy: args.misfirePolicy,
+    inheritBotMemory: args.inheritBotMemory,
+    inheritBotSkills: args.inheritBotSkills,
+    maxActiveOccurrences:
+      typeof args.maxActiveOccurrences === "number" && Number.isFinite(args.maxActiveOccurrences)
+        ? Math.max(1, Math.floor(args.maxActiveOccurrences))
+        : undefined,
+  });
+
+  cp.publishDomainEvent("schedule", created.id, "schedule.created", { schedule: created });
+  return {
+    ok: true,
+    schedule: summarizeScheduleForTool(created),
+  };
+}
+
+export function deleteBotvisSchedule(
+  cp: BotvisControlPlane,
+  args: BotvisDeleteScheduleArgs,
+  callerBotId?: string | null,
+) {
+  const scheduleToken = args.scheduleId?.trim() ?? "";
+  if (!scheduleToken) {
+    throw new Error(
+      "Field 'scheduleId' is required. Call botvis_list_schedules first to inspect schedules.",
+    );
+  }
+
+  const existing = resolveScheduleByIdOrName(cp, scheduleToken, callerBotId);
+  if (!existing) {
+    throw new Error(
+      `Unknown schedule "${scheduleToken}". Call botvis_list_schedules first to inspect valid schedule IDs and names.`,
+    );
+  }
+
+  const deleted = cp.store.schedules.deleteSchedule(existing.id);
+  if (!deleted) {
+    throw new Error(`Failed to delete schedule "${existing.id}".`);
+  }
+  cp.publishDomainEvent("schedule", existing.id, "schedule.deleted", {
+    scheduleId: existing.id,
+    botId: existing.botId,
+  });
+  return {
+    ok: true,
+    deletedId: existing.id,
+    deletedSchedule: summarizeScheduleForTool(existing),
+  };
+}
+
 export function updateBotvisSchedule(
   cp: BotvisControlPlane,
   args: BotvisUpdateScheduleArgs,
@@ -1766,7 +1993,9 @@ export function updateBotvisSchedule(
 ) {
   const scheduleToken = args.scheduleId?.trim() ?? "";
   if (!scheduleToken) {
-    throw new Error("Field 'scheduleId' is required. Call botvis_list_schedules first to inspect schedules.");
+    throw new Error(
+      "Field 'scheduleId' is required. Call botvis_list_schedules first to inspect schedules.",
+    );
   }
 
   const existing = resolveScheduleByIdOrName(cp, scheduleToken, callerBotId);
@@ -1784,9 +2013,10 @@ export function updateBotvisSchedule(
     before: unknown,
     after: Schedule[K],
   ) => {
-    const same = Array.isArray(before) && Array.isArray(after)
-      ? before.length === after.length && before.every((v, i) => v === after[i])
-      : before === after;
+    const same =
+      Array.isArray(before) && Array.isArray(after)
+        ? before.length === after.length && before.every((v, i) => v === after[i])
+        : before === after;
     if (!same) {
       patch[key] = after;
       changes[String(key)] = { before, after };
@@ -1837,34 +2067,15 @@ export function updateBotvisSchedule(
         `Invalid projectScopeMode "${String(args.projectScopeMode)}". Allowed: none, inherit_bot, filter, explicit.`,
       );
     }
-    recordChange("projectScopeMode", existing.projectScopeMode ?? "inherit_bot", args.projectScopeMode);
+    recordChange(
+      "projectScopeMode",
+      existing.projectScopeMode ?? "inherit_bot",
+      args.projectScopeMode,
+    );
   }
 
   if (args.targetProjectIds !== undefined) {
-    const allProjects = cp.store.listProjects();
-    const resolvedIds: string[] = [];
-    const missing: string[] = [];
-    for (const rawToken of args.targetProjectIds) {
-      const token = rawToken.trim();
-      if (!token) continue;
-      const lower = token.toLowerCase();
-      const matched = allProjects.find(
-        (p) =>
-          p.id === token ||
-          p.name.trim().toLowerCase() === lower ||
-          (p.aliases ?? []).some((a) => a.trim().toLowerCase() === lower),
-      );
-      if (matched) {
-        if (!resolvedIds.includes(matched.id)) resolvedIds.push(matched.id);
-      } else {
-        missing.push(token);
-      }
-    }
-    if (missing.length > 0) {
-      throw new Error(
-        `Unknown project(s) in targetProjectIds: ${missing.join(", ")}. Call botvis_list_projects first to inspect valid project IDs.`,
-      );
-    }
+    const resolvedIds = resolveScheduleTargetProjectIds(cp, args.targetProjectIds);
     recordChange("targetProjectIds", existing.targetProjectIds, resolvedIds);
   }
 
@@ -1894,11 +2105,19 @@ export function updateBotvisSchedule(
   }
 
   if (args.inheritBotMemory !== undefined) {
-    recordChange("inheritBotMemory", existing.inheritBotMemory !== false, Boolean(args.inheritBotMemory));
+    recordChange(
+      "inheritBotMemory",
+      existing.inheritBotMemory !== false,
+      Boolean(args.inheritBotMemory),
+    );
   }
 
   if (args.inheritBotSkills !== undefined) {
-    recordChange("inheritBotSkills", existing.inheritBotSkills !== false, Boolean(args.inheritBotSkills));
+    recordChange(
+      "inheritBotSkills",
+      existing.inheritBotSkills !== false,
+      Boolean(args.inheritBotSkills),
+    );
   }
 
   const changedFields = Object.keys(changes);
@@ -1947,6 +2166,81 @@ const LIST_SCHEDULES_SCHEMA: JsonSchema.JsonSchema = {
   },
 };
 
+const CREATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["name", "promptTemplate", "cron"],
+  properties: {
+    botId: {
+      type: "string",
+      description:
+        "Optional owning Bot ID or exact name (obtain via botvis_list_bots). Defaults to the current Bot when called inside a Bot conversation; required when called outside a Bot conversation.",
+    },
+    name: {
+      type: "string",
+      description: "Display name for the new scheduled task.",
+    },
+    promptTemplate: {
+      type: "string",
+      description: "Complete prompt template executed each time the schedule triggers.",
+    },
+    cron: {
+      type: "string",
+      description:
+        "Standard 5-field Unix cron expression (min hour dom month dow), e.g. '30 8 * * *' or '0 9 * * 1-5'.",
+    },
+    timezone: {
+      type: "string",
+      description:
+        "IANA timezone string, e.g. 'Asia/Shanghai' or 'UTC'. Defaults to the local host timezone.",
+    },
+    enabled: {
+      type: "boolean",
+      description: "Whether the schedule is active immediately (defaults to true).",
+    },
+    projectScopeMode: {
+      type: "string",
+      enum: ["none", "inherit_bot", "filter", "explicit"],
+      description:
+        "How target projects are selected when the schedule runs (defaults to 'explicit' if targetProjectIds is provided, 'filter' if filterTags is provided, otherwise 'none').",
+    },
+    targetProjectIds: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Explicit project IDs or exact names (used when projectScopeMode is 'explicit').",
+    },
+    filterTags: {
+      type: "array",
+      items: { type: "string" },
+      description: "Project tag filters (used when projectScopeMode is 'filter').",
+    },
+    concurrencyPolicy: {
+      type: "string",
+      enum: ["allow", "queue", "skip"],
+      description: "Behavior when a previous occurrence is still active (defaults to 'skip').",
+    },
+    misfirePolicy: {
+      type: "string",
+      enum: ["skip", "run_once", "catch_up"],
+      description: "Behavior for missed runs while offline (defaults to 'run_once').",
+    },
+    inheritBotMemory: {
+      type: "boolean",
+      description: "Whether scheduled runs inherit the owning Bot's memory (defaults to true).",
+    },
+    inheritBotSkills: {
+      type: "boolean",
+      description: "Whether scheduled runs inherit the owning Bot's skills (defaults to true).",
+    },
+    maxActiveOccurrences: {
+      type: "integer",
+      minimum: 1,
+      description: "Maximum concurrent active occurrences (defaults to 1).",
+    },
+  },
+};
+
 const UPDATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   additionalProperties: false,
@@ -1987,7 +2281,8 @@ const UPDATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
     targetProjectIds: {
       type: "array",
       items: { type: "string" },
-      description: "Explicit project IDs or exact names (used when projectScopeMode is 'explicit').",
+      description:
+        "Explicit project IDs or exact names (used when projectScopeMode is 'explicit').",
     },
     filterTags: {
       type: "array",
@@ -2011,6 +2306,19 @@ const UPDATE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
     inheritBotSkills: {
       type: "boolean",
       description: "Whether scheduled runs inherit the owning Bot's skills.",
+    },
+  },
+};
+
+const DELETE_SCHEDULE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["scheduleId"],
+  properties: {
+    scheduleId: {
+      type: "string",
+      description:
+        "Target schedule ID or exact schedule name to delete (obtain via botvis_list_schedules).",
     },
   },
 };
@@ -2147,10 +2455,154 @@ const BotvisListSchedulesTool = Tool.dynamic("botvis_list_schedules", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisCreateScheduleTool = Tool.dynamic("botvis_create_schedule", {
+  description:
+    "Create a new Botvis scheduled task owned by the current Bot (or a specified Bot). Takes effect immediately and appears in the Bot's right-hand Schedules panel.",
+  parameters: CREATE_SCHEDULE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisUpdateScheduleTool = Tool.dynamic("botvis_update_schedule", {
   description:
     "Directly update a Botvis scheduled task's configuration or promptTemplate (takes effect immediately). Returns changedFields and before/after diffs so you can clearly report what changed.",
   parameters: UPDATE_SCHEDULE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDeleteScheduleTool = Tool.dynamic("botvis_delete_schedule", {
+  description:
+    "Delete a Botvis scheduled task by ID or exact name (takes effect immediately and removes it from the Bot's Schedules panel).",
+  parameters: DELETE_SCHEDULE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const LIST_SSH_HOSTS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    query: {
+      type: "string",
+      description:
+        "Optional keyword to filter saved lightweight SSH hosts by label, alias, hostname, or tags.",
+    },
+  },
+};
+
+const SSH_EXEC_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["host", "command"],
+  properties: {
+    host: {
+      type: "string",
+      description: "Saved SSH host ID, alias, label, or hostname from botvis_list_ssh_hosts.",
+    },
+    command: {
+      type: "string",
+      description: "Shell command to execute remotely via SSH.",
+    },
+    cwd: {
+      type: "string",
+      description: "Optional remote working directory to cd into before running command.",
+    },
+    timeoutSeconds: {
+      type: "number",
+      description: "Optional command timeout in seconds (default 30, max 300).",
+    },
+  },
+};
+
+const SSH_READ_FILE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["host", "path"],
+  properties: {
+    host: {
+      type: "string",
+      description: "Saved SSH host ID, alias, label, or hostname from botvis_list_ssh_hosts.",
+    },
+    path: {
+      type: "string",
+      description: "Remote file path to read.",
+    },
+    maxBytes: {
+      type: "number",
+      description: "Optional maximum bytes to return (default 262144, max 1048576).",
+    },
+  },
+};
+
+const SSH_WRITE_FILE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["host", "path", "content"],
+  properties: {
+    host: {
+      type: "string",
+      description: "Saved SSH host ID, alias, label, or hostname from botvis_list_ssh_hosts.",
+    },
+    path: {
+      type: "string",
+      description: "Remote file path to write.",
+    },
+    content: {
+      type: "string",
+      description: "UTF-8 file contents to write.",
+    },
+    createDirs: {
+      type: "boolean",
+      description: "Create parent directories if they do not exist (default false).",
+    },
+  },
+};
+
+const BotvisListSshHostsTool = Tool.dynamic("botvis_list_ssh_hosts", {
+  description:
+    "List saved lightweight (no-install) SSH hosts registered in Botvis so you can run remote commands or read/write files over SSH.",
+  parameters: LIST_SSH_HOSTS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisSshExecTool = Tool.dynamic("botvis_ssh_exec", {
+  description:
+    "Execute a shell command on a saved lightweight SSH host without requiring Botvis software installed on the remote server.",
+  parameters: SSH_EXEC_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisSshReadFileTool = Tool.dynamic("botvis_ssh_read_file", {
+  description: "Read a UTF-8 file from a saved lightweight SSH host over SSH.",
+  parameters: SSH_READ_FILE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisSshWriteFileTool = Tool.dynamic("botvis_ssh_write_file", {
+  description: "Write UTF-8 content to a file on a saved lightweight SSH host over SSH.",
+  parameters: SSH_WRITE_FILE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
 })
@@ -2166,7 +2618,13 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisListQuickCommandsTool,
   BotvisProposeQuickCommandsTool,
   BotvisListSchedulesTool,
+  BotvisCreateScheduleTool,
   BotvisUpdateScheduleTool,
+  BotvisDeleteScheduleTool,
+  BotvisListSshHostsTool,
+  BotvisSshExecTool,
+  BotvisSshReadFileTool,
+  BotvisSshWriteFileTool,
 );
 
 const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
@@ -2374,6 +2832,68 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           });
         }),
       ),
+      botvis_create_schedule: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisCreateScheduleArgs = {
+            botId: typeof raw.botId === "string" ? raw.botId : undefined,
+            name: typeof raw.name === "string" ? raw.name : "",
+            promptTemplate: typeof raw.promptTemplate === "string" ? raw.promptTemplate : "",
+            cron: typeof raw.cron === "string" ? raw.cron : "",
+            timezone: typeof raw.timezone === "string" ? raw.timezone : undefined,
+            enabled: typeof raw.enabled === "boolean" ? raw.enabled : undefined,
+            projectScopeMode:
+              typeof raw.projectScopeMode === "string"
+                ? (raw.projectScopeMode as ScheduleProjectScopeMode)
+                : undefined,
+            targetProjectIds: Array.isArray(raw.targetProjectIds)
+              ? raw.targetProjectIds.filter((item): item is string => typeof item === "string")
+              : undefined,
+            filterTags: Array.isArray(raw.filterTags)
+              ? raw.filterTags.filter((item): item is string => typeof item === "string")
+              : undefined,
+            concurrencyPolicy:
+              typeof raw.concurrencyPolicy === "string"
+                ? (raw.concurrencyPolicy as ScheduleConcurrencyPolicy)
+                : undefined,
+            misfirePolicy:
+              typeof raw.misfirePolicy === "string"
+                ? (raw.misfirePolicy as ScheduleMisfirePolicy)
+                : undefined,
+            inheritBotMemory:
+              typeof raw.inheritBotMemory === "boolean" ? raw.inheritBotMemory : undefined,
+            inheritBotSkills:
+              typeof raw.inheritBotSkills === "boolean" ? raw.inheritBotSkills : undefined,
+            maxActiveOccurrences:
+              typeof raw.maxActiveOccurrences === "number" ? raw.maxActiveOccurrences : undefined,
+          };
+          return yield* Effect.try({
+            try: () => createBotvisSchedule(cp, args, caller.botId),
+            catch: (err) => ({
+              _tag: "BotvisScheduleCreateError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
       botvis_update_schedule: McpToolAccess.writes((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;
@@ -2385,8 +2905,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           const args: BotvisUpdateScheduleArgs = {
             scheduleId: typeof raw.scheduleId === "string" ? raw.scheduleId : "",
             name: typeof raw.name === "string" ? raw.name : undefined,
-            promptTemplate:
-              typeof raw.promptTemplate === "string" ? raw.promptTemplate : undefined,
+            promptTemplate: typeof raw.promptTemplate === "string" ? raw.promptTemplate : undefined,
             cron: typeof raw.cron === "string" ? raw.cron : undefined,
             timezone: typeof raw.timezone === "string" ? raw.timezone : undefined,
             enabled: typeof raw.enabled === "boolean" ? raw.enabled : undefined,
@@ -2417,6 +2936,193 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             try: () => updateBotvisSchedule(cp, args, caller.botId),
             catch: (err) => ({
               _tag: "BotvisScheduleUpdateError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_delete_schedule: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const args: BotvisDeleteScheduleArgs = {
+            scheduleId: typeof raw.scheduleId === "string" ? raw.scheduleId : "",
+          };
+          return yield* Effect.try({
+            try: () => deleteBotvisSchedule(cp, args, caller.botId),
+            catch: (err) => ({
+              _tag: "BotvisScheduleDeleteError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_list_ssh_hosts: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const query = typeof raw.query === "string" ? raw.query.trim().toLowerCase() : "";
+          let hosts = listSshHosts(cp.dataDirLayout.dataDir);
+          if (query) {
+            hosts = hosts.filter((h) =>
+              [h.id, h.label, h.alias, h.hostname, h.username ?? "", h.description ?? "", ...h.tags]
+                .join(" ")
+                .toLowerCase()
+                .includes(query),
+            );
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify({ hosts }, null, 2) }],
+          });
+        }),
+      ),
+      botvis_ssh_exec: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const hostRef = typeof raw.host === "string" ? raw.host : "";
+          const command = typeof raw.command === "string" ? raw.command : "";
+          const cwd = typeof raw.cwd === "string" ? raw.cwd : undefined;
+          const timeoutSeconds =
+            typeof raw.timeoutSeconds === "number" ? raw.timeoutSeconds : undefined;
+          const host = findSshHost(cp.dataDirLayout.dataDir, hostRef);
+          if (!host) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `Unknown SSH host "${hostRef}". Call botvis_list_ssh_hosts first to inspect saved hosts.`,
+                },
+              ],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () => execOnSshHost(host, { command, cwd, timeoutSeconds }),
+            catch: (err) => ({
+              _tag: "BotvisSshExecError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_ssh_read_file: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const hostRef = typeof raw.host === "string" ? raw.host : "";
+          const remotePath = typeof raw.path === "string" ? raw.path : "";
+          const maxBytes = typeof raw.maxBytes === "number" ? raw.maxBytes : undefined;
+          const host = findSshHost(cp.dataDirLayout.dataDir, hostRef);
+          if (!host) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `Unknown SSH host "${hostRef}". Call botvis_list_ssh_hosts first to inspect saved hosts.`,
+                },
+              ],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () => readFileOnSshHost(host, { path: remotePath, maxBytes }),
+            catch: (err) => ({
+              _tag: "BotvisSshReadFileError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
+      botvis_ssh_write_file: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const hostRef = typeof raw.host === "string" ? raw.host : "";
+          const remotePath = typeof raw.path === "string" ? raw.path : "";
+          const content = typeof raw.content === "string" ? raw.content : "";
+          const createDirs = typeof raw.createDirs === "boolean" ? raw.createDirs : undefined;
+          const host = findSshHost(cp.dataDirLayout.dataDir, hostRef);
+          if (!host) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `Unknown SSH host "${hostRef}". Call botvis_list_ssh_hosts first to inspect saved hosts.`,
+                },
+              ],
+            });
+          }
+          return yield* Effect.tryPromise({
+            try: () => writeFileOnSshHost(host, { path: remotePath, content, createDirs }),
+            catch: (err) => ({
+              _tag: "BotvisSshWriteFileError" as const,
               message: err instanceof Error ? err.message : String(err),
             }),
           }).pipe(

@@ -19,12 +19,13 @@ export const DiscoveredDirectoryProjectKind = Schema.Literals([
   "git",
   "git-worktree",
   "monorepo",
+  "multi-platform",
   "package",
   "project",
 ]);
 export type DiscoveredDirectoryProjectKind = typeof DiscoveredDirectoryProjectKind.Type;
 
-export const DiscoveredDirectoryProject = Schema.Struct({
+const DiscoveredDirectoryProjectFields = {
   path: TrimmedNonEmptyString,
   displayPath: TrimmedNonEmptyString,
   suggestedTitle: TrimmedNonEmptyString,
@@ -36,6 +37,14 @@ export const DiscoveredDirectoryProject = Schema.Struct({
   gitRemoteUrl: Schema.optional(Schema.String),
   alreadyAdded: Schema.Boolean,
   existingProjectId: Schema.optional(ProjectId),
+};
+
+export const DiscoveredDirectorySubproject = Schema.Struct(DiscoveredDirectoryProjectFields);
+export type DiscoveredDirectorySubproject = typeof DiscoveredDirectorySubproject.Type;
+
+export const DiscoveredDirectoryProject = Schema.Struct({
+  ...DiscoveredDirectoryProjectFields,
+  subprojects: Schema.optional(Schema.Array(DiscoveredDirectorySubproject)),
 });
 export type DiscoveredDirectoryProject = typeof DiscoveredDirectoryProject.Type;
 

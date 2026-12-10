@@ -37,7 +37,7 @@ export function ProviderAuthenticationSection({
   instanceId,
   provider,
   readOnly,
-  openBrowserOnStart = false,
+  openBrowserOnStart = true,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -85,6 +85,12 @@ export function ProviderAuthenticationSection({
   const usesCredentials =
     provider.driver === "antigravity" &&
     (provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform");
+  const draftId = `${auth?.flowId ?? ""}:${interaction?.id ?? ""}`;
+  const values = draft.id === draftId ? draft.values : {};
+  const url =
+    interaction?.type === "browser" || interaction?.type === "deviceCode"
+      ? interaction.url
+      : auth?.authorizationUrl;
   const accountDescription = active
     ? auth?.phase === "starting"
       ? (auth.message ?? (usesCredentials ? gt("Connecting…") : gt("Starting sign-in…")))
@@ -95,7 +101,9 @@ export function ProviderAuthenticationSection({
         : interaction?.type === "terminal"
           ? gt("Complete sign-in in the terminal below.")
           : interaction?.type === "credentials"
-            ? gt("Enter your credentials below.")
+            ? url
+              ? gt("Finish signing in in your browser, then paste the code below.")
+              : gt("Enter your credentials below.")
             : gt("Finish signing in in your browser.")
     : signedIn
       ? gt("Signed in.")
@@ -108,12 +116,6 @@ export function ProviderAuthenticationSection({
             : gt("Sign in on {environment}.", { environment: environmentLabel });
   const statusMessage = auth?.phase === "failed" ? auth.message : null;
   const disabled = readOnly || pending || query.error !== null || isDiscovering;
-  const draftId = `${auth?.flowId ?? ""}:${interaction?.id ?? ""}`;
-  const values = draft.id === draftId ? draft.values : {};
-  const url =
-    interaction?.type === "browser" || interaction?.type === "deviceCode"
-      ? interaction.url
-      : auth?.authorizationUrl;
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
@@ -179,11 +181,13 @@ export function ProviderAuthenticationSection({
   const openStartedSignIn = useEffectEvent((signInUrl: string | undefined) => {
     if (!openWhenStarted.current || signInUrl === undefined) return;
     openWhenStarted.current = false;
+    if (!isWebUrl(signInUrl)) return;
     if (interaction?.type === "browser" && interaction.requiresConsent) return;
     ensureLocalApi()
       .shell.openExternal(signInUrl)
       .catch(() => undefined);
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the external OS browser once the async provider auth stream publishes the sign-in URL after user click
   useEffect(() => openStartedSignIn(active && url ? url : undefined), [active, url]);
 
   function updateDraft(name: string, value: string) {
@@ -320,7 +324,7 @@ export function ProviderAuthenticationSection({
             ) : !active && !needsExternalSetup && provider.setup?.canAuthenticate !== false ? (
               <Button
                 size="sm"
-                variant="outline"
+                variant={signedIn ? "outline" : "default"}
                 data-track="settings.providers.sign_in"
                 disabled={disabled || !provider.enabled || !provider.installed || !auth}
                 onClick={() => {
@@ -465,7 +469,9 @@ export function ProviderAuthenticationSection({
             >
               {interaction.fields.map((field) => (
                 <label key={field.name} className="grid gap-1">
-                  {field.label}
+                  {field.label === "Code from the Antigravity page"
+                    ? gt("Code from the Antigravity page")
+                    : field.label}
                   <Input
                     size="sm"
                     type={field.secret ? "password" : "text"}

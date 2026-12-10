@@ -464,7 +464,7 @@ describe("device setup consent", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-no-npm-" });
-      const installError = yield* ensureDeviceHub(baseDir).pipe(
+      const installError = yield* ensureDeviceHub(baseDir, { mirrorBaseUrl: null }).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) =>
             Effect.fail(

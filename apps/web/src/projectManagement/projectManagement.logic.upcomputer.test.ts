@@ -15,6 +15,7 @@ import {
   countExternalProjectsBySource,
   defaultSelectedDirectoryCandidatePaths,
   defaultSelectedExternalProjectPaths,
+  defaultSplitDirectoryCandidatePaths,
   EXTERNAL_PROJECT_SOURCE_LABELS,
   filterAndSortProjectGroups,
   filterDirectoryCandidates,
@@ -22,18 +23,24 @@ import {
   findDuplicateDirectoryCandidatePackageNames,
   formatConfidencePercent,
   getDirectoryCandidateNameOptions,
+  getSelectedDirectoryCandidates,
   getThreadActivityState,
+  getVisibleSelectableDirectoryCandidatePaths,
   groupThreadsByProjectGroup,
   hasPrimaryExternalSource,
+  hasSeparateGitRepoSubprojects,
   isDirectoryCandidatePreselected,
   isExternalProjectPreselected,
   isPrimaryExternalSource,
   parseProjectManagementAction,
   pruneSelectionKeys,
   resolveDirectoryCandidateTitle,
+  setAllDirectoryCandidatesSplitMode,
   sortDirectoryCandidates,
   threadsForProjectMembers,
   toggleAllSelectionKeys,
+  toggleDirectoryCandidateSelection,
+  toggleDirectoryCandidateSplitMode,
   toggleSelectionKey,
 } from "./projectManagement.logic";
 
@@ -491,6 +498,142 @@ describe("projectManagement.logic", () => {
     expect(
       filterDirectoryCandidates(sorted, "geraimagem-platform", overrides).map((item) => item.path),
     ).toEqual(["/workspace/geraimagem", "/workspace/outlinedraw"]);
+  });
+
+  it("handles multi-platform split/merge selection, mutual exclusion, qualified titles, and separate-git hints", () => {
+    const candidates: DiscoveredDirectoryProject[] = [
+      {
+        path: "/workspace/mobile-apps/chimewhim",
+        displayPath: "~/workspace/mobile-apps/chimewhim",
+        suggestedTitle: "chimewhim",
+        directoryName: "chimewhim",
+        kind: "multi-platform",
+        markers: ["android", "ios", "gradle", "xcode"],
+        confidence: 1,
+        alreadyAdded: false,
+        subprojects: [
+          {
+            path: "/workspace/mobile-apps/chimewhim/android",
+            displayPath: "~/workspace/mobile-apps/chimewhim/android",
+            suggestedTitle: "chimewhim / android",
+            directoryName: "android",
+            kind: "git",
+            markers: ["git", "gradle"],
+            confidence: 1,
+            alreadyAdded: false,
+          },
+          {
+            path: "/workspace/mobile-apps/chimewhim/ios",
+            displayPath: "~/workspace/mobile-apps/chimewhim/ios",
+            suggestedTitle: "chimewhim / ios",
+            directoryName: "ios",
+            kind: "git",
+            markers: ["git", "xcode"],
+            confidence: 1,
+            alreadyAdded: false,
+          },
+        ],
+      },
+      {
+        path: "/workspace/mobile-apps/cladnook",
+        displayPath: "~/workspace/mobile-apps/cladnook",
+        suggestedTitle: "cladnook",
+        directoryName: "cladnook",
+        kind: "git",
+        markers: ["git", "expo"],
+        confidence: 1,
+        alreadyAdded: false,
+        subprojects: [
+          {
+            path: "/workspace/mobile-apps/cladnook/android",
+            displayPath: "~/workspace/mobile-apps/cladnook/android",
+            suggestedTitle: "cladnook / android",
+            directoryName: "android",
+            kind: "project",
+            markers: ["gradle"],
+            confidence: 0.9,
+            alreadyAdded: true,
+          },
+          {
+            path: "/workspace/mobile-apps/cladnook/ios",
+            displayPath: "~/workspace/mobile-apps/cladnook/ios",
+            suggestedTitle: "cladnook / ios",
+            directoryName: "ios",
+            kind: "project",
+            markers: ["xcode"],
+            confidence: 0.9,
+            alreadyAdded: false,
+          },
+        ],
+      },
+    ];
+
+    expect(hasSeparateGitRepoSubprojects(candidates[0]!)).toBe(true);
+    expect(hasSeparateGitRepoSubprojects(candidates[1]!)).toBe(false);
+
+    // cladnook auto-splits because one of its subprojects is already added
+    const initialSplit = defaultSplitDirectoryCandidatePaths(candidates);
+    expect([...initialSplit]).toEqual(["/workspace/mobile-apps/cladnook"]);
+
+    const initialSelected = defaultSelectedDirectoryCandidatePaths(candidates, initialSplit);
+    expect([...initialSelected]).toEqual([
+      "/workspace/mobile-apps/chimewhim",
+      "/workspace/mobile-apps/cladnook/ios",
+    ]);
+
+    // Splitting chimewhim transfers selection from parent to its selectable subprojects
+    const afterSplit = toggleDirectoryCandidateSplitMode({
+      candidate: candidates[0]!,
+      splitParentPaths: initialSplit,
+      selectedPaths: initialSelected,
+    });
+    expect(afterSplit.splitParentPaths.has("/workspace/mobile-apps/chimewhim")).toBe(true);
+    expect([...afterSplit.selectedPaths]).toEqual([
+      "/workspace/mobile-apps/cladnook/ios",
+      "/workspace/mobile-apps/chimewhim/android",
+      "/workspace/mobile-apps/chimewhim/ios",
+    ]);
+    expect(
+      getVisibleSelectableDirectoryCandidatePaths(candidates, afterSplit.splitParentPaths),
+    ).toEqual([
+      "/workspace/mobile-apps/chimewhim/android",
+      "/workspace/mobile-apps/chimewhim/ios",
+      "/workspace/mobile-apps/cladnook/ios",
+    ]);
+
+    // Global merge folds both groups back to parents
+    const afterMergeAll = setAllDirectoryCandidatesSplitMode({
+      candidates,
+      split: false,
+      splitParentPaths: afterSplit.splitParentPaths,
+      selectedPaths: afterSplit.selectedPaths,
+    });
+    expect([...afterMergeAll.splitParentPaths]).toEqual([]);
+    expect(
+      getSelectedDirectoryCandidates(candidates, afterMergeAll.selectedPaths).map((c) => c.path),
+    ).toEqual(["/workspace/mobile-apps/chimewhim", "/workspace/mobile-apps/cladnook"]);
+
+    // Selecting a child enforces parent-child mutual exclusion
+    const afterChildToggle = toggleDirectoryCandidateSelection({
+      targetPath: "/workspace/mobile-apps/chimewhim/ios",
+      candidates,
+      selectedPaths: afterMergeAll.selectedPaths,
+    });
+    expect(afterChildToggle.has("/workspace/mobile-apps/chimewhim")).toBe(false);
+    expect(afterChildToggle.has("/workspace/mobile-apps/chimewhim/ios")).toBe(true);
+
+    // Subproject name options default to qualified "Parent / Folder" with "Folder" fallback
+    const androidSub = candidates[0]!.subprojects![0]!;
+    expect(resolveDirectoryCandidateTitle(androidSub)).toBe("chimewhim / android");
+    expect(getDirectoryCandidateNameOptions(androidSub, new Set())).toEqual([
+      { source: "qualified", value: "chimewhim / android", isDuplicate: false },
+      { source: "directory", value: "android", isDuplicate: false },
+    ]);
+
+    // Search matches subproject paths/markers even when parent is merged
+    expect(filterDirectoryCandidates(candidates, "cladnook/ios").map((c) => c.path)).toEqual([
+      "/workspace/mobile-apps/cladnook",
+    ]);
   });
 
   it("classifies external project sources, counts, pre-selection, and filtering", () => {

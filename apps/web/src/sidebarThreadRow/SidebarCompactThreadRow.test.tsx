@@ -271,12 +271,17 @@ describe("SidebarCompactThreadRow", () => {
     }
   });
 
-  it("matches status dot colors to the sidebar filter bar (blue running, orange needs-me)", async () => {
+  it("uses semantic status dot colors matching Botvis status tokens", async () => {
     const completedAt = "2026-12-01T10:05:00.000Z";
     const visitedBefore = "2026-12-01T10:00:00.000Z";
     await render([
       rowProps({ thread: thread("working", { runtime: { status: "running" } }) }),
-      rowProps({ thread: thread("waiting", { runtime: { status: "idle" } }) }),
+      rowProps({
+        thread: thread("waiting", {
+          runtime: { status: "running" },
+          blockedOnThreadWait: true,
+        }),
+      }),
       rowProps({ thread: thread("input", { hasPendingUserInput: true }) }),
       rowProps({ thread: thread("approval", { hasPendingApprovals: true }) }),
       rowProps({
@@ -310,18 +315,15 @@ describe("SidebarCompactThreadRow", () => {
     const dots = compactRows().map((row) =>
       row.querySelector<HTMLElement>("[data-testid='sidebar-row-status-dot']"),
     );
-    // Running threads (working, waiting) share the blue running dot.
     expect(dots[0]?.classList.contains("bg-info")).toBe(true);
-    expect(dots[1]?.classList.contains("bg-info")).toBe(true);
-    // Needs-me threads (input, approval, unseen failed/limited, unread done) share the orange attention dot.
-    expect(dots[2]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[1]?.classList.contains("bg-muted-foreground/60")).toBe(true);
+    expect(dots[2]?.classList.contains("bg-indigo-500")).toBe(true);
     expect(dots[3]?.classList.contains("bg-warning")).toBe(true);
-    expect(dots[4]?.classList.contains("bg-warning")).toBe(true);
-    expect(dots[6]?.classList.contains("bg-warning")).toBe(true);
-    expect(dots[7]?.classList.contains("bg-warning")).toBe(true);
-    // An already-visited failed thread no longer uses the orange attention dot.
-    expect(dots[5]?.classList.contains("bg-warning")).toBe(false);
+    expect(dots[4]?.classList.contains("bg-error")).toBe(true);
     expect(dots[5]?.classList.contains("bg-error")).toBe(true);
+    expect(dots[6]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[7]?.classList.contains("bg-success")).toBe(true);
+    expect(dots[7]?.classList.contains("bg-warning")).toBe(false);
   });
 
   it("keeps running, unread, and active titles full-contrast while dimming read idle titles", async () => {
@@ -461,5 +463,71 @@ describe("SidebarCompactThreadRow", () => {
     expect(badge?.textContent).toBe("UpComputer");
     expect(folderRow?.querySelector("[data-testid='sidebar-row-project-badge']")).toBeNull();
     expect(noProjectRow?.querySelector("[data-testid='sidebar-row-project-badge']")).toBeNull();
+  });
+
+  it("shows a direct hover archive button on completed threads and omits it while running", async () => {
+    const onArchive = vi.fn();
+    await render([
+      rowProps({ thread: thread("completed"), onArchive }),
+      rowProps({ thread: thread("running", { runtime: { status: "running" } }), onArchive }),
+    ]);
+    const [completedRow, runningRow] = compactRows();
+    const archiveButton = completedRow?.querySelector<HTMLButtonElement>(
+      "[data-testid='sidebar-row-archive-button']",
+    );
+    expect(archiveButton).not.toBeNull();
+    expect(runningRow?.querySelector("[data-testid='sidebar-row-archive-button']")).toBeNull();
+
+    await act(async () => archiveButton?.click());
+    expect(onArchive).toHaveBeenCalledTimes(1);
+    expect(onArchive).toHaveBeenCalledWith({ environmentId, threadId: "completed" });
+    expect(spies.onThreadClick).not.toHaveBeenCalled();
+  });
+
+  it("renders the thread provider icon on both flat session rows and single-line rows", async () => {
+    const providerEntryByInstanceId = new Map([
+      [
+        "antigravity",
+        {
+          instanceId: "antigravity",
+          driverKind: "antigravity",
+          enabled: true,
+          displayName: "Antigravity",
+          accentColor: undefined,
+          acpRegistryAgentId: undefined,
+          acpRegistryIconUrl: undefined,
+          models: [],
+        },
+      ],
+    ]) as unknown as NonNullable<SidebarCompactThreadRowProps["providerEntryByInstanceId"]>;
+    const withProvider = (id: string) =>
+      thread(id, {
+        modelSelection: {
+          instanceId: "antigravity",
+          provider: "antigravity",
+          model: "gemini-2.5-pro",
+        },
+        providerInstanceHistory: [],
+      });
+    await render([
+      rowProps({
+        thread: withProvider("flat-session"),
+        showProjectBadge: true,
+        providerEntryByInstanceId,
+      }),
+      rowProps({
+        thread: withProvider("folder-session"),
+        variant: "folder",
+        providerEntryByInstanceId,
+      }),
+      rowProps({
+        thread: withProvider("no-map"),
+        showProjectBadge: true,
+      }),
+    ]);
+    const [flatRow, folderRow, noMapRow] = compactRows();
+    expect(flatRow?.querySelector("[data-testid='sidebar-row-provider-icon']")).not.toBeNull();
+    expect(folderRow?.querySelector("[data-testid='sidebar-row-provider-icon']")).not.toBeNull();
+    expect(noMapRow?.querySelector("[data-testid='sidebar-row-provider-icon']")).toBeNull();
   });
 });

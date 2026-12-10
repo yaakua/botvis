@@ -62,16 +62,25 @@ export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(pro
             isEmphasized
               ? "font-semibold text-foreground"
               : "font-normal text-sidebar-foreground/85 group-hover/pinned-project:text-sidebar-foreground",
+            isEmphasized && (props.canUnpin ? "pr-10" : "pr-4"),
           )}
         >
           {project.displayName}
         </span>
         <PinIcon
           aria-hidden
-          className="size-3 shrink-0 text-sidebar-muted-foreground/60 transition-opacity group-hover/pinned-project:opacity-0 group-focus-within/pinned-project:opacity-0 pointer-coarse:opacity-0"
+          className={cn(
+            "size-3 shrink-0 text-sidebar-muted-foreground/60 transition-opacity group-hover/pinned-project:opacity-0 group-focus-within/pinned-project:opacity-0 pointer-coarse:opacity-0",
+            isEmphasized && "opacity-0",
+          )}
         />
       </button>
-      <span className="absolute inset-y-0 right-1.5 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/pinned-project:opacity-100 pointer-coarse:opacity-100">
+      <span
+        className={cn(
+          "absolute inset-y-0 right-1.5 flex items-center gap-0.5 focus-within:opacity-100 group-hover/pinned-project:opacity-100 pointer-coarse:opacity-100",
+          isEmphasized ? "opacity-100" : "opacity-0",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger
             render={

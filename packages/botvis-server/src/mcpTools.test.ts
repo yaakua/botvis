@@ -12,6 +12,8 @@ import { ProjectStoreV2, ThreadManagementService } from "../../../apps/server/sr
 
 import { buildChatTurnPrompt, buildProjectTaskPrompt } from "./chatBridge.ts";
 import {
+  createBotvisSchedule,
+  deleteBotvisSchedule,
   dispatchBotvisBotTask,
   dispatchBotvisProjectTask,
   listBotvisQuickCommands,
@@ -639,6 +641,60 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(() =>
             updateBotvisSchedule(cp, { scheduleId: sched.id, cron: "not-a-cron" }, opsBot.id),
           ).toThrow(/5-field cron/i);
+
+          // 5. botvis_create_schedule / botvis_delete_schedule: create with defaults & explicit project names, then delete
+          const created = createBotvisSchedule(
+            cp,
+            {
+              name: "每日巡检 08:30",
+              promptTemplate: "检查线上服务健康状态并汇报异常。",
+              cron: "30 8 * * *",
+              timezone: "Asia/Shanghai",
+              targetProjectIds: ["alpha-web"],
+            },
+            opsBot.id,
+          );
+          expect(created.ok).toBe(true);
+          expect(created.schedule.botId).toBe(opsBot.id);
+          expect(created.schedule.enabled).toBe(true);
+          expect(created.schedule.projectScopeMode).toBe("explicit");
+          expect(created.schedule.targetProjectIds).toHaveLength(1);
+          expect(cp.store.schedules.getSchedule(created.schedule.id)?.name).toBe("每日巡检 08:30");
+          expect(events.some((e) => e.type === "schedule.created")).toBe(true);
+
+          expect(() =>
+            createBotvisSchedule(
+              cp,
+              {
+                name: "缺少 Bot",
+                promptTemplate: "test",
+                cron: "0 9 * * *",
+              },
+              null,
+            ),
+          ).toThrow(/botId.*required/i);
+
+          expect(() =>
+            createBotvisSchedule(
+              cp,
+              {
+                name: "非法 Cron",
+                promptTemplate: "test",
+                cron: "bad",
+              },
+              opsBot.id,
+            ),
+          ).toThrow(/5-field cron/i);
+
+          const deleted = deleteBotvisSchedule(cp, { scheduleId: "每日巡检 08:30" }, opsBot.id);
+          expect(deleted.ok).toBe(true);
+          expect(deleted.deletedId).toBe(created.schedule.id);
+          expect(cp.store.schedules.getSchedule(created.schedule.id)).toBeNull();
+          expect(events.some((e) => e.type === "schedule.deleted")).toBe(true);
+
+          expect(() =>
+            deleteBotvisSchedule(cp, { scheduleId: created.schedule.id }, opsBot.id),
+          ).toThrow(/Unknown schedule/i);
         } finally {
           unsubscribe();
           cp.close();

@@ -146,6 +146,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readThreadProviderThreads,
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
@@ -207,7 +208,9 @@ import {
   filterSidebarThreadsBySettledEnvironment,
   describeWorkspaceWaiting,
   SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT,
+  SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
   partitionSidebarProjectFolders,
+  partitionSidebarProjectThreads,
   resolveSidebarListVisibility,
   resolveSidebarThreadSection,
   searchSidebarProjects,
@@ -291,6 +294,7 @@ import {
   DEFAULT_SIDEBAR_THREAD_SORT_MODE,
   filterSidebarThreads,
   sortSidebarProjectFolders,
+  sortSidebarProjectThreads,
   SIDEBAR_THREAD_FILTER_STORAGE_KEY,
   SIDEBAR_THREAD_LIST_MODE_STORAGE_KEY,
   SIDEBAR_THREAD_SORT_MODE_STORAGE_KEY,
@@ -405,6 +409,7 @@ const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Ma
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
 const EMPTY_PROJECT_GROUPS: readonly SidebarProjectSnapshot[] = [];
 const EMPTY_PROJECT_SCOPE_KEYS: readonly string[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
@@ -516,6 +521,7 @@ function useSidebarThreads(input: {
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
   readonly showAllProjectFolders?: boolean;
+  readonly expandedProjectThreadKeys?: ReadonlySet<string>;
   readonly threadFilter?: {
     readonly mode: SidebarThreadFilterMode;
     readonly sortMode: SidebarThreadSortMode;
@@ -535,6 +541,7 @@ function useSidebarThreads(input: {
     folderGroups,
     keepEmptyFolders: keepEmpty,
     showAllProjectFolders = true,
+    expandedProjectThreadKeys = EMPTY_STRING_SET,
     threadFilter = null,
   } = input;
   const settledEnvironmentIds = useSettledEnvironmentIds();
@@ -617,7 +624,13 @@ function useSidebarThreads(input: {
       : {
           threads: unfilteredActiveThreads,
           hiddenCount: 0,
-          counts: { total: unfilteredActiveThreads.length, running: 0, attention: 0 },
+          counts: {
+            total: unfilteredActiveThreads.length,
+            running: 0,
+            attention: 0,
+            awaitingAction: 0,
+            unread: 0,
+          },
         };
   const activeThreads = activeFilterResult.threads;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
@@ -665,19 +678,35 @@ function useSidebarThreads(input: {
             )
           : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty)
         ).map((folder) => {
+          const sortedThreads = sortSidebarProjectThreads(folder.threads, localLastVisitedAtById);
           const collapsed =
             !isActiveStatusFilter &&
             !resolveProjectExpanded(projectExpandedById, sidebarFolderExpansionKeys(folder.group));
+          const allThreadsExpanded = expandedProjectThreadKeys.has(folder.group.projectKey);
+          const partitionedThreads = collapsed
+            ? null
+            : partitionSidebarProjectThreads({
+                threads: sortedThreads,
+                showAll: allThreadsExpanded || isActiveStatusFilter,
+                routeThreadKey: routeRowThreadKey,
+                selectedThreadKeys,
+              });
           return {
             group: folder.group,
             collapsed,
             // A closed folder still shows the open thread, and hints at the rest.
             threads: collapsed
-              ? routeThreadOnly(folder.threads, routeRowThreadKey)
-              : folder.threads,
+              ? routeThreadOnly(sortedThreads, routeRowThreadKey)
+              : partitionedThreads!.visibleThreads,
             hiddenThreads: collapsed
-              ? folder.threads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
+              ? sortedThreads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
               : EMPTY_THREADS,
+            hiddenThreadCount: collapsed ? 0 : partitionedThreads!.hiddenCount,
+            canCollapseThreads:
+              !collapsed &&
+              !isActiveStatusFilter &&
+              allThreadsExpanded &&
+              sortedThreads.length > SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
           };
         });
   const partitionedProjectFolders =
@@ -1295,6 +1324,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const [showAllProjectFolders, setShowAllProjectFolders] = useState(false);
+  const [expandedProjectThreadKeys, setExpandedProjectThreadKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleProjectFolderThreadsExpanded = (projectKey: string, expanded: boolean) => {
+    setExpandedProjectThreadKeys((current) => {
+      if (current.has(projectKey) === expanded) return current;
+      const next = new Set(current);
+      if (expanded) {
+        next.add(projectKey);
+      } else {
+        next.delete(projectKey);
+      }
+      return next;
+    });
+  };
   const [locatedProjectKey, setLocatedProjectKey] = useState<string | null>(null);
   const [, setThreadsSectionOpen] = useSidebarThreadsOpen();
   const computerScope = useSidebarComputerScope();
@@ -1611,6 +1655,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             !group.isScratch)
         : scopedProjectGroups.length > 0 || (!group.archived && !group.isScratch),
     showAllProjectFolders,
+    expandedProjectThreadKeys,
     threadFilter: hasBotvisFeature
       ? { mode: threadFilterMode, sortMode: threadSortMode, retainedThreadKeys }
       : null,
@@ -3378,7 +3423,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
-        const nativeSession = resolveThreadNativeSession(thread);
+        const nativeSession = resolveThreadNativeSession(
+          thread,
+          readThreadProviderThreads(threadRef),
+        );
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
@@ -3387,14 +3435,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               branch: thread.branch ?? null,
-              // An archived project is not a filter choice.
-              projectFilter:
-                threadProjectGroup && !threadProjectGroup.archived
-                  ? {
-                      label: threadProjectGroup.displayName,
-                      isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
-                    }
-                  : null,
               isPinned,
               isSettled,
               autoSettleEnabled: thread.autoSettleDisabledAt == null,
@@ -3444,15 +3484,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
-          case "filter-by-project":
-            if (threadProjectGroup) {
-              setProjectScopeKeys(
-                projectScopeKeys.includes(threadProjectGroup.projectKey)
-                  ? []
-                  : [threadProjectGroup.projectKey],
-              );
-            }
-            return;
           case "project-settings":
             if (threadProjectGroup)
               openProjectSettings(threadProjectGroup, {
@@ -3732,6 +3763,35 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
   const useFixedProjectListHeader = hasBotvisFeature && !sidebarCompact && !isBotvisBotsView;
+  const handleQuickArchiveThread = useStableCallback((threadRef: ScopedThreadRef) => {
+    void (async () => {
+      const threadKey = scopedThreadKey(threadRef);
+      const thread =
+        threadByKeyRef.current.get(threadKey) ??
+        searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
+      if (!thread) return;
+      if (!checkThreadOperations([thread])) return;
+      if (!threadRuntimeCanArchive(thread.runtime)) return;
+      let didArchive = false;
+      const result = await archiveThread(threadRef, {
+        onArchived: () => {
+          didArchive = true;
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: didArchive
+              ? gt("Thread archived, but navigation failed")
+              : gt("Failed to archive thread"),
+            description: errorToastDescription(error),
+          }),
+        );
+      }
+    })();
+  });
   const renderThreadRow = (
     thread: EnvironmentThreadShell,
     section: SidebarSection,
@@ -3826,6 +3886,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         onUnsnooze={attemptUnsnooze}
         onUnpin={attemptUnpin}
         onAcknowledgeWoke={acknowledgeWoke}
+        onArchive={handleQuickArchiveThread}
         onFileDropThreads={handleThreadFileDrop}
       />
     );
@@ -4408,6 +4469,50 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   ),
                                 );
                               }
+                              if (folder.hiddenThreadCount > 0 || folder.canCollapseThreads) {
+                                const showMore = folder.hiddenThreadCount > 0;
+                                items.push(
+                                  <li
+                                    key={`project-folder-threads:${folder.group.projectKey}:toggle`}
+                                    className="list-none pb-0.5"
+                                  >
+                                    <button
+                                      type="button"
+                                      data-sidebar-row={
+                                        showMore
+                                          ? `project-folder-threads:${folder.group.projectKey}:more`
+                                          : `project-folder-threads:${folder.group.projectKey}:less`
+                                      }
+                                      data-sidebar-parent={sidebarFolderRowId(
+                                        folder.group.projectKey,
+                                      )}
+                                      onClick={() => {
+                                        toggleProjectFolderThreadsExpanded(
+                                          folder.group.projectKey,
+                                          showMore,
+                                        );
+                                      }}
+                                      className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) ps-6 pe-2 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                    >
+                                      <ChevronDownIcon
+                                        aria-hidden
+                                        className={cn(
+                                          "size-3.5 shrink-0 transition-transform",
+                                          !showMore && "rotate-180",
+                                        )}
+                                      />
+                                      {showMore ? (
+                                        gt(
+                                          "{count, plural, one {Show {count} more thread} other {Show {count} more threads}}",
+                                          { count: folder.hiddenThreadCount },
+                                        )
+                                      ) : (
+                                        <T>Show fewer threads</T>
+                                      )}
+                                    </button>
+                                  </li>,
+                                );
+                              }
                             }
                             if (
                               hiddenProjectFolderCount > 0 ||
@@ -4778,7 +4883,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} />
+      <SidebarChromeHeader
+        isElectron={isElectron}
+        hideVersionBadge={isBotvisBotsView && !sidebarCompact}
+      />
       {isBotvisBotsView && !sidebarCompact ? (
         <div
           ref={sidebarContentRef}

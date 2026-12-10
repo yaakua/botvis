@@ -1,3 +1,4 @@
+import { resolveCliMirrorBaseUrl } from "@t3tools/shared/cliMirror";
 import { deviceToolMaintenanceScript } from "./deviceToolMaintenance.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 
@@ -28,6 +29,7 @@ const owner = ${JSON.stringify(owner)};
 const mode = ${JSON.stringify(mode)};
 const hubVersion = ${JSON.stringify(DEVICE_HUB_VERSION)};
 const agentVersion = ${JSON.stringify(AGENT_DEVICE_VERSION)};
+const mirrorBaseUrl = ${JSON.stringify(resolveCliMirrorBaseUrl(process.env))};
 ` +
   deviceToolMaintenanceScript +
   String.raw`
@@ -35,6 +37,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
+const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const root = path.join(os.homedir(), '.t3', 'device');
 const state = path.join(root, 'hosts', owner);
@@ -107,6 +110,31 @@ async function acquireLock(lock, complete = () => false) {
     }
   }
 }
+async function installFromMirror(staging, name, version, entry) {
+  if (!mirrorBaseUrl || typeof fetch !== 'function') return false;
+  const archive = path.join(staging, '.download.tar.gz');
+  try {
+    const manifestRes = await fetch(mirrorBaseUrl + '/device-tools/' + name + '/v' + version + '/manifest.json', { signal: AbortSignal.timeout(30000) });
+    if (!manifestRes.ok) return false;
+    const manifest = await manifestRes.json();
+    if (!manifest || manifest.name !== name || manifest.version !== version || !manifest.targets) return false;
+    const asset = manifest.targets[process.platform + '-' + process.arch] || manifest.targets.any;
+    if (!asset || typeof asset.url !== 'string' || typeof asset.sha256 !== 'string' || typeof asset.archiveBytes !== 'number') return false;
+    const res = await fetch(asset.url, { signal: AbortSignal.timeout(600000) });
+    if (!res.ok) return false;
+    const buf = Buffer.from(await res.arrayBuffer());
+    const digest = crypto.createHash('sha256').update(buf).digest('hex');
+    if (buf.byteLength !== asset.archiveBytes || digest !== asset.sha256.toLowerCase()) return false;
+    fs.writeFileSync(archive, buf, { mode: 0o600 });
+    const extracted = run('tar', ['-xzf', archive, '-C', staging], { timeout: 600000 });
+    if (extracted.status !== 0) return false;
+    return fs.existsSync(path.join(staging, 'node_modules', name, entry));
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(archive, { force: true });
+  }
+}
 async function install(name, version, entry) {
   const dir = path.join(root, 'tools', name + '@' + version);
   const file = path.join(dir, 'node_modules', name, entry);
@@ -120,9 +148,13 @@ async function install(name, version, entry) {
   try {
     if (complete()) return file;
     staging = fs.mkdtempSync(path.join(path.dirname(dir), '.install-'));
-    const result = run('npm', ['install', '--prefix', staging, '--no-fund', '--no-audit', name + '@' + version], { timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
-    if (result.status !== 0) throw Error('Installing ' + name + ': ' + (result.error?.message || result.stderr?.slice(-2000)));
-    if (!fs.existsSync(path.join(staging, 'node_modules', name, entry))) throw Error('Missing installed entry for ' + name);
+    const mirrored = await installFromMirror(staging, name, version, entry);
+    if (!mirrored) {
+      fs.rmSync(path.join(staging, 'node_modules'), { recursive: true, force: true });
+      const result = run('npm', ['install', '--prefix', staging, '--no-fund', '--no-audit', name + '@' + version], { timeout: 600000, maxBuffer: 8 * 1024 * 1024 });
+      if (result.status !== 0) throw Error('Installing ' + name + ': ' + (result.error?.message || result.stderr?.slice(-2000)));
+      if (!fs.existsSync(path.join(staging, 'node_modules', name, entry))) throw Error('Missing installed entry for ' + name);
+    }
     fs.writeFileSync(path.join(staging, '.install-complete'), version);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.renameSync(staging, dir);

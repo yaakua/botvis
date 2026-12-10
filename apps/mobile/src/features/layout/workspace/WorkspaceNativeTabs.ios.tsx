@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { useMessages } from "gt-react-native";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
 import {
@@ -237,7 +238,12 @@ export function WorkspaceNativeTabs(props: {
             setProvenance(nativeEvent.provenance);
             if (nativeEvent.actionOrigin === "programmatic-js") return;
             const tab = workspaceTabForNativeSlot(primaryTabs, nativeEvent.selectedScreenKey);
-            if (tab) selectTab(tab);
+            if (tab) {
+              selectTab(tab);
+              if (workspace.handleTabBarPress(tab)) {
+                void Haptics.selectionAsync().catch(() => {});
+              }
+            }
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {
@@ -274,6 +280,12 @@ export function WorkspaceNativeTabs(props: {
                 title=""
                 badgeValue={badge?.badgeText ?? undefined}
                 tabBarItemAccessibilityLabel={accessibilityLabel}
+                specialEffects={{
+                  repeatedTabSelection: {
+                    popToRoot: true,
+                    scrollToTop: false,
+                  },
+                }}
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
                   contentReady: mountedSlots.has(slot),

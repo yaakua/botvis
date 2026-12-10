@@ -13,6 +13,7 @@ import {
   buildDefaultAgentModelSelectionForDriver,
   buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
+  buildDefaultRuntimeModeOverridePatch,
   buildProviderInstanceOverridePatch,
   resolveEffectiveDefaultAgentDriver,
   resolveRemoteOperateAccess,
@@ -321,6 +322,47 @@ describe("default agent settings helpers", () => {
             [siblingId]: {
               newWorktreesStartFromOrigin: true,
               defaultModelSelection: selection,
+            },
+          },
+        },
+        [projectId, siblingId],
+        undefined,
+      ),
+    ).toEqual({
+      [projectId]: null,
+      [siblingId]: { newWorktreesStartFromOrigin: true },
+    });
+  });
+
+  it("writes and clears project defaultRuntimeMode overrides cleanly", () => {
+    const siblingId = ProjectId.make("project-default-permissions-worktree");
+
+    expect(
+      buildDefaultRuntimeModeOverridePatch(
+        {
+          projectSettingsOverrides: {
+            [siblingId]: { newWorktreesStartFromOrigin: true },
+          },
+        },
+        [projectId, siblingId],
+        "approval-required",
+      ),
+    ).toEqual({
+      [projectId]: { defaultRuntimeMode: "approval-required" },
+      [siblingId]: {
+        newWorktreesStartFromOrigin: true,
+        defaultRuntimeMode: "approval-required",
+      },
+    });
+
+    expect(
+      buildDefaultRuntimeModeOverridePatch(
+        {
+          projectSettingsOverrides: {
+            [projectId]: { defaultRuntimeMode: "approval-required" },
+            [siblingId]: {
+              newWorktreesStartFromOrigin: true,
+              defaultRuntimeMode: "approval-required",
             },
           },
         },

@@ -102,12 +102,15 @@ export function formatBotPreviewText(raw: string | null | undefined): string | n
   return cleaned.length > 0 ? cleaned : null;
 }
 
+const RAW_INTERNAL_THREAD_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
+
 function formatMeaningfulConversationTitle(
   rawTitle: string | null | undefined,
   botName: string,
 ): string | null {
   const formatted = formatBotPreviewText(rawTitle);
   if (!formatted) return null;
+  if (RAW_INTERNAL_THREAD_TITLE_RE.test(formatted)) return null;
   const normalized = formatted.toLowerCase();
   if (GENERIC_CONVERSATION_TITLES.has(normalized)) return null;
   if (botName.trim().length > 0 && formatted === botName.trim()) return null;
@@ -223,6 +226,56 @@ export function extractLiveTurnProgressPreview(input: {
   return null;
 }
 
+export interface CachedThreadMessagePreview {
+  readonly text: string;
+  readonly updatedAt?: string | null | undefined;
+}
+
+function toIsoString(value: unknown): string | null {
+  if (typeof value === "string") {
+    return value.length > 0 ? value : null;
+  }
+  if (value && typeof value === "object") {
+    const rec = value as { epochMillis?: unknown; toJSON?: unknown };
+    if (typeof rec.epochMillis === "number" && Number.isFinite(rec.epochMillis)) {
+      return new Date(rec.epochMillis).toISOString();
+    }
+    if (typeof rec.toJSON === "function") {
+      const json = (rec.toJSON as () => unknown)();
+      if (typeof json === "string" && json.length > 0) {
+        return json;
+      }
+    }
+  }
+  return null;
+}
+
+export function extractLatestThreadMessagePreviewEntry(
+  messages?:
+    | ReadonlyArray<{
+        readonly role: string;
+        readonly text: string;
+        readonly updatedAt?: unknown;
+        readonly createdAt?: unknown;
+      }>
+    | undefined,
+): CachedThreadMessagePreview | null {
+  if (!messages || messages.length === 0) return null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === "system") continue;
+    const formatted = formatBotPreviewText(msg.text);
+    if (formatted) {
+      return {
+        text: formatted,
+        updatedAt: toIsoString(msg.updatedAt) ?? toIsoString(msg.createdAt),
+      };
+    }
+  }
+  return null;
+}
+
 export function extractLatestThreadMessagePreview(
   messages?:
     | ReadonlyArray<{
@@ -231,15 +284,7 @@ export function extractLatestThreadMessagePreview(
       }>
     | undefined,
 ): string | null {
-  if (!messages || messages.length === 0) return null;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (!msg) continue;
-    if (msg.role === "system") continue;
-    const formatted = formatBotPreviewText(msg.text);
-    if (formatted) return formatted;
-  }
-  return null;
+  return extractLatestThreadMessagePreviewEntry(messages)?.text ?? null;
 }
 
 export interface MergeBotsWithLiveThreadsInput {
@@ -248,7 +293,9 @@ export interface MergeBotsWithLiveThreadsInput {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
-  readonly cachedMessagePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
+  readonly cachedMessagePreviewByThreadKey?:
+    | Readonly<Record<string, CachedThreadMessagePreview | string | null>>
+    | undefined;
 }
 
 interface LiveBotThreadAggregate {
@@ -257,9 +304,13 @@ interface LiveBotThreadAggregate {
   attentionCount: number;
   bestRunningPreview: string | null;
   bestRunningSortMs: number;
+  bestRunningFallbackTitle: string | null;
+  bestRunningFallbackSortMs: number;
   bestLatestPreview: string | null;
   bestLatestMessageAt: string | null;
   bestLatestMessageMs: number;
+  bestFallbackPreview: string | null;
+  bestFallbackSortMs: number;
   bestLatestUpdatedAt: string | null;
   bestCompletedAt: string | null;
   bestCompletedStatus: "completed" | "failed" | null;
@@ -302,9 +353,13 @@ export function mergeBotsWithLiveThreads(
         attentionCount: 0,
         bestRunningPreview: null,
         bestRunningSortMs: -Infinity,
+        bestRunningFallbackTitle: null,
+        bestRunningFallbackSortMs: -Infinity,
         bestLatestPreview: null,
         bestLatestMessageAt: null,
         bestLatestMessageMs: -Infinity,
+        bestFallbackPreview: null,
+        bestFallbackSortMs: -Infinity,
         bestLatestUpdatedAt: null,
         bestCompletedAt: null,
         bestCompletedStatus: null,
@@ -344,8 +399,14 @@ export function mergeBotsWithLiveThreads(
 
     const latestVisibleText = formatBotPreviewText(thread.source.latestVisibleMessage?.text);
     const latestVisibleRole = thread.source.latestVisibleMessage?.role ?? null;
-    const cachedMessageText = formatBotPreviewText(cachedMessagePreviewByThreadKey?.[threadKey]);
-    const effectiveLatestText = latestVisibleText ?? cachedMessageText;
+    const rawCachedEntry = cachedMessagePreviewByThreadKey?.[threadKey] ?? null;
+    const cachedMessageText = formatBotPreviewText(
+      typeof rawCachedEntry === "string" ? rawCachedEntry : rawCachedEntry?.text,
+    );
+    const cachedMessageUpdatedAt =
+      rawCachedEntry && typeof rawCachedEntry === "object"
+        ? (rawCachedEntry.updatedAt ?? null)
+        : null;
 
     if (running) {
       const liveTurnPreview = formatBotPreviewText(livePreviewByThreadKey?.[threadKey]);
@@ -357,24 +418,42 @@ export function mergeBotsWithLiveThreads(
         (Number.isNaN(activityStartedMs) ||
           Number.isNaN(updatedMs) ||
           updatedMs >= activityStartedMs);
-      const botName = botNameById.get(botId) ?? "";
-      const fallbackTitle = formatMeaningfulConversationTitle(thread.title, botName);
       const candidatePreview =
         liveTurnPreview ??
         startingLabel ??
-        (latestVisibleIsFreshAssistant ? latestVisibleText : null) ??
-        fallbackTitle;
+        (latestVisibleIsFreshAssistant ? latestVisibleText : null);
 
       if (candidatePreview && sortMs >= agg.bestRunningSortMs) {
         agg.bestRunningPreview = candidatePreview;
         agg.bestRunningSortMs = sortMs;
       }
+
+      const botName = botNameById.get(botId) ?? "";
+      const fallbackTitle = formatMeaningfulConversationTitle(thread.title, botName);
+      if (fallbackTitle && sortMs >= agg.bestRunningFallbackSortMs) {
+        agg.bestRunningFallbackTitle = fallbackTitle;
+        agg.bestRunningFallbackSortMs = sortMs;
+      }
     }
 
-    if (effectiveLatestText && sortMs >= agg.bestLatestMessageMs) {
-      agg.bestLatestPreview = effectiveLatestText;
+    if (latestVisibleText && sortMs >= agg.bestLatestMessageMs) {
+      agg.bestLatestPreview = latestVisibleText;
       agg.bestLatestMessageAt = thread.updatedAt;
       agg.bestLatestMessageMs = sortMs;
+    } else if (cachedMessageText) {
+      if (cachedMessageUpdatedAt) {
+        const cachedMs = parseTimestampMs(cachedMessageUpdatedAt);
+        const cachedSortMs = Number.isNaN(cachedMs) ? -Infinity : cachedMs;
+        if (cachedSortMs >= agg.bestLatestMessageMs) {
+          agg.bestLatestPreview = cachedMessageText;
+          agg.bestLatestMessageAt = cachedMessageUpdatedAt;
+          agg.bestLatestMessageMs = cachedSortMs;
+        }
+      }
+      if (sortMs >= agg.bestFallbackSortMs) {
+        agg.bestFallbackPreview = cachedMessageText;
+        agg.bestFallbackSortMs = sortMs;
+      }
     }
 
     if (
@@ -402,10 +481,15 @@ export function mergeBotsWithLiveThreads(
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
     const nextPreview =
       nextRunning > 0
-        ? (live.bestRunningPreview ?? bot.lastMessagePreview ?? live.bestLatestPreview ?? null)
+        ? (live.bestRunningPreview ??
+          bot.lastMessagePreview ??
+          live.bestLatestPreview ??
+          live.bestFallbackPreview ??
+          live.bestRunningFallbackTitle ??
+          null)
         : liveHasNewerMessage && live.bestLatestPreview
           ? live.bestLatestPreview
-          : (bot.lastMessagePreview ?? live.bestLatestPreview ?? null);
+          : (bot.lastMessagePreview ?? live.bestLatestPreview ?? live.bestFallbackPreview ?? null);
     const nextLastMessageAt = pickLaterIso(
       bot.lastMessageAt,
       live.bestLatestMessageAt ?? live.bestLatestUpdatedAt,
@@ -793,10 +877,9 @@ export function normalizeBotSidebarPreferences(
   };
 }
 
-export function orderBotsStably<T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> }>(
-  entries: ReadonlyArray<T>,
-  botOrder: ReadonlyArray<string>,
-): T[] {
+export function orderBotsStably<
+  T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> },
+>(entries: ReadonlyArray<T>, botOrder: ReadonlyArray<string>): T[] {
   const indexById = new Map<string, number>();
   for (let i = 0; i < botOrder.length; i += 1) {
     const id = botOrder[i];
@@ -977,10 +1060,7 @@ export interface PartitionedBotSidebar<T> {
  */
 export function partitionBotsForSidebar<
   T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> },
->(
-  entries: ReadonlyArray<T>,
-  preferences: BotSidebarPreferences,
-): PartitionedBotSidebar<T> {
+>(entries: ReadonlyArray<T>, preferences: BotSidebarPreferences): PartitionedBotSidebar<T> {
   const normalizedPinned = normalizePinnedBotIds(preferences.pinnedBotIds);
   const normalizedLayout = normalizeBotSidebarLayout(preferences.layout);
   const pinnedSet = new Set(normalizedPinned);

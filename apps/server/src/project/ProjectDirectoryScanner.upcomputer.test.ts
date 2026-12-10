@@ -276,4 +276,101 @@ describe("ProjectDirectoryScanner", () => {
         ]);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "groups multi-platform umbrella folders and nests subprojects under detected parents",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "project-dir-multi-" });
+        const root = path.join(sandbox, "mobile-apps");
+
+        // Case 1: Umbrella folder with no root manifest, only ios (XcodeGen) + android (Gradle)
+        const umbrella = path.join(root, "chimewhim");
+        yield* writeFile(
+          path.join(umbrella, "ios", "project.yml"),
+          "name: ChimeWhim\ntargets:\n  ChimeWhim:\n    type: application\n",
+        );
+        yield* writeFile(
+          path.join(umbrella, "android", "settings.gradle.kts"),
+          'rootProject.name = "ChimeWhim"\n',
+        );
+
+        // Case 2: Root git + expo project containing ios + android subprojects
+        const expoApp = path.join(root, "expo-app");
+        yield* writeFile(
+          path.join(expoApp, ".git", "config"),
+          '[remote "origin"]\n\turl = https://github.com/acme/expo-app.git\n',
+        );
+        yield* writeFile(
+          path.join(expoApp, "package.json"),
+          JSON.stringify({ name: "expo-app", dependencies: { expo: "^53.0.0" } }),
+        );
+        yield* fs.makeDirectory(path.join(expoApp, "ios", "ExpoApp.xcodeproj"), {
+          recursive: true,
+        });
+        yield* writeFile(
+          path.join(expoApp, "android", "settings.gradle"),
+          "rootProject.name='a'\n",
+        );
+
+        // Case 3: Generic collection directory with unrelated services (must NOT synthesize parent)
+        yield* writeFile(
+          path.join(root, "services", "billing-rs", "Cargo.toml"),
+          '[package]\nname = "billing"\n',
+        );
+        yield* writeFile(path.join(root, "services", "auth-go", "go.mod"), "module auth\n");
+
+        // Depth 1: role-subdir peeking discovers chimewhim umbrella + expo-app with subprojects
+        const depth1 = yield* scanProjectDirectory(
+          { rootPath: root, maxDepth: 1 },
+          { homeDir: sandbox },
+        );
+        const depth1ByTitle = new Map(depth1.candidates.map((c) => [c.suggestedTitle, c]));
+        expect([...depth1ByTitle.keys()].sort()).toEqual(["chimewhim", "expo-app"]);
+
+        const chime1 = depth1ByTitle.get("chimewhim");
+        expect(chime1?.kind).toBe("multi-platform");
+        expect(chime1?.markers).toEqual(
+          expect.arrayContaining(["android", "ios", "gradle", "xcodegen"]),
+        );
+        expect(chime1?.subprojects?.map((s) => s.suggestedTitle)).toEqual([
+          "chimewhim / android",
+          "chimewhim / ios",
+        ]);
+
+        const expo1 = depth1ByTitle.get("expo-app");
+        expect(expo1?.kind).toBe("git");
+        expect(expo1?.subprojects?.map((s) => s.suggestedTitle)).toEqual([
+          "expo-app / android",
+          "expo-app / ios",
+        ]);
+
+        // Depth 2: keeps chimewhim & expo-app grouped, and lists services/* flat without merging
+        const depth2 = yield* scanProjectDirectory(
+          { rootPath: root, maxDepth: 2 },
+          { homeDir: sandbox },
+        );
+        expect(depth2.candidates.map((c) => c.suggestedTitle).sort()).toEqual([
+          "auth-go",
+          "billing-rs",
+          "chimewhim",
+          "expo-app",
+        ]);
+
+        // Direct scan of the multi-platform folder itself returns the synthesized umbrella project
+        const directScan = yield* scanProjectDirectory(
+          { rootPath: umbrella, maxDepth: 1 },
+          { homeDir: sandbox },
+        );
+        expect(directScan.candidates).toHaveLength(1);
+        expect(directScan.candidates[0]?.suggestedTitle).toBe("chimewhim");
+        expect(directScan.candidates[0]?.kind).toBe("multi-platform");
+        expect(directScan.candidates[0]?.subprojects?.map((s) => s.suggestedTitle)).toEqual([
+          "chimewhim / android",
+          "chimewhim / ios",
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

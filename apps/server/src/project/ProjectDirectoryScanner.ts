@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 import {
   type DiscoveredDirectoryProject,
   type DiscoveredDirectoryProjectKind,
+  type DiscoveredDirectorySubproject,
   ProjectDiscoveryError,
   type ProjectDiscoveryScanDirectoryInput,
   type ProjectDiscoveryScanDirectoryResult,
@@ -203,12 +204,18 @@ const FILE_SIGNALS: ReadonlyArray<
   ["nuxt", "nuxt.config.*", 0.85],
   ["svelte", "svelte.config.*", 0.8],
   ["electron", "electron-builder.*", 0.9],
+  ["capacitor", "capacitor.config.*", 0.85],
+  ["tauri", "tauri.conf.json", 0.9],
+  ["wails", "wails.json", 0.9],
   ["xcode", "*.xcodeproj", 0.95],
   ["xcode", "*.xcworkspace", 0.95],
+  ["xcode", "Project.swift", 0.85],
   ["swift", "Package.swift", 0.9],
   ["cocoapods", "Podfile", 0.7],
   ["gradle", "settings.gradle*", 0.9],
   ["gradle", "build.gradle*", 0.75],
+  ["harmonyos", "oh-package.json5", 0.9],
+  ["harmonyos", "build-profile.json5", 0.85],
   ["java", "pom.xml", 0.9],
   ["python", "pyproject.toml", 0.9],
   ["python", "requirements.txt", 0.65],
@@ -226,6 +233,415 @@ const FILE_SIGNALS: ReadonlyArray<
   ["monorepo", "nx.json", 0.75, true],
   ["monorepo", "lerna.json", 0.75, true],
 ];
+
+const SUBPROJECT_ROLE_NAMES = new Set<string>([
+  "ios",
+  "android",
+  "macos",
+  "windows",
+  "linux",
+  "desktop",
+  "mobile",
+  "watchos",
+  "tvos",
+  "visionos",
+  "harmony",
+  "harmonyos",
+  "ohos",
+  "flutter",
+  "rn",
+  "react-native",
+  "expo",
+  "capacitor",
+  "electron",
+  "tauri",
+  "wails",
+  "miniprogram",
+  "wechat",
+  "mp",
+  "h5",
+  "pwa",
+  "extension",
+  "chrome-extension",
+  "browser-extension",
+  "cli",
+  "sdk",
+  "web",
+  "app",
+  "client",
+  "frontend",
+  "fe",
+  "ui",
+  "admin",
+  "dashboard",
+  "portal",
+  "site",
+  "landing",
+  "docs",
+  "server",
+  "backend",
+  "be",
+  "api",
+  "worker",
+  "workers",
+  "gateway",
+  "relay",
+  "shared",
+  "common",
+  "core",
+  "contracts",
+  "proto",
+  "infra",
+  "deploy",
+  "k8s",
+]);
+
+const SUBPROJECT_ROLE_QUALIFIERS = new Set<string>([
+  "app",
+  "client",
+  "native",
+  "project",
+  "repo",
+  "service",
+  "src",
+  "code",
+]);
+
+const GENERIC_COLLECTION_DIR_NAMES = new Set<string>([
+  "workspace",
+  "workspaces",
+  "projects",
+  "repos",
+  "repositories",
+  "code",
+  "src",
+  "dev",
+  "github",
+  "gitlab",
+  "bitbucket",
+  "apps",
+  "services",
+  "packages",
+  "modules",
+  "libs",
+  "libraries",
+  "tools",
+  "demos",
+  "examples",
+  "samples",
+  "sandbox",
+  "playground",
+  "archive",
+  "mobile-apps",
+  "web-apps",
+  "desktop-apps",
+  "my-apps",
+  "work",
+  "personal",
+  "clients",
+]);
+
+const MAX_XCODEGEN_BYTES = 8 * 1024;
+
+function isGenericCollectionDirName(name: string): boolean {
+  return GENERIC_COLLECTION_DIR_NAMES.has(name.trim().toLowerCase());
+}
+
+function isSubprojectRoleName(childName: string, parentName: string): boolean {
+  const lower = childName.trim().toLowerCase();
+  if (lower.length === 0) return false;
+  if (SUBPROJECT_ROLE_NAMES.has(lower)) return true;
+
+  const parentLower = parentName.trim().toLowerCase();
+  if (parentLower.length > 0) {
+    for (const sep of ["-", "_", "."]) {
+      if (lower.startsWith(`${parentLower}${sep}`)) {
+        const suffix = lower.slice(parentLower.length + 1);
+        if (SUBPROJECT_ROLE_NAMES.has(suffix)) return true;
+      }
+      if (lower.endsWith(`${sep}${parentLower}`)) {
+        const prefix = lower.slice(0, lower.length - parentLower.length - 1);
+        if (SUBPROJECT_ROLE_NAMES.has(prefix)) return true;
+      }
+    }
+  }
+
+  const parts = lower.split(/[-_.]+/).filter((part) => part.length > 0);
+  if (parts.length === 2) {
+    const [first, second] = parts as [string, string];
+    if (
+      (SUBPROJECT_ROLE_NAMES.has(first) &&
+        (SUBPROJECT_ROLE_NAMES.has(second) || SUBPROJECT_ROLE_QUALIFIERS.has(second))) ||
+      (SUBPROJECT_ROLE_NAMES.has(second) && SUBPROJECT_ROLE_QUALIFIERS.has(first))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isStrictAncestor(path: Path.Path, ancestor: string, descendant: string): boolean {
+  const normalizedAncestor = path.resolve(ancestor);
+  const normalizedDescendant = path.resolve(descendant);
+  if (normalizedAncestor === normalizedDescendant) return false;
+  const prefix = normalizedAncestor.endsWith(path.sep)
+    ? normalizedAncestor
+    : `${normalizedAncestor}${path.sep}`;
+  return normalizedDescendant.startsWith(prefix);
+}
+
+function buildSubprojectSuggestedTitle(
+  path: Path.Path,
+  parentPath: string,
+  parentTitle: string,
+  childPath: string,
+  childDirName: string,
+): string {
+  const rel = path.relative(parentPath, childPath).replaceAll("\\", "/");
+  const relDisplay = rel.length > 0 ? rel : childDirName;
+  const lowerParent = parentTitle.toLowerCase();
+  const lowerChild = childDirName.toLowerCase();
+  if (
+    lowerChild.startsWith(`${lowerParent}-`) ||
+    lowerChild.startsWith(`${lowerParent}_`) ||
+    lowerChild.startsWith(`${lowerParent}.`)
+  ) {
+    return childDirName;
+  }
+  return `${parentTitle} / ${relDisplay}`;
+}
+
+function toSubprojectRecord(
+  path: Path.Path,
+  parentPath: string,
+  parentTitle: string,
+  child: DiscoveredDirectoryProject,
+): DiscoveredDirectorySubproject {
+  const directoryName = child.directoryName ?? (fileBasename(child.path) || child.suggestedTitle);
+  return {
+    path: child.path,
+    displayPath: child.displayPath,
+    suggestedTitle: buildSubprojectSuggestedTitle(
+      path,
+      parentPath,
+      parentTitle,
+      child.path,
+      directoryName,
+    ),
+    directoryName,
+    ...(child.packageName ? { packageName: child.packageName } : {}),
+    kind: child.kind,
+    markers: [...child.markers],
+    confidence: child.confidence,
+    ...(child.gitRemoteUrl ? { gitRemoteUrl: child.gitRemoteUrl } : {}),
+    alreadyAdded: child.alreadyAdded,
+    ...(child.existingProjectId ? { existingProjectId: child.existingProjectId } : {}),
+  };
+}
+
+function sortSubprojects(
+  subprojects: ReadonlyArray<DiscoveredDirectorySubproject>,
+): Array<DiscoveredDirectorySubproject> {
+  return [...subprojects].sort((a, b) => {
+    if (a.alreadyAdded !== b.alreadyAdded) return a.alreadyAdded ? 1 : -1;
+    const titleDiff = a.suggestedTitle.localeCompare(b.suggestedTitle);
+    if (titleDiff !== 0) return titleDiff;
+    return a.path.localeCompare(b.path);
+  });
+}
+
+function collectMultiPlatformMarkers(
+  children: ReadonlyArray<DiscoveredDirectoryProject>,
+): Array<string> {
+  const markers: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    markers.push(trimmed);
+  };
+
+  const childNames = children
+    .map((child) => child.directoryName ?? fileBasename(child.path))
+    .filter((name) => name.length > 0)
+    .sort((a, b) => a.localeCompare(b));
+  for (const name of childNames) {
+    add(name.toLowerCase());
+  }
+  for (const child of children) {
+    for (const marker of child.markers) {
+      add(marker);
+    }
+  }
+  return markers;
+}
+
+interface RawDiscoveredEntry {
+  readonly candidate: DiscoveredDirectoryProject;
+  readonly peekOnly: boolean;
+}
+
+function shouldSynthesizeMultiPlatformParent(
+  parentName: string,
+  entries: ReadonlyArray<RawDiscoveredEntry>,
+): boolean {
+  if (entries.length < 2) return false;
+  if (isGenericCollectionDirName(parentName)) return false;
+  const roleMatches = entries.filter((entry) =>
+    isSubprojectRoleName(
+      entry.candidate.directoryName ?? fileBasename(entry.candidate.path),
+      parentName,
+    ),
+  ).length;
+  return roleMatches >= 2 && roleMatches >= Math.ceil(entries.length * 0.67);
+}
+
+function organizeDiscoveredCandidates(input: {
+  readonly path: Path.Path;
+  readonly canonicalRoot: string;
+  readonly homeDir: string;
+  readonly existingByPath: ReadonlyMap<string, ProjectId>;
+  readonly rawCandidates: ReadonlyArray<RawDiscoveredEntry>;
+  readonly rootCandidate: DiscoveredDirectoryProject | undefined;
+}): Array<DiscoveredDirectoryProject> {
+  const { path, canonicalRoot, homeDir, existingByPath, rawCandidates, rootCandidate } = input;
+
+  // Step 1: Separate top-level detected candidates from descendants of already-detected ancestors.
+  const sortedByPathLen = [...rawCandidates].sort(
+    (a, b) => a.candidate.path.length - b.candidate.path.length,
+  );
+  const topLevelEntries: Array<RawDiscoveredEntry> = [];
+  const childrenByTopParent = new Map<string, Array<DiscoveredDirectoryProject>>();
+
+  for (const entry of sortedByPathLen) {
+    // Check if there is any already-detected strict ancestor (top-level or nested).
+    const ancestors = sortedByPathLen.filter(
+      (other) =>
+        other.candidate.path !== entry.candidate.path &&
+        isStrictAncestor(path, other.candidate.path, entry.candidate.path),
+    );
+    if (ancestors.length === 0) {
+      topLevelEntries.push(entry);
+      continue;
+    }
+    // Only attach direct-most subprojects (whose immediate detected ancestor is top-level).
+    const nearestAncestor = ancestors[ancestors.length - 1]!;
+    const isNearestTopLevel = topLevelEntries.some(
+      (top) => top.candidate.path === nearestAncestor.candidate.path,
+    );
+    if (isNearestTopLevel) {
+      const list = childrenByTopParent.get(nearestAncestor.candidate.path);
+      if (list) list.push(entry.candidate);
+      else childrenByTopParent.set(nearestAncestor.candidate.path, [entry.candidate]);
+    }
+  }
+
+  const withAttachedChildren: Array<RawDiscoveredEntry> = topLevelEntries.map((entry) => {
+    const attached = childrenByTopParent.get(entry.candidate.path);
+    if (!attached || attached.length === 0) return entry;
+    const parentTitle =
+      entry.candidate.directoryName ??
+      (fileBasename(entry.candidate.path) || entry.candidate.suggestedTitle);
+    const subprojects = sortSubprojects(
+      attached.map((child) => toSubprojectRecord(path, entry.candidate.path, parentTitle, child)),
+    );
+    return {
+      peekOnly: entry.peekOnly,
+      candidate: {
+        ...entry.candidate,
+        subprojects,
+      },
+    };
+  });
+
+  // Step 2: Group remaining sibling top-level entries by parent directory to synthesize
+  // multi-platform umbrella projects (e.g. `my-app/ios` + `my-app/android` -> `my-app`).
+  const byParentDir = new Map<string, Array<RawDiscoveredEntry>>();
+  for (const entry of withAttachedChildren) {
+    const parentDir = path.dirname(entry.candidate.path);
+    const group = byParentDir.get(parentDir);
+    if (group) group.push(entry);
+    else byParentDir.set(parentDir, [entry]);
+  }
+
+  const finalCandidates: Array<DiscoveredDirectoryProject> = [];
+  for (const [parentDir, entries] of byParentDir) {
+    const parentName = fileBasename(parentDir) || parentDir;
+    const isRootGroup = path.resolve(parentDir) === path.resolve(canonicalRoot);
+    const canSynthesizeRoot = isRootGroup && byParentDir.size === 1 && rootCandidate === undefined;
+
+    if (
+      (!isRootGroup || canSynthesizeRoot) &&
+      shouldSynthesizeMultiPlatformParent(parentName, entries)
+    ) {
+      const existingProjectId = existingByPath.get(normalizeProjectPathForComparison(parentDir));
+      const childCandidates = entries.map((entry) => entry.candidate);
+      const subprojects = sortSubprojects(
+        childCandidates.map((child) => toSubprojectRecord(path, parentDir, parentName, child)),
+      );
+      const maxConfidence = childCandidates.reduce(
+        (acc, child) => Math.max(acc, child.confidence),
+        0,
+      );
+      finalCandidates.push({
+        path: parentDir,
+        displayPath: toDisplayPath(path, homeDir, parentDir),
+        suggestedTitle: parentName,
+        directoryName: parentName,
+        kind: "multi-platform",
+        markers: collectMultiPlatformMarkers(childCandidates),
+        confidence: maxConfidence,
+        alreadyAdded: existingProjectId !== undefined,
+        ...(existingProjectId ? { existingProjectId } : {}),
+        subprojects,
+      });
+      continue;
+    }
+
+    // Not synthesized as a multi-platform parent: keep only regular (non-peekOnly) candidates.
+    for (const entry of entries) {
+      if (!entry.peekOnly) {
+        finalCandidates.push(entry.candidate);
+      }
+    }
+  }
+
+  // Step 3: Handle rootCandidate (depth 0).
+  if (rootCandidate !== undefined) {
+    if (finalCandidates.length === 0) {
+      finalCandidates.push(rootCandidate);
+    } else if (
+      finalCandidates.every(
+        (candidate) => path.resolve(path.dirname(candidate.path)) === path.resolve(canonicalRoot),
+      ) &&
+      shouldSynthesizeMultiPlatformParent(
+        rootCandidate.directoryName ?? fileBasename(canonicalRoot),
+        finalCandidates.map((candidate) => ({ candidate, peekOnly: false })),
+      )
+    ) {
+      const parentTitle =
+        rootCandidate.directoryName ??
+        (fileBasename(rootCandidate.path) || rootCandidate.suggestedTitle);
+      const subprojects = sortSubprojects(
+        finalCandidates.map((child) =>
+          toSubprojectRecord(path, rootCandidate.path, parentTitle, child),
+        ),
+      );
+      return [
+        {
+          ...rootCandidate,
+          subprojects,
+        },
+      ];
+    }
+  }
+
+  return finalCandidates;
+}
 
 const PACKAGE_MANIFEST_FILES = [
   "package.json",
@@ -312,6 +728,17 @@ async function detectProject(
       markers.add("terraform");
       totalWeight += 0.85;
       break;
+    }
+  }
+
+  if (files.has("project.yml")) {
+    const content = await boundedReadText(path.join(dirPath, "project.yml"), MAX_XCODEGEN_BYTES);
+    if (
+      content &&
+      /^\s*(?:targets|deploymentTarget|bundleIdPrefix|xcodeVersion)\s*:/m.test(content)
+    ) {
+      markers.add("xcodegen");
+      totalWeight += 0.9;
     }
   }
 
@@ -453,24 +880,26 @@ export const scanProjectDirectory = Effect.fn("ProjectDirectoryScanner.scanDirec
 
   const result = yield* Effect.tryPromise({
     try: async (): Promise<ProjectDiscoveryScanDirectoryResult> => {
-      const queue: Array<{ readonly dirPath: string; readonly depth: number }> = [
-        { dirPath: canonicalRoot, depth: 0 },
-      ];
+      const queue: Array<{
+        readonly dirPath: string;
+        readonly depth: number;
+        readonly peekOnly: boolean;
+      }> = [{ dirPath: canonicalRoot, depth: 0, peekOnly: false }];
       let queueIndex = 0;
       const visited = new Set<string>();
-      const candidates: Array<DiscoveredDirectoryProject> = [];
+      const rawCandidates: Array<RawDiscoveredEntry> = [];
       let rootCandidate: DiscoveredDirectoryProject | undefined;
       let scannedDirectories = 0;
       let truncated = false;
 
       while (queueIndex < queue.length) {
-        if (scannedDirectories >= maxScannedDirs || candidates.length >= maxCandidates) {
+        if (scannedDirectories >= maxScannedDirs || rawCandidates.length >= maxCandidates) {
           truncated = true;
           break;
         }
 
         const item = queue[queueIndex++]!;
-        if (item.depth > maxDepth) continue;
+        if (item.depth > maxDepth && !item.peekOnly) continue;
 
         let realPath: string;
         try {
@@ -508,10 +937,10 @@ export const scanProjectDirectory = Effect.fn("ProjectDirectoryScanner.scanDirec
           }
         }
 
+        const directoryName = fileBasename(realPath) || realPath;
         const detected = await detectProject(path, realPath, files, directories);
         if (detected) {
           const existingProjectId = existingByPath.get(normalizeProjectPathForComparison(realPath));
-          const directoryName = fileBasename(realPath) || realPath;
           const candidate: DiscoveredDirectoryProject = {
             path: realPath,
             displayPath: toDisplayPath(path, homeDir, realPath),
@@ -528,14 +957,37 @@ export const scanProjectDirectory = Effect.fn("ProjectDirectoryScanner.scanDirec
           if (item.depth === 0) {
             rootCandidate = candidate;
           } else {
-            candidates.push(candidate);
+            rawCandidates.push({ candidate, peekOnly: item.peekOnly });
           }
         }
 
-        if (item.depth < maxDepth) {
-          childCandidates.sort((a, b) => a.name.localeCompare(b.name));
-          for (const child of childCandidates) {
+        const shouldTraverseChildren = !item.peekOnly && item.depth < maxDepth;
+        const rolePeekChildren =
+          !shouldTraverseChildren &&
+          !item.peekOnly &&
+          item.depth === maxDepth &&
+          item.depth > 0 &&
+          !isGenericCollectionDirName(directoryName)
+            ? childCandidates.filter(
+                (child) =>
+                  !shouldExclude(child.name, excluded) &&
+                  isSubprojectRoleName(child.name, directoryName),
+              )
+            : [];
+        const childrenToEnqueue = shouldTraverseChildren
+          ? childCandidates
+          : rolePeekChildren.length >= 2
+            ? rolePeekChildren
+            : [];
+
+        if (childrenToEnqueue.length > 0) {
+          const isPeekTraversal = !shouldTraverseChildren;
+          const sortedChildren = [...childrenToEnqueue].sort((a, b) =>
+            a.name.localeCompare(b.name),
+          );
+          for (const child of sortedChildren) {
             if (shouldExclude(child.name, excluded)) continue;
+            if (child.name.endsWith(".xcodeproj") || child.name.endsWith(".xcworkspace")) continue;
             const childPath = path.join(realPath, child.name);
             if (child.isSymlink) {
               try {
@@ -547,14 +999,23 @@ export const scanProjectDirectory = Effect.fn("ProjectDirectoryScanner.scanDirec
                 continue;
               }
             }
-            queue.push({ dirPath: childPath, depth: item.depth + 1 });
+            queue.push({
+              dirPath: childPath,
+              depth: item.depth + 1,
+              peekOnly: isPeekTraversal,
+            });
           }
         }
       }
 
-      if (candidates.length === 0 && rootCandidate !== undefined) {
-        candidates.push(rootCandidate);
-      }
+      const candidates = organizeDiscoveredCandidates({
+        path,
+        canonicalRoot,
+        homeDir,
+        existingByPath,
+        rawCandidates,
+        rootCandidate,
+      });
 
       candidates.sort((a, b) => {
         if (a.alreadyAdded !== b.alreadyAdded) return a.alreadyAdded ? 1 : -1;

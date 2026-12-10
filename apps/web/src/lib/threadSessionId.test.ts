@@ -60,6 +60,41 @@ describe("resolveThreadNativeSession", () => {
     });
   });
 
+  it("falls back to the latest root providerThread when activeProviderThreadId is null", () => {
+    expect(
+      resolveThreadNativeSession(
+        {
+          activeProviderThreadId: null,
+          activeProviderNativeThreadRef: null,
+        },
+        [
+          {
+            id: ProviderThreadId.make("provider-thread-root"),
+            ownerNodeId: null,
+            nativeThreadRef: {
+              driver: ProviderDriverKind.make("antigravity"),
+              nativeId: "ag-root-session-99",
+              strength: "strong",
+            },
+          },
+          {
+            id: ProviderThreadId.make("provider-thread-subagent"),
+            ownerNodeId: "node-subagent-1" as never,
+            nativeThreadRef: {
+              driver: ProviderDriverKind.make("antigravity"),
+              nativeId: "ag-subagent-session-should-ignore",
+              strength: "strong",
+            },
+          },
+        ],
+      ),
+    ).toEqual({
+      id: "ag-root-session-99",
+      driver: ProviderDriverKind.make("antigravity"),
+      providerLabel: "Antigravity",
+    });
+  });
+
   it("returns null when no native session ID is assigned", () => {
     expect(resolveThreadNativeSession(null)).toBeNull();
     expect(

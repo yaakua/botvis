@@ -1073,6 +1073,37 @@ describe("ChatMarkdown copy", () => {
       [...pasted.querySelectorAll('ol[start="2"] > li')].map((item) => item.textContent),
     ).toEqual(["Configure", "Deploy"]);
   });
+
+  it("copies mouse-selected markdown content as plain text without markdown syntax", async () => {
+    setup();
+    await using screen = await renderText(
+      "## 标题\n\n- **主推**：`昨晚给对象出了10道题`\n- **备选**：`差点翻车`",
+    );
+    const root = screen.container.querySelector(".chat-markdown")!;
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const clipboardData = new DataTransfer();
+    const copyEvent = new ClipboardEvent("copy", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData,
+    });
+    root.dispatchEvent(copyEvent);
+
+    expect(copyEvent.defaultPrevented).toBe(true);
+    const plain = clipboardData.getData("text/plain");
+    expect(plain).toBe(selection.toString());
+    expect(plain).not.toContain("##");
+    expect(plain).not.toContain("**");
+    expect(plain).not.toContain("`");
+    expect(plain).toContain("主推");
+    expect(plain).toContain("昨晚给对象出了10道题");
+    expect(clipboardData.getData("text/html")).toBe("");
+  });
 });
 
 describe("ChatMarkdown file chip tooltips", () => {

@@ -11,7 +11,7 @@ import * as NodeStreamPromises from "node:stream/promises";
 const DEFAULT_BUCKET = "botvis-releases";
 const DEFAULT_PUBLIC_BASE_URL = "https://downloads.botvis.dev";
 const DEFAULT_PREFIX = "cli";
-const ALL_PROVIDERS = ["codex", "opencode", "antigravity", "claude"];
+const ALL_PROVIDERS = ["codex", "opencode", "antigravity", "claude", "device-tools"];
 
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const MUTABLE_CACHE_CONTROL = "public, max-age=300, must-revalidate";
@@ -50,6 +50,30 @@ const ANTIGRAVITY_TARGETS = [
 ];
 
 const CLAUDE_UPSTREAM_RELEASES_BASE = "https://downloads.claude.ai/claude-code-releases";
+
+const DEVICE_TOOL_VERSIONS_PATH = new URL(
+  "../apps/server/src/device/deviceToolVersions.json",
+  import.meta.url,
+);
+const DEVICE_TOOL_SPECS = [
+  {
+    name: "expo-device-hub",
+    entry: ["dist", "server", "cli.mjs"],
+    targets: [
+      { key: "darwin-arm64", os: "darwin", cpu: "arm64" },
+      { key: "darwin-x64", os: "darwin", cpu: "x64" },
+      { key: "linux-arm64", os: "linux", cpu: "arm64", libc: "glibc" },
+      { key: "linux-x64", os: "linux", cpu: "x64", libc: "glibc" },
+      { key: "win32-arm64", os: "win32", cpu: "arm64" },
+      { key: "win32-x64", os: "win32", cpu: "x64" },
+    ],
+  },
+  {
+    name: "agent-device",
+    entry: ["bin", "agent-device.mjs"],
+    targets: [{ key: "any" }],
+  },
+];
 
 function printUsage() {
   console.log(`Usage: node scripts/sync-cli-to-r2.mjs [options]
@@ -1185,6 +1209,192 @@ async function syncClaude(r2, args, workDir) {
   return { version: latestVersion, stableVersion };
 }
 
+function sha256File(filePath) {
+  const hash = NodeCrypto.createHash("sha256");
+  const buffer = NodeFS.readFileSync(filePath);
+  hash.update(buffer);
+  return {
+    sha256: hash.digest("hex").toLowerCase(),
+    bytes: buffer.byteLength,
+  };
+}
+
+async function syncDeviceTools(r2, args, workDir) {
+  console.log("\n=== Syncing Device Tools (expo-device-hub, agent-device) ===");
+  const versions = JSON.parse(NodeFS.readFileSync(DEVICE_TOOL_VERSIONS_PATH, "utf8"));
+  const syncedTools = {};
+
+  for (const spec of DEVICE_TOOL_SPECS) {
+    const version = versions[spec.name];
+    if (typeof version !== "string" || version.trim().length === 0) {
+      throw new Error(
+        `Missing pinned version for ${spec.name} in ${DEVICE_TOOL_VERSIONS_PATH.pathname}`,
+      );
+    }
+    const manifestKey = r2.objectKey(`device-tools/${spec.name}/v${version}/manifest.json`);
+    const existingManifest = !args.force ? await fetchJsonOrNull(r2.publicUrl(manifestKey)) : null;
+    const targetsManifest = {};
+    let uploadedCount = 0;
+
+    console.log(`  Tool: ${spec.name}@${version} (${spec.targets.length} target(s))`);
+
+    if (args.dryRun) {
+      const check = NodeChildProcess.spawnSync(
+        "npm",
+        ["view", `${spec.name}@${version}`, "version"],
+        { encoding: "utf8", timeout: 30_000 },
+      );
+      if (check.status !== 0 || check.stdout.trim() !== version) {
+        throw new Error(
+          `Upstream npm check failed for ${spec.name}@${version}: ${check.stderr || check.stdout}`,
+        );
+      }
+      for (const target of spec.targets) {
+        const fileName = `${spec.name}-${version}-${target.key}.tar.gz`;
+        const archiveKey = r2.objectKey(`device-tools/${spec.name}/v${version}/${fileName}`);
+        console.log(`  [dry-run] pack & upload ${archiveKey}`);
+        targetsManifest[target.key] = {
+          target: target.key,
+          fileName,
+          url: r2.publicUrl(archiveKey),
+          sha256: "0".repeat(64),
+          archiveBytes: 0,
+        };
+      }
+      r2.uploadString(
+        `${JSON.stringify({ name: spec.name, version, updatedAt: new Date().toISOString(), targets: targetsManifest }, null, 2)}\n`,
+        manifestKey,
+        { cacheControl: MUTABLE_CACHE_CONTROL, contentType: "application/json; charset=utf-8" },
+        workDir,
+      );
+      syncedTools[spec.name] = { version, targets: Object.keys(targetsManifest) };
+      continue;
+    }
+
+    for (const target of spec.targets) {
+      const fileName = `${spec.name}-${version}-${target.key}.tar.gz`;
+      const archiveKey = r2.objectKey(`device-tools/${spec.name}/v${version}/${fileName}`);
+      const existingTarget =
+        existingManifest?.version === version ? existingManifest.targets?.[target.key] : null;
+      const head = !args.force ? r2.headObject(archiveKey) : null;
+
+      if (
+        !args.force &&
+        head !== null &&
+        existingTarget &&
+        typeof existingTarget.sha256 === "string" &&
+        typeof existingTarget.archiveBytes === "number"
+      ) {
+        console.log(`  [skip] ${archiveKey} already present in R2`);
+        targetsManifest[target.key] = {
+          target: target.key,
+          fileName,
+          url: r2.publicUrl(archiveKey),
+          sha256: existingTarget.sha256,
+          archiveBytes: existingTarget.archiveBytes,
+        };
+        continue;
+      }
+
+      const stageDir = NodeFS.mkdtempSync(
+        NodePath.join(workDir, `device-${spec.name}-${target.key}-`),
+      );
+      const archivePath = NodePath.join(workDir, fileName);
+      try {
+        const npmArgs = ["install", "--prefix", stageDir, "--no-fund", "--no-audit", "--omit=dev"];
+        if (target.os) npmArgs.push(`--os=${target.os}`);
+        if (target.cpu) npmArgs.push(`--cpu=${target.cpu}`);
+        if (target.libc) npmArgs.push(`--libc=${target.libc}`);
+        npmArgs.push(`${spec.name}@${version}`);
+
+        console.log(`  Installing ${spec.name}@${version} for ${target.key} ...`);
+        const installResult = NodeChildProcess.spawnSync("npm", npmArgs, {
+          encoding: "utf8",
+          timeout: 10 * 60_000,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        if (installResult.status !== 0) {
+          throw new Error(
+            `npm install failed for ${spec.name}@${version} (${target.key}): ${(installResult.stderr || installResult.stdout || "").slice(-2000)}`,
+          );
+        }
+
+        const entryPath = NodePath.join(stageDir, "node_modules", spec.name, ...spec.entry);
+        if (!NodeFS.existsSync(entryPath)) {
+          throw new Error(`Missing expected entry point ${entryPath} after npm install.`);
+        }
+
+        const tarResult = NodeChildProcess.spawnSync(
+          "tar",
+          ["-czf", archivePath, "-C", stageDir, "node_modules"],
+          { encoding: "utf8", timeout: 5 * 60_000 },
+        );
+        if (tarResult.status !== 0) {
+          throw new Error(
+            `tar failed for ${spec.name}@${version} (${target.key}): ${tarResult.stderr || tarResult.stdout}`,
+          );
+        }
+
+        const { sha256, bytes } = sha256File(archivePath);
+        r2.uploadFile(archivePath, archiveKey, {
+          cacheControl: IMMUTABLE_CACHE_CONTROL,
+          contentType: "application/gzip",
+        });
+        uploadedCount += 1;
+
+        targetsManifest[target.key] = {
+          target: target.key,
+          fileName,
+          url: r2.publicUrl(archiveKey),
+          sha256,
+          archiveBytes: bytes,
+        };
+      } finally {
+        NodeFS.rmSync(stageDir, { recursive: true, force: true });
+        NodeFS.rmSync(archivePath, { force: true });
+      }
+    }
+
+    r2.uploadString(
+      `${JSON.stringify(
+        {
+          name: spec.name,
+          version,
+          updatedAt: new Date().toISOString(),
+          targets: targetsManifest,
+        },
+        null,
+        2,
+      )}\n`,
+      manifestKey,
+      { cacheControl: MUTABLE_CACHE_CONTROL, contentType: "application/json; charset=utf-8" },
+      workDir,
+    );
+
+    syncedTools[spec.name] = {
+      version,
+      uploadedCount,
+      targets: Object.keys(targetsManifest),
+    };
+  }
+
+  r2.uploadString(
+    `${JSON.stringify(
+      {
+        updatedAt: new Date().toISOString(),
+        tools: syncedTools,
+      },
+      null,
+      2,
+    )}\n`,
+    r2.objectKey("device-tools/latest.json"),
+    { cacheControl: MUTABLE_CACHE_CONTROL, contentType: "application/json; charset=utf-8" },
+    workDir,
+  );
+
+  return syncedTools;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const r2 = createR2Client(args);
@@ -1206,6 +1416,7 @@ async function main() {
     opencode: syncOpenCode,
     antigravity: syncAntigravity,
     claude: syncClaude,
+    "device-tools": syncDeviceTools,
   };
 
   try {

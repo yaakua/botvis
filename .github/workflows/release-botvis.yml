@@ -138,6 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           sparse-checkout: |
             /*
             !/.repos/
@@ -195,6 +196,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           sparse-checkout: |
             /*
             !/.repos/
@@ -523,6 +525,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           sparse-checkout: |
             /*
             !/.repos/
@@ -636,6 +639,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           sparse-checkout: |
             /*
             !/.repos/
@@ -746,6 +750,49 @@ jobs:
             done
           fi
 
+      - name: Update bilingual changelog.json on Cloudflare R2 (OTA-only release)
+        if: needs.prepare.outputs.desktop_mode != 'shell' && needs.prepare.outputs.mobile_mode != 'shell'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
+          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
+          RELEASE_NOTES_FALLBACK_MODEL: ${{ vars.RELEASE_NOTES_FALLBACK_MODEL || 'gpt-6.2-sol' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::warning::R2 credentials are not configured; skipping changelog.json upload."
+            exit 0
+          fi
+
+          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
+          node scripts/generate-bilingual-release-notes.mjs \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --release-type "ota" \
+            --current-tag "${TAG}" \
+            --output-md "ota-release-notes.md" \
+            --changelog-url "${R2_BASE}/changelog.json" \
+            --output-changelog "changelog.json"
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
+          export AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY}"
+          export AWS_DEFAULT_REGION="auto"
+
+          aws s3 cp "changelog.json" "s3://${R2_BUCKET}/changelog.json" \
+            --endpoint-url "${ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=300, must-revalidate"
+
   release:
     needs: [prepare, build, build-android]
     if: always() && needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode == 'shell' || needs.prepare.outputs.mobile_mode == 'shell') && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
@@ -765,12 +812,32 @@ jobs:
         with:
           node-version: "24"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/desktop-wails/go.mod
+          cache-dependency-path: apps/desktop-wails/go.sum
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
           pattern: botvis-release-*
           merge-multiple: true
+
+      - name: Build headless botvis-server binaries for SSH auto-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p server-binaries
+          cd apps/desktop-wails
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            out="../../server-binaries/botvis-server-${os}-${arch}"
+            echo "Building ${out} ..."
+            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/botvis-server
+            cp "${out}" "../../release-artifacts/botvis-server-${os}-${arch}"
+          done
 
       - name: Generate SHA256SUMS.txt
         shell: bash
@@ -779,24 +846,28 @@ jobs:
           (cd release-artifacts && sha256sum Botvis-* | sort -k2 > SHA256SUMS.txt)
           cat release-artifacts/SHA256SUMS.txt
 
-      - name: Generate release notes
+      - name: Generate bilingual release notes & changelog
         shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
+          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
+          RELEASE_NOTES_FALLBACK_MODEL: ${{ vars.RELEASE_NOTES_FALLBACK_MODEL || 'gpt-6.2-sol' }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.prepare.outputs.tag }}"
-          PREV_TAG="$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)"
-          {
-            echo "## Botvis ${{ needs.prepare.outputs.version }}"
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              echo "Changes since \`${PREV_TAG}\`:"
-              echo ""
-              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" --no-merges | head -n 40
-            else
-              git log -n 20 --pretty=format:"- %s" --no-merges
-            fi
-            echo ""
-          } > release-notes.md
+          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
+          node scripts/generate-bilingual-release-notes.mjs \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --release-type "shell" \
+            --current-tag "${TAG}" \
+            --output-md "release-notes.md" \
+            --changelog-url "${R2_BASE}/changelog.json" \
+            --output-changelog "changelog.json"
           cat release-notes.md
 
       - name: Create GitHub Release
@@ -852,6 +923,24 @@ jobs:
               --cache-control "public, max-age=31536000, immutable"
           done
 
+          if [ -d "server-binaries" ]; then
+            echo "Uploading headless botvis-server binaries to s3://${R2_BUCKET}/server/ ..."
+            for file in server-binaries/botvis-server-*; do
+              [ -f "$file" ] || continue
+              fname="$(basename "$file")"
+              aws s3 cp "$file" "s3://${R2_BUCKET}/server/v${VERSION}/${fname}" \
+                --endpoint-url "${ENDPOINT}" \
+                --content-type "application/octet-stream" \
+                --cache-control "public, max-age=31536000, immutable"
+              if [ "$CHANNEL" = "stable" ]; then
+                aws s3 cp "$file" "s3://${R2_BUCKET}/server/latest/${fname}" \
+                  --endpoint-url "${ENDPOINT}" \
+                  --content-type "application/octet-stream" \
+                  --cache-control "public, max-age=300, must-revalidate"
+              fi
+            done
+          fi
+
           MANIFEST_FILE="release-manifest-${CHANNEL}.json"
           MANIFEST_KEY="latest.json"
           if [ "$CHANNEL" = "nightly" ]; then
@@ -877,6 +966,13 @@ jobs:
             --endpoint-url "${ENDPOINT}" \
             --content-type "application/json; charset=utf-8" \
             --cache-control "public, max-age=60, must-revalidate"
+
+          if [ -f "changelog.json" ]; then
+            aws s3 cp "changelog.json" "s3://${R2_BUCKET}/changelog.json" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=300, must-revalidate"
+          fi
 
           echo "uploaded=true" >> "$GITHUB_OUTPUT"
           echo "base_download_url=${R2_VERSION_BASE}" >> "$GITHUB_OUTPUT"

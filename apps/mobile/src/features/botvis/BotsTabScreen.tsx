@@ -8,6 +8,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   TextInput,
   type TextInputInstance,
   View,
@@ -36,6 +37,7 @@ import { useSpringPressScale } from "../../components/ui/MotionPrimitives";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { SearchField } from "../../components/ui/SearchField";
 import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
@@ -45,7 +47,10 @@ import { environmentThreadDetails } from "../../state/threads";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
-import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import {
+  useWorkspaceTabScrollToTop,
+  useWorkspaceTabs,
+} from "../layout/workspace/WorkspaceTabsContext";
 import type { WorkspaceSearchTab } from "../layout/workspace/workspace-tabs-state";
 import { openSettings } from "../settings/settings-navigation";
 import { botvisMobileApi } from "./api";
@@ -55,7 +60,7 @@ import {
   DEFAULT_BOT_ID,
   createBotGroup,
   deleteBotGroup,
-  extractLatestThreadMessagePreview,
+  extractLatestThreadMessagePreviewEntry,
   extractLiveTurnProgressPreview,
   getBotGroupDepth,
   isBotCompletionUnread,
@@ -69,6 +74,7 @@ import {
   resolveBotRowStatus,
   toggleBotGroupCollapsed,
   type BotRowStatus,
+  type CachedThreadMessagePreview,
 } from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { CreateBotSheet } from "./CreateBotSheet";
@@ -176,8 +182,8 @@ function PulsingActivityDot(props: {
     transform: [{ scale: ringScale.value }],
   }));
 
-  const haloColor = props.kind === "running" ? "#34d399" : "#fbbf24";
-  const dotColor = props.kind === "running" ? "#10b981" : "#f59e0b";
+  const haloColor = props.kind === "running" ? "#38bdf8" : "#a1a1aa";
+  const dotColor = props.kind === "running" ? "#0ea5e9" : "#71717a";
 
   return (
     <View
@@ -257,7 +263,7 @@ function PulsingStatusDot(props: {
 function RunningSpinner(props: { readonly size?: number; readonly color?: string }) {
   const reducedMotion = useReducedMotion();
   const size = props.size ?? 11;
-  const color = props.color ?? "#10b981";
+  const color = props.color ?? "#0ea5e9";
   const rotation = useSharedValue(0);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives continuous rotating indicator in running preview subtitle
@@ -267,9 +273,7 @@ function RunningSpinner(props: { readonly size?: number; readonly color?: string
       return;
     }
     rotation.set(0);
-    rotation.set(
-      withRepeat(withTiming(360, { duration: 900, easing: Easing.linear }), -1, false),
-    );
+    rotation.set(withRepeat(withTiming(360, { duration: 900, easing: Easing.linear }), -1, false));
     return () => cancelAnimation(rotation);
   }, [reducedMotion, rotation]);
 
@@ -280,7 +284,10 @@ function RunningSpinner(props: { readonly size?: number; readonly color?: string
   return (
     <Animated.View
       pointerEvents="none"
-      style={[{ width: size, height: size, alignItems: "center", justifyContent: "center" }, spinStyle]}
+      style={[
+        { width: size, height: size, alignItems: "center", justifyContent: "center" },
+        spinStyle,
+      ]}
     >
       <Svg width={size} height={size} viewBox="0 0 16 16">
         <Circle
@@ -335,9 +342,12 @@ function BotAvatarCornerBadge(props: {
       return (
         <View
           pointerEvents="none"
-          className="absolute top-0 right-0 min-w-[16px] items-center justify-center rounded-full border-2 border-screen bg-[#e54826] px-1"
+          className="absolute top-0 right-0 min-w-[16px] items-center justify-center rounded-full border-2 border-screen bg-amber-500 px-1"
         >
-          <Text allowFontScaling={false} className="font-t3-bold text-[9px] leading-tight text-white">
+          <Text
+            allowFontScaling={false}
+            className="font-t3-bold text-[9px] leading-tight text-white"
+          >
             {count > 99 ? "99+" : String(count)}
           </Text>
         </View>
@@ -347,7 +357,7 @@ function BotAvatarCornerBadge(props: {
       <View
         pointerEvents="none"
         className={cn(
-          "absolute size-2.5 rounded-full border-2 border-screen bg-[#e54826]",
+          "absolute size-2.5 rounded-full border-2 border-screen bg-amber-500",
           props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
         )}
       />
@@ -358,7 +368,7 @@ function BotAvatarCornerBadge(props: {
     <View
       pointerEvents="none"
       className={cn(
-        "absolute size-2.5 rounded-full border-2 border-screen bg-sky-500",
+        "absolute size-2.5 rounded-full border-2 border-screen bg-emerald-500",
         props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
       )}
     />
@@ -375,9 +385,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "running") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5">
-        <PulsingStatusDot color="#10b981" pulse size={6} />
-        <Text textRole="micro" className="font-t3-medium text-emerald-500">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+        <PulsingStatusDot color="#0ea5e9" pulse size={6} />
+        <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
           {count > 1
             ? t("{count} Running", "{count} 处理中").replace("{count}", String(count))
             : t("Running", "处理中")}
@@ -388,9 +398,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "waiting") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5">
-        <PulsingStatusDot color="#f59e0b" pulse size={6} />
-        <Text textRole="micro" className="font-t3-medium text-amber-500">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-1.5 py-0.5">
+        <View className="size-1.5 shrink-0 rounded-full bg-foreground-tertiary" />
+        <Text textRole="micro" className="font-t3-medium text-foreground-muted">
           {count > 1
             ? t("{count} Waiting", "{count} 等待中").replace("{count}", String(count))
             : t("Waiting", "等待中")}
@@ -401,9 +411,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "attention") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-[#e54826]/12 px-1.5 py-0.5">
-        <View className="size-1.5 shrink-0 rounded-full bg-[#e54826]" />
-        <Text textRole="micro" className="font-t3-medium text-[#e54826]">
+      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+        <View className="size-1.5 shrink-0 rounded-full bg-adaptive-amber-700-400" />
+        <Text textRole="micro" className="font-t3-medium text-adaptive-amber-700-300">
           {count > 0
             ? t("{count} Action", "{count} 待处理").replace("{count}", String(count))
             : t("Action", "待处理")}
@@ -413,9 +423,9 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
   }
 
   return (
-    <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5">
-      <View className="size-1.5 shrink-0 rounded-full bg-sky-500" />
-      <Text textRole="micro" className="font-t3-medium text-sky-500">
+    <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+      <View className="size-1.5 shrink-0 rounded-full bg-adaptive-emerald-600-400" />
+      <Text textRole="micro" className="font-t3-medium text-adaptive-emerald-700-300">
         {t("Unread", "未读")}
       </Text>
     </View>
@@ -430,8 +440,12 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
   if (kind === "running") {
     return (
       <View className="flex-row items-center justify-center gap-1">
-        <PulsingStatusDot color="#10b981" pulse size={5} />
-        <Text textRole="micro" numberOfLines={1} className="font-t3-medium text-[10px] text-emerald-500">
+        <PulsingStatusDot color="#0ea5e9" pulse size={5} />
+        <Text
+          textRole="micro"
+          numberOfLines={1}
+          className="font-t3-medium text-[10px] text-adaptive-sky-700-300"
+        >
           {count > 1
             ? t("{count} running", "{count} 处理中").replace("{count}", String(count))
             : t("Running", "处理中")}
@@ -443,8 +457,12 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
   if (kind === "waiting") {
     return (
       <View className="flex-row items-center justify-center gap-1">
-        <PulsingStatusDot color="#f59e0b" pulse size={5} />
-        <Text textRole="micro" numberOfLines={1} className="font-t3-medium text-[10px] text-amber-500">
+        <View className="size-1.5 shrink-0 rounded-full bg-foreground-tertiary" />
+        <Text
+          textRole="micro"
+          numberOfLines={1}
+          className="font-t3-medium text-[10px] text-foreground-muted"
+        >
           {count > 1
             ? t("{count} waiting", "{count} 等待中").replace("{count}", String(count))
             : t("Waiting", "等待中")}
@@ -456,8 +474,12 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
   if (kind === "attention") {
     return (
       <View className="flex-row items-center justify-center gap-1">
-        <View className="size-1.5 shrink-0 rounded-full bg-[#e54826]" />
-        <Text textRole="micro" numberOfLines={1} className="font-t3-medium text-[10px] text-[#e54826]">
+        <View className="size-1.5 shrink-0 rounded-full bg-adaptive-amber-700-400" />
+        <Text
+          textRole="micro"
+          numberOfLines={1}
+          className="font-t3-medium text-[10px] text-adaptive-amber-700-300"
+        >
           {count > 0
             ? t("{count} pending", "{count} 待处理").replace("{count}", String(count))
             : t("Action", "待处理")}
@@ -468,8 +490,12 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
 
   return (
     <View className="flex-row items-center justify-center gap-1">
-      <View className="size-1.5 shrink-0 rounded-full bg-sky-500" />
-      <Text textRole="micro" numberOfLines={1} className="font-t3-medium text-[10px] text-sky-500">
+      <View className="size-1.5 shrink-0 rounded-full bg-adaptive-emerald-600-400" />
+      <Text
+        textRole="micro"
+        numberOfLines={1}
+        className="font-t3-medium text-[10px] text-adaptive-emerald-700-300"
+      >
         {t("Unread", "未读")}
       </Text>
     </View>
@@ -489,7 +515,7 @@ function PinnedBotTile(props: {
   const pressScale = useSpringPressScale(MOBILE_PRESS_SCALE.button, busy);
 
   return (
-    <View style={{ width: "33.3333%" }} className="p-1">
+    <View className="w-[84px]">
       <Animated.View style={pressScale.animatedStyle}>
         <Pressable
           accessibilityRole="button"
@@ -502,8 +528,8 @@ function PinnedBotTile(props: {
           onLongPress={props.onLongPress}
           delayLongPress={320}
           className={cn(
-            "items-center gap-1.5 rounded-2xl px-1.5 py-2.5 active:bg-subtle/70",
-            rowStatus.kind === "attention" && "bg-[#e54826]/[0.06]",
+            "items-center gap-1.5 rounded-2xl px-1 py-2 active:bg-subtle/70",
+            rowStatus.kind === "attention" && "bg-amber-500/[0.08]",
             busy && "opacity-60",
           )}
         >
@@ -572,7 +598,7 @@ function BotListRow(props: {
           "flex-row items-center gap-2.5 border-b border-border-subtle py-2.5 active:bg-subtle/75",
           compactIndent ? "px-2.5" : "px-3.5",
           isLast && "border-b-0",
-          isAttention && "border-l-[3px] border-l-[#e54826] bg-[#e54826]/[0.06] pl-2.5",
+          isAttention && "border-l-[3px] border-l-amber-500 bg-amber-500/[0.08] pl-2.5",
           busy && "opacity-60",
         )}
       >
@@ -610,18 +636,18 @@ function BotListRow(props: {
           </View>
 
           <View className="flex-row items-center gap-1">
-            {rowStatus.kind === "running" ? <RunningSpinner size={11} color="#10b981" /> : null}
+            {rowStatus.kind === "running" ? <RunningSpinner size={11} color="#0ea5e9" /> : null}
             <Text
               textRole="footnote"
               numberOfLines={1}
               className={cn(
                 "min-w-0 flex-1 text-[12.5px] leading-snug",
                 rowStatus.kind === "running"
-                  ? "text-emerald-500"
+                  ? "text-adaptive-sky-700-300"
                   : rowStatus.kind === "attention"
-                    ? "text-[#e54826]"
+                    ? "text-adaptive-amber-700-300"
                     : rowStatus.kind === "unread"
-                      ? "text-sky-500"
+                      ? "text-adaptive-emerald-700-300"
                       : "text-foreground-muted",
               )}
             >
@@ -678,7 +704,11 @@ function BotActionSheetModal(props: {
                       state={entry.rowStatus.characterState}
                     />
                     <View className="min-w-0 flex-1">
-                      <Text textRole="body" numberOfLines={1} className="font-t3-bold text-foreground">
+                      <Text
+                        textRole="body"
+                        numberOfLines={1}
+                        className="font-t3-bold text-foreground"
+                      >
                         {bot.name}
                       </Text>
                     </View>
@@ -765,7 +795,11 @@ function BotActionSheetModal(props: {
                         }}
                         className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
                       >
-                        <SymbolView name="folder" size={18} tintColorClassName="accent-icon-muted" />
+                        <SymbolView
+                          name="folder"
+                          size={18}
+                          tintColorClassName="accent-icon-muted"
+                        />
                         <Text textRole="body" className="font-t3-medium text-foreground">
                           {t("Remove from Group", "移出分组")}
                         </Text>
@@ -799,7 +833,11 @@ function BotActionSheetModal(props: {
                         }}
                         className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
                       >
-                        <SymbolView name="circle.fill" size={14} tintColorClassName="accent-sky-500" />
+                        <SymbolView
+                          name="circle.fill"
+                          size={14}
+                          tintColorClassName="accent-sky-500"
+                        />
                         <Text textRole="body" className="font-t3-medium text-foreground">
                           {t("Mark as Unread", "标为未读")}
                         </Text>
@@ -849,7 +887,11 @@ function GroupActionSheetModal(props: {
                 <View className="gap-2">
                   <View className="flex-row items-center gap-2 px-2 pb-1.5">
                     <SymbolView name="folder.fill" size={18} tintColorClassName="accent-icon" />
-                    <Text textRole="body" numberOfLines={1} className="font-t3-bold text-foreground">
+                    <Text
+                      textRole="body"
+                      numberOfLines={1}
+                      className="font-t3-bold text-foreground"
+                    >
                       {group.name}
                     </Text>
                   </View>
@@ -958,7 +1000,12 @@ function GroupNameModal(props: {
   const canSubmit = value.trim().length > 0;
 
   return (
-    <Modal visible={dialog !== null} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      visible={dialog !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+    >
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         className="flex-1 justify-end bg-backdrop"
@@ -1048,7 +1095,11 @@ function MoveBotToGroupModal(props: {
           <SafeAreaView edges={["bottom", "left", "right"]}>
             <View className="gap-2.5 px-4 pt-4 pb-4">
               <View className="gap-0.5 px-1">
-                <Text textRole="headline" numberOfLines={1} className="font-t3-bold text-foreground">
+                <Text
+                  textRole="headline"
+                  numberOfLines={1}
+                  className="font-t3-bold text-foreground"
+                >
                   {t('Move "{name}" to Group', "将「{name}」移至分组").replace(
                     "{name}",
                     targetBot?.name ?? "",
@@ -1073,7 +1124,11 @@ function MoveBotToGroupModal(props: {
                     {t("Ungrouped", "未分组")}
                   </Text>
                   {currentGroupId === null ? (
-                    <SymbolView name="checkmark" size={15} tintColorClassName="accent-primary-text" />
+                    <SymbolView
+                      name="checkmark"
+                      size={15}
+                      tintColorClassName="accent-primary-text"
+                    />
                   ) : null}
                 </Pressable>
 
@@ -1166,7 +1221,15 @@ export function BotsTabScreen(
   const locale = useBotvisMobileLocale();
   const t = useBotvisMobileText();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
   const workspace = useWorkspaceTabs();
+  useWorkspaceTabScrollToTop("bots", () => {
+    scrollViewRef.current?.scrollTo({
+      y: Platform.OS === "ios" ? -barOverlap : 0,
+      animated: true,
+    });
+  });
   const selectDetail = useSelectWorkspaceDetail();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
@@ -1184,24 +1247,26 @@ export function BotsTabScreen(
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [conversationsSheetBot, setConversationsSheetBot] = useState<BotRosterItem | null>(null);
   const [actionSheetEntry, setActionSheetEntry] = useState<EnrichedBotEntry | null>(null);
-  const [groupActionSheetTarget, setGroupActionSheetTarget] = useState<BotSidebarGroup | null>(null);
+  const [groupActionSheetTarget, setGroupActionSheetTarget] = useState<BotSidebarGroup | null>(
+    null,
+  );
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const [moveBotTarget, setMoveBotTarget] = useState<BotRosterItem | null>(null);
   const [demoModalBot, setDemoModalBot] = useState<BotRosterItem | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
   const createBotRequestVersion = useCreateBotSheetRequestVersion();
-  const lastCreateBotRequestRef = useRef(createBotRequestVersion);
+  const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =
+    useState(createBotRequestVersion);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
   const inlineSearchRef = useRef<TextInputInstance>(null);
 
-  useEffect(() => {
-    if (createBotRequestVersion === lastCreateBotRequestRef.current) return;
-    lastCreateBotRequestRef.current = createBotRequestVersion;
+  if (createBotRequestVersion !== handledCreateBotRequestVersion) {
+    setHandledCreateBotRequestVersion(createBotRequestVersion);
     if (primaryEnv.isConnected && primaryEnv.environmentId) {
       setCreateBotSheetOpen(true);
     }
-  }, [createBotRequestVersion, primaryEnv.environmentId, primaryEnv.isConnected]);
+  }
 
   const tabsRecord = workspace?.state.tabs as
     | Partial<Record<string, { readonly query?: string }>>
@@ -1238,7 +1303,7 @@ export function BotsTabScreen(
     }
 
     const livePreviewByThreadKey: Record<string, string | null> = {};
-    const cachedMessagePreviewByThreadKey: Record<string, string | null> = {};
+    const cachedMessagePreviewByThreadKey: Record<string, CachedThreadMessagePreview | null> = {};
     for (const thread of threadShells) {
       if (primaryEnv.environmentId && thread.environmentId !== primaryEnv.environmentId) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
@@ -1265,9 +1330,11 @@ export function BotsTabScreen(
         }
       }
 
-      const cachedMessage = extractLatestThreadMessagePreview(projection.messages);
-      if (cachedMessage) {
-        cachedMessagePreviewByThreadKey[threadKey] = cachedMessage;
+      if (projection.turnItems.length >= thread.itemCount) {
+        const cachedMessage = extractLatestThreadMessagePreviewEntry(projection.messages);
+        if (cachedMessage) {
+          cachedMessagePreviewByThreadKey[threadKey] = cachedMessage;
+        }
       }
     }
 
@@ -1638,6 +1705,7 @@ export function BotsTabScreen(
 
       <ScreenContent surface="screen">
         <ScreenScrollView
+          ref={scrollViewRef}
           alwaysBounceVertical
           contentInsetAdjustmentBehavior="automatic"
           showsVerticalScrollIndicator={false}
@@ -1802,7 +1870,10 @@ export function BotsTabScreen(
                 <>
                   <View className="flex-row items-center justify-between border-b border-border-subtle px-3.5 py-2">
                     <View className="flex-row items-center gap-2">
-                      <Text textRole="caption" className="font-t3-semibold text-foreground-secondary">
+                      <Text
+                        textRole="caption"
+                        className="font-t3-semibold text-foreground-secondary"
+                      >
                         {t("Bots · {count}", "机器人 · {count}").replace(
                           "{count}",
                           String(filteredEntries.length),
@@ -1859,10 +1930,10 @@ export function BotsTabScreen(
                     </View>
                   </View>
 
-                  {/* Pinned Bots 3-Column Grid (matching PC sidebar pinned grid) */}
+                  {/* Pinned Bots Grid (left-aligned compact tiles) */}
                   {partitioned.pinnedEntries.length > 0 ? (
-                    <View className="border-b border-border-subtle bg-screen px-2 pt-2 pb-2.5">
-                      <View className="flex-row flex-wrap">
+                    <View className="border-b border-border-subtle bg-screen px-2.5 pt-2 pb-2.5">
+                      <View className="flex-row flex-wrap items-start gap-x-1 gap-y-1.5">
                         {partitioned.pinnedEntries.map((entry) => (
                           <PinnedBotTile
                             key={entry.bot.id}
@@ -1964,7 +2035,10 @@ export function BotsTabScreen(
                             ) : !isExpanded && hasUnread ? (
                               <View className="size-1.5 rounded-full bg-sky-500" />
                             ) : null}
-                            <Text textRole="micro" className="font-t3-medium text-foreground-tertiary">
+                            <Text
+                              textRole="micro"
+                              className="font-t3-medium text-foreground-tertiary"
+                            >
                               {totalCount}
                             </Text>
                           </Pressable>
@@ -1983,7 +2057,9 @@ export function BotsTabScreen(
                                   locale={locale}
                                   busy={openingBotId === entry.bot.id}
                                   compactIndent
-                                  isLast={idx === directEntries.length - 1 && childGroups.length === 0}
+                                  isLast={
+                                    idx === directEntries.length - 1 && childGroups.length === 0
+                                  }
                                   onPress={() => void handleOpenLatest(entry.bot)}
                                   onLongPress={() => {
                                     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -2102,8 +2178,7 @@ export function BotsTabScreen(
         isDefaultBot={actionSheetEntry?.bot.id === DEFAULT_BOT_ID}
         isPinned={
           actionSheetEntry
-            ? actionSheetEntry.bot.id === DEFAULT_BOT_ID ||
-              pinnedIdSet.has(actionSheetEntry.bot.id)
+            ? actionSheetEntry.bot.id === DEFAULT_BOT_ID || pinnedIdSet.has(actionSheetEntry.bot.id)
             : false
         }
         hasGroups={sidebarPreferences.layout.groups.length > 0}
@@ -2153,9 +2228,7 @@ export function BotsTabScreen(
       <MoveBotToGroupModal
         targetBot={moveBotTarget}
         currentGroupId={
-          moveBotTarget
-            ? (sidebarPreferences.layout.botGroupById[moveBotTarget.id] ?? null)
-            : null
+          moveBotTarget ? (sidebarPreferences.layout.botGroupById[moveBotTarget.id] ?? null) : null
         }
         level1Groups={partitioned.level1Groups}
         childGroupsByParent={partitioned.childGroupsByParent}

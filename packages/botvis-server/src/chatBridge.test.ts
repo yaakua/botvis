@@ -28,6 +28,7 @@ import {
   cancelBotvisChatTurn,
   ensureBotvisConversationThread,
   launchBotvisChatTurn,
+  resolveBotRuntimeMode,
   launchBotvisScheduleOccurrence,
   launchBotvisTaskSession,
   reconcileBotvisTaskStatus,
@@ -2352,6 +2353,15 @@ describe("Botvis chatBridge", () => {
       }),
   );
 
+  it("maps Bot permission modes and falls back to system defaultRuntimeMode", () => {
+    expect(resolveBotRuntimeMode("full", "approval-required")).toBe("full-access");
+    expect(resolveBotRuntimeMode("workspace_write", "full-access")).toBe("auto-accept-edits");
+    expect(resolveBotRuntimeMode("approval_required", "full-access")).toBe("approval-required");
+    expect(resolveBotRuntimeMode("read_only", "full-access")).toBe("approval-required");
+    expect(resolveBotRuntimeMode(undefined, "auto")).toBe("auto");
+    expect(resolveBotRuntimeMode(null, "approval-required")).toBe("approval-required");
+  });
+
   it.effect(
     "ensureBotvisConversationThread is idempotent and launchBotvisChatTurn passes clean userContent when BotvisTurnContextLive is registered",
     () =>
@@ -2661,6 +2671,177 @@ describe("Botvis chatBridge", () => {
             threadId: recovered.threadId,
             created: false,
           });
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "launchBotvisChatTurn recovers tombstoned and missing host threads instead of sending to stale receipts",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-launch-recover-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+
+        try {
+          const bot = cp.store.listBots()[0]!;
+          const convTombstone = cp.store.inbox.createConversation({
+            title: "Soft-deleted Bot Conv",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const convMissing = cp.store.inbox.createConversation({
+            title: "Hard-deleted Bot Conv",
+            scope: "bot",
+            botId: bot.id,
+          });
+
+          const receipts = new Set<string>([
+            `botvis:thread:create:${convTombstone.id}`,
+            `botvis:thread:create:${convMissing.id}`,
+          ]);
+          const tombstoned = new Set<string>([`botvis:conv:${convTombstone.id}`]);
+          const liveShells = new Set<string>();
+          const sentThreadIds: string[] = [];
+
+          const fakeProviders = Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([
+              makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+            ]),
+          });
+          const fakeProjects = Layer.mock(ProjectService)({
+            bootstrap: (input) =>
+              Effect.succeed({
+                project: {
+                  id: input.projectId,
+                  title: input.title,
+                  workspaceRoot: input.workspaceRoot,
+                },
+                created: false,
+              } as never),
+          });
+
+          let runCounter = 0;
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            hasReceipt: (cmdId) => Effect.succeed(receipts.has(String(cmdId))),
+            getThreadShell: (tid) =>
+              Effect.succeed(liveShells.has(String(tid)) ? ({ id: tid } as never) : null),
+            getShellSnapshot: () =>
+              Effect.succeed({
+                threads: [...liveShells].map((id) => ({
+                  id,
+                  updatedAt: "2026-12-10T08:00:00.000Z",
+                })),
+                archivedThreads: [],
+              } as never),
+            dispatch: (cmd) => {
+              if (cmd.type === "thread.create") {
+                const tid = String(cmd.threadId);
+                if (tombstoned.has(tid)) {
+                  return Effect.fail({
+                    _tag: "OrchestratorThreadAlreadyExistsError",
+                    message: `Thread ${tid} already exists`,
+                  } as never);
+                }
+                receipts.add(String(cmd.commandId));
+                liveShells.add(tid);
+              }
+              return Effect.succeed({ sequence: liveShells.size } as never);
+            },
+            sendToThread: (input) => {
+              const tid = String(input.threadId);
+              if (!liveShells.has(tid)) {
+                return Effect.fail(
+                  new Error(`Thread ${tid} was not found in project ${input.projectId}.`) as never,
+                );
+              }
+              sentThreadIds.push(tid);
+              runCounter += 1;
+              return Effect.succeed({
+                delivery: "started",
+                run: { id: RunId.make(`run:recover-${runCounter}`), status: "running" },
+              } as never);
+            },
+            streamDomainEvents: Stream.empty,
+            waitForThread: (input) =>
+              Effect.succeed({
+                timedOut: false,
+                run: { id: input.runId ?? RunId.make("run:recover-1"), status: "completed" },
+              } as never),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:recover-reply"),
+                    role: "assistant",
+                    runId: RunId.make(`run:recover-${runCounter}`),
+                    text: "Recovered reply",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: RunId.make(`run:recover-${runCounter}`), status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const baseLayers = Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads);
+
+          const runTurn = (conversationId: string, prompt: string) =>
+            Effect.gen(function* () {
+              const reply = cp.store.inbox.addConversationMessage({
+                conversationId,
+                senderType: "bot",
+                senderId: bot.id,
+                kind: "text",
+                content: "",
+                metadata: { status: "pending" },
+              });
+              let resolveDone!: (outcome: {
+                readonly status: string;
+                readonly text: string;
+                readonly error?: string | undefined;
+              }) => void;
+              const donePromise = new Promise<{
+                readonly status: string;
+                readonly text: string;
+                readonly error?: string | undefined;
+              }>((resolve) => {
+                resolveDone = resolve;
+              });
+              const launched = yield* launchBotvisChatTurn({
+                cp,
+                conversationId,
+                replyMessageId: reply.id,
+                bot,
+                userContent: prompt,
+                executorSpec: {},
+                onComplete: (outcome) => {
+                  resolveDone(outcome);
+                },
+              }).pipe(Effect.provide(baseLayers));
+              expect(launched).toBe(true);
+              const outcome = yield* Effect.promise(() => donePromise);
+              return { outcome, replyId: reply.id };
+            });
+
+          // 1. Tombstoned thread allocates a recovery thread and completes successfully.
+          const first = yield* runTurn(convTombstone.id, "First message on tombstoned conv");
+          expect(first.outcome.status).toBe("completed");
+          expect(sentThreadIds[0]).toMatch(
+            new RegExp(`^botvis:conv:${convTombstone.id}:r[0-9a-f]+$`),
+          );
+
+          // 2. Subsequent turn on the same conversation reuses the active recovery thread.
+          const second = yield* runTurn(convTombstone.id, "Follow-up on tombstoned conv");
+          expect(second.outcome.status).toBe("completed");
+          expect(sentThreadIds[1]).toBe(sentThreadIds[0]);
+
+          // 3. Hard-deleted/missing thread with stale receipt recreates the base thread and succeeds.
+          const third = yield* runTurn(convMissing.id, "Message on hard-deleted conv");
+          expect(third.outcome.status).toBe("completed");
+          expect(sentThreadIds[2]).toBe(`botvis:conv:${convMissing.id}`);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });

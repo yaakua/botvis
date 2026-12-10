@@ -53,6 +53,7 @@ import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
+import { SidebarVersionBadge } from "./SidebarVersionBadge";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { APP_BASE_NAME } from "~/branding";
 import { observeResize } from "~/lib/observeResize";
@@ -65,8 +66,11 @@ import {
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
+  hideVersionBadge = false,
 }: {
   isElectron: boolean;
+  /** True when the active sidebar view (e.g. Bots) renders the version badge inside its own titlebar row. */
+  hideVersionBadge?: boolean;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -80,7 +84,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     showBrand && environmentIdentificationMode === "pill"
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
-  const isEmptyOnDesktop = !isElectron && !showBrand && !pillLabel && backdropVariant === null;
+  const showVersionBadge = !hideVersionBadge;
+  const isEmptyOnDesktop =
+    !isElectron && !showBrand && !pillLabel && !showVersionBadge && backdropVariant === null;
 
   return (
     <div
@@ -100,7 +106,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           aria-label={gt("Toggle main sidebar")}
         />
       </div>
-      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
+      <div
+        className={cn(
+          "relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-center items-center gap-x-2 overflow-hidden py-0.5",
+          !showBrand && (isElectron ? "md:pl-21.5" : "md:pl-3"),
+        )}
+      >
         {/* UpComputer: the sidebarHeader surface shows no brand; the history buttons sit with it. */}
         {showBrand ? (
           <div className="flex shrink-0 items-center gap-1">
@@ -121,6 +132,16 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             <Badge data-environment-identification="pill" size="sm" variant="secondary">
               {pillLabel}
             </Badge>
+          </div>
+        ) : null}
+        {showVersionBadge ? (
+          <div
+            className={cn(
+              "flex min-w-0 items-center",
+              isElectron && !showBrand && "md:translate-y-0.5",
+            )}
+          >
+            <SidebarVersionBadge onBackdrop={backdropVariant !== null} />
           </div>
         ) : null}
       </div>

@@ -138,7 +138,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           defaultModelOptions?: BotProfile["defaultModelOptions"];
           provider?: string | null;
           model?: string | null;
-          permissionMode?: PermissionMode;
+          permissionMode?: PermissionMode | null;
           toolWhitelist?: string[];
           tags?: string[];
           capabilities?: string[];

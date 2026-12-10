@@ -137,21 +137,23 @@ function ConversationTabStatusDot({
   readonly label: string;
 }) {
   if (status === "running" || status === "waiting") {
-    const haloClass = status === "running" ? "bg-emerald-400/75" : "bg-amber-400/75";
-    const dotClass = status === "running" ? "bg-emerald-500" : "bg-amber-500";
+    const haloClass = status === "running" ? "bg-sky-400/75" : "bg-muted-foreground/50";
+    const dotClass = status === "running" ? "bg-sky-500" : "bg-muted-foreground";
     return (
       <span
         aria-label={label}
         className="relative inline-flex size-3 shrink-0 items-center justify-center"
       >
-        <span
-          className={`absolute inline-flex size-2 rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
-        />
+        {status === "running" ? (
+          <span
+            className={`absolute inline-flex size-2 rounded-full opacity-75 motion-safe:animate-ping ${haloClass}`}
+          />
+        ) : null}
         <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
       </span>
     );
   }
-  const dotClass = status === "attention" ? "bg-[var(--botvis-signal,#e54826)]" : "bg-sky-500";
+  const dotClass = status === "attention" ? "bg-amber-500" : "bg-emerald-500";
   return (
     <span aria-label={label} className="inline-flex size-3 shrink-0 items-center justify-center">
       <span className={`inline-flex size-2 rounded-full ${dotClass}`} />
@@ -741,11 +743,11 @@ export function BotvisHubView() {
                         undefined
                       }
                       onClick={handleOpenActiveBotAttention}
-                      className="rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-2 text-[var(--botvis-signal,#e54826)] hover:bg-[var(--botvis-signal,#e54826)]/20 hover:text-[var(--botvis-signal,#e54826)]"
+                      className="rounded-full bg-amber-500/12 px-2 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
                     >
                       <span
                         aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                        className="size-1.5 shrink-0 rounded-full bg-amber-500"
                       />
                       <span className="tabular-nums">{activeBotAttentionStatus.compactLabel}</span>
                     </Button>
@@ -907,11 +909,11 @@ export function BotvisHubView() {
                         undefined
                       }
                       onClick={handleOpenActiveBotAttention}
-                      className="rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-2 text-[var(--botvis-signal,#e54826)] hover:bg-[var(--botvis-signal,#e54826)]/20 hover:text-[var(--botvis-signal,#e54826)]"
+                      className="rounded-full bg-amber-500/12 px-2 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
                     >
                       <span
                         aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                        className="size-1.5 shrink-0 rounded-full bg-amber-500"
                       />
                       <span className="tabular-nums">{activeBotAttentionStatus.compactLabel}</span>
                     </Button>

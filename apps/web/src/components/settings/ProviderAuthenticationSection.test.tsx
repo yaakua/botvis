@@ -69,7 +69,7 @@ afterEach(() => {
   container.remove();
 });
 
-function render(openBrowserOnStart: boolean) {
+function render(openBrowserOnStart?: boolean) {
   act(() => {
     root.render(
       <ProviderAuthenticationSection
@@ -78,16 +78,16 @@ function render(openBrowserOnStart: boolean) {
         instanceId={ProviderInstanceId.make("cursor")}
         provider={provider}
         readOnly={false}
-        openBrowserOnStart={openBrowserOnStart}
+        {...(openBrowserOnStart === undefined ? {} : { openBrowserOnStart })}
       />,
     );
   });
 }
 
-async function signIn(openBrowserOnStart: boolean) {
+async function signIn(openBrowserOnStart?: boolean, buttonLabel = "Sign in") {
   render(openBrowserOnStart);
   const button = [...container.querySelectorAll("button")].find(
-    (element) => element.textContent === "Sign in",
+    (element) => element.textContent === buttonLabel,
   );
   await act(async () => button?.click());
   state.auth = {
@@ -104,15 +104,45 @@ async function signIn(openBrowserOnStart: boolean) {
   await act(async () => render(openBrowserOnStart));
 }
 
-it("opens the sign-in page by itself when asked to", async () => {
-  await signIn(true);
+it("opens the sign-in page automatically by default on both initial sign-in and retry", async () => {
+  await signIn();
   expect(state.openExternal).toHaveBeenCalledExactlyOnceWith("https://cursor.com/loginDeepControl");
 
-  await act(async () => render(true));
+  await act(async () => render());
   expect(state.openExternal).toHaveBeenCalledOnce();
+
+  // Cancelled or failed flow: clicking "Retry sign-in" also auto-opens the browser, including code-paste flows.
+  state.openExternal.mockClear();
+  state.auth = { phase: "cancelled" };
+  render();
+  const retryButton = [...container.querySelectorAll("button")].find(
+    (element) => element.textContent === "Retry sign-in",
+  );
+  expect(retryButton).toBeDefined();
+  await act(async () => retryButton?.click());
+  state.auth = {
+    phase: "waiting",
+    flowId: "flow-2",
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=agy",
+    interaction: {
+      id: "flow-2",
+      type: "credentials",
+      fields: [{ name: "code", label: "Code from the Antigravity page", secret: false }],
+    },
+  };
+  await act(async () => render());
+  expect(state.openExternal).toHaveBeenCalledExactlyOnceWith(
+    "https://accounts.google.com/o/oauth2/v2/auth?state=agy",
+  );
+  // Fallback "Open browser" button stays available on screen.
+  expect(
+    [...container.querySelectorAll("button")].some(
+      (element) => element.textContent === "Open browser",
+    ),
+  ).toBe(true);
 });
 
-it("leaves opening the sign-in page to the user otherwise", async () => {
+it("does not auto-open the sign-in page when openBrowserOnStart is explicitly false", async () => {
   await signIn(false);
   expect(state.openExternal).not.toHaveBeenCalled();
 });

@@ -35,10 +35,6 @@ import {
 } from "@t3tools/shared/markdownPipeline";
 import { useAtomValue } from "@effect/atom-react";
 import {
-  COMPOSER_CONTEXT_CLIPBOARD_MIME,
-  encodeComposerContextClipboardHtml,
-} from "@t3tools/shared/composerContextClipboard";
-import {
   FileSpreadsheetIcon,
   FileTextIcon,
   GlobeIcon,
@@ -150,7 +146,6 @@ import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useClientSettings } from "../hooks/useSettings";
-import { chatMarkdownClipboardPayload } from "../markdown-clipboard";
 import {
   isLocalEditorFileHref,
   resolveInlineCodeFileLinkMeta,
@@ -749,19 +744,13 @@ function useChatMarkdownState({
   };
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
   const handleCopy = (event: ReactClipboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) return;
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || !event.clipboardData) return;
-    const payload = chatMarkdownClipboardPayload(selection);
-    if (!payload) return;
+    const text = selection.toString();
+    if (!text) return;
     event.preventDefault();
-    event.clipboardData.setData("text/plain", payload.text);
-    const fragment = event.clipboardData.getData(COMPOSER_CONTEXT_CLIPBOARD_MIME);
-    event.clipboardData.setData(
-      "text/html",
-      fragment
-        ? encodeComposerContextClipboardHtml(payload.text, fragment, payload.html)
-        : payload.html,
-    );
+    event.clipboardData.setData("text/plain", text);
   };
   const openChangeRequestLink = useOpenChangeRequestLink(threadRef, pullRequestPanelRef);
   const openIssueLink = useOpenIssueLink(threadRef, pullRequestPanelRef);

@@ -54,6 +54,7 @@ beforeEach(() => {
     });
   }
   Reflect.deleteProperty(testWindow(), "desktopBridge");
+  Reflect.deleteProperty(testWindow(), "__BOTVIS_WAILS__");
   Object.defineProperty(testWindow(), "localStorage", {
     configurable: true,
     value: createLocalStorageStub(),
@@ -70,5 +71,53 @@ describe("LocalApi", () => {
     const { createLocalApi } = await import("./localApi");
 
     await expect(createLocalApi().dialogs.confirm("Delete this thread?")).resolves.toBe(false);
+  });
+
+  it("uses the rich DOM context menu fallback in Wails desktop so submenus work", async () => {
+    const bridgeShowContextMenu = vi.fn().mockResolvedValue("move-to-project");
+    Object.defineProperty(testWindow(), "desktopBridge", {
+      configurable: true,
+      value: { showContextMenu: bridgeShowContextMenu },
+    });
+    Object.defineProperty(testWindow(), "__BOTVIS_WAILS__", {
+      configurable: true,
+      value: {},
+    });
+    showContextMenuFallbackMock.mockResolvedValue("move-to-project/proj-1");
+
+    const { createLocalApi } = await import("./localApi");
+    const api = createLocalApi();
+    const items: ReadonlyArray<ContextMenuItem<string>> = [
+      {
+        id: "move-to-project",
+        label: "Move to project",
+        children: [{ id: "move-to-project/proj-1", label: "botvis" }],
+      },
+    ];
+
+    await expect(api.contextMenu.show(items, { x: 10, y: 20 })).resolves.toBe(
+      "move-to-project/proj-1",
+    );
+    expect(showContextMenuFallbackMock).toHaveBeenCalledWith(items, { x: 10, y: 20 });
+    expect(bridgeShowContextMenu).not.toHaveBeenCalled();
+
+    await api.contextMenu.close();
+    expect(dismissContextMenuMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("delegates context menus to non-Wails desktop bridges", async () => {
+    const bridgeShowContextMenu = vi.fn().mockResolvedValue("rename");
+    Object.defineProperty(testWindow(), "desktopBridge", {
+      configurable: true,
+      value: { showContextMenu: bridgeShowContextMenu },
+    });
+
+    const { createLocalApi } = await import("./localApi");
+    const api = createLocalApi();
+    const items: ReadonlyArray<ContextMenuItem<string>> = [{ id: "rename", label: "Rename" }];
+
+    await expect(api.contextMenu.show(items, { x: 10, y: 20 })).resolves.toBe("rename");
+    expect(bridgeShowContextMenu).toHaveBeenCalledWith(items, { x: 10, y: 20 }, undefined);
+    expect(showContextMenuFallbackMock).not.toHaveBeenCalled();
   });
 });

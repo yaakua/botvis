@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentAccount, HandoffRecord } from "@botvis/contracts";
+import type { AgentAccount, HandoffRecord, PermissionMode } from "@botvis/contracts";
+import { useGT, useMessages } from "gt-react";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -31,6 +32,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { BOT_PERMISSION_MODES, getBotPermissionModeMeta } from "../permissionMode.ts";
 
 const AUTO_ACCOUNT_SENTINEL = "__auto__";
 
@@ -46,34 +48,17 @@ const FALLBACK_PROVIDERS: ReadonlyArray<BotvisProviderInfo> = [
   { id: "cursor", name: "Cursor", available: true, models: ["cursor-agent"] },
 ];
 
-const PERMISSION_MODES: ReadonlyArray<{
-  readonly value: string;
-  readonly en: string;
-  readonly zh: string;
-}> = [
-  { value: "read_only", en: "read_only (Inspect only)", zh: "read_only（仅只读检查）" },
-  {
-    value: "workspace_write",
-    en: "workspace_write (Edit workspace)",
-    zh: "workspace_write（工作区读写）",
-  },
-  {
-    value: "approval_required",
-    en: "approval_required (Ask before write)",
-    zh: "approval_required（写入前审批）",
-  },
-  { value: "full", en: "full (Unrestricted)", zh: "full（完全权限）" },
-];
-
 function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarget }) {
   const api = useBotvisApi();
   const t = useBotvisText();
+  const gt = useGT();
+  const m = useMessages();
   const [providers, setProviders] = useState<BotvisProviderInfo[]>(() => [...FALLBACK_PROVIDERS]);
   const [accounts, setAccounts] = useState<AgentAccount[]>([]);
   const [targetProvider, setTargetProvider] = useState("codex");
   const [targetAccountId, setTargetAccountId] = useState("");
   const [targetModel, setTargetModel] = useState("gpt-5.2-codex");
-  const [permissionMode, setPermissionMode] = useState("full");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("full");
   const [reason, setReason] = useState(() =>
     t(
       "Switch agent/provider while preserving task and worktree context",
@@ -146,14 +131,8 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
     [matchingAccounts, t],
   );
 
-  const permissionItems = useMemo(
-    () =>
-      PERMISSION_MODES.map((mode) => ({
-        value: mode.value,
-        label: t(mode.en, mode.zh),
-      })),
-    [t],
-  );
+  const selectedPermissionMeta = getBotPermissionModeMeta(permissionMode);
+  const SelectedPermissionIcon = selectedPermissionMeta?.icon;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -294,25 +273,38 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
           </label>
 
           <div className="space-y-1 text-xs">
-            <span className="block font-medium text-foreground">
-              {t("Permission Mode", "权限模式")}
-            </span>
+            <span className="block font-medium text-foreground">{gt("Permission mode")}</span>
             <Select
               value={permissionMode}
               onValueChange={(value) => {
-                if (value) setPermissionMode(value);
+                if (value) setPermissionMode(value as PermissionMode);
               }}
-              items={permissionItems}
             >
-              <SelectTrigger size="sm" aria-label={t("Permission Mode", "权限模式")}>
-                <SelectValue />
+              <SelectTrigger size="sm" aria-label={gt("Permission mode")}>
+                {SelectedPermissionIcon ? (
+                  <SelectedPermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : null}
+                <SelectValue>
+                  {selectedPermissionMeta ? m(selectedPermissionMeta.label) : permissionMode}
+                </SelectValue>
               </SelectTrigger>
               <SelectPopup align="start" alignItemWithTrigger={false}>
-                {permissionItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
+                {BOT_PERMISSION_MODES.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <SelectItem key={item.value} value={item.value} className="min-w-64">
+                      <div className="grid gap-0.5">
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          {m(item.label)}
+                        </span>
+                        <span className="text-xs leading-4 text-muted-foreground">
+                          {m(item.description)}
+                        </span>
+                      </div>
+                    </SelectItem>
+                  );
+                })}
               </SelectPopup>
             </Select>
           </div>

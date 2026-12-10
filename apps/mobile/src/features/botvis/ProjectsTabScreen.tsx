@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { LegendList } from "@legendapp/list/react-native";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type {
@@ -7,7 +7,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import * as Haptics from "expo-haptics";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -28,7 +28,10 @@ import { useProjects, useServerConfigs } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
-import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import {
+  useWorkspaceTabScrollToTop,
+  useWorkspaceTabs,
+} from "../layout/workspace/WorkspaceTabsContext";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { openSettings } from "../settings/settings-navigation";
@@ -52,11 +55,12 @@ import {
 import {
   buildProjectInlineSessionsSummary,
   resolveProjectSessionDotClassName,
+  resolveProjectSessionTitlePresentation,
 } from "./projectSessions.logic";
 import { useBotvisWorkspaceSnapshot, usePrimaryBotvisEnvironment } from "./state";
 import type { ProjectInstance } from "./types";
 
-type ProjectsFilterMode = "all" | "active";
+type ProjectsFilterMode = "all" | "active" | "abnormal" | "running" | "unread";
 
 interface ProjectCardEntry extends ProjectSessionsSheetTarget {
   readonly key: string;
@@ -214,6 +218,10 @@ export function ProjectsTabScreen(
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<ProjectsFilterMode>("all");
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
+  const listRef = useRef<LegendListRef>(null);
+  useWorkspaceTabScrollToTop(hostTab, () => {
+    void listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  });
 
   const searchQuery =
     Platform.OS === "android"
@@ -243,6 +251,9 @@ export function ProjectsTabScreen(
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredEntries = allEntries.filter((entry) => {
     if (filterMode === "active" && entry.priorityCount === 0) return false;
+    if (filterMode === "abnormal" && entry.abnormalCount === 0) return false;
+    if (filterMode === "running" && entry.activeCount === 0) return false;
+    if (filterMode === "unread" && entry.unreadCount === 0) return false;
     if (!normalizedQuery) return true;
     const title = entry.project.title.toLowerCase();
     const dirName = (
@@ -387,33 +398,62 @@ export function ProjectsTabScreen(
               />
             </View>
           </View>
-          {totalAbnormalSessions > 0 || totalActiveSessions > 0 || totalUnreadSessions > 0 ? (
+          {totalAbnormalSessions > 0 ||
+          totalActiveSessions > 0 ||
+          totalUnreadSessions > 0 ||
+          filterMode === "abnormal" ||
+          filterMode === "running" ||
+          filterMode === "unread" ? (
             <View className="flex-row flex-wrap items-center gap-1.5">
-              {totalAbnormalSessions > 0 ? (
+              {totalAbnormalSessions > 0 || filterMode === "abnormal" ? (
                 <StatusPill
                   size="compact"
                   dotClassName="bg-adaptive-amber-700-400"
                   label={t(`Alert ${totalAbnormalSessions}`, `待处理 ${totalAbnormalSessions}`)}
                   pillClassName="bg-adaptive-amber-500-a12-a16"
                   textClassName="text-adaptive-amber-700-300"
+                  selected={filterMode === "abnormal"}
+                  selectedClassName="border border-adaptive-amber-700-400"
+                  accessibilityHint={t("Filter projects needing attention", "切换仅看待处理项目")}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode((current) => (current === "abnormal" ? "all" : "abnormal"));
+                  }}
                 />
               ) : null}
-              {totalActiveSessions > 0 ? (
+              {totalActiveSessions > 0 || filterMode === "running" ? (
                 <StatusPill
                   size="compact"
                   dotClassName="bg-adaptive-sky-600-400"
                   label={t(`Running ${totalActiveSessions}`, `运行中 ${totalActiveSessions}`)}
                   pillClassName="bg-adaptive-sky-500-a12-a16"
                   textClassName="text-adaptive-sky-700-300"
+                  selected={filterMode === "running"}
+                  selectedClassName="border border-adaptive-sky-600-400"
+                  accessibilityHint={t(
+                    "Filter projects with running sessions",
+                    "切换仅看运行中项目",
+                  )}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode((current) => (current === "running" ? "all" : "running"));
+                  }}
                 />
               ) : null}
-              {totalUnreadSessions > 0 ? (
+              {totalUnreadSessions > 0 || filterMode === "unread" ? (
                 <StatusPill
                   size="compact"
                   dotClassName="bg-adaptive-emerald-600-400"
                   label={t(`Unread ${totalUnreadSessions}`, `未读 ${totalUnreadSessions}`)}
                   pillClassName="bg-adaptive-emerald-500-a12-a16"
                   textClassName="text-adaptive-emerald-700-300"
+                  selected={filterMode === "unread"}
+                  selectedClassName="border border-adaptive-emerald-600-400"
+                  accessibilityHint={t("Filter projects with unread sessions", "切换仅看未读项目")}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setFilterMode((current) => (current === "unread" ? "all" : "unread"));
+                  }}
                 />
               ) : null}
             </View>
@@ -427,6 +467,7 @@ export function ProjectsTabScreen(
       </View>
 
       <LegendList
+        ref={listRef}
         style={{ flex: 1 }}
         data={filteredEntries}
         extraData={{ locale, filterMode, selectedProjectKey }}
@@ -552,6 +593,7 @@ export function ProjectsTabScreen(
                 <View className="border-t border-border-subtle bg-card/60">
                   {item.inlineThreads.map((thread, index) => {
                     const dotClassName = resolveProjectSessionDotClassName(thread);
+                    const titlePresentation = resolveProjectSessionTitlePresentation(thread);
                     const isLast = index === item.inlineThreads.length - 1;
                     return (
                       <Pressable
@@ -566,7 +608,7 @@ export function ProjectsTabScreen(
                         <View className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
                         <Text
                           textRole="footnote"
-                          className="min-w-0 flex-1 font-t3-medium text-foreground"
+                          className={`min-w-0 flex-1 ${titlePresentation.bold ? "font-t3-medium" : ""} ${titlePresentation.colorClassName}`}
                           numberOfLines={1}
                         >
                           {thread.title || t("Untitled session", "未命名会话")}

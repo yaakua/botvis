@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -6,10 +7,15 @@ import { ActionPillButton } from "../botvis/ActionPillButton";
 import { SessionsViewModeToggle } from "../botvis/SessionsViewModeToggle";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
-import { summarizeSessionStatusCounts } from "../botvis/projectSessions.logic";
+import {
+  filterThreadsBySessionStatus,
+  summarizeSessionStatusCounts,
+  toggleSessionStatusFilter,
+  type SessionStatusFilter,
+} from "../botvis/projectSessions.logic";
 import { useBotvisThreadBotMap } from "../botvis/state";
 import type { SessionsViewMode } from "../botvis/use-sessions-view-mode";
-import { useContentTopInset } from "../../components/ui/useBarInset";
+import { useBarOverlap, useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveNewTask } from "../../state/active-new-task";
@@ -111,7 +117,10 @@ import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
 import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
-import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import {
+  useWorkspaceTabScrollToTop,
+  useWorkspaceTabs,
+} from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { buildProjectFilterOptions } from "./projectFilterSheet.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
@@ -229,7 +238,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const barOverlap = useBarOverlap();
   const contentTopInset = useContentTopInset();
+  const hasFixedFilterBar = (Platform.OS === "ios" && workspace !== null) || !sidebarSurface;
+  const listContentTopInset = hasFixedFilterBar ? 0 : contentTopInset;
   const emptyTopInset = useWorkspaceListEmptyTopInset();
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
@@ -294,8 +306,14 @@ export function HomeScreen(props: HomeScreenProps) {
   useSearchScrollRestoration(searchMode, () => {
     if (restoredOffset === undefined) return;
     void listRef.current?.scrollToOffset({
-      offset: restoredOffset - contentTopInset,
+      offset: restoredOffset - listContentTopInset,
       animated: false,
+    });
+  });
+  useWorkspaceTabScrollToTop("threads", () => {
+    void listRef.current?.scrollToOffset({
+      offset: -listContentTopInset,
+      animated: true,
     });
   });
   const swipeRowActivation = createSwipeRowActivation();
@@ -315,7 +333,7 @@ export function HomeScreen(props: HomeScreenProps) {
     if (workspace)
       workspace.recordScrollOffset(
         "threads",
-        Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
+        Math.max(0, event.nativeEvent.contentOffset.y + listContentTopInset),
       );
     clearTimeout(activationTimerRef.current);
     activationTimerRef.current = setTimeout(
@@ -401,10 +419,11 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>(null);
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${statusFilter ?? "all"}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -438,13 +457,17 @@ export function HomeScreen(props: HomeScreenProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const statusFilteredThreads = useMemo(
+    () => filterThreadsBySessionStatus(props.threads, statusFilter, { now }),
+    [props.threads, statusFilter, now],
+  );
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: statusFilteredThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -707,9 +730,91 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
+  const scopedThreadsForSummary = useMemo(() => {
+    const projectRefKeys =
+      v2ScopedProjectGroup === null
+        ? null
+        : new Set(
+            v2ScopedProjectGroup.projectRefs.map((ref) =>
+              scopedProjectKey(ref.environmentId, ref.projectId),
+            ),
+          );
+    return props.threads.filter((thread) => {
+      if (thread.archivedAt !== null) return false;
+      if (
+        props.selectedEnvironmentId !== null &&
+        thread.environmentId !== props.selectedEnvironmentId
+      ) {
+        return false;
+      }
+      if (
+        projectRefKeys !== null &&
+        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [props.selectedEnvironmentId, props.threads, v2ScopedProjectGroup]);
   const sessionStatusSummary = useMemo(
-    () => summarizeSessionStatusCounts(props.threads, { now }),
-    [props.threads, now],
+    () => summarizeSessionStatusCounts(scopedThreadsForSummary, { now }),
+    [scopedThreadsForSummary, now],
+  );
+  const handleToggleStatusFilter = (target: Exclude<SessionStatusFilter, null>) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setStatusFilter((current) => toggleSessionStatusFilter(current, target));
+  };
+  const statusFilterPills = (
+    <>
+      {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-amber-700-400"
+          label={t(
+            `Alert ${sessionStatusSummary.abnormalCount}`,
+            `待处理 ${sessionStatusSummary.abnormalCount}`,
+          )}
+          pillClassName="bg-adaptive-amber-500-a12-a16"
+          textClassName="text-adaptive-amber-700-300"
+          selected={statusFilter === "abnormal"}
+          selectedClassName="border border-adaptive-amber-700-400"
+          accessibilityHint={t("Filter sessions needing attention", "切换仅看待处理会话")}
+          onPress={() => handleToggleStatusFilter("abnormal")}
+        />
+      ) : null}
+      {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-sky-600-400"
+          label={t(
+            `Running ${sessionStatusSummary.activeCount}`,
+            `运行中 ${sessionStatusSummary.activeCount}`,
+          )}
+          pillClassName="bg-adaptive-sky-500-a12-a16"
+          textClassName="text-adaptive-sky-700-300"
+          selected={statusFilter === "running"}
+          selectedClassName="border border-adaptive-sky-600-400"
+          accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
+          onPress={() => handleToggleStatusFilter("running")}
+        />
+      ) : null}
+      {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-emerald-600-400"
+          label={t(
+            `Unread ${sessionStatusSummary.unreadCount}`,
+            `未读 ${sessionStatusSummary.unreadCount}`,
+          )}
+          pillClassName="bg-adaptive-emerald-500-a12-a16"
+          textClassName="text-adaptive-emerald-700-300"
+          selected={statusFilter === "unread"}
+          selectedClassName="border border-adaptive-emerald-600-400"
+          accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
+          onPress={() => handleToggleStatusFilter("unread")}
+        />
+      ) : null}
+    </>
   );
   const projectFilterOptions = useMemo(() => {
     const scratchRootsByEnv = new Map<string, string | undefined>();
@@ -731,51 +836,24 @@ export function HomeScreen(props: HomeScreenProps) {
       now,
     });
   }, [now, projectScopes, props.threads, serverConfigs]);
-  const v2ListHeader = (
-    <>
-      {listHeader}
+  // Fixed filter & status toolbar pinned below the top header; only the session list below scrolls.
+  const fixedFilterHeader = hasFixedFilterBar ? (
+    <View
+      className={cn("border-b border-border-subtle", contentBackground)}
+      style={{
+        zIndex: 1,
+        paddingTop: barOverlap > 0 ? barOverlap + 4 : 4,
+        paddingLeft: contentSideInsets?.left ?? 0,
+        paddingRight: contentSideInsets?.right ?? 0,
+      }}
+    >
       {Platform.OS === "ios" && workspace ? (
-        <View className="gap-1.5 pb-1.5" style={{ marginHorizontal: -(sidebarSurface ? 8 : 0) }}>
-          {!sidebarSurface && props.viewMode && props.onChangeViewMode ? (
+        <View className="gap-1.5 pb-1">
+          {props.viewMode && props.onChangeViewMode ? (
             <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
               <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-                {sessionStatusSummary.abnormalCount > 0 ? (
-                  <StatusPill
-                    size="compact"
-                    dotClassName="bg-adaptive-amber-700-400"
-                    label={t(
-                      `Alert ${sessionStatusSummary.abnormalCount}`,
-                      `待处理 ${sessionStatusSummary.abnormalCount}`,
-                    )}
-                    pillClassName="bg-adaptive-amber-500-a12-a16"
-                    textClassName="text-adaptive-amber-700-300"
-                  />
-                ) : null}
-                {sessionStatusSummary.activeCount > 0 ? (
-                  <StatusPill
-                    size="compact"
-                    dotClassName="bg-adaptive-sky-600-400"
-                    label={t(
-                      `Running ${sessionStatusSummary.activeCount}`,
-                      `运行中 ${sessionStatusSummary.activeCount}`,
-                    )}
-                    pillClassName="bg-adaptive-sky-500-a12-a16"
-                    textClassName="text-adaptive-sky-700-300"
-                  />
-                ) : null}
-                {sessionStatusSummary.unreadCount > 0 ? (
-                  <StatusPill
-                    size="compact"
-                    dotClassName="bg-adaptive-emerald-600-400"
-                    label={t(
-                      `Unread ${sessionStatusSummary.unreadCount}`,
-                      `未读 ${sessionStatusSummary.unreadCount}`,
-                    )}
-                    pillClassName="bg-adaptive-emerald-500-a12-a16"
-                    textClassName="text-adaptive-emerald-700-300"
-                  />
-                ) : null}
+                {statusFilterPills}
               </View>
               {props.catalogState.hasConnections ? (
                 <ActionPillButton
@@ -800,8 +878,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 onProjectChange={props.onProjectChange}
               />
             </View>
-            {props.catalogState.hasConnections &&
-            (sidebarSurface || !props.viewMode || !props.onChangeViewMode) ? (
+            {props.catalogState.hasConnections && (!props.viewMode || !props.onChangeViewMode) ? (
               <View className="shrink-0 pr-3.5">
                 <ActionPillButton
                   tone="secondary"
@@ -814,8 +891,8 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
           </View>
         </View>
-      ) : !sidebarSurface ? (
-        <View className="flex-row flex-wrap items-center justify-between gap-1.5 border-b border-border-subtle px-3.5 pb-2">
+      ) : (
+        <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5 pb-2">
           <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
             {props.viewMode && props.onChangeViewMode ? (
               <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
@@ -824,42 +901,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 {gt("{count} sessions", { count: props.threads.length })}
               </Text>
             )}
-            {sessionStatusSummary.abnormalCount > 0 ? (
-              <StatusPill
-                size="compact"
-                dotClassName="bg-adaptive-amber-700-400"
-                label={t(
-                  `Alert ${sessionStatusSummary.abnormalCount}`,
-                  `待处理 ${sessionStatusSummary.abnormalCount}`,
-                )}
-                pillClassName="bg-adaptive-amber-500-a12-a16"
-                textClassName="text-adaptive-amber-700-300"
-              />
-            ) : null}
-            {sessionStatusSummary.activeCount > 0 ? (
-              <StatusPill
-                size="compact"
-                dotClassName="bg-adaptive-sky-600-400"
-                label={t(
-                  `Running ${sessionStatusSummary.activeCount}`,
-                  `运行中 ${sessionStatusSummary.activeCount}`,
-                )}
-                pillClassName="bg-adaptive-sky-500-a12-a16"
-                textClassName="text-adaptive-sky-700-300"
-              />
-            ) : null}
-            {sessionStatusSummary.unreadCount > 0 ? (
-              <StatusPill
-                size="compact"
-                dotClassName="bg-adaptive-emerald-600-400"
-                label={t(
-                  `Unread ${sessionStatusSummary.unreadCount}`,
-                  `未读 ${sessionStatusSummary.unreadCount}`,
-                )}
-                pillClassName="bg-adaptive-emerald-500-a12-a16"
-                textClassName="text-adaptive-emerald-700-300"
-              />
-            ) : null}
+            {statusFilterPills}
           </View>
           {props.catalogState.hasConnections ? (
             <ActionPillButton
@@ -871,9 +913,9 @@ export function HomeScreen(props: HomeScreenProps) {
             />
           ) : null}
         </View>
-      ) : null}
-    </>
-  );
+      )}
+    </View>
+  ) : null;
 
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -894,6 +936,23 @@ export function HomeScreen(props: HomeScreenProps) {
       <EmptyState
         title={gt("No results")}
         detail={gt('No threads matching "{query}".', { query: props.searchQuery })}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
+    ) : statusFilter !== null ? (
+      <EmptyState
+        title={
+          statusFilter === "abnormal"
+            ? t("No sessions needing attention", "暂无待处理会话")
+            : statusFilter === "running"
+              ? t("No running sessions", "暂无运行中会话")
+              : t("No unread sessions", "暂无未读会话")
+        }
+        detail={t(
+          "Tap the filter pill again to view all sessions.",
+          "再次点击筛选标签即可查看全部会话。",
+        )}
+        actionLabel={t("Show all sessions", "查看全部会话")}
+        onAction={() => setStatusFilter(null)}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : v2ScopedProjectGroup !== null ? (
@@ -919,6 +978,7 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        {fixedFilterHeader}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}
@@ -933,6 +993,7 @@ export function HomeScreen(props: HomeScreenProps) {
     <View className={containerClassName}>
       <ScreenContent surface="screen">
         <View className={cn("flex-1", Platform.OS !== "android" && contentBackground)}>
+          {fixedFilterHeader}
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
@@ -955,9 +1016,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                 recycleItems
                 extraData={v2ExtraData}
-                ListHeaderComponent={v2ListHeader}
-                // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
-                ListHeaderComponentStyle={{ zIndex: 1 }}
+                ListHeaderComponent={listHeader}
                 ListFooterComponent={
                   settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
                     <ThreadListV2ShowMoreRow
@@ -978,9 +1037,13 @@ export function HomeScreen(props: HomeScreenProps) {
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
                 contentInsetAdjustmentBehavior="never"
-                contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
+                contentInset={
+                  Platform.OS === "ios" && listContentTopInset > 0
+                    ? { top: listContentTopInset }
+                    : undefined
+                }
                 initialScrollOffset={
-                  initialScrollOffset > 0 ? initialScrollOffset - contentTopInset : undefined
+                  initialScrollOffset > 0 ? initialScrollOffset - listContentTopInset : undefined
                 }
                 showsVerticalScrollIndicator={false}
                 keyboardDismissMode="on-drag"

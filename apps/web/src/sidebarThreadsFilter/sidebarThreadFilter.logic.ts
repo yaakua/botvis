@@ -31,6 +31,7 @@ export const FOCUS_RECENT_THREAD_LIMIT = 8;
 
 export interface SidebarThreadFilterClassification {
   readonly status: SidebarThreadStatus;
+  readonly isAwaitingAction: boolean;
   readonly isRunning: boolean;
   readonly needsAttention: boolean;
   readonly isUnread: boolean;
@@ -40,6 +41,16 @@ export interface SidebarThreadFilterCounts {
   readonly total: number;
   readonly running: number;
   readonly attention: number;
+  readonly awaitingAction: number;
+  readonly unread: number;
+}
+
+export type SidebarAttentionBadgeTone = "warning" | "success";
+
+export function resolveAttentionBadgeTone(
+  counts: Pick<SidebarThreadFilterCounts, "awaitingAction" | "unread">,
+): SidebarAttentionBadgeTone {
+  return counts.awaitingAction === 0 && counts.unread > 0 ? "success" : "warning";
 }
 
 function isFailureUnseen(
@@ -78,13 +89,13 @@ export function classifySidebarThreadFilterState(
   const isFailureNeedingAttention =
     (status === "failed" || status === "limited") &&
     isFailureUnseen(thread.latestRun?.completedAt, lastVisitedAt);
-  const needsAttention =
+  const isAwaitingAction =
     status === "approval" ||
     status === "input" ||
     status === "request" ||
-    isFailureNeedingAttention ||
-    isUnread;
-  return { status, isRunning, needsAttention, isUnread };
+    isFailureNeedingAttention;
+  const needsAttention = isAwaitingAction || isUnread;
+  return { status, isAwaitingAction, isRunning, needsAttention, isUnread };
 }
 
 function parseTimestamp(value: string | null | undefined): number {
@@ -94,9 +105,32 @@ function parseTimestamp(value: string | null | undefined): number {
 }
 
 function statusSortRank(classification: SidebarThreadFilterClassification): number {
-  if (classification.isRunning) return 0;
-  if (classification.needsAttention) return 1;
-  return 2;
+  if (classification.isAwaitingAction) return 0;
+  if (classification.isRunning) return 1;
+  if (classification.isUnread) return 2;
+  return 3;
+}
+
+export function sortSidebarProjectThreads<T extends EnvironmentThreadShell>(
+  threads: ReadonlyArray<T>,
+  localLastVisitedAtById: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<T> {
+  if (threads.length <= 1) return threads;
+  const rankByKey = new Map<string, number>();
+  for (const thread of threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    rankByKey.set(
+      key,
+      statusSortRank(classifySidebarThreadFilterState(thread, localLastVisitedAtById[key])),
+    );
+  }
+  return [...threads].sort((left, right) => {
+    const leftKey = scopedThreadKey(scopeThreadRef(left.environmentId, left.id));
+    const rightKey = scopedThreadKey(scopeThreadRef(right.environmentId, right.id));
+    const rankDiff = (rankByKey.get(leftKey) ?? 3) - (rankByKey.get(rightKey) ?? 3);
+    if (rankDiff !== 0) return rankDiff;
+    return parseTimestamp(right.createdAt) - parseTimestamp(left.createdAt);
+  });
 }
 
 export function sortSidebarThreads<T extends EnvironmentThreadShell>(
@@ -111,7 +145,8 @@ export function sortSidebarThreads<T extends EnvironmentThreadShell>(
       const rightKey = scopedThreadKey(scopeThreadRef(right.environmentId, right.id));
       const leftRank = statusSortRank(classifications.get(leftKey)!);
       const rightRank = statusSortRank(classifications.get(rightKey)!);
-      return leftRank - rightRank;
+      if (leftRank !== rightRank) return leftRank - rightRank;
+      return parseTimestamp(right.createdAt) - parseTimestamp(left.createdAt);
     }
     if (sortMode === "created") {
       return parseTimestamp(right.createdAt) - parseTimestamp(left.createdAt);
@@ -139,7 +174,7 @@ export function sortSidebarProjectFolders<
   if (sortMode === "recent" || folders.length <= 1) return folders;
 
   const indexed = folders.map((folder, index) => {
-    let statusRank = 2;
+    let statusRank = 3;
     let newestCreatedMs = parseTimestamp(folder.group.createdAt);
     for (const thread of folder.threads) {
       if (sortMode === "status") {
@@ -199,6 +234,8 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
   const sortMode = input.sortMode ?? DEFAULT_SIDEBAR_THREAD_SORT_MODE;
   let running = 0;
   let attention = 0;
+  let awaitingAction = 0;
+  let unread = 0;
   const classifications = new Map<string, SidebarThreadFilterClassification>();
 
   for (const thread of input.threads) {
@@ -206,6 +243,8 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
     const classified = classifySidebarThreadFilterState(thread, input.localLastVisitedAtById[key]);
     classifications.set(key, classified);
     if (classified.isRunning) running += 1;
+    if (classified.isAwaitingAction) awaitingAction += 1;
+    if (classified.isUnread) unread += 1;
     if (classified.needsAttention) attention += 1;
   }
 
@@ -213,6 +252,8 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
     total: input.threads.length,
     running,
     attention,
+    awaitingAction,
+    unread,
   };
 
   if (input.mode === "all") {

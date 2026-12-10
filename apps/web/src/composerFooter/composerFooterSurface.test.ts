@@ -160,5 +160,54 @@ describe("composerModelPickerParts", () => {
       modelLabel: "GLM-5.3-Flash Free",
       fullText: "OpenCode · GLM-5.3-Flash Free",
     });
+
+    const codexApiId = ProviderInstanceId.make("codex_api_gettoken");
+    const codexApiSnapshot: ServerProvider = {
+      instanceId: codexApiId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex API (.codex-gettoken)",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-10-22T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const codexApiEntry: ProviderInstanceEntry = {
+      instanceId: codexApiId,
+      driverKind: codexApiSnapshot.driver,
+      displayName: "Codex API (.codex-gettoken)",
+      enabled: true,
+      installed: true,
+      status: codexApiSnapshot.status,
+      isDefault: false,
+      isAvailable: true,
+      snapshot: codexApiSnapshot,
+      models: [],
+    };
+    expect(
+      composerModelPickerParts(
+        {
+          activeInstanceId: codexApiId,
+          model: "china/deepseek-v3",
+          instanceEntries: [codexApiEntry],
+          modelOptionsByInstance: new Map([
+            [
+              codexApiId,
+              [{ slug: "china/deepseek-v3", name: "china/deepseek-v3", isCustom: false }],
+            ],
+          ]),
+        },
+        gtFallback,
+      ),
+    ).toEqual({
+      providerLabel: "Codex",
+      accountLabel: "API (.codex-gettoken)",
+      modelLabel: "china/deepseek-v3",
+      fullText: "Codex API (.codex-gettoken) · china/deepseek-v3",
+    });
   });
 });

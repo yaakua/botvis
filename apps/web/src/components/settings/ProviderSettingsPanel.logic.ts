@@ -9,6 +9,7 @@ import {
   type ProjectSettingsOverrides,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type RuntimeMode,
   sessionGrantsScope,
   type ServerProvider,
   type ServerSettings,
@@ -297,6 +298,24 @@ export function buildDefaultModelSelectionOverridePatch(
       patch[projectId] = Object.keys(rest).length === 0 ? null : rest;
     } else {
       patch[projectId] = { ...rest, defaultModelSelection: value };
+    }
+  }
+  return patch;
+}
+
+export function buildDefaultRuntimeModeOverridePatch(
+  settings: Pick<ServerSettings, "projectSettingsOverrides">,
+  projectIds: readonly ProjectId[],
+  value: RuntimeMode | undefined,
+): Record<ProjectId, ProjectSettingsOverrides | null> {
+  const patch: Record<ProjectId, ProjectSettingsOverrides | null> = {};
+  for (const projectId of projectIds) {
+    const current = settings.projectSettingsOverrides[projectId];
+    const { defaultRuntimeMode: _omit, ...rest } = current ?? {};
+    if (value === undefined) {
+      patch[projectId] = Object.keys(rest).length === 0 ? null : rest;
+    } else {
+      patch[projectId] = { ...rest, defaultRuntimeMode: value };
     }
   }
   return patch;

@@ -30,6 +30,7 @@ import {
   type HandoffRecord,
   type MigrationAssetBundle,
   type MigrationImportReport,
+  type PermissionMode,
   type ProjectCandidate,
   type ProjectHealthObservation,
   type ProjectInstance,
@@ -659,7 +660,7 @@ export class BotvisProjectionsStore {
         JSON.stringify(stored.allowedTags ?? projectScope.tags ?? []),
         JSON.stringify(stored.toolWhitelist ?? []),
         JSON.stringify(skillIds),
-        stored.permissionMode ?? "full",
+        stored.permissionMode ?? null,
         JSON.stringify(stored.triggerStatuses ?? []),
         stored.fallbackBotId ?? null,
         stored.createdAt ?? nowIso,
@@ -680,13 +681,20 @@ export class BotvisProjectionsStore {
     patch: Partial<
       Omit<
         BotProfile,
-        "id" | "createdAt" | "defaultProvider" | "defaultModel" | "provider" | "model"
+        | "id"
+        | "createdAt"
+        | "defaultProvider"
+        | "defaultModel"
+        | "provider"
+        | "model"
+        | "permissionMode"
       >
     > & {
       defaultProvider?: string | null | undefined;
       defaultModel?: string | null | undefined;
       provider?: string | null | undefined;
       model?: string | null | undefined;
+      permissionMode?: PermissionMode | "" | null | undefined;
     },
   ): BotProfile {
     const current = this.getBot(botId);
@@ -711,6 +719,11 @@ export class BotvisProjectionsStore {
       patch.defaultModelOptions !== undefined
         ? normalizeBotModelOptions(patch.defaultModelOptions)
         : current.defaultModelOptions;
+    const nextPermissionMode =
+      patch.permissionMode !== undefined
+        ? ((normalizeOptionalString(patch.permissionMode) as PermissionMode | undefined) ??
+          undefined)
+        : current.permissionMode;
     return this.saveBot({
       ...current,
       ...patch,
@@ -721,6 +734,7 @@ export class BotvisProjectionsStore {
       defaultProvider: nextProvider,
       defaultModel: nextModel,
       defaultModelOptions: nextModelOptions,
+      permissionMode: nextPermissionMode,
       projectScope: patch.projectScope ?? current.projectScope,
       memoryPolicy: patch.memoryPolicy
         ? normalizeBotMemoryPolicy({ ...current.memoryPolicy, ...patch.memoryPolicy })

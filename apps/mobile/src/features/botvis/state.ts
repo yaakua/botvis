@@ -726,7 +726,7 @@ async function syncMissingWorkspaceProjectsOnce(
 
 const BOTVIS_SILENT_POLL_INTERVAL_MS = 15_000;
 const BOTVIS_RUNNING_POLL_INTERVAL_MS = 3_000;
-const BOTVIS_SHELL_SYNC_DEBOUNCE_MS = 400;
+const BOTVIS_SHELL_SYNC_THROTTLE_MS = 350;
 
 export function useBotvisWorkspaceSnapshot(
   environmentId: EnvironmentId | null,
@@ -775,6 +775,10 @@ export function useBotvisWorkspaceSnapshot(
   const attemptedSyncPathsRef = useRef<Map<string, Set<string>>>(new Map());
   const requestSeqRef = useRef(0);
   const silentRefreshInFlightRef = useRef(false);
+  const silentRefreshPendingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const activeEnvironmentIdRef = useRef<EnvironmentId | null>(environmentId);
+  const shellSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastShellSignatureRef = useRef<string | null>(null);
 
   const liveBotThreadSignature = useMemo(() => {
@@ -787,7 +791,7 @@ export function useBotvisWorkspaceSnapshot(
         continue;
       }
       parts.push(
-        `${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}:${thread.itemCount}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.providerStartingLabel ?? ""}`,
+        `${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}:${thread.itemCount}:${thread.visibleItemCount}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.latestRun?.providerStartingLabel ?? ""}:${thread.hasPendingApprovals ? 1 : 0}:${thread.hasPendingUserInput ? 1 : 0}`,
       );
     }
     return parts.join("|");
@@ -948,39 +952,65 @@ export function useBotvisWorkspaceSnapshot(
     setIsManualRefreshing(false);
   }, [environmentId]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- track mount lifecycle and active environment so trailing silent refreshes never run after unmount or env switch
+  useEffect(() => {
+    isMountedRef.current = true;
+    activeEnvironmentIdRef.current = environmentId;
+    silentRefreshPendingRef.current = false;
+    return () => {
+      isMountedRef.current = false;
+      if (shellSyncTimerRef.current !== null) {
+        clearTimeout(shellSyncTimerRef.current);
+        shellSyncTimerRef.current = null;
+      }
+    };
+  }, [environmentId]);
+
   const silentRefresh = useCallback(async () => {
-    if (environmentId === null || !isEnvConnected || silentRefreshInFlightRef.current) {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    if (silentRefreshInFlightRef.current) {
+      silentRefreshPendingRef.current = true;
       return;
     }
     silentRefreshInFlightRef.current = true;
-    const targetVersion = versionRef.current;
-    const seq = ++requestSeqRef.current;
-    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
     try {
-      const result = await fetchWorkspaceSnapshotResult(
-        environmentId,
-        candidatesRef.current,
-        attemptedSyncPathsRef.current,
+      do {
+        silentRefreshPendingRef.current = false;
+        const targetVersion = versionRef.current;
+        const seq = ++requestSeqRef.current;
+        const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
+        const result = await fetchWorkspaceSnapshotResult(
+          environmentId,
+          candidatesRef.current,
+          attemptedSyncPathsRef.current,
+        );
+        if (seq === requestSeqRef.current && result.ok) {
+          applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
+          const nextSnapshot: WorkspaceSnapshotData = {
+            environmentId,
+            bots: result.bots,
+            conversations: result.conversations,
+            projects: result.projects,
+            schedules: result.schedules,
+          };
+          publishWorkspaceSnapshotCache(nextSnapshot);
+          setData(nextSnapshot);
+          setSettled({
+            environmentId,
+            version: targetVersion,
+            error: null,
+          });
+        }
+      } while (
+        silentRefreshPendingRef.current &&
+        isMountedRef.current &&
+        activeEnvironmentIdRef.current === environmentId
       );
-      if (seq === requestSeqRef.current && result.ok) {
-        applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
-        const nextSnapshot: WorkspaceSnapshotData = {
-          environmentId,
-          bots: result.bots,
-          conversations: result.conversations,
-          projects: result.projects,
-          schedules: result.schedules,
-        };
-        publishWorkspaceSnapshotCache(nextSnapshot);
-        setData(nextSnapshot);
-        setSettled({
-          environmentId,
-          version: targetVersion,
-          error: null,
-        });
-      }
     } finally {
       silentRefreshInFlightRef.current = false;
+      silentRefreshPendingRef.current = false;
     }
   }, [environmentId, isEnvConnected]);
 
@@ -1021,10 +1051,14 @@ export function useBotvisWorkspaceSnapshot(
     };
   }, [environmentId, hasActiveRunningBot, isEnvConnected, silentRefresh]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently refresh bot roster when live bot thread shells update
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently refresh bot roster when live bot thread shells update (throttled so streaming never starves updates)
   useEffect(() => {
     if (environmentId === null || !isEnvConnected) {
       lastShellSignatureRef.current = null;
+      if (shellSyncTimerRef.current !== null) {
+        clearTimeout(shellSyncTimerRef.current);
+        shellSyncTimerRef.current = null;
+      }
       return;
     }
     const scopedSignature = `${environmentId}::${liveBotThreadSignature}`;
@@ -1036,12 +1070,12 @@ export function useBotvisWorkspaceSnapshot(
       return;
     }
     lastShellSignatureRef.current = scopedSignature;
-    const timerId = setTimeout(() => {
-      void silentRefresh();
-    }, BOTVIS_SHELL_SYNC_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(timerId);
-    };
+    if (shellSyncTimerRef.current === null) {
+      shellSyncTimerRef.current = setTimeout(() => {
+        shellSyncTimerRef.current = null;
+        void silentRefresh();
+      }, BOTVIS_SHELL_SYNC_THROTTLE_MS);
+    }
   }, [environmentId, isEnvConnected, liveBotThreadSignature, silentRefresh]);
 
   const activeData = data.environmentId === environmentId ? data : EMPTY_SNAPSHOT_DATA;

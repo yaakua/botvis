@@ -15,11 +15,13 @@ import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { cn } from "../../lib/cn";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
   isProjectSessionPriority,
   isProjectThreadActive,
   resolveProjectSessionStatusTone,
+  resolveProjectSessionTitlePresentation,
 } from "./projectSessions.logic";
 import type { ProjectInstance } from "./types";
 
@@ -169,13 +171,22 @@ export function ProjectSessionsSheet(props: ProjectSessionsSheetProps) {
                     </View>
 
                     <View className="flex-row items-center justify-between gap-2">
-                      <Text
-                        textRole="body"
-                        className="min-w-0 flex-1 font-t3-medium text-foreground"
-                        numberOfLines={1}
-                      >
-                        {item.title || t("Untitled session", "未命名会话")}
-                      </Text>
+                      {(() => {
+                        const titlePresentation = resolveProjectSessionTitlePresentation(item);
+                        return (
+                          <Text
+                            textRole="body"
+                            className={cn(
+                              "min-w-0 flex-1",
+                              titlePresentation.bold && "font-t3-medium",
+                              titlePresentation.colorClassName,
+                            )}
+                            numberOfLines={1}
+                          >
+                            {item.title || t("Untitled session", "未命名会话")}
+                          </Text>
+                        );
+                      })()}
                       <SymbolView
                         name="chevron.right"
                         size={14}

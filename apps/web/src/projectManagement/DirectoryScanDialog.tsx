@@ -6,12 +6,16 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type DiscoveredDirectoryProject,
+  type DiscoveredDirectorySubproject,
   type EnvironmentId,
   type ProjectDiscoveryScanDirectoryResult,
 } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import {
   AlertCircleIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  FolderIcon,
   FolderSearchIcon,
   GitBranchIcon,
   LoaderCircleIcon,
@@ -51,16 +55,24 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { DirectoryPathInput } from "./DirectoryPathInput";
 import {
   defaultSelectedDirectoryCandidatePaths,
+  defaultSplitDirectoryCandidatePaths,
   filterDirectoryCandidates,
   findDuplicateDirectoryCandidatePackageNames,
   formatConfidencePercent,
   getDirectoryCandidateNameOptions,
+  getSelectedDirectoryCandidates,
+  getVisibleSelectableDirectoryCandidatePaths,
+  hasAnyDirectorySubprojects,
+  hasDirectorySubprojects,
+  hasSeparateGitRepoSubprojects,
   isDirectoryCandidateSelectable,
-  resolveDirectoryCandidateDirectoryName,
+  resolveDirectoryCandidateDefaultTitle,
   resolveDirectoryCandidateTitle,
+  setAllDirectoryCandidatesSplitMode,
   sortDirectoryCandidates,
   toggleAllSelectionKeys,
-  toggleSelectionKey,
+  toggleDirectoryCandidateSelection,
+  toggleDirectoryCandidateSplitMode,
 } from "./projectManagement.logic";
 
 function candidateKindLabel(
@@ -74,11 +86,103 @@ function candidateKindLabel(
       return gt("Worktree");
     case "monorepo":
       return gt("Monorepo");
+    case "multi-platform":
+      return gt("Multi-platform");
     case "package":
       return gt("Package");
     case "project":
       return gt("Project");
   }
+}
+
+function CandidateNameControl({
+  candidate,
+  checkboxId,
+  selectable,
+  isAdding,
+  duplicatePackageNames,
+  titleOverrides,
+  onTitleOverridesChange,
+}: {
+  readonly candidate: DiscoveredDirectorySubproject;
+  readonly checkboxId: string;
+  readonly selectable: boolean;
+  readonly isAdding: boolean;
+  readonly duplicatePackageNames: ReadonlySet<string>;
+  readonly titleOverrides: ReadonlyMap<string, string>;
+  readonly onTitleOverridesChange: (
+    updater: (previous: ReadonlyMap<string, string>) => ReadonlyMap<string, string>,
+  ) => void;
+}) {
+  const gt = useGT();
+  const defaultTitle = resolveDirectoryCandidateDefaultTitle(candidate);
+  const selectedTitle = resolveDirectoryCandidateTitle(candidate, titleOverrides);
+  const nameOptions = getDirectoryCandidateNameOptions(candidate, duplicatePackageNames);
+
+  if (nameOptions.length > 1) {
+    return (
+      <div className="max-w-64">
+        <Select
+          value={selectedTitle}
+          disabled={!selectable || isAdding}
+          onValueChange={(value) => {
+            if (typeof value !== "string" || value.length === 0) {
+              return;
+            }
+            onTitleOverridesChange((previous) => {
+              const next = new Map(previous);
+              if (value === defaultTitle) {
+                next.delete(candidate.path);
+              } else {
+                next.set(candidate.path, value);
+              }
+              return next;
+            });
+          }}
+        >
+          <SelectTrigger
+            size="xs"
+            aria-label={gt("Project name for {path}", {
+              path: candidate.displayPath,
+            })}
+          >
+            <SelectValue>{selectedTitle}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="start" matchTriggerWidth={false}>
+            {nameOptions.map((option) => (
+              <SelectItem key={`${option.source}:${option.value}`} value={option.value}>
+                <span className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">{option.value}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {option.source === "qualified"
+                      ? gt("Parent / Folder")
+                      : option.source === "directory"
+                        ? gt("Folder")
+                        : option.isDuplicate
+                          ? gt("Package (duplicate)")
+                          : gt("Package")}
+                  </span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </div>
+    );
+  }
+
+  return (
+    <label
+      htmlFor={checkboxId}
+      className={
+        selectable && !isAdding
+          ? "cursor-pointer truncate text-sm font-medium text-foreground"
+          : "truncate text-sm font-medium text-foreground"
+      }
+    >
+      {selectedTitle}
+    </label>
+  );
 }
 
 export function DirectoryScanDialog({
@@ -106,6 +210,7 @@ export function DirectoryScanDialog({
   const [scanError, setScanError] = useState<string | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [splitParentPaths, setSplitParentPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedPaths, setSelectedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [titleOverrides, setTitleOverrides] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
@@ -115,15 +220,21 @@ export function DirectoryScanDialog({
   const candidates = sortDirectoryCandidates(scanResult?.candidates ?? []);
   const duplicatePackageNames = findDuplicateDirectoryCandidatePackageNames(candidates);
   const filteredCandidates = filterDirectoryCandidates(candidates, searchQuery, titleOverrides);
-  const selectableVisiblePaths = filteredCandidates
-    .filter(isDirectoryCandidateSelectable)
-    .map((candidate) => candidate.path);
+  const hasSubprojects = hasAnyDirectorySubprojects(candidates);
+  const splittableCandidates = candidates.filter(hasDirectorySubprojects);
+  const splitCount = splittableCandidates.filter((candidate) =>
+    splitParentPaths.has(candidate.path),
+  ).length;
+  const globalGroupingMode: "merged" | "split" | "mixed" =
+    splitCount === 0 ? "merged" : splitCount === splittableCandidates.length ? "split" : "mixed";
+  const selectableVisiblePaths = getVisibleSelectableDirectoryCandidatePaths(
+    filteredCandidates,
+    splitParentPaths,
+  );
   const allVisibleSelected =
     selectableVisiblePaths.length > 0 &&
     selectableVisiblePaths.every((path) => selectedPaths.has(path));
-  const selectedCandidates = candidates.filter(
-    (candidate) => isDirectoryCandidateSelectable(candidate) && selectedPaths.has(candidate.path),
-  );
+  const selectedCandidates = getSelectedDirectoryCandidates(candidates, selectedPaths);
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen && !isAdding) {
@@ -156,8 +267,12 @@ export function DirectoryScanDialog({
       return;
     }
 
+    const initialSplitPaths = defaultSplitDirectoryCandidatePaths(result.value.candidates);
     setScanResult(result.value);
-    setSelectedPaths(defaultSelectedDirectoryCandidatePaths(result.value.candidates));
+    setSplitParentPaths(initialSplitPaths);
+    setSelectedPaths(
+      defaultSelectedDirectoryCandidatePaths(result.value.candidates, initialSplitPaths),
+    );
     setTitleOverrides(new Map());
   };
 
@@ -202,9 +317,18 @@ export function DirectoryScanDialog({
         previous
           ? {
               ...previous,
-              candidates: previous.candidates.map((candidate) =>
-                addedPaths.has(candidate.path) ? { ...candidate, alreadyAdded: true } : candidate,
-              ),
+              candidates: previous.candidates.map((candidate) => ({
+                ...candidate,
+                alreadyAdded: candidate.alreadyAdded || addedPaths.has(candidate.path),
+                ...(candidate.subprojects
+                  ? {
+                      subprojects: candidate.subprojects.map((subproject) => ({
+                        ...subproject,
+                        alreadyAdded: subproject.alreadyAdded || addedPaths.has(subproject.path),
+                      })),
+                    }
+                  : {}),
+              })),
             }
           : null,
       );
@@ -375,6 +499,39 @@ export function DirectoryScanDialog({
                           onChange={(event) => setSearchQuery(event.target.value)}
                         />
                       </div>
+                      {hasSubprojects ? (
+                        <div className="w-40">
+                          <Select
+                            value={globalGroupingMode}
+                            disabled={isAdding}
+                            onValueChange={(value) => {
+                              if (value !== "merged" && value !== "split") return;
+                              const next = setAllDirectoryCandidatesSplitMode({
+                                candidates,
+                                split: value === "split",
+                                splitParentPaths,
+                                selectedPaths,
+                              });
+                              setSplitParentPaths(next.splitParentPaths);
+                              setSelectedPaths(next.selectedPaths);
+                            }}
+                          >
+                            <SelectTrigger size="xs" aria-label={gt("Subproject grouping")}>
+                              <SelectValue>
+                                {globalGroupingMode === "merged"
+                                  ? gt("Group by parent")
+                                  : globalGroupingMode === "split"
+                                    ? gt("Split subprojects")
+                                    : gt("Custom grouping")}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectPopup align="end" matchTriggerWidth={false}>
+                              <SelectItem value="merged">{gt("Group by parent")}</SelectItem>
+                              <SelectItem value="split">{gt("Split subprojects")}</SelectItem>
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      ) : null}
                       <Button
                         type="button"
                         size="xs"
@@ -403,133 +560,227 @@ export function DirectoryScanDialog({
                       <div className="grid max-h-72 gap-1.5 overflow-y-auto pr-0.5">
                         {filteredCandidates.map((candidate, index) => {
                           const selectable = isDirectoryCandidateSelectable(candidate);
-                          const checked = selectable && selectedPaths.has(candidate.path);
-                          const topMarkers = candidate.markers.slice(0, 3);
+                          const subprojects = candidate.subprojects ?? [];
+                          const hasChildren = subprojects.length > 0;
+                          const isSplit = hasChildren && splitParentPaths.has(candidate.path);
+                          const checked =
+                            !isSplit && selectable && selectedPaths.has(candidate.path);
+                          const topMarkers = candidate.markers.slice(0, hasChildren ? 4 : 3);
                           const checkboxId = `${candidateIdPrefix}-${index}`;
-                          const defaultTitle = resolveDirectoryCandidateDirectoryName(candidate);
-                          const selectedTitle = resolveDirectoryCandidateTitle(
-                            candidate,
-                            titleOverrides,
-                          );
-                          const nameOptions = getDirectoryCandidateNameOptions(
-                            candidate,
-                            duplicatePackageNames,
-                          );
+                          const separateGitSubrepos =
+                            hasChildren && !isSplit && hasSeparateGitRepoSubprojects(candidate);
+
                           return (
                             <div
                               key={candidate.path}
-                              data-disabled={!selectable || isAdding ? "" : undefined}
-                              className="flex items-start gap-2.5 rounded-lg border border-border/60 bg-background/80 px-3 py-2 text-left transition-colors hover:bg-accent/35 data-disabled:opacity-65"
+                              data-disabled={!isSplit && (!selectable || isAdding) ? "" : undefined}
+                              className="rounded-lg border border-border/60 bg-background/80 px-3 py-2 text-left transition-colors hover:bg-accent/25 data-disabled:opacity-65"
                             >
-                              <div className="pt-0.5">
-                                <Checkbox
-                                  id={checkboxId}
-                                  checked={checked}
-                                  disabled={!selectable || isAdding}
-                                  onCheckedChange={() =>
-                                    setSelectedPaths((previous) =>
-                                      toggleSelectionKey(previous, candidate.path),
-                                    )
-                                  }
-                                />
-                              </div>
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {nameOptions.length > 1 ? (
-                                    <div className="max-w-60">
-                                      <Select
-                                        value={selectedTitle}
-                                        disabled={!selectable || isAdding}
-                                        onValueChange={(value) => {
-                                          if (typeof value !== "string" || value.length === 0) {
-                                            return;
-                                          }
-                                          setTitleOverrides((previous) => {
-                                            const next = new Map(previous);
-                                            if (value === defaultTitle) {
-                                              next.delete(candidate.path);
-                                            } else {
-                                              next.set(candidate.path, value);
-                                            }
-                                            return next;
+                              <div className="flex items-start gap-2.5">
+                                <div className="pt-0.5">
+                                  {isSplit ? (
+                                    <FolderIcon
+                                      aria-hidden
+                                      className="size-4 text-muted-foreground"
+                                    />
+                                  ) : (
+                                    <Checkbox
+                                      id={checkboxId}
+                                      checked={checked}
+                                      disabled={!selectable || isAdding}
+                                      onCheckedChange={() =>
+                                        setSelectedPaths((previous) =>
+                                          toggleDirectoryCandidateSelection({
+                                            targetPath: candidate.path,
+                                            candidates,
+                                            selectedPaths: previous,
+                                          }),
+                                        )
+                                      }
+                                    />
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                      {isSplit ? (
+                                        <span className="truncate text-sm font-medium text-foreground">
+                                          {resolveDirectoryCandidateDefaultTitle(candidate)}
+                                        </span>
+                                      ) : (
+                                        <CandidateNameControl
+                                          candidate={candidate}
+                                          checkboxId={checkboxId}
+                                          selectable={selectable}
+                                          isAdding={isAdding}
+                                          duplicatePackageNames={duplicatePackageNames}
+                                          titleOverrides={titleOverrides}
+                                          onTitleOverridesChange={setTitleOverrides}
+                                        />
+                                      )}
+                                      <Badge variant="secondary" size="sm">
+                                        {candidate.kind === "git" ||
+                                        candidate.kind === "git-worktree" ? (
+                                          <GitBranchIcon aria-hidden />
+                                        ) : null}
+                                        {candidateKindLabel(candidate.kind, gt)}
+                                      </Badge>
+                                      {!isSplit
+                                        ? topMarkers.map((marker) => (
+                                            <Badge key={marker} variant="outline" size="sm">
+                                              {marker}
+                                            </Badge>
+                                          ))
+                                        : null}
+                                      {!isSplit ? (
+                                        <Badge variant="info" size="sm">
+                                          {formatConfidencePercent(candidate.confidence)}%
+                                        </Badge>
+                                      ) : null}
+                                      {candidate.alreadyAdded ? (
+                                        <Badge variant="secondary" size="sm">
+                                          <T>Already added</T>
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    {hasChildren ? (
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost-muted"
+                                        disabled={isAdding}
+                                        className="shrink-0"
+                                        onClick={() => {
+                                          const next = toggleDirectoryCandidateSplitMode({
+                                            candidate,
+                                            splitParentPaths,
+                                            selectedPaths,
                                           });
+                                          setSplitParentPaths(next.splitParentPaths);
+                                          setSelectedPaths(next.selectedPaths);
                                         }}
                                       >
-                                        <SelectTrigger
-                                          size="xs"
-                                          aria-label={gt("Project name for {path}", {
-                                            path: candidate.displayPath,
-                                          })}
-                                        >
-                                          <SelectValue>{selectedTitle}</SelectValue>
-                                        </SelectTrigger>
-                                        <SelectPopup align="start" matchTriggerWidth={false}>
-                                          {nameOptions.map((option) => (
-                                            <SelectItem
-                                              key={`${option.source}:${option.value}`}
-                                              value={option.value}
-                                            >
-                                              <span className="flex items-center justify-between gap-2">
-                                                <span className="truncate font-medium">
-                                                  {option.value}
-                                                </span>
-                                                <span className="shrink-0 text-xs text-muted-foreground">
-                                                  {option.source === "directory"
-                                                    ? gt("Folder")
-                                                    : option.isDuplicate
-                                                      ? gt("Package (duplicate)")
-                                                      : gt("Package")}
-                                                </span>
-                                              </span>
-                                            </SelectItem>
-                                          ))}
-                                        </SelectPopup>
-                                      </Select>
+                                        {isSplit ? (
+                                          <>
+                                            <ChevronUpIcon aria-hidden className="size-3.5" />
+                                            <T>Merge parent</T>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <ChevronDownIcon aria-hidden className="size-3.5" />
+                                            {gt("Split ({count})", { count: subprojects.length })}
+                                          </>
+                                        )}
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                  {isSplit ? (
+                                    <div className="truncate font-mono text-xs text-muted-foreground">
+                                      {candidate.displayPath}
                                     </div>
                                   ) : (
                                     <label
                                       htmlFor={checkboxId}
                                       className={
                                         selectable && !isAdding
-                                          ? "cursor-pointer truncate text-sm font-medium text-foreground"
-                                          : "truncate text-sm font-medium text-foreground"
+                                          ? "block cursor-pointer truncate font-mono text-xs text-muted-foreground"
+                                          : "block truncate font-mono text-xs text-muted-foreground"
                                       }
                                     >
-                                      {selectedTitle}
+                                      {candidate.displayPath}
                                     </label>
                                   )}
-                                  <Badge variant="secondary" size="sm">
-                                    {candidate.kind === "git" ||
-                                    candidate.kind === "git-worktree" ? (
-                                      <GitBranchIcon aria-hidden />
-                                    ) : null}
-                                    {candidateKindLabel(candidate.kind, gt)}
-                                  </Badge>
-                                  {topMarkers.map((marker) => (
-                                    <Badge key={marker} variant="outline" size="sm">
-                                      {marker}
-                                    </Badge>
-                                  ))}
-                                  <Badge variant="info" size="sm">
-                                    {formatConfidencePercent(candidate.confidence)}%
-                                  </Badge>
-                                  {candidate.alreadyAdded ? (
-                                    <Badge variant="secondary" size="sm">
-                                      <T>Already added</T>
-                                    </Badge>
+                                  {separateGitSubrepos ? (
+                                    <p className="flex items-center gap-1 text-2xs text-muted-foreground">
+                                      <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+                                      <T>
+                                        Subprojects are separate Git repos. Split to use per-repo
+                                        worktrees and diffs.
+                                      </T>
+                                    </p>
                                   ) : null}
                                 </div>
-                                <label
-                                  htmlFor={checkboxId}
-                                  className={
-                                    selectable && !isAdding
-                                      ? "block cursor-pointer truncate font-mono text-xs text-muted-foreground"
-                                      : "block truncate font-mono text-xs text-muted-foreground"
-                                  }
-                                >
-                                  {candidate.displayPath}
-                                </label>
                               </div>
+
+                              {isSplit ? (
+                                <div className="mt-2 space-y-1.5 border-t border-border/50 pt-2 pl-4">
+                                  {subprojects.map((subproject, subIndex) => {
+                                    const subSelectable =
+                                      isDirectoryCandidateSelectable(subproject);
+                                    const subChecked =
+                                      subSelectable && selectedPaths.has(subproject.path);
+                                    const subCheckboxId = `${candidateIdPrefix}-${index}-sub-${subIndex}`;
+                                    const subMarkers = subproject.markers.slice(0, 3);
+                                    return (
+                                      <div
+                                        key={subproject.path}
+                                        data-disabled={!subSelectable || isAdding ? "" : undefined}
+                                        className="flex items-start gap-2.5 rounded-md border border-border/50 bg-background/60 px-2.5 py-1.5 transition-colors hover:bg-accent/35 data-disabled:opacity-65"
+                                      >
+                                        <div className="pt-0.5">
+                                          <Checkbox
+                                            id={subCheckboxId}
+                                            checked={subChecked}
+                                            disabled={!subSelectable || isAdding}
+                                            onCheckedChange={() =>
+                                              setSelectedPaths((previous) =>
+                                                toggleDirectoryCandidateSelection({
+                                                  targetPath: subproject.path,
+                                                  candidates,
+                                                  selectedPaths: previous,
+                                                }),
+                                              )
+                                            }
+                                          />
+                                        </div>
+                                        <div className="min-w-0 flex-1 space-y-0.5">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <CandidateNameControl
+                                              candidate={subproject}
+                                              checkboxId={subCheckboxId}
+                                              selectable={subSelectable}
+                                              isAdding={isAdding}
+                                              duplicatePackageNames={duplicatePackageNames}
+                                              titleOverrides={titleOverrides}
+                                              onTitleOverridesChange={setTitleOverrides}
+                                            />
+                                            <Badge variant="secondary" size="sm">
+                                              {subproject.kind === "git" ||
+                                              subproject.kind === "git-worktree" ? (
+                                                <GitBranchIcon aria-hidden />
+                                              ) : null}
+                                              {candidateKindLabel(subproject.kind, gt)}
+                                            </Badge>
+                                            {subMarkers.map((marker) => (
+                                              <Badge key={marker} variant="outline" size="sm">
+                                                {marker}
+                                              </Badge>
+                                            ))}
+                                            <Badge variant="info" size="sm">
+                                              {formatConfidencePercent(subproject.confidence)}%
+                                            </Badge>
+                                            {subproject.alreadyAdded ? (
+                                              <Badge variant="secondary" size="sm">
+                                                <T>Already added</T>
+                                              </Badge>
+                                            ) : null}
+                                          </div>
+                                          <label
+                                            htmlFor={subCheckboxId}
+                                            className={
+                                              subSelectable && !isAdding
+                                                ? "block cursor-pointer truncate font-mono text-xs text-muted-foreground"
+                                                : "block truncate font-mono text-xs text-muted-foreground"
+                                            }
+                                          >
+                                            {subproject.displayPath}
+                                          </label>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })}

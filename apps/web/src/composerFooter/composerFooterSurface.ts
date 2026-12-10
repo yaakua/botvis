@@ -139,6 +139,17 @@ function splitComposerProviderAccount(
       };
     }
 
+    const qualifiedParenMatch = new RegExp(
+      `^${escapedDriver}\\s+(.+?)\\s*\\(([^)]+)\\)$`,
+      "i",
+    ).exec(rawName);
+    if (qualifiedParenMatch?.[1]?.trim() && qualifiedParenMatch[2]?.trim()) {
+      return {
+        providerLabel: driverLabel,
+        accountLabel: `${qualifiedParenMatch[1].trim()} (${qualifiedParenMatch[2].trim()})`,
+      };
+    }
+
     if (
       rawName.toLowerCase() === driverLabel.toLowerCase() &&
       shouldShowInstanceBadge(entry, instanceEntries)

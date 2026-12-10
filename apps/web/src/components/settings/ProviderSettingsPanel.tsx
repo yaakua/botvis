@@ -8,6 +8,7 @@ import {
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText, connectionStatusTitle } from "@t3tools/client-runtime/connection";
+import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   errorDisplayMessage,
   safeErrorLogAttributes,
@@ -30,13 +31,19 @@ import {
   type ProjectId,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
+  type RuntimeMode,
   type ServerProvider,
   resolveEnvironmentMachineKind,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
-import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DEFAULT_UNIFIED_SETTINGS,
+  type UnifiedSettings,
+} from "@t3tools/contracts/settings";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
@@ -48,11 +55,8 @@ import {
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
-import { Link, useLocation } from "@tanstack/react-router";
-import { productSurface } from "../../product/productFlags";
 import {
   ArrowLeftIcon,
-  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -176,6 +180,7 @@ import {
   buildDefaultAgentModelSelectionForDriver,
   buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
+  buildDefaultRuntimeModeOverridePatch,
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
   classifyProviderEnvironmentAccess,
@@ -187,6 +192,7 @@ import {
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import {
   groupProviderAccountEntries,
@@ -689,21 +695,13 @@ export function EnvironmentProviderSettings({
 }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
-  const currentHref = useLocation({ select: (location) => location.href });
-  const welcomeSearch = currentHref.startsWith("/settings") ? { returnTo: currentHref } : {};
+  const m = useMessages();
   const settings = useEnvironmentSettings(environmentId);
   const managedPolicy = useManagedPolicy(environmentId);
   // A policy that allows no provider leaves nothing to add.
   const canAddProvider =
     !readOnly && managedPolicy?.limits?.providers?.allowedDrivers?.length !== 0;
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  // UpComputer: the agent table a new user no longer sees on first launch.
-  // It sets up agents on the primary environment only.
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const connectAgentsAvailable =
-    !readOnly &&
-    environmentId === primaryEnvironmentId &&
-    productSurface("onboarding") === "upcomputer";
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
@@ -734,6 +732,7 @@ export function EnvironmentProviderSettings({
     ProviderDriverKind | undefined
   >(undefined);
   const [localScanDismissed, setLocalScanDismissed] = useState(false);
+  const [isLocalScanBannerVisible, setIsLocalScanBannerVisible] = useState(false);
   const [localScanSignal, setLocalScanSignal] = useState(0);
   const [globalAdvancedOpen, setGlobalAdvancedOpen] = useState(false);
   const searchTargetId = useSettingsSearchTargetId();
@@ -1104,6 +1103,46 @@ export function EnvironmentProviderSettings({
   });
   const resetDefaultAgent = useStableCallback(() => {
     saveDefaultModelSelection(null);
+  });
+  const effectiveDefaultRuntimeMode: RuntimeMode = isProjectScoped
+    ? resolveProjectSettings(settings, representativeProjectId ?? null).settings.defaultRuntimeMode
+    : settings.defaultRuntimeMode;
+  const mixedDefaultRuntimeMode =
+    isProjectScoped &&
+    projectIds.length > 1 &&
+    new Set(
+      projectIds.map(
+        (projectId) => resolveProjectSettings(settings, projectId).settings.defaultRuntimeMode,
+      ),
+    ).size > 1;
+  const isDefaultRuntimeModeExplicit = isProjectScoped
+    ? projectIds.some(
+        (projectId) =>
+          settings.projectSettingsOverrides[projectId]?.defaultRuntimeMode !== undefined,
+      )
+    : settings.defaultRuntimeMode !== DEFAULT_SERVER_SETTINGS.defaultRuntimeMode;
+  const DefaultPermissionIcon = runtimeModeConfig[effectiveDefaultRuntimeMode].icon;
+  const saveDefaultRuntimeMode = useStableCallback((mode: RuntimeMode) => {
+    if (isProjectScoped) {
+      updateSettings({
+        projectSettingsOverrides: buildDefaultRuntimeModeOverridePatch(settings, projectIds, mode),
+      });
+      return;
+    }
+    updateSettings({ defaultRuntimeMode: mode });
+  });
+  const resetDefaultRuntimeMode = useStableCallback(() => {
+    if (isProjectScoped) {
+      updateSettings({
+        projectSettingsOverrides: buildDefaultRuntimeModeOverridePatch(
+          settings,
+          projectIds,
+          undefined,
+        ),
+      });
+      return;
+    }
+    updateSettings({ defaultRuntimeMode: DEFAULT_SERVER_SETTINGS.defaultRuntimeMode });
   });
   const activeDefaultModel = defaultAgent.selection?.model ?? "";
   const defaultProviderEntries = providerInstanceEntriesFor(
@@ -2045,6 +2084,72 @@ export function EnvironmentProviderSettings({
             }
           />
         ) : null}
+        <SettingsRow
+          id="default-agent-permissions"
+          title={gt("Default permissions")}
+          description={
+            isProjectScoped
+              ? gt("Permissions for new threads in this project.")
+              : gt(
+                  "Default permissions for new threads and Bots. Projects and Bots can override them.",
+                )
+          }
+          resetAction={
+            isDefaultRuntimeModeExplicit && canEditDefaultAgent ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset default permissions to default")}
+                onClick={resetDefaultRuntimeMode}
+              />
+            ) : null
+          }
+          control={
+            <Select
+              disabled={!canEditDefaultAgent}
+              value={mixedDefaultRuntimeMode ? null : effectiveDefaultRuntimeMode}
+              onValueChange={(value) => {
+                if (value) {
+                  saveDefaultRuntimeMode(value as RuntimeMode);
+                }
+              }}
+            >
+              <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default permissions")}>
+                {!mixedDefaultRuntimeMode ? (
+                  <DefaultPermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : null}
+                <SelectValue>
+                  {mixedDefaultRuntimeMode
+                    ? gt("Mixed", { $context: "values differ across targets" })
+                    : m(runtimeModeConfig[effectiveDefaultRuntimeMode].label)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {runtimeModeOptions.map((mode) => {
+                  const option = runtimeModeConfig[mode];
+                  const Icon = option.icon;
+                  const managedReason = managedRuntimeModeDenial(managedPolicy, mode, m);
+                  return (
+                    <SelectItem
+                      key={mode}
+                      value={mode}
+                      disabled={managedReason !== undefined}
+                      className="min-w-64"
+                    >
+                      <div className="grid gap-0.5">
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          {m(option.label)}
+                        </span>
+                        <span className="text-xs leading-4 text-muted-foreground">
+                          {managedReason ?? m(option.description)}
+                        </span>
+                      </div>
+                    </SelectItem>
+                  );
+                })}
+              </SelectPopup>
+            </Select>
+          }
+        />
       </SettingsSection>
 
       <SettingsSection
@@ -2087,7 +2192,11 @@ export function EnvironmentProviderSettings({
             hideWhenNoNew
             rescanSignal={localScanSignal}
             onOpenImportPage={() => navigateView({ kind: "import" })}
-            onClose={() => setLocalScanDismissed(true)}
+            onClose={() => {
+              setLocalScanDismissed(true);
+              setIsLocalScanBannerVisible(false);
+            }}
+            onVisibilityChange={setIsLocalScanBannerVisible}
           />
         ) : null}
         <SettingsGroup divided={false} className="overflow-hidden">
@@ -2453,7 +2562,7 @@ export function EnvironmentProviderSettings({
                 <T>Add provider</T>
               </button>
             ) : null}
-            {canAddProvider ? (
+            {canAddProvider && (localScanDismissed || !isLocalScanBannerVisible) ? (
               <button
                 type="button"
                 className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
@@ -2469,16 +2578,6 @@ export function EnvironmentProviderSettings({
                 </span>
                 <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               </button>
-            ) : null}
-            {connectAgentsAvailable ? (
-              <Link
-                to="/welcome"
-                search={welcomeSearch}
-                className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-              >
-                <BotIcon className="size-4 shrink-0" />
-                {gt("Connect your agents")}
-              </Link>
             ) : null}
           </div>
         </SettingsGroup>

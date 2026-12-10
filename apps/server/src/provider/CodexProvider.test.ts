@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
+  applyConfiguredCodexReasoningEffort,
   applyPreferredCodexDefaultModel,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
@@ -353,4 +354,47 @@ it("reports native quota only for an OpenAI login on a native route", () => {
     ),
     false,
   );
+});
+
+it("applies configured model_reasoning_effort when the model supports it", () => {
+  const models = [
+    {
+      slug: "china/deepseek-v4.1-flash",
+      name: "DeepSeek V4.1 Flash",
+      isCustom: false,
+      capabilities: mapCodexModelCapabilities({
+        additionalSpeedTiers: [],
+        defaultReasoningEffort: "medium",
+        description: "DeepSeek",
+        displayName: "DeepSeek",
+        hidden: false,
+        id: "china/deepseek-v4.1-flash",
+        isDefault: true,
+        model: "china/deepseek-v4.1-flash",
+        supportedReasoningEfforts: [
+          { description: "Low", reasoningEffort: "low" },
+          { description: "Medium", reasoningEffort: "medium" },
+          { description: "High", reasoningEffort: "high" },
+        ],
+      }),
+    },
+  ];
+
+  const applied = applyConfiguredCodexReasoningEffort(models, "high");
+  const reasoning = applied[0]?.capabilities?.optionDescriptors?.find(
+    (option) => option.id === "reasoningEffort",
+  );
+  assert.strictEqual(reasoning?.type, "select");
+  assert.strictEqual(reasoning.currentValue, "high");
+  assert.deepStrictEqual(
+    reasoning.options.filter((option) => option.isDefault).map((option) => option.id),
+    ["high"],
+  );
+
+  const unsupported = applyConfiguredCodexReasoningEffort(models, "xhigh");
+  const unchanged = unsupported[0]?.capabilities?.optionDescriptors?.find(
+    (option) => option.id === "reasoningEffort",
+  );
+  assert.strictEqual(unchanged?.type, "select");
+  assert.strictEqual(unchanged.currentValue, "medium");
 });

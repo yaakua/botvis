@@ -7,6 +7,7 @@ import type {
   BotProfile,
   ConversationMessage,
   DynamicExecutorSpec,
+  PermissionMode,
   ProjectInstance,
   Schedule,
   ScheduleOccurrence,
@@ -17,6 +18,7 @@ import { formatAssembledContextPrompt } from "@botvis/execution";
 import {
   BOTVIS_CHAT_PROJECT_ID,
   CommandId,
+  DEFAULT_RUNTIME_MODE,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -133,6 +135,119 @@ const ensureBotvisChatHostProject = Effect.fn("ensureBotvisChatHostProject")(fun
   });
   return project;
 });
+
+function isThreadAlreadyExistsError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const tag = "_tag" in err ? String((err as { readonly _tag?: unknown })._tag ?? "") : "";
+  if (tag === "OrchestratorThreadAlreadyExistsError") return true;
+  const message =
+    "message" in err ? String((err as { readonly message?: unknown }).message ?? "") : "";
+  return message.toLowerCase().includes("already exists");
+}
+
+const resolveOrCreateBotvisHostThread = Effect.fn("resolveOrCreateBotvisHostThread")(
+  function* (input: {
+    readonly threads: ThreadManagementService["Service"];
+    readonly projectId: ProjectId;
+    readonly baseThreadId: ThreadId;
+    readonly baseCommandId: CommandId;
+    readonly title: string;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: "default" | "plan";
+  }) {
+    const {
+      threads,
+      projectId,
+      baseThreadId,
+      baseCommandId,
+      title,
+      modelSelection,
+      runtimeMode,
+      interactionMode,
+    } = input;
+
+    const shellProbe = yield* Effect.suspend(() => threads.getThreadShell(baseThreadId)).pipe(
+      Effect.map((shell) => ({ available: true as const, exists: shell !== null })),
+      Effect.catchDefect(() => Effect.succeed({ available: false as const, exists: false })),
+      Effect.orElseSucceed(() => ({ available: true as const, exists: false })),
+    );
+
+    if (shellProbe.available && shellProbe.exists) {
+      return { threadId: baseThreadId, created: false };
+    }
+
+    const recoveryPrefix = `${String(baseThreadId)}:r`;
+    if (shellProbe.available) {
+      const recoverySnapshot = yield* Effect.suspend(() =>
+        threads.getShellSnapshot({ projectId }),
+      ).pipe(
+        Effect.catchDefect(() => Effect.succeed(null)),
+        Effect.orElseSucceed(() => null),
+      );
+      if (recoverySnapshot) {
+        const existingRecovery = [...recoverySnapshot.threads, ...recoverySnapshot.archivedThreads]
+          .filter((thread) => String(thread.id).startsWith(recoveryPrefix))
+          .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+        if (existingRecovery) {
+          return { threadId: ThreadId.make(String(existingRecovery.id)), created: false };
+        }
+      }
+    }
+
+    const hasReceipt = yield* threads.hasReceipt(baseCommandId);
+    if (!shellProbe.available && hasReceipt) {
+      return { threadId: baseThreadId, created: false };
+    }
+
+    const dispatchCommandId = hasReceipt
+      ? CommandId.make(`${String(baseCommandId)}:recreate:${NodeCrypto.randomUUID().slice(0, 8)}`)
+      : baseCommandId;
+
+    let resolvedThreadId = baseThreadId;
+    yield* threads
+      .dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: dispatchCommandId,
+        threadId: baseThreadId,
+        projectId,
+        title,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+        branch: null,
+        worktreePath: null,
+      })
+      .pipe(
+        Effect.catch((err) => {
+          if (!isThreadAlreadyExistsError(err)) {
+            return Effect.fail(err);
+          }
+          // The original thread ID was soft-deleted (tombstoned), so allocate a fresh recovery thread ID.
+          const suffix = NodeCrypto.randomUUID().slice(0, 8);
+          resolvedThreadId = ThreadId.make(`${recoveryPrefix}${suffix}`);
+          return threads.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${String(baseCommandId)}:r${suffix}`),
+            threadId: resolvedThreadId,
+            projectId,
+            title,
+            modelSelection,
+            runtimeMode,
+            interactionMode,
+            branch: null,
+            worktreePath: null,
+          });
+        }),
+      );
+
+    return { threadId: resolvedThreadId, created: true };
+  },
+);
 // Match ScheduledTaskService.RUN_OUTCOME_WAIT_MS so long-running Bot/project
 // turns are never falsely marked failed while still executing in the host.
 const BOTVIS_CHAT_TURN_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
@@ -145,9 +260,26 @@ const VALID_RUNTIME_MODES = new Set<RuntimeMode>([
   "full-access",
 ]);
 
+export function resolveBotRuntimeMode(
+  permissionMode: PermissionMode | null | undefined,
+  systemDefaultRuntimeMode: RuntimeMode = DEFAULT_RUNTIME_MODE,
+): RuntimeMode {
+  switch (permissionMode) {
+    case "full":
+      return "full-access";
+    case "workspace_write":
+      return "auto-accept-edits";
+    case "approval_required":
+    case "read_only":
+      return "approval-required";
+    default:
+      return systemDefaultRuntimeMode;
+  }
+}
+
 export function resolveRequestedRuntimeMode(
   executorSpec: DynamicExecutorSpec | undefined,
-  fallback: RuntimeMode = "full-access",
+  fallback: RuntimeMode = DEFAULT_RUNTIME_MODE,
 ): RuntimeMode {
   const requested = executorSpec?.runtimeMode;
   if (requested && VALID_RUNTIME_MODES.has(requested)) {
@@ -262,6 +394,13 @@ const readSystemDefaultModelSelection = Effect.gen(function* () {
   if (Option.isNone(settingsOpt)) return null;
   const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
   return settings?.defaultModelSelection ?? null;
+});
+
+const readSystemDefaultRuntimeMode = Effect.gen(function* () {
+  const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  if (Option.isNone(settingsOpt)) return DEFAULT_RUNTIME_MODE;
+  const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+  return settings?.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE;
 });
 
 export function resolveHostModelSelection(
@@ -567,6 +706,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
   const resolved = resolveHostModelSelection(
     availableProviders,
     input.executorSpec,
@@ -635,32 +775,30 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
     activeTurn.projectId = project.id;
 
     const rawThreadKey = input.threadIdOverride ?? `botvis:conv:${input.conversationId}`;
-    const threadId = ThreadId.make(rawThreadKey);
-    activeTurn.threadId = threadId;
+    const baseThreadId = ThreadId.make(rawThreadKey);
     const attemptSuffix = input.attempt && input.attempt > 1 ? `:attempt:${input.attempt}` : "";
-    const runtimeMode = resolveRequestedRuntimeMode(input.executorSpec, "full-access");
+    const runtimeMode = resolveRequestedRuntimeMode(
+      input.executorSpec,
+      resolveBotRuntimeMode(input.bot?.permissionMode, systemDefaultRuntimeMode),
+    );
     const createCommandId = CommandId.make(
       input.threadIdOverride
         ? `botvis:thread:create:${input.threadIdOverride}`
         : `botvis:thread:create:${input.conversationId}`,
     );
-    const alreadyCreated = yield* threads.hasReceipt(createCommandId);
-    if (!alreadyCreated) {
-      yield* threads.dispatch({
-        type: "thread.create",
-        createdBy: "user",
-        creationSource: "web",
-        commandId: createCommandId,
-        threadId,
-        projectId: project.id,
-        title: input.bot?.name ?? "Botvis",
-        modelSelection: resolved.modelSelection,
-        runtimeMode,
-        interactionMode: input.interactionMode ?? "default",
-        branch: null,
-        worktreePath: null,
-      });
-    } else {
+    const { threadId, created } = yield* resolveOrCreateBotvisHostThread({
+      threads,
+      projectId: project.id,
+      baseThreadId,
+      baseCommandId: createCommandId,
+      title: input.bot?.name ?? "Botvis",
+      modelSelection: resolved.modelSelection,
+      runtimeMode,
+      interactionMode: input.interactionMode ?? "default",
+    });
+    activeTurn.threadId = threadId;
+    const alreadyCreated = !created;
+    if (alreadyCreated) {
       if (
         input.executorSpec.runtimeMode &&
         VALID_RUNTIME_MODES.has(input.executorSpec.runtimeMode)
@@ -2291,6 +2429,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
 
   const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
   const resolved = resolveHostModelSelection(
     availableProviders,
     executorSpec,
@@ -2425,7 +2564,10 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         projectId: project.id,
         title: input.task.title,
         modelSelection: resolved.modelSelection,
-        runtimeMode: resolveRequestedRuntimeMode(executorSpec, "full-access"),
+        runtimeMode: resolveRequestedRuntimeMode(
+          executorSpec,
+          resolveBotRuntimeMode(input.bot?.permissionMode, systemDefaultRuntimeMode),
+        ),
         interactionMode: "default",
         branch: null,
         worktreePath: null,
@@ -3612,6 +3754,7 @@ export const ensureBotvisConversationThread = Effect.fn(
     ? yield* providersOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
     : [];
   const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
   const resolved = resolveHostModelSelection(availableProviders, {}, bot, systemDefaultSelection);
   const modelSelection: ModelSelection = resolved?.modelSelection ??
     systemDefaultSelection ?? {
@@ -3620,8 +3763,10 @@ export const ensureBotvisConversationThread = Effect.fn(
       ),
       model: bot?.defaultModel?.trim() || bot?.model?.trim() || "gpt-5.4",
     };
-  const runtimeMode: RuntimeMode =
-    bot?.permissionMode === "approval_required" ? "approval-required" : "full-access";
+  const runtimeMode: RuntimeMode = resolveBotRuntimeMode(
+    bot?.permissionMode,
+    systemDefaultRuntimeMode,
+  );
   const threadTitle =
     conv.title.trim() && conv.title.trim() !== "New Conversation"
       ? conv.title.trim()
@@ -3629,104 +3774,21 @@ export const ensureBotvisConversationThread = Effect.fn(
 
   const baseThreadId = ThreadId.make(`botvis:conv:${conversationId}`);
   const baseCommandId = CommandId.make(`botvis:thread:create:${conversationId}`);
-  const hasShell =
-    typeof threads.getThreadShell === "function"
-      ? (yield* threads.getThreadShell(baseThreadId).pipe(Effect.orElseSucceed(() => null))) !==
-        null
-      : yield* threads.getThreadRecords(baseThreadId, []).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-
-  if (hasShell) {
-    return {
-      projectId: String(project.id),
-      threadId: String(baseThreadId),
-      created: false,
-    };
-  }
-
-  const recoverySnapshot = yield* Effect.suspend(() =>
-    threads.getShellSnapshot({ projectId: project.id }),
-  ).pipe(
-    Effect.catchDefect(() => Effect.succeed(null)),
-    Effect.orElseSucceed(() => null),
-  );
-  if (recoverySnapshot) {
-    const recoveryPrefix = `botvis:conv:${conversationId}:r`;
-    const existingRecovery = [...recoverySnapshot.threads, ...recoverySnapshot.archivedThreads]
-      .filter((thread) => String(thread.id).startsWith(recoveryPrefix))
-      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
-    if (existingRecovery) {
-      return {
-        projectId: String(project.id),
-        threadId: String(existingRecovery.id),
-        created: false,
-      };
-    }
-  }
-
-  const hasReceipt = yield* threads.hasReceipt(baseCommandId);
-  const dispatchCommandId = hasReceipt
-    ? CommandId.make(
-        `botvis:thread:create:${conversationId}:recreate:${NodeCrypto.randomUUID().slice(0, 8)}`,
-      )
-    : baseCommandId;
-
-  const isThreadAlreadyExistsError = (err: unknown): boolean => {
-    if (!err || typeof err !== "object") return false;
-    const tag = "_tag" in err ? String((err as { readonly _tag?: unknown })._tag ?? "") : "";
-    if (tag === "OrchestratorThreadAlreadyExistsError") return true;
-    const message =
-      "message" in err ? String((err as { readonly message?: unknown }).message ?? "") : "";
-    return message.toLowerCase().includes("already exists");
-  };
-
-  let resolvedThreadId = baseThreadId;
-  yield* threads
-    .dispatch({
-      type: "thread.create",
-      createdBy: "user",
-      creationSource: "web",
-      commandId: dispatchCommandId,
-      threadId: baseThreadId,
-      projectId: project.id,
-      title: threadTitle,
-      modelSelection,
-      runtimeMode,
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-    })
-    .pipe(
-      Effect.catch((err) => {
-        if (!isThreadAlreadyExistsError(err)) {
-          return Effect.fail(err);
-        }
-        // The original `botvis:conv:<id>` was soft-deleted (tombstoned), so allocate a fresh recovery thread ID.
-        const suffix = NodeCrypto.randomUUID().slice(0, 8);
-        resolvedThreadId = ThreadId.make(`botvis:conv:${conversationId}:r${suffix}`);
-        return threads.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`botvis:thread:create:${conversationId}:r${suffix}`),
-          threadId: resolvedThreadId,
-          projectId: project.id,
-          title: threadTitle,
-          modelSelection,
-          runtimeMode,
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
-      }),
-    );
+  const { threadId: resolvedThreadId, created } = yield* resolveOrCreateBotvisHostThread({
+    threads,
+    projectId: project.id,
+    baseThreadId,
+    baseCommandId,
+    title: threadTitle,
+    modelSelection,
+    runtimeMode,
+    interactionMode: "default",
+  });
 
   return {
     projectId: String(project.id),
     threadId: String(resolvedThreadId),
-    created: true,
+    created,
   };
 });
 

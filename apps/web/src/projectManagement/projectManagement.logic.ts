@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import type {
   DiscoveredDirectoryProject,
+  DiscoveredDirectorySubproject,
   DiscoveredExternalProject,
   EnvironmentId,
   ExternalProjectSource,
@@ -315,25 +316,81 @@ export function computeBatchDeleteSummary<TThread>(input: {
   };
 }
 
-export function isDirectoryCandidateSelectable(candidate: DiscoveredDirectoryProject): boolean {
+export function hasDirectorySubprojects(candidate: DiscoveredDirectoryProject): boolean {
+  return (candidate.subprojects?.length ?? 0) > 0;
+}
+
+export function hasAnyDirectorySubprojects(
+  candidates: ReadonlyArray<DiscoveredDirectoryProject>,
+): boolean {
+  return candidates.some(hasDirectorySubprojects);
+}
+
+function isGitDirectoryCandidate(
+  candidate: Pick<DiscoveredDirectorySubproject, "kind" | "markers">,
+): boolean {
+  return (
+    candidate.kind === "git" ||
+    candidate.kind === "git-worktree" ||
+    candidate.markers.includes("git") ||
+    candidate.markers.includes("git-worktree")
+  );
+}
+
+export function hasSeparateGitRepoSubprojects(candidate: DiscoveredDirectoryProject): boolean {
+  if (!hasDirectorySubprojects(candidate)) return false;
+  if (isGitDirectoryCandidate(candidate)) return false;
+  return candidate.subprojects!.some(isGitDirectoryCandidate);
+}
+
+export function isDirectoryCandidateSelectable(candidate: DiscoveredDirectorySubproject): boolean {
   return !candidate.alreadyAdded;
 }
 
 export function isDirectoryCandidatePreselected(candidate: DiscoveredDirectoryProject): boolean {
+  if (candidate.alreadyAdded) return false;
+  if (candidate.subprojects?.some((subproject) => subproject.alreadyAdded)) {
+    return false;
+  }
   return (
-    !candidate.alreadyAdded &&
-    (candidate.confidence >= 0.6 ||
-      candidate.kind === "git" ||
-      candidate.kind === "git-worktree" ||
-      candidate.kind === "monorepo")
+    candidate.confidence >= 0.6 ||
+    candidate.kind === "git" ||
+    candidate.kind === "git-worktree" ||
+    candidate.kind === "monorepo" ||
+    candidate.kind === "multi-platform"
   );
+}
+
+export function defaultSplitDirectoryCandidatePaths(
+  candidates: ReadonlyArray<DiscoveredDirectoryProject>,
+): ReadonlySet<string> {
+  const splitPaths = new Set<string>();
+  for (const candidate of candidates) {
+    if (
+      !candidate.alreadyAdded &&
+      hasDirectorySubprojects(candidate) &&
+      candidate.subprojects!.some((subproject) => subproject.alreadyAdded)
+    ) {
+      splitPaths.add(candidate.path);
+    }
+  }
+  return splitPaths;
 }
 
 export function defaultSelectedDirectoryCandidatePaths(
   candidates: ReadonlyArray<DiscoveredDirectoryProject>,
+  splitParentPaths?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const selected = new Set<string>();
   for (const candidate of candidates) {
+    if (hasDirectorySubprojects(candidate) && splitParentPaths?.has(candidate.path)) {
+      for (const subproject of candidate.subprojects!) {
+        if (isDirectoryCandidatePreselected(subproject)) {
+          selected.add(subproject.path);
+        }
+      }
+      continue;
+    }
     if (isDirectoryCandidatePreselected(candidate)) {
       selected.add(candidate.path);
     }
@@ -341,7 +398,155 @@ export function defaultSelectedDirectoryCandidatePaths(
   return selected;
 }
 
-export type DirectoryCandidateNameSource = "directory" | "package";
+export function toggleDirectoryCandidateSplitMode(input: {
+  readonly candidate: DiscoveredDirectoryProject;
+  readonly splitParentPaths: ReadonlySet<string>;
+  readonly selectedPaths: ReadonlySet<string>;
+}): {
+  readonly splitParentPaths: ReadonlySet<string>;
+  readonly selectedPaths: ReadonlySet<string>;
+} {
+  const { candidate, splitParentPaths, selectedPaths } = input;
+  const subprojects = candidate.subprojects ?? [];
+  if (subprojects.length === 0) {
+    return { splitParentPaths, selectedPaths };
+  }
+
+  const nextSplit = new Set(splitParentPaths);
+  const nextSelected = new Set(selectedPaths);
+  const currentlySplit = nextSplit.has(candidate.path);
+
+  if (currentlySplit) {
+    nextSplit.delete(candidate.path);
+    let anyChildSelected = false;
+    for (const subproject of subprojects) {
+      if (nextSelected.delete(subproject.path)) {
+        anyChildSelected = true;
+      }
+    }
+    if (anyChildSelected && isDirectoryCandidateSelectable(candidate)) {
+      nextSelected.add(candidate.path);
+    }
+  } else {
+    nextSplit.add(candidate.path);
+    const parentWasSelected = nextSelected.delete(candidate.path);
+    if (parentWasSelected) {
+      for (const subproject of subprojects) {
+        if (isDirectoryCandidateSelectable(subproject)) {
+          nextSelected.add(subproject.path);
+        }
+      }
+    }
+  }
+
+  return {
+    splitParentPaths: nextSplit,
+    selectedPaths: nextSelected,
+  };
+}
+
+export function setAllDirectoryCandidatesSplitMode(input: {
+  readonly candidates: ReadonlyArray<DiscoveredDirectoryProject>;
+  readonly split: boolean;
+  readonly splitParentPaths: ReadonlySet<string>;
+  readonly selectedPaths: ReadonlySet<string>;
+}): {
+  readonly splitParentPaths: ReadonlySet<string>;
+  readonly selectedPaths: ReadonlySet<string>;
+} {
+  let nextSplit = input.splitParentPaths;
+  let nextSelected = input.selectedPaths;
+  for (const candidate of input.candidates) {
+    if (!hasDirectorySubprojects(candidate)) continue;
+    const isCurrentlySplit = nextSplit.has(candidate.path);
+    if (isCurrentlySplit !== input.split) {
+      const updated = toggleDirectoryCandidateSplitMode({
+        candidate,
+        splitParentPaths: nextSplit,
+        selectedPaths: nextSelected,
+      });
+      nextSplit = updated.splitParentPaths;
+      nextSelected = updated.selectedPaths;
+    }
+  }
+  return {
+    splitParentPaths: nextSplit,
+    selectedPaths: nextSelected,
+  };
+}
+
+export function toggleDirectoryCandidateSelection(input: {
+  readonly targetPath: string;
+  readonly candidates: ReadonlyArray<DiscoveredDirectoryProject>;
+  readonly selectedPaths: ReadonlySet<string>;
+}): ReadonlySet<string> {
+  const { targetPath, candidates, selectedPaths } = input;
+  const next = new Set(selectedPaths);
+  if (next.has(targetPath)) {
+    next.delete(targetPath);
+    return next;
+  }
+
+  next.add(targetPath);
+  for (const candidate of candidates) {
+    if (!hasDirectorySubprojects(candidate)) continue;
+    if (candidate.path === targetPath) {
+      for (const subproject of candidate.subprojects!) {
+        next.delete(subproject.path);
+      }
+      break;
+    }
+    if (candidate.subprojects!.some((subproject) => subproject.path === targetPath)) {
+      next.delete(candidate.path);
+      break;
+    }
+  }
+  return next;
+}
+
+export function getVisibleSelectableDirectoryCandidatePaths(
+  filteredCandidates: ReadonlyArray<DiscoveredDirectoryProject>,
+  splitParentPaths: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  const paths: string[] = [];
+  for (const candidate of filteredCandidates) {
+    if (hasDirectorySubprojects(candidate) && splitParentPaths.has(candidate.path)) {
+      for (const subproject of candidate.subprojects!) {
+        if (isDirectoryCandidateSelectable(subproject)) {
+          paths.push(subproject.path);
+        }
+      }
+      continue;
+    }
+    if (isDirectoryCandidateSelectable(candidate)) {
+      paths.push(candidate.path);
+    }
+  }
+  return paths;
+}
+
+export function getSelectedDirectoryCandidates(
+  candidates: ReadonlyArray<DiscoveredDirectoryProject>,
+  selectedPaths: ReadonlySet<string>,
+): ReadonlyArray<DiscoveredDirectorySubproject> {
+  const selected: DiscoveredDirectorySubproject[] = [];
+  for (const candidate of candidates) {
+    if (isDirectoryCandidateSelectable(candidate) && selectedPaths.has(candidate.path)) {
+      selected.push(candidate);
+      continue;
+    }
+    if (hasDirectorySubprojects(candidate)) {
+      for (const subproject of candidate.subprojects!) {
+        if (isDirectoryCandidateSelectable(subproject) && selectedPaths.has(subproject.path)) {
+          selected.push(subproject);
+        }
+      }
+    }
+  }
+  return selected;
+}
+
+export type DirectoryCandidateNameSource = "qualified" | "directory" | "package";
 
 export interface DirectoryCandidateNameOption {
   readonly source: DirectoryCandidateNameSource;
@@ -354,20 +559,39 @@ function normalizeCandidateNameKey(value: string): string {
 }
 
 export function resolveDirectoryCandidateDirectoryName(
-  candidate: DiscoveredDirectoryProject,
+  candidate: DiscoveredDirectorySubproject,
 ): string {
   return candidate.directoryName ?? (fileBasename(candidate.path) || candidate.suggestedTitle);
+}
+
+export function resolveDirectoryCandidateDefaultTitle(
+  candidate: DiscoveredDirectorySubproject,
+): string {
+  const directoryName = resolveDirectoryCandidateDirectoryName(candidate);
+  const suggested = candidate.suggestedTitle.trim();
+  if (suggested.length > 0 && suggested !== directoryName) {
+    return suggested;
+  }
+  return directoryName;
 }
 
 export function findDuplicateDirectoryCandidatePackageNames(
   candidates: ReadonlyArray<DiscoveredDirectoryProject>,
 ): ReadonlySet<string> {
   const counts = new Map<string, number>();
-  for (const candidate of candidates) {
+  const record = (candidate: DiscoveredDirectorySubproject) => {
     const pkg = candidate.packageName?.trim();
-    if (!pkg) continue;
+    if (!pkg) return;
     const key = normalizeCandidateNameKey(pkg);
     counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  for (const candidate of candidates) {
+    record(candidate);
+    if (candidate.subprojects) {
+      for (const subproject of candidate.subprojects) {
+        record(subproject);
+      }
+    }
   }
   const duplicates = new Set<string>();
   for (const [key, count] of counts) {
@@ -377,15 +601,18 @@ export function findDuplicateDirectoryCandidatePackageNames(
 }
 
 export function getDirectoryCandidateNameOptions(
-  candidate: DiscoveredDirectoryProject,
+  candidate: DiscoveredDirectorySubproject,
   duplicatePackageNames: ReadonlySet<string>,
 ): ReadonlyArray<DirectoryCandidateNameOption> {
   const directoryName = resolveDirectoryCandidateDirectoryName(candidate);
+  const defaultTitle = resolveDirectoryCandidateDefaultTitle(candidate);
   const packageName = candidate.packageName?.trim();
-  const options: Array<DirectoryCandidateNameOption> = [
-    { source: "directory", value: directoryName, isDuplicate: false },
-  ];
-  if (packageName && packageName !== directoryName) {
+  const options: Array<DirectoryCandidateNameOption> = [];
+  if (defaultTitle !== directoryName) {
+    options.push({ source: "qualified", value: defaultTitle, isDuplicate: false });
+  }
+  options.push({ source: "directory", value: directoryName, isDuplicate: false });
+  if (packageName && packageName !== directoryName && packageName !== defaultTitle) {
     options.push({
       source: "package",
       value: packageName,
@@ -396,12 +623,12 @@ export function getDirectoryCandidateNameOptions(
 }
 
 export function resolveDirectoryCandidateTitle(
-  candidate: DiscoveredDirectoryProject,
+  candidate: DiscoveredDirectorySubproject,
   titleOverrides?: ReadonlyMap<string, string>,
 ): string {
   const override = titleOverrides?.get(candidate.path)?.trim();
   if (override && override.length > 0) return override;
-  return resolveDirectoryCandidateDirectoryName(candidate);
+  return resolveDirectoryCandidateDefaultTitle(candidate);
 }
 
 export function sortDirectoryCandidates(
@@ -410,12 +637,30 @@ export function sortDirectoryCandidates(
   return [...candidates].toSorted((a, b) => {
     if (a.alreadyAdded !== b.alreadyAdded) return a.alreadyAdded ? 1 : -1;
     if (a.confidence !== b.confidence) return b.confidence - a.confidence;
-    const titleDiff = resolveDirectoryCandidateDirectoryName(a).localeCompare(
-      resolveDirectoryCandidateDirectoryName(b),
+    const titleDiff = resolveDirectoryCandidateDefaultTitle(a).localeCompare(
+      resolveDirectoryCandidateDefaultTitle(b),
     );
     if (titleDiff !== 0) return titleDiff;
     return a.path.localeCompare(b.path);
   });
+}
+
+function matchesDirectoryCandidateNeedle(
+  candidate: DiscoveredDirectorySubproject,
+  needle: string,
+  titleOverrides?: ReadonlyMap<string, string>,
+): boolean {
+  const fields = [
+    resolveDirectoryCandidateTitle(candidate, titleOverrides),
+    candidate.suggestedTitle,
+    candidate.directoryName,
+    candidate.packageName,
+    candidate.displayPath,
+    candidate.path,
+    candidate.kind,
+    ...candidate.markers,
+  ].filter((field): field is string => typeof field === "string" && field.length > 0);
+  return fields.some((field) => normalizeSearchText(field).includes(needle));
 }
 
 export function filterDirectoryCandidates(
@@ -425,19 +670,14 @@ export function filterDirectoryCandidates(
 ): ReadonlyArray<DiscoveredDirectoryProject> {
   const needle = normalizeSearchText(query);
   if (needle.length === 0) return candidates;
-  return candidates.filter((candidate) => {
-    const fields = [
-      resolveDirectoryCandidateTitle(candidate, titleOverrides),
-      candidate.suggestedTitle,
-      candidate.directoryName,
-      candidate.packageName,
-      candidate.displayPath,
-      candidate.path,
-      candidate.kind,
-      ...candidate.markers,
-    ].filter((field): field is string => typeof field === "string" && field.length > 0);
-    return fields.some((field) => normalizeSearchText(field).includes(needle));
-  });
+  return candidates.filter(
+    (candidate) =>
+      matchesDirectoryCandidateNeedle(candidate, needle, titleOverrides) ||
+      (candidate.subprojects?.some((subproject) =>
+        matchesDirectoryCandidateNeedle(subproject, needle, titleOverrides),
+      ) ??
+        false),
+  );
 }
 
 export function formatConfidencePercent(confidence: number): number {

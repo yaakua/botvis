@@ -44,6 +44,16 @@ import {
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { AddEnvironmentDialog } from "../settings/AddEnvironmentDialog";
 import { resolveRelayApiUrl } from "../settings/RemoteRelayCard.logic";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -79,6 +89,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
   const [connectPhoneOpen, setConnectPhoneOpen] = useState(false);
   const [gatewayDevices, setGatewayDevices] = useState<ReadonlyArray<ConnectedDeviceItem>>([]);
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+  const [pendingRevokeDevice, setPendingRevokeDevice] = useState<ConnectedDeviceItem | null>(null);
 
   const isDeviceListActive = popoverOpen || connectPhoneOpen;
 
@@ -246,6 +257,26 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
       setRevokingDeviceId(null);
     }
   };
+
+  const handleRequestRevokeDevice = (
+    device: ConnectedDeviceItem,
+    options?: { readonly closePopover?: boolean },
+  ) => {
+    if (revokingDeviceId !== null) return;
+    if (options?.closePopover) {
+      setPopoverOpen(false);
+    }
+    setPendingRevokeDevice(device);
+  };
+
+  const handleConfirmRevokeDevice = async () => {
+    if (pendingRevokeDevice === null || revokingDeviceId !== null) return;
+    await handleRevokeDevice(pendingRevokeDevice);
+    setPendingRevokeDevice(null);
+  };
+
+  const isConfirmingRevoke =
+    pendingRevokeDevice !== null && revokingDeviceId === pendingRevokeDevice.sessionId;
 
   return (
     <div data-sidebar-host-switcher="" className="shrink-0">
@@ -446,7 +477,9 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
                                 type="button"
                                 disabled={isRevoking}
                                 aria-label={gt("移除设备 {label}", { label: device.label })}
-                                onClick={() => void handleRevokeDevice(device)}
+                                onClick={() =>
+                                  handleRequestRevokeDevice(device, { closePopover: true })
+                                }
                                 className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground/80 transition-colors outline-none hover:bg-destructive/10 hover:text-destructive focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                               />
                             }
@@ -514,9 +547,50 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
         connectedDevices={connectedDevices}
         revokingDeviceId={revokingDeviceId}
         canRevokeUpstream={canWriteAccess}
-        onRevokeDevice={(device) => void handleRevokeDevice(device)}
+        onRevokeDevice={(device) => handleRequestRevokeDevice(device)}
         onOpenRelaySettings={handleOpenRelaySettings}
       />
+
+      <AlertDialog
+        open={pendingRevokeDevice !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isConfirmingRevoke) {
+            setPendingRevokeDevice(null);
+          }
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>移除设备连接</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingRevokeDevice ? (
+                <T>
+                  确定要移除设备「<Var>{pendingRevokeDevice.label}</Var>
+                  」的连接吗？移除后该设备将立即断开，需要重新配对才能再次访问。
+                </T>
+              ) : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose
+              disabled={isConfirmingRevoke}
+              render={<Button variant="outline" disabled={isConfirmingRevoke} />}
+            >
+              <T>取消</T>
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              disabled={isConfirmingRevoke}
+              onClick={() => void handleConfirmRevokeDevice()}
+            >
+              {isConfirmingRevoke ? <Spinner size="xs" /> : null}
+              <T>确认移除</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
 
       <AddEnvironmentDialog
         open={addDialogOpen}
@@ -525,6 +599,7 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher() {
         savedEnvironments={savedEnvironments}
         onOpenChange={setAddDialogOpen}
         onErrorChange={setAddDialogError}
+        onOpenRelaySettings={handleOpenRelaySettings}
         showTrigger={false}
       />
     </div>

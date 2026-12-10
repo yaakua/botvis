@@ -4,20 +4,35 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/yaakua/botvis/apps/desktop-wails/cmd/internal/bootstrap"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/auth"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "pair" {
+		if err := runPair(os.Args[2:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return
+			}
+			fmt.Fprintf(os.Stderr, "botvis-server pair: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
@@ -25,6 +40,68 @@ func main() {
 		fmt.Fprintf(os.Stderr, "botvis-server: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func runPair(args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
+	baseDirFlag := fs.String("base-dir", "", "Botvis base data directory")
+	asJSON := fs.Bool("json", false, "Output pairing credential as JSON")
+	labelFlag := fs.String("label", "SSH client", "Label for the pairing credential")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	baseDir := strings.TrimSpace(*baseDirFlag)
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(os.Getenv("BOTVIS_HOME"))
+	}
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(os.Getenv("T3CODE_HOME"))
+	}
+	if baseDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("resolve home dir: %w", err)
+		}
+		baseDir = filepath.Join(home, ".botvis")
+	}
+
+	dbPath := filepath.Join(baseDir, "userdata", "botvis.sqlite")
+	st, err := store.Open(context.Background(), store.Options{
+		DBPath:  dbPath,
+		DataDir: filepath.Join(baseDir, "userdata"),
+	})
+	if err != nil {
+		return fmt.Errorf("open store %s: %w", dbPath, err)
+	}
+	defer func() { _ = st.Close() }()
+
+	authSvc := auth.NewService(st, "")
+	label := strings.TrimSpace(*labelFlag)
+	var labelPtr *string
+	if label != "" {
+		labelPtr = &label
+	}
+	pair, err := authSvc.CreatePairingCode(
+		context.Background(),
+		"one-time-token",
+		[]string{auth.ScopeDesktopAdmin},
+		"ssh-client",
+		labelPtr,
+		false,
+	)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		return enc.Encode(map[string]any{
+			"credential": pair.Code,
+			"expiresAt":  pair.ExpiresAt,
+		})
+	}
+	fmt.Println(pair.Code)
+	return nil
 }
 
 func run() error {

@@ -170,12 +170,16 @@ export interface MergeBotsWithLiveThreadsInput {
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
 }
 
+const RAW_INTERNAL_THREAD_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
+
 interface LiveBotThreadAggregate {
   runningCount: number;
   waitingCount: number;
   attentionCount: number;
   bestRunningPreview: string | null;
   bestRunningSortMs: number;
+  bestRunningFallbackTitle: string | null;
+  bestRunningFallbackSortMs: number;
   bestLatestPreview: string | null;
   bestLatestMessageAt: string | null;
   bestLatestMessageMs: number;
@@ -213,6 +217,8 @@ export function mergeBotsWithLiveThreads(
         attentionCount: 0,
         bestRunningPreview: null,
         bestRunningSortMs: -Infinity,
+        bestRunningFallbackTitle: null,
+        bestRunningFallbackSortMs: -Infinity,
         bestLatestPreview: null,
         bestLatestMessageAt: null,
         bestLatestMessageMs: -Infinity,
@@ -263,21 +269,28 @@ export function mergeBotsWithLiveThreads(
         (Number.isNaN(activityStartedMs) ||
           Number.isNaN(updatedMs) ||
           updatedMs >= activityStartedMs);
-      const botName = botNameById.get(botId) ?? "";
-      const threadTitle = formatSidebarPreviewText(thread.title);
-      const fallbackTitle =
-        threadTitle && threadTitle !== botName && threadTitle !== "New Conversation"
-          ? threadTitle
-          : null;
       const candidatePreview =
         liveTurnPreview ??
         startingLabel ??
-        (latestVisibleIsFreshAssistant ? latestVisibleText : null) ??
-        fallbackTitle;
+        (latestVisibleIsFreshAssistant ? latestVisibleText : null);
 
       if (candidatePreview && sortMs >= agg.bestRunningSortMs) {
         agg.bestRunningPreview = candidatePreview;
         agg.bestRunningSortMs = sortMs;
+      }
+
+      const botName = botNameById.get(botId) ?? "";
+      const threadTitle = formatSidebarPreviewText(thread.title);
+      const fallbackTitle =
+        threadTitle &&
+        threadTitle !== botName &&
+        threadTitle !== "New Conversation" &&
+        !RAW_INTERNAL_THREAD_TITLE_RE.test(threadTitle)
+          ? threadTitle
+          : null;
+      if (fallbackTitle && sortMs >= agg.bestRunningFallbackSortMs) {
+        agg.bestRunningFallbackTitle = fallbackTitle;
+        agg.bestRunningFallbackSortMs = sortMs;
       }
     }
 
@@ -312,7 +325,11 @@ export function mergeBotsWithLiveThreads(
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
     const nextPreview =
       nextRunning > 0
-        ? (live.bestRunningPreview ?? bot.lastMessagePreview ?? live.bestLatestPreview ?? null)
+        ? (live.bestRunningPreview ??
+          bot.lastMessagePreview ??
+          live.bestLatestPreview ??
+          live.bestRunningFallbackTitle ??
+          null)
         : liveHasNewerMessage && live.bestLatestPreview
           ? live.bestLatestPreview
           : (bot.lastMessagePreview ?? live.bestLatestPreview ?? null);

@@ -465,8 +465,18 @@ export const DesktopSshPasswordPromptCancelledResultSchema = Schema.Struct({
   message: Schema.String,
 });
 
+export interface DesktopSshHostTestResult {
+  ok: boolean;
+  hostname?: string;
+  os?: string;
+  arch?: string;
+  hasBotvisServer?: boolean;
+  error?: string;
+}
+
 export const DesktopSshEnvironmentEnsureOptionsSchema = Schema.Struct({
   issuePairingToken: Schema.optionalKey(Schema.Boolean),
+  autoInstall: Schema.optionalKey(Schema.Boolean),
 });
 
 export const DesktopSshEnvironmentEnsureInputSchema = Schema.Struct({
@@ -1250,8 +1260,10 @@ export interface DesktopBridge {
   acknowledgeSnapShot: (id: string) => Promise<void>;
   ensureSshEnvironment: (
     target: DesktopSshEnvironmentTarget,
-    options?: { issuePairingToken?: boolean },
+    options?: { issuePairingToken?: boolean; autoInstall?: boolean },
   ) => Promise<DesktopSshEnvironmentBootstrap>;
+  testSshHost?: (target: DesktopSshEnvironmentTarget) => Promise<DesktopSshHostTestResult>;
+  openSshTerminal?: (target: DesktopSshEnvironmentTarget) => Promise<void>;
   disconnectSshEnvironment: (target: DesktopSshEnvironmentTarget) => Promise<void>;
   fetchSshEnvironmentDescriptor: (httpBaseUrl: string) => Promise<ExecutionEnvironmentDescriptor>;
   bootstrapSshBearerSession: (

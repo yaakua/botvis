@@ -1,43 +1,26 @@
-import {
-  AuthAccessWriteScope,
-  AuthStandardClientScopes,
-  type EnvironmentId,
-} from "@t3tools/contracts";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { plainErrorSentence } from "@t3tools/client-runtime/errors";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
   GlobeIcon,
   LaptopIcon,
-  LinkIcon,
   QrCodeIcon,
   RefreshCwIcon,
   SmartphoneIcon,
   TabletIcon,
   Trash2Icon,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useState } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
-import { authEnvironment } from "~/state/auth";
-import { readEnvironmentScope } from "~/state/session";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import {
   formatPairingCodeDisplay,
-  parseRemotePairingResult,
-  parseRemoteRelayStatus,
-  resolveRelayApiUrl,
   resolveRelayConnectionBadge,
-  type RemotePairingResult,
-  type RemoteRelayStatus,
 } from "../settings/RemoteRelayCard.logic";
+import { useRemotePairingSession } from "../settings/useRemotePairingSession";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -51,10 +34,7 @@ import {
 import { QRCodeSvg } from "../ui/qr-code";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import {
-  buildFallbackPhonePairingResult,
-  type ConnectedDeviceItem,
-} from "./SidebarHostSwitcher.logic";
+import { type ConnectedDeviceItem } from "./SidebarHostSwitcher.logic";
 
 export function ConnectedDeviceIcon({
   deviceType,
@@ -104,17 +84,21 @@ function ConnectPhoneDialogContent({
   onOpenRelaySettings,
 }: ConnectPhoneDialogProps) {
   const gt = useGT();
-  const createPairingCredential = useAtomCommand(authEnvironment.createPairingCredential, {
-    reportFailure: false,
-  });
-
-  const [pairing, setPairing] = useState<RemotePairingResult | null>(null);
-  const [relayStatus, setRelayStatus] = useState<RemoteRelayStatus | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastCopiedKind, setLastCopiedKind] = useState<"code" | "url" | null>(null);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const requestSeqRef = useRef(0);
+
+  const {
+    pairing,
+    relayStatus,
+    isLoading,
+    errorMessage,
+    refresh: handleRefresh,
+  } = useRemotePairingSession({
+    active: true,
+    httpBaseUrl,
+    primaryEnvironmentId,
+    unavailableErrorMessage: gt("无法生成配对二维码，请确认本机服务与公网中继已启动。"),
+    fallbackErrorAction: "生成配对二维码",
+  });
 
   const { copyToClipboard, isCopied } = useCopyToClipboard<{ kind: "code" | "url" }>({
     onError: (error) => {
@@ -132,121 +116,6 @@ function ConnectPhoneDialogContent({
     setLastCopiedKind(kind);
     copyToClipboard(value, { kind });
   };
-
-  const handleRefresh = () => {
-    setIsLoading(true);
-    setErrorMessage(null);
-    setRefreshTick((tick) => tick + 1);
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches pairing QR and relay status on mount/refresh and aborts on unmount
-  useEffect(() => {
-    if (refreshTick < 0) return;
-    const seq = ++requestSeqRef.current;
-    const abortController = new AbortController();
-
-    void (async () => {
-      // Fetch relay status in parallel for display badge (best-effort).
-      void fetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/remote/status"), {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: abortController.signal,
-      })
-        .then(async (res) => {
-          if (!res.ok) return null;
-          const data: unknown = await res.json();
-          return parseRemoteRelayStatus(data);
-        })
-        .then((parsed) => {
-          if (requestSeqRef.current === seq) {
-            setRelayStatus(parsed);
-          }
-        })
-        .catch(() => {
-          if (requestSeqRef.current === seq) {
-            setRelayStatus(null);
-          }
-        });
-
-      // 1. Primary path: Go Wails desktop gateway public-relay pairing endpoint.
-      let gatewayUnavailable = false;
-      try {
-        const response = await fetch(
-          resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/remote/pairing/create"),
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-            },
-            body: JSON.stringify({}),
-            signal: abortController.signal,
-          },
-        );
-        if (response.ok) {
-          const data: unknown = await response.json();
-          const parsed = parseRemotePairingResult(data);
-          if (parsed) {
-            if (requestSeqRef.current === seq) {
-              setPairing(parsed);
-              setErrorMessage(null);
-              setIsLoading(false);
-            }
-            return;
-          }
-        } else if (response.status === 404 || response.status === 501 || response.status === 503) {
-          gatewayUnavailable = true;
-        } else {
-          gatewayUnavailable = true;
-        }
-      } catch (error) {
-        if (abortController.signal.aborted) return;
-        gatewayUnavailable = error instanceof Error || true;
-      }
-
-      // 2. Fallback path: Node server direct pairing credential (e.g. pure web/dev mode).
-      if (
-        gatewayUnavailable &&
-        primaryEnvironmentId !== null &&
-        readEnvironmentScope(primaryEnvironmentId, AuthAccessWriteScope)
-      ) {
-        const result = await createPairingCredential({
-          environmentId: primaryEnvironmentId,
-          input: { scopes: AuthStandardClientScopes },
-        });
-        if (requestSeqRef.current !== seq) return;
-        if (result._tag === "Success") {
-          const fallbackBase =
-            httpBaseUrl?.trim() || (typeof window !== "undefined" ? window.location.origin : null);
-          setPairing(
-            buildFallbackPhonePairingResult({
-              credential: result.value.credential,
-              expiresAt: result.value.expiresAt ? String(result.value.expiresAt) : null,
-              baseUrl: fallbackBase,
-            }),
-          );
-          setErrorMessage(null);
-          setIsLoading(false);
-          return;
-        }
-        if (!isAtomCommandInterrupted(result)) {
-          const err = squashAtomCommandFailure(result);
-          setErrorMessage(plainErrorSentence(err, "生成配对二维码"));
-          setIsLoading(false);
-          return;
-        }
-      }
-
-      if (requestSeqRef.current === seq) {
-        setErrorMessage(gt("无法生成配对二维码，请确认本机服务与公网中继已启动。"));
-        setIsLoading(false);
-      }
-    })();
-
-    return () => {
-      abortController.abort();
-    };
-  }, [createPairingCredential, gt, httpBaseUrl, primaryEnvironmentId, refreshTick]);
 
   const qrValue = pairing?.qrPayload || pairing?.pairingUrl || "";
   const relayBadge = relayStatus ? resolveRelayConnectionBadge(relayStatus) : null;
@@ -336,48 +205,67 @@ function ConnectPhoneDialogContent({
                   ) : null}
                 </div>
 
-                {pairing?.code ? (
-                  <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-2.5 py-1.5">
-                    <div className="min-w-0">
-                      <span className="block text-3xs text-muted-foreground">
-                        <T>配对码</T>
-                      </span>
-                      <code className="block truncate font-mono text-xs font-semibold tracking-wider text-foreground">
-                        {formatPairingCodeDisplay(pairing.code)}
-                      </code>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={() => handleCopy(pairing.code, "code")}
-                      >
-                        {isCopied && lastCopiedKind === "code" ? (
-                          <CheckIcon className="size-3 text-success" />
-                        ) : (
-                          <CopyIcon className="size-3" />
-                        )}
-                        <span>
-                          {isCopied && lastCopiedKind === "code" ? gt("已复制") : gt("复制")}
-                        </span>
-                      </Button>
-                      {pairing.pairingUrl ? (
+                {pairing?.code || pairing?.pairingUrl ? (
+                  <div className="w-full space-y-2">
+                    {pairing.code ? (
+                      <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-2.5 py-2">
+                        <div className="min-w-0">
+                          <span className="block text-3xs text-muted-foreground">
+                            <T>配对码</T>
+                          </span>
+                          <code className="block truncate font-mono text-xs font-semibold tracking-wider text-foreground">
+                            {formatPairingCodeDisplay(pairing.code)}
+                          </code>
+                        </div>
                         <Button
                           type="button"
                           size="xs"
-                          variant="ghost-muted"
-                          aria-label={gt("复制配对链接")}
+                          variant="outline"
+                          className="shrink-0"
+                          onClick={() => handleCopy(pairing.code, "code")}
+                        >
+                          {isCopied && lastCopiedKind === "code" ? (
+                            <CheckIcon className="size-3 text-success" />
+                          ) : (
+                            <CopyIcon className="size-3" />
+                          )}
+                          <span>
+                            {isCopied && lastCopiedKind === "code"
+                              ? gt("已复制")
+                              : gt("复制配对码")}
+                          </span>
+                        </Button>
+                      </div>
+                    ) : null}
+
+                    {pairing.pairingUrl ? (
+                      <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-2.5 py-2">
+                        <div className="min-w-0">
+                          <span className="block text-3xs text-muted-foreground">
+                            <T>配对链接</T>
+                          </span>
+                          <code className="block truncate font-mono text-2xs text-muted-foreground">
+                            {pairing.pairingUrl}
+                          </code>
+                        </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="shrink-0"
                           onClick={() => handleCopy(pairing.pairingUrl, "url")}
                         >
                           {isCopied && lastCopiedKind === "url" ? (
                             <CheckIcon className="size-3 text-success" />
                           ) : (
-                            <LinkIcon className="size-3" />
+                            <CopyIcon className="size-3" />
                           )}
+                          <span>
+                            {isCopied && lastCopiedKind === "url" ? gt("已复制") : gt("复制链接")}
+                          </span>
                         </Button>
-                      ) : null}
-                    </div>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </>

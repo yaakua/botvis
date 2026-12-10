@@ -51,7 +51,7 @@ export const COMPOSER_MODEL_PICKER_WITH_ACCOUNT_TRIGGER_CLASS = `${COMPOSER_CONT
 
 /** Compact muted pill for the active account inside the model picker trigger; shrinks and truncates before the model name or effort. */
 export const COMPOSER_MODEL_PICKER_ACCOUNT_BADGE_CLASS =
-  "min-w-8 max-w-28 shrink-[8] truncate rounded bg-muted/70 px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-36";
+  "min-w-0 max-w-24 shrink-[10] truncate rounded bg-muted/70 px-1.5 py-0.5 text-xs leading-tight text-muted-foreground sm:max-w-32";
 
 /**
  * The footer's paperclip and send are concentric with the card's bottom

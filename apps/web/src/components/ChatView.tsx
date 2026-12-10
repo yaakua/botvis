@@ -425,6 +425,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { ProjectRightActivityRail } from "./chat/ProjectRightActivityRail";
 import { hiddenFeatureSurfaceIdsForMode } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -4547,6 +4548,33 @@ export default function ChatView(props: ChatViewProps) {
         >
           {rightPanelContent}
         </ChatRightPanel>
+      ) : null}
+
+      {rightPanelPresent && activeThreadRef && !embedded && !botMode ? (
+        <ProjectRightActivityRail
+          open={rightPanelOpen}
+          surfaces={renderedRightPanelSurfaces}
+          activeSurface={renderedRightPanelSurface}
+          onToggleRightPanel={toggleRightPanelStable}
+          onCloseRightPanel={closePreviewPanelStable}
+          onActivateSurface={activateRightPanelSurfaceStable}
+          onAddBrowser={() => createBrowserSurface()}
+          onAddTerminal={addTerminalSurfaceStable}
+          onAddFiles={addFilesSurfaceStable}
+          onAddDiff={addDiffSurfaceStable}
+          onAddDevice={addDeviceSurfaceStable}
+          onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          onAddFeatureSurface={addFeatureSurfaceStable}
+          browserAvailable={canOperatePreview && browserAvailable}
+          terminalAvailable={
+            activeProject !== null && canOperateTerminal && !hideSingleRepoControls
+          }
+          filesAvailable={activeProject !== null}
+          diffAvailable={isServerThread && isGitRepo && !hideSingleRepoControls}
+          deviceAvailable={activeThreadRef !== null}
+          sideChatAvailable={sideChat.available}
+          sideChatDisabledReason={sideChatDisabledReason}
+        />
       ) : null}
 
       <RevertConfirmHost

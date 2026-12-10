@@ -1,4 +1,4 @@
-import { LegendList } from "@legendapp/list/react-native";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
@@ -7,7 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -30,7 +30,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
-import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
+import {
+  useWorkspaceTabScrollToTop,
+  useWorkspaceTabs,
+} from "../layout/workspace/WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
@@ -123,11 +126,18 @@ export function SchedulesTabScreen(
   const selectTab = useSelectWorkspaceTab();
   const insets = useSafeAreaInsets();
   const contentTopInset = useContentTopInset();
+  const listRef = useRef<LegendListRef>(null);
+  useWorkspaceTabScrollToTop("schedules", () => {
+    void listRef.current?.scrollToOffset({
+      offset: -contentTopInset,
+      animated: true,
+    });
+  });
   const columnSafeBottom = useNativeColumnLayoutMetrics()?.safeArea.bottom;
   const bottomSafeArea =
     Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
 
-  const { state: catalogState } = useWorkspaceState();
+  const { state: _catalogState } = useWorkspaceState();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const workspaceProjects = useProjects();
@@ -430,6 +440,7 @@ export function SchedulesTabScreen(
       />
 
       <LegendList
+        ref={listRef}
         data={filteredItems}
         extraData={{ locale, filterMode, triggeringKey }}
         keyExtractor={(item) => item.key}

@@ -24,14 +24,30 @@ export function resolveThreadNativeSession(
       }
     | null
     | undefined,
-  providerThreads?: ReadonlyArray<Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef">>,
+  providerThreads?: ReadonlyArray<
+    Pick<OrchestrationV2ProviderThread, "id" | "nativeThreadRef"> & {
+      readonly ownerNodeId?: OrchestrationV2ProviderThread["ownerNodeId"] | undefined;
+    }
+  >,
 ): ThreadNativeSessionInfo | null {
   if (!thread) return null;
   let ref = thread.activeProviderNativeThreadRef ?? null;
-  if ((!ref || !ref.nativeId) && thread.activeProviderThreadId && providerThreads) {
-    ref =
-      providerThreads.find((candidate) => candidate.id === thread.activeProviderThreadId)
-        ?.nativeThreadRef ?? null;
+  if ((!ref || !ref.nativeId) && providerThreads && providerThreads.length > 0) {
+    if (thread.activeProviderThreadId) {
+      ref =
+        providerThreads.find((candidate) => candidate.id === thread.activeProviderThreadId)
+          ?.nativeThreadRef ?? null;
+    }
+    if (!ref || !ref.nativeId) {
+      const rootFallback = [...providerThreads]
+        .reverse()
+        .find(
+          (candidate) =>
+            (candidate.ownerNodeId === null || candidate.ownerNodeId === undefined) &&
+            Boolean(candidate.nativeThreadRef?.nativeId),
+        );
+      ref = rootFallback?.nativeThreadRef ?? null;
+    }
   }
   const nativeId = ref?.nativeId?.trim();
   if (!ref || !nativeId) return null;

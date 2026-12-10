@@ -5,7 +5,6 @@ import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./thread
 const baseState: ThreadActionMenuState = {
   canOperate: true,
   branch: null,
-  projectFilter: null,
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
@@ -97,12 +96,19 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
 
-  it("includes native provider session ID alongside Botvis thread ID in Copy submenu and allows read-only copy", () => {
+  it("exposes native provider session ID at top level and Botvis thread ID in Copy submenu, allowing read-only copy", () => {
     const withNative = buildThreadActionMenuItems({
       ...baseState,
       canOperate: false,
       nativeSession: { id: "019a-codex-session", providerLabel: "Codex" },
     });
+    const topLevelNative = withNative.find((item) => item.id === "copy-native-session-id");
+    expect(topLevelNative).toMatchObject({
+      id: "copy-native-session-id",
+      label: "Copy Codex session ID",
+      icon: "hash",
+    });
+    expect(topLevelNative?.disabled).toBeFalsy();
     const copyItem = withNative.find((item) => item.id === "copy");
     expect(copyItem?.disabled).toBeFalsy();
     const copyChildren = copyItem?.children ?? [];
@@ -111,14 +117,15 @@ describe("buildThreadActionMenuItems", () => {
     ).toEqual([
       { id: "copy-path", label: "Path", disabled: undefined },
       { id: "copy-thread", label: "Thread", disabled: undefined },
-      { id: "copy-native-session-id", label: "Codex session ID", disabled: undefined },
       { id: "copy-thread-id", label: "Botvis thread ID", disabled: undefined },
     ]);
 
     const withoutNative = buildThreadActionMenuItems({ ...baseState, nativeSession: null });
-    const withoutNativeIds =
-      withoutNative.find((item) => item.id === "copy")?.children?.map((child) => child.id) ?? [];
-    expect(withoutNativeIds).not.toContain("copy-native-session-id");
-    expect(withoutNativeIds).toContain("copy-thread-id");
+    expect(withoutNative.find((item) => item.id === "copy-native-session-id")).toBeUndefined();
+    expect(withoutNative.find((item) => item.id === "copy-thread-id")).toMatchObject({
+      id: "copy-thread-id",
+      label: "Copy thread ID",
+      icon: "hash",
+    });
   });
 });

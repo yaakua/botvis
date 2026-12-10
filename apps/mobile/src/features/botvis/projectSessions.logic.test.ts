@@ -5,12 +5,18 @@ import {
   MAX_INLINE_PROJECT_SESSIONS,
   buildProjectInlineSessionsSummary,
   classifyProjectSession,
+  filterThreadsBySessionStatus,
   resolveProjectSessionDotClassName,
   resolveProjectSessionStatusTone,
+  resolveProjectSessionTitlePresentation,
   resolveSessionsViewMode,
   summarizeSessionStatusCounts,
+  toggleSessionStatusFilter,
 } from "./projectSessions.logic";
-import { shouldRecedeThreadRow } from "../threads/thread-row-emphasis";
+import {
+  resolveThreadRowTitlePresentation,
+  shouldRecedeThreadRow,
+} from "../threads/thread-row-emphasis";
 
 const NOW = "2026-12-09T12:00:00.000Z";
 
@@ -267,5 +273,144 @@ describe("projectSessions.logic", () => {
     expect(resolveSessionsViewMode(undefined)).toBe("sessions");
     expect(resolveSessionsViewMode("projects")).toBe("projects");
     expect(resolveSessionsViewMode("sessions")).toBe("sessions");
+  });
+
+  it("toggles and filters sessions by status pill", () => {
+    const running = makeThread("running", {
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: "codex" as never,
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const approval = makeThread("approval", { hasPendingApprovals: true });
+    const unread = makeThread("unread", {
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+      latestRun: {
+        runId: "r-1" as never,
+        status: "completed",
+        requestedAt: "2026-12-09T11:09:00.000Z",
+        startedAt: "2026-12-09T11:10:00.000Z",
+        completedAt: "2026-12-09T11:20:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const idle = makeThread("idle");
+    const all = [running, approval, unread, idle];
+
+    expect(toggleSessionStatusFilter(null, "running")).toBe("running");
+    expect(toggleSessionStatusFilter("running", "running")).toBeNull();
+    expect(toggleSessionStatusFilter("running", "unread")).toBe("unread");
+
+    expect(filterThreadsBySessionStatus(all, null, { now: NOW }).map((item) => item.id)).toEqual([
+      "running",
+      "approval",
+      "unread",
+      "idle",
+    ]);
+    expect(
+      filterThreadsBySessionStatus(all, "running", { now: NOW }).map((item) => item.id),
+    ).toEqual(["running"]);
+    expect(
+      filterThreadsBySessionStatus(all, "abnormal", { now: NOW }).map((item) => item.id),
+    ).toEqual(["approval"]);
+    expect(
+      filterThreadsBySessionStatus(all, "unread", { now: NOW }).map((item) => item.id),
+    ).toEqual(["unread"]);
+  });
+
+  it("maps mobile thread title colors and running pulse by session status", () => {
+    const base = {
+      foregroundClassName: "text-foreground",
+      mutedForegroundClassName: "text-foreground-muted",
+      selectedForegroundClassName: "text-thread-selected-foreground",
+    };
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "ready",
+        isActive: false,
+        isUnread: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-foreground-muted",
+      bold: false,
+      pulse: false,
+    });
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "ready",
+        isActive: false,
+        isUnread: true,
+      }),
+    ).toEqual({
+      colorClassName: "text-foreground",
+      bold: true,
+      pulse: false,
+    });
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "working",
+        isActive: true,
+        isUnread: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-foreground",
+      bold: true,
+      pulse: true,
+    });
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "failed",
+        isActive: false,
+        isUnread: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-adaptive-red-700-300",
+      bold: true,
+      pulse: false,
+    });
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "approval",
+        isActive: false,
+        isUnread: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-adaptive-amber-700-300",
+      bold: true,
+      pulse: false,
+    });
+
+    expect(
+      resolveThreadRowTitlePresentation({
+        ...base,
+        status: "input",
+        isActive: false,
+        isUnread: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-adaptive-indigo-600-300",
+      bold: true,
+      pulse: false,
+    });
+
+    expect(resolveProjectSessionTitlePresentation(makeThread("idle"), { now: NOW })).toMatchObject({
+      colorClassName: "text-foreground-muted",
+      bold: false,
+      pulse: false,
+    });
   });
 });

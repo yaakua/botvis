@@ -67,6 +67,8 @@ function setup() {
 
 const remoteCard = () => page.getByRole("button", { name: /Remote link/ });
 const sshCard = () => page.getByRole("button", { name: /^SSH/ });
+const connectTab = () => page.getByRole("tab", { name: "Connect to another computer" });
+const shareTab = () => page.getByRole("tab", { name: "Share this computer" });
 
 async function openDialogOnSsh() {
   await userEvent.click(page.getByRole("button", { name: "Add environment" }));
@@ -153,5 +155,73 @@ describe("AddEnvironmentDialog", () => {
       .element(page.getByRole("dialog").getByRole("button", { name: "Add environment" }))
       .toBeEnabled();
     await expect.element(page.getByText(/dismissed SSH attempt/)).not.toBeInTheDocument();
+  });
+
+  it("auto-fills host and pairing code when pasting a pairing URL", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await expect.element(connectTab()).toHaveAttribute("aria-selected", "true");
+    await userEvent.fill(
+      page.getByPlaceholder("backend.example.com"),
+      "https://botvis.youidian.com/m/bv-demo#token=F8RTW59H3QHD",
+    );
+
+    await expect
+      .element(page.getByPlaceholder("backend.example.com"))
+      .toHaveValue("https://botvis.youidian.com/m/bv-demo");
+    await expect.element(page.getByPlaceholder("PAIRCODE")).toHaveValue("F8RTW59H3QHD");
+    await expect.element(page.getByText(/Pairing link detected/)).toBeInTheDocument();
+  });
+
+  it("switches to Share this computer, displays pairing link, and resets on reopen", async () => {
+    using _bridge = setup();
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/botvis/v1/remote/status")) {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            connected: true,
+            mode: "auto",
+            nodes: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/botvis/v1/remote/pairing/create")) {
+        return new Response(
+          JSON.stringify({
+            code: "F8RTW59H3QHD",
+            pairingUrl: "https://botvis.youidian.com/m/bv-demo#token=F8RTW59H3QHD",
+            qrPayload:
+              "botvis://pair?pairingUrl=https%3A%2F%2Fbotvis.youidian.com%2Fm%2Fbv-demo%23token%3DF8RTW59H3QHD",
+            expiresAt: "2026-12-10T08:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(shareTab());
+    await expect.element(shareTab()).toHaveAttribute("aria-selected", "true");
+    await expect
+      .element(page.getByText("https://botvis.youidian.com/m/bv-demo#token=F8RTW59H3QHD"))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("F8RT-W59H-3QHD")).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    await expectDefaultModeAfterReopen();
+    await expect.element(connectTab()).toHaveAttribute("aria-selected", "true");
   });
 });

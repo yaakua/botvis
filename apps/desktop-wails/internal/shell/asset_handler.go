@@ -387,6 +387,7 @@ type AssetHandler struct {
 	droppedBatches   map[string]droppedFileBatch
 	authCallbackMu   sync.Mutex
 	authCallbacks    map[string]*providerAuthCallbackSession
+	sshManager       *sshTunnelManager
 }
 
 // NewAssetHandler constructs an AssetHandler from options.
@@ -431,6 +432,7 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		openExternalFunc: opts.OpenExternalFunc,
 		httpClient:       httpClient,
 		gatewayHandler:   opts.GatewayHandler,
+		sshManager:       newSSHTunnelManager(stateDir, httpClient),
 	}
 
 	if h.gatewayHTTPURL == "" && opts.GatewayURL != "" {
@@ -552,6 +554,9 @@ func (h *AssetHandler) Close() {
 	}
 	h.closeOnce.Do(func() {
 		h.cancelAllProviderAuthCallbacks()
+		if h.sshManager != nil {
+			h.sshManager.Close()
+		}
 		if h.updaterCancel != nil {
 			h.updaterCancel()
 		}
@@ -863,6 +868,10 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 
 	if action == "updateEvents" {
 		h.serveUpdateEvents(w, r)
+		return
+	}
+	if action == "sshEvents" {
+		h.serveSSHEvents(w, r)
 		return
 	}
 
@@ -1334,7 +1343,26 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "alias is required")
 			return
 		}
-		writeJSON(w, http.StatusOK, resolveLocalSSHHost(strings.TrimSpace(req.Alias)))
+		alias := strings.TrimSpace(req.Alias)
+		resolved := resolveLocalSSHHost(alias)
+		if h.sshManager != nil {
+			sshResolved := h.sshManager.resolveTargetViaSSHConfig(r.Context(), DesktopSSHTarget{
+				Alias:    alias,
+				Hostname: resolved.Hostname,
+				Username: resolved.Username,
+				Port:     resolved.Port,
+			})
+			if sshResolved.Hostname != "" {
+				resolved.Hostname = sshResolved.Hostname
+			}
+			if sshResolved.Username != nil {
+				resolved.Username = sshResolved.Username
+			}
+			if sshResolved.Port != nil {
+				resolved.Port = sshResolved.Port
+			}
+		}
+		writeJSON(w, http.StatusOK, resolved)
 
 	case "fetchSshEnvironmentDescriptor":
 		var req struct {
@@ -1369,7 +1397,74 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		h.proxyJSONGet(w, r.Context(), strings.TrimRight(req.HTTPBaseURL, "/")+"/api/auth/session", req.BearerToken)
 
 	case "ensureSshEnvironment":
-		writeJSONError(w, http.StatusNotImplemented, "managed SSH tunnel launching is not implemented in Wails desktop shell")
+		var req struct {
+			Target  DesktopSSHTarget        `json:"target"`
+			Options DesktopSSHEnsureOptions `json:"options"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid SSH environment target")
+			return
+		}
+		bootstrap, err := h.sshManager.EnsureEnvironment(r.Context(), req.Target, req.Options)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, bootstrap)
+
+	case "testSshHost":
+		var req struct {
+			Target DesktopSSHTarget `json:"target"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid SSH host target")
+			return
+		}
+		result := h.sshManager.TestHost(r.Context(), req.Target)
+		writeJSON(w, http.StatusOK, result)
+
+	case "openSshTerminal":
+		var req struct {
+			Target DesktopSSHTarget `json:"target"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid SSH host target")
+			return
+		}
+		if err := h.sshManager.OpenTerminal(req.Target); err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+
+	case "disconnectSshEnvironment":
+		var req struct {
+			Target DesktopSSHTarget `json:"target"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid SSH environment target")
+			return
+		}
+		if err := h.sshManager.DisconnectEnvironment(r.Context(), req.Target); err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+
+	case "resolveSshPasswordPrompt":
+		var req struct {
+			RequestID string  `json:"requestId"`
+			Password  *string `json:"password"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil || strings.TrimSpace(req.RequestID) == "" {
+			writeJSONError(w, http.StatusBadRequest, "requestId is required")
+			return
+		}
+		if err := h.sshManager.ResolvePasswordPrompt(req.RequestID, req.Password); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 
 	case "getUpdateState":
 		writeJSON(w, http.StatusOK, h.updater.State())
@@ -1846,6 +1941,67 @@ func (h *AssetHandler) buildAdvertisedEndpoints() []AdvertisedEndpoint {
 		})
 	}
 	return endpoints
+}
+
+func (h *AssetHandler) serveSSHEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "sshEvents requires GET")
+		return
+	}
+
+	presented := r.Header.Get(BridgeNonceHeader)
+	if presented == "" {
+		presented = r.URL.Query().Get("nonce")
+	}
+	if !constantTimeEqualString(presented, h.nonce) {
+		writeJSONError(w, http.StatusForbidden, "invalid or missing desktop bridge nonce")
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	subCh, unsub := h.sshManager.SubscribeEvents()
+	defer unsub()
+
+	keepalive := time.NewTicker(30 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-h.updaterCtx.Done():
+			return
+		case ev, open := <-subCh:
+			if !open {
+				return
+			}
+			encoded, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-keepalive.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func (h *AssetHandler) serveUpdateEvents(w http.ResponseWriter, r *http.Request) {

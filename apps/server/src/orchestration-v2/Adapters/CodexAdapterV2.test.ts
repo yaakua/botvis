@@ -193,6 +193,43 @@ describe("CodexAdapterV2 runtime policy", () => {
       }),
   );
 
+  it.effect("preserves configured model_reasoning_effort unless explicitly overridden", () =>
+    Effect.gen(function* () {
+      const inherited = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-configured-effort",
+        codexInput: [{ type: "text", text: "hi" }],
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "china/deepseek-v4.1-flash",
+        },
+        configuredReasoningEffort: "high",
+      });
+      assert.equal(inherited.effort, "high");
+      assert.deepEqual(inherited.collaborationMode, {
+        mode: "default",
+        settings: { model: "china/deepseek-v4.1-flash", reasoning_effort: "high" },
+      });
+
+      const overridden = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId: "native-configured-effort",
+        codexInput: [{ type: "text", text: "hi" }],
+        runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: null },
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "china/deepseek-v4.1-flash",
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+        configuredReasoningEffort: "high",
+      });
+      assert.equal(overridden.effort, "low");
+      assert.deepEqual(overridden.collaborationMode, {
+        mode: "default",
+        settings: { model: "china/deepseek-v4.1-flash", reasoning_effort: "low" },
+      });
+    }),
+  );
+
   it.effect("derives concrete Codex turn policies from every T3 runtime mode", () =>
     Effect.gen(function* () {
       const build = (

@@ -460,6 +460,7 @@
   "9891b4401783fa4c": "Can't reach this computer. Reconnecting...",
   "26c3dfb406fb90ad": "Las preferencias de enrutamiento de pull requests no están disponibles en este cliente.",
   "1d195c550f6dea22": "Este entorno no tiene un endpoint de conexión guardado.",
+  "ab6005a22cc57c99": "{host} ya está conectado como entorno local y no puede emparejarse consigo mismo.",
   "c0794944a743d980": "Esa dirección dice ser {host}, que ya está guardado. Añádela como ruta desde los ajustes de ese entorno.",
   "7eabeed193759388": "El orden de rutas debe incluir cada ruta guardada una vez.",
   "18de69e3b6ac3891": "El perfil de conexión {connectionId} no es una conexión bearer.",

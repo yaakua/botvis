@@ -198,6 +198,7 @@ export function AndroidWorkspaceNavigation(props: {
               target: root.key,
             });
           }
+          workspace.handleTabBarPress(tab);
           props.onSelect?.();
         }}
         onNewThread={() => {

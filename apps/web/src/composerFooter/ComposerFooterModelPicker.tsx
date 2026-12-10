@@ -52,9 +52,18 @@ export function ComposerFooterModelPicker(props: ComponentProps<typeof ProviderM
             />
           </span>
         ) : null}
-        <span className="shrink-0 font-medium text-foreground">{parts.providerLabel}</span>
+        <span
+          className={cn(
+            "min-w-0 font-medium text-foreground",
+            parts.modelLabel !== null
+              ? "max-w-28 shrink-[4] truncate sm:max-w-36"
+              : "shrink-0 truncate",
+          )}
+        >
+          {parts.providerLabel}
+        </span>
         {parts.modelLabel !== null ? (
-          <span className="min-w-10 shrink truncate text-(--composer-muted)">
+          <span className="min-w-0 shrink truncate text-(--composer-muted)">
             {parts.modelLabel}
           </span>
         ) : null}

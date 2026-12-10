@@ -1,4 +1,11 @@
 import type { DeviceToolVersions } from "@t3tools/contracts";
+import {
+  DeviceToolMirrorManifestSchema,
+  deviceToolMirrorManifestUrl,
+  resolveCliMirrorBaseUrl,
+} from "@t3tools/shared/cliMirror";
+import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 // npm exposes entry files before extraction completes; their presence does not prove a usable tree.
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -18,7 +25,15 @@ const AGENT_DEVICE_PACKAGE = "agent-device";
 export const AGENT_DEVICE_VERSION = DEVICE_TOOL_VERSIONS[AGENT_DEVICE_PACKAGE];
 
 const INSTALL_TIMEOUT = Duration.minutes(10);
+const MIRROR_MANIFEST_TIMEOUT_MS = 30_000;
+const MIRROR_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+const MAX_MIRROR_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const installLock = Semaphore.makeUnsafe(1);
+
+export interface DeviceToolInstallOptions {
+  readonly mirrorBaseUrl?: string | null;
+  readonly fetchImpl?: typeof fetch;
+}
 
 export interface DeviceToolPaths {
   readonly installDir: string;
@@ -101,9 +116,113 @@ const isCommandNotFound = (error: ProcessRunner.ProcessRunError) =>
   error.cause instanceof PlatformError.PlatformError &&
   error.cause.reason._tag === "NotFound";
 
+const decodeMirrorManifest = Schema.decodeUnknownEffect(DeviceToolMirrorManifestSchema);
+
+const sha256Hex = async (bytes: Uint8Array): Promise<string> => {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+};
+
+const fetchVerifiedArchive = async (
+  fetchImpl: typeof fetch,
+  url: string,
+  expectedSha256: string,
+  expectedBytes: number,
+): Promise<Uint8Array> => {
+  const response = await fetchImpl(url, {
+    signal: AbortSignal.timeout(MIRROR_DOWNLOAD_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} downloading ${url}`);
+  }
+  const contentLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > MAX_MIRROR_ARCHIVE_BYTES) {
+    throw new Error("Mirror archive exceeded maximum allowed size.");
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > MAX_MIRROR_ARCHIVE_BYTES) {
+    throw new Error("Mirror archive exceeded maximum allowed size.");
+  }
+  const digest = await sha256Hex(bytes);
+  if (bytes.byteLength !== expectedBytes || digest !== expectedSha256.toLowerCase()) {
+    throw new Error("Mirror archive failed size or SHA-256 verification.");
+  }
+  return bytes;
+};
+
+const tryInstallFromMirror = Effect.fn("DeviceToolchain.tryInstallFromMirror")(function* (
+  spec: ToolSpec,
+  stagingDir: string,
+  mirrorBaseUrl: string,
+  fetchImpl: typeof fetch,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const archivePath = path.join(stagingDir, ".download.tar.gz");
+  const mirrorError = (step: string) => (cause: unknown) =>
+    new DeviceToolchainInstallError({ tool: spec.name, step, cause });
+
+  return yield* Effect.gen(function* () {
+    const manifestUrl = deviceToolMirrorManifestUrl(mirrorBaseUrl, spec.name, spec.version);
+    const rawManifest = yield* Effect.tryPromise({
+      try: async () => {
+        const response = await fetchImpl(manifestUrl, {
+          signal: AbortSignal.timeout(MIRROR_MANIFEST_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} fetching ${manifestUrl}`);
+        }
+        return await response.json();
+      },
+      catch: mirrorError("fetching mirror manifest"),
+    });
+    const manifest = yield* decodeMirrorManifest(rawManifest);
+    if (manifest.name !== spec.name || manifest.version !== spec.version) {
+      return false;
+    }
+    const hostPlatform = yield* HostProcess.Platform;
+    const hostArch = yield* HostProcess.Architecture;
+    const platformKey = `${hostPlatform}-${hostArch}`;
+    const asset = manifest.targets[platformKey] ?? manifest.targets.any;
+    if (!asset) {
+      return false;
+    }
+
+    const archiveBytes = yield* Effect.tryPromise({
+      try: () => fetchVerifiedArchive(fetchImpl, asset.url, asset.sha256, asset.archiveBytes),
+      catch: mirrorError("downloading mirror archive"),
+    });
+    yield* fs.writeFile(archivePath, archiveBytes);
+
+    const tarCommand = cliArchiveTarCommand(hostPlatform, process.env);
+    const extractResult = yield* runner.run({
+      command: tarCommand,
+      args: ["-xzf", archivePath, "-C", stagingDir],
+      timeout: INSTALL_TIMEOUT,
+    });
+    if (extractResult.code !== 0) {
+      return false;
+    }
+
+    const stagedEntry = path.join(stagingDir, "node_modules", spec.name, ...spec.entry);
+    return yield* fs.exists(stagedEntry).pipe(Effect.orElseSucceed(() => false));
+  }).pipe(
+    Effect.ensuring(fs.remove(archivePath, { force: true }).pipe(Effect.ignore)),
+    Effect.catch(() =>
+      fs
+        .remove(path.join(stagingDir, "node_modules"), { recursive: true, force: true })
+        .pipe(Effect.ignore, Effect.as(false)),
+    ),
+  );
+});
+
 const installTool = Effect.fn("DeviceToolchain.installTool")(function* (
   spec: ToolSpec,
   paths: DeviceToolPaths,
+  options?: DeviceToolInstallOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -125,52 +244,65 @@ const installTool = Effect.fn("DeviceToolchain.installTool")(function* (
     .pipe(Effect.mapError(fail("preparing the install directory")));
 
   return yield* Effect.gen(function* () {
-    const installArgs = [
-      "install",
-      "--prefix",
-      stagingDir,
-      "--no-fund",
-      "--no-audit",
-      `${spec.name}@${spec.version}`,
-    ];
-    const result = yield* runner
-      .run({ command: "npm", args: installArgs, timeout: INSTALL_TIMEOUT })
-      .pipe(
-        Effect.catchTags({
-          ProcessSpawnError: (error) =>
-            isCommandNotFound(error)
-              ? runner.run({
-                  command: "pnpm",
-                  args: ["--package=npm@11", "dlx", "npm", ...installArgs],
-                  timeout: INSTALL_TIMEOUT,
-                })
-              : Effect.fail(error),
-        }),
-        Effect.mapError((cause) =>
-          isCommandNotFound(cause)
-            ? new DeviceToolchainInstallError({
-                tool: spec.name,
-                step: "running npm install",
-                reason: "npm_not_found",
-                cause,
-              })
-            : fail("running npm install")(cause),
-        ),
-      );
-    if (result.code !== 0) {
-      return yield* new DeviceToolchainInstallError({
-        tool: spec.name,
-        step: "running npm install",
-        exitCode: Number(result.code),
-        cause: result,
-      });
+    const mirrorBaseUrl =
+      options?.mirrorBaseUrl !== undefined
+        ? options.mirrorBaseUrl
+        : resolveCliMirrorBaseUrl(process.env);
+    const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+
+    let installedFromMirror = false;
+    if (mirrorBaseUrl !== null) {
+      installedFromMirror = yield* tryInstallFromMirror(spec, stagingDir, mirrorBaseUrl, fetchImpl);
     }
-    const stagedEntry = path.join(stagingDir, "node_modules", spec.name, ...spec.entry);
-    if (!(yield* fs.exists(stagedEntry).pipe(Effect.orElseSucceed(() => false)))) {
-      return yield* new DeviceToolchainInstallError({
-        tool: spec.name,
-        step: "verifying the installed entry point",
-      });
+
+    if (!installedFromMirror) {
+      const installArgs = [
+        "install",
+        "--prefix",
+        stagingDir,
+        "--no-fund",
+        "--no-audit",
+        `${spec.name}@${spec.version}`,
+      ];
+      const result = yield* runner
+        .run({ command: "npm", args: installArgs, timeout: INSTALL_TIMEOUT })
+        .pipe(
+          Effect.catchTags({
+            ProcessSpawnError: (error) =>
+              isCommandNotFound(error)
+                ? runner.run({
+                    command: "pnpm",
+                    args: ["--package=npm@11", "dlx", "npm", ...installArgs],
+                    timeout: INSTALL_TIMEOUT,
+                  })
+                : Effect.fail(error),
+          }),
+          Effect.mapError((cause) =>
+            isCommandNotFound(cause)
+              ? new DeviceToolchainInstallError({
+                  tool: spec.name,
+                  step: "running npm install",
+                  reason: "npm_not_found",
+                  cause,
+                })
+              : fail("running npm install")(cause),
+          ),
+        );
+      if (result.code !== 0) {
+        return yield* new DeviceToolchainInstallError({
+          tool: spec.name,
+          step: "running npm install",
+          exitCode: Number(result.code),
+          cause: result,
+        });
+      }
+      const stagedEntry = path.join(stagingDir, "node_modules", spec.name, ...spec.entry);
+      if (!(yield* fs.exists(stagedEntry).pipe(Effect.orElseSucceed(() => false)))) {
+        return yield* new DeviceToolchainInstallError({
+          tool: spec.name,
+          step: "verifying the installed entry point",
+        });
+      }
     }
     yield* fs
       .writeFileString(path.join(stagingDir, ".install-complete"), `${spec.version}\n`)
@@ -196,17 +328,18 @@ const ensureTool = Effect.fn("DeviceToolchain.ensureTool")(function* (
   baseDir: string,
   spec: ToolSpec,
   select: (paths: DeviceToolchainPaths) => DeviceToolPaths,
+  options?: DeviceToolInstallOptions,
 ) {
   const path = yield* Path.Path;
   const paths = deviceToolchainPaths(path, baseDir);
-  return yield* installLock.withPermit(installTool(spec, select(paths)));
+  return yield* installLock.withPermit(installTool(spec, select(paths), options));
 });
 
-export const ensureDeviceHub = (baseDir: string) =>
-  ensureTool(baseDir, HUB_SPEC, (paths) => paths.hub);
+export const ensureDeviceHub = (baseDir: string, options?: DeviceToolInstallOptions) =>
+  ensureTool(baseDir, HUB_SPEC, (paths) => paths.hub, options);
 
-export const ensureAgentDevice = (baseDir: string) =>
-  ensureTool(baseDir, AGENT_DEVICE_SPEC, (paths) => paths.agentDevice);
+export const ensureAgentDevice = (baseDir: string, options?: DeviceToolInstallOptions) =>
+  ensureTool(baseDir, AGENT_DEVICE_SPEC, (paths) => paths.agentDevice, options);
 
 const isToolInstalled = Effect.fn("DeviceToolchain.isToolInstalled")(function* (
   baseDir: string,

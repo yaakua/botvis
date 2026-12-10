@@ -2,12 +2,17 @@ name: Sync CLI Binaries to R2
 
 on:
   schedule:
-    # Sync upstream CLI releases (Codex, OpenCode, Antigravity, Claude Code) once a week (Monday 04:00 UTC).
+    # Sync upstream CLI & device tool releases (Codex, OpenCode, Antigravity, Claude Code, Device Tools) once a week (Monday 04:00 UTC).
     - cron: "0 4 * * 1"
+  push:
+    branches:
+      - main
+    paths:
+      - apps/server/src/device/deviceToolVersions.json
   workflow_dispatch:
     inputs:
       providers:
-        description: "Comma-separated providers to sync (empty = all: codex,opencode,antigravity,claude)"
+        description: "Comma-separated providers to sync (empty = all: codex,opencode,antigravity,claude,device-tools)"
         required: false
         default: ""
       force:
@@ -62,6 +67,8 @@ jobs:
           ARGS=()
           if [ -n "${{ inputs.providers || '' }}" ]; then
             ARGS+=(--only "${{ inputs.providers }}")
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            ARGS+=(--only "device-tools")
           fi
           if [ "${{ inputs.force || false }}" = "true" ]; then
             ARGS+=(--force)

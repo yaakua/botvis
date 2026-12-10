@@ -303,10 +303,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
         <div className="rounded-md border border-border bg-card p-2.5">
           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             {badges.pendingApprovals > 0 ? (
-              <span
-                className="size-1.5 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                aria-hidden="true"
-              />
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
             ) : null}
             {t("Approvals", "待审批")}
           </div>

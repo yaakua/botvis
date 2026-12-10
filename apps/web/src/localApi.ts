@@ -14,6 +14,10 @@ import { m } from "./i18n/messages";
 
 let cachedApi: LocalApi | undefined;
 
+function usesWailsDomContextMenu(): boolean {
+  return typeof window !== "undefined" && "__BOTVIS_WAILS__" in window;
+}
+
 export function createLocalApi(): LocalApi {
   return {
     dialogs: {
@@ -54,14 +58,14 @@ export function createLocalApi(): LocalApi {
         position?: { x: number; y: number },
         source?: ContextMenuSource,
       ): Promise<T | null> => {
-        if (window.desktopBridge) {
+        if (window.desktopBridge && !usesWailsDomContextMenu()) {
           return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position);
       },
       // Unlike native menus, the DOM fallback needs dismissal when underlying state disappears.
       close: async () => {
-        if (!window.desktopBridge) {
+        if (!window.desktopBridge || usesWailsDomContextMenu()) {
           dismissContextMenu();
         }
       },

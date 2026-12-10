@@ -460,6 +460,7 @@
   "9891b4401783fa4c": "Can't reach this computer. Reconnecting...",
   "26c3dfb406fb90ad": "Les préférences de routage des pull requests ne sont pas disponibles sur ce client.",
   "1d195c550f6dea22": "Cet environnement n’a pas de point de terminaison de connexion enregistré.",
+  "ab6005a22cc57c99": "{host} est déjà connecté en tant qu’environnement local et ne peut pas être appairé avec lui-même.",
   "c0794944a743d980": "Cette adresse prétend être {host}, déjà enregistré. Ajoutez-la plutôt comme route depuis les paramètres de cet environnement.",
   "7eabeed193759388": "L’ordre des routes doit lister chaque route enregistrée une seule fois.",
   "18de69e3b6ac3891": "Le profil de connexion {connectionId} n’est pas une connexion bearer.",

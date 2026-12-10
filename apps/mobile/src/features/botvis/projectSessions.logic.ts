@@ -12,6 +12,10 @@ import {
   threadHasUnseenCompletion,
 } from "../threads/threadListV2";
 import {
+  resolveThreadRowTitlePresentation,
+  type ThreadRowTitlePresentation,
+} from "../threads/thread-row-emphasis";
+import {
   extractBotConversationIdFromThreadId,
   isBotConversationThreadId,
   isInternalBotvisChatProject,
@@ -213,6 +217,24 @@ export function resolveProjectSessionDotClassName(
   return "bg-foreground-tertiary";
 }
 
+export function resolveProjectSessionTitlePresentation(
+  thread: EnvironmentThreadShell,
+  options?: { readonly now?: string; readonly selected?: boolean },
+): ThreadRowTitlePresentation {
+  const status = resolveThreadListV2RowStatus(thread);
+  const isActive = status === "working" || status === "waiting" || isProjectThreadActive(thread);
+  const isUnread = status === "ready" && isProjectThreadUnread(thread, options);
+  return resolveThreadRowTitlePresentation({
+    status,
+    isActive,
+    isUnread,
+    selected: options?.selected,
+    foregroundClassName: "text-foreground",
+    mutedForegroundClassName: "text-foreground-muted",
+    selectedForegroundClassName: "text-primary-text",
+  });
+}
+
 export function resolveProjectSessionStatusTone(
   thread: EnvironmentThreadShell,
   t: (en: string, zh: string) => string,
@@ -305,6 +327,26 @@ export interface SessionStatusSummaryCounts {
   readonly activeCount: number;
   readonly abnormalCount: number;
   readonly unreadCount: number;
+}
+
+export type SessionStatusFilter = Exclude<ProjectSessionCategory, "idle"> | null;
+
+export function toggleSessionStatusFilter(
+  current: SessionStatusFilter,
+  target: Exclude<SessionStatusFilter, null>,
+): SessionStatusFilter {
+  return current === target ? null : target;
+}
+
+export function filterThreadsBySessionStatus(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  statusFilter: SessionStatusFilter,
+  options?: { readonly now?: string },
+): ReadonlyArray<EnvironmentThreadShell> {
+  if (statusFilter === null) {
+    return threads;
+  }
+  return threads.filter((thread) => classifyProjectSession(thread, options) === statusFilter);
 }
 
 export function summarizeSessionStatusCounts(

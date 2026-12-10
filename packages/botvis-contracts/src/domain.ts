@@ -169,7 +169,7 @@ export interface DynamicExecutorSpec {
     | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
     | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
-  permissionMode?: PermissionMode | undefined;
+  permissionMode?: PermissionMode | null | undefined;
   skillIds?: string[] | undefined;
 }
 
@@ -207,7 +207,7 @@ export interface BotProfile {
   allowedTags?: string[] | undefined;
   toolWhitelist?: string[] | undefined;
   skills?: string[] | undefined;
-  permissionMode?: PermissionMode | undefined;
+  permissionMode?: PermissionMode | null | undefined;
   triggerStatuses?: TaskStatus[] | undefined;
   fallbackBotId?: string | null | undefined;
   createdAt?: string | undefined;
@@ -1483,4 +1483,30 @@ export interface ThreadBotvisContextResponse {
   quickCommandProposals: QuickCommandProposal[];
   turnEnrichments: ThreadTurnEnrichment[];
   legacyMessages: ConversationMessage[];
+}
+
+export interface BotvisSshHost {
+  id: string;
+  label: string;
+  alias: string;
+  hostname: string;
+  username: string | null;
+  port: number | null;
+  description: string | null;
+  tags: string[];
+  os: string | null;
+  arch: string | null;
+  hasBotvisServer: boolean | null;
+  lastCheckedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotvisSshExecResult {
+  hostId: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  durationMs: number;
 }

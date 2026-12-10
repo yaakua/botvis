@@ -12,10 +12,11 @@ import { Button } from "../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import type {
-  SidebarThreadFilterCounts,
-  SidebarThreadFilterMode,
-  SidebarThreadSortMode,
+import {
+  resolveAttentionBadgeTone,
+  type SidebarThreadFilterCounts,
+  type SidebarThreadFilterMode,
+  type SidebarThreadSortMode,
 } from "./sidebarThreadFilter.logic";
 
 interface SidebarThreadFilterBarProps {
@@ -34,6 +35,12 @@ export function SidebarThreadFilterBar({
   onChangeSortMode,
 }: SidebarThreadFilterBarProps) {
   const gt = useGT();
+  const attentionTone = resolveAttentionBadgeTone(counts);
+  const attentionDotClass = attentionTone === "success" ? "bg-success" : "bg-warning";
+  const attentionActiveClass =
+    attentionTone === "success"
+      ? "bg-success/15 font-medium text-success-foreground ring-1 ring-inset ring-success/30"
+      : "bg-warning/15 font-medium text-warning-foreground ring-1 ring-inset ring-warning/30";
   const options: ReadonlyArray<{
     readonly mode: SidebarThreadFilterMode;
     readonly label: string;
@@ -51,7 +58,7 @@ export function SidebarThreadFilterBar({
       mode: "attention",
       label: gt("Needs me"),
       count: counts.attention,
-      dotClass: "bg-warning",
+      dotClass: attentionDotClass,
     },
     { mode: "all", label: gt("All"), count: counts.total },
   ];
@@ -212,13 +219,16 @@ export function SidebarThreadFilterBar({
                   className={cn(
                     "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 font-mono text-2xs tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     mode === "attention"
-                      ? "bg-warning/15 font-medium text-warning-foreground ring-1 ring-inset ring-warning/30"
+                      ? attentionActiveClass
                       : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                   )}
                 />
               }
             >
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+              <span
+                aria-hidden
+                className={cn("size-1.5 shrink-0 rounded-full", attentionDotClass)}
+              />
               <span>{counts.attention}</span>
             </TooltipTrigger>
             <TooltipPopup side="top">{gt("Needs me")}</TooltipPopup>

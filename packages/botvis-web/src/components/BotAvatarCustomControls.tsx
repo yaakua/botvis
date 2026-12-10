@@ -253,66 +253,6 @@ export function BotAvatarCustomControls({
         >
           <SparklesIcon className="size-3" />
           <span>{t("AI Icon Prompt", "AI 生成规范提示词")}</span>
-          {svgPasteOpen ? (
-            <div
-              data-testid="botvis-avatar-svg-paste-panel"
-              className="space-y-2 rounded-lg border border-border/80 bg-muted/35 p-3 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-foreground">
-                  {t("Paste AI-generated SVG code", "直接粘贴 AI 生成的 SVG 代码")}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  data-testid="botvis-avatar-read-clipboard-svg"
-                  onClick={() => void handlePasteSvgFromClipboard()}
-                >
-                  <ClipboardPasteIcon className="size-3" />
-                  <span>{t("Paste from Clipboard", "从剪贴板导入")}</span>
-                </Button>
-              </div>
-              <Textarea
-                rows={4}
-                value={svgDraft}
-                onChange={(event) => {
-                  setSvgDraft(event.target.value);
-                  if (effectiveError) setError(null);
-                }}
-                placeholder={t(
-                  "Paste <svg>...</svg> code here (Markdown code blocks from AI replies are extracted automatically)...",
-                  "粘贴 <svg>...</svg> 代码（支持直接粘贴整段含 Markdown 代码块的 AI 回复，会自动提取）...",
-                )}
-                className="font-mono text-[11px] leading-relaxed"
-                data-testid="botvis-avatar-svg-textarea"
-              />
-              <div className="flex items-center justify-end gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    setSvgPasteOpen(false);
-                    setError(null);
-                  }}
-                >
-                  {t("Cancel", "取消")}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={!svgDraft.trim()}
-                  data-testid="botvis-avatar-apply-svg"
-                  onClick={() => applySvgText(svgDraft)}
-                >
-                  <CheckIcon className="size-3" />
-                  <span>{t("Apply SVG", "应用 SVG")}</span>
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
           {promptOpen ? (
             <ChevronUpIcon className="size-3" />
           ) : (

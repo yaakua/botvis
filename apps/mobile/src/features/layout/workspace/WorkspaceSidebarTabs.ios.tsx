@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { useGT, useMessages } from "gt-react-native";
@@ -54,7 +55,11 @@ export function WorkspaceSidebarTabs(props: {
       tabBadges.projects,
       t,
     ),
-    threads: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.threads), tabBadges.projects, t),
+    threads: formatTabBadgeAccessibilityLabel(
+      m(WORKSPACE_TAB_LABELS.threads),
+      tabBadges.projects,
+      t,
+    ),
     schedules: m(WORKSPACE_TAB_LABELS.schedules),
     settings: gt("Settings"),
   } as const;
@@ -92,7 +97,12 @@ export function WorkspaceSidebarTabs(props: {
       onCompose={() => props.onNewTask?.()}
       onSelectionChange={({ nativeEvent }) => {
         const tab = tabs.find((candidate) => candidate === nativeEvent.tab);
-        if (tab) selectTab(tab);
+        if (tab) {
+          selectTab(tab);
+          if (workspace.handleTabBarPress(tab)) {
+            void Haptics.selectionAsync().catch(() => {});
+          }
+        }
       }}
       // Keep the host stable while UIKit updates the bars' intrinsic size and safe area together.
       style={{

@@ -127,6 +127,12 @@ export const BOTVIS_HTTP_ROUTES = {
   backgroundRunRestart: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/restart`,
   backgroundRunLogs: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/logs`,
   backgroundRunStream: `${BOTVIS_HTTP_BASE_PATH}/background-runs/:runId/stream`,
+
+  // Lightweight (Agentless) SSH Hosts
+  sshHosts: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts`,
+  sshHostById: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId`,
+  sshHostTest: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/test`,
+  sshHostExec: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/exec`,
 } as const;
 
 export type BotvisHttpRoute = (typeof BOTVIS_HTTP_ROUTES)[keyof typeof BOTVIS_HTTP_ROUTES];

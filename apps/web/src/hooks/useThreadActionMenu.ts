@@ -34,6 +34,7 @@ import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
+  readThreadProviderThreads,
   readThreadShell,
   useProjects,
 } from "../state/entities";
@@ -163,7 +164,10 @@ export function useThreadActionMenu(input: {
         titleRegeneration: configLoaded,
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
-      const nativeSession = resolveThreadNativeSession(thread);
+      const nativeSession = resolveThreadNativeSession(
+        thread,
+        readThreadProviderThreads(threadRef),
+      );
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
       const featureActions = productThreadActions(
         { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
@@ -173,7 +177,6 @@ export function useThreadActionMenu(input: {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canFind: onFind !== undefined,
         branch: thread.branch ?? null,
-        projectFilter: null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,

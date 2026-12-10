@@ -37,9 +37,27 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
-import { memo, useCallback, useMemo, useState, type ComponentProps } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Platform, Pressable, Text as RNText, useWindowDimensions, View } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from "react-native-reanimated";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -90,7 +108,7 @@ import {
   threadListV2RowAccessibilityLabel,
 } from "./threadListV2";
 import { QueuedMessageIcon } from "./queued-message-icon";
-import { shouldRecedeThreadRow } from "./thread-row-emphasis";
+import { resolveThreadRowTitlePresentation } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
@@ -103,6 +121,49 @@ import {
   resolveProjectSessionStatusTone,
 } from "../botvis/projectSessions.logic";
 import type { ThreadBotBadgeInfo } from "../botvis/state";
+
+function BreathingTitleWrapActive(props: { readonly children: ReactNode }) {
+  const reducedMotion = useReducedMotion();
+  const opacity = useSharedValue(1);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a Reanimated breathing opacity loop while the thread is running
+  useEffect(() => {
+    if (reducedMotion) {
+      cancelAnimation(opacity);
+      // oxlint-disable-next-line react/immutability -- Reanimated SharedValue assignment
+      opacity.value = 1;
+      return;
+    }
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(0.58, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 1050, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    return () => {
+      cancelAnimation(opacity);
+    };
+  }, [opacity, reducedMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View className="min-w-0 flex-1" style={animatedStyle}>
+      {props.children}
+    </Animated.View>
+  );
+}
+
+function BreathingTitleWrap(props: { readonly active: boolean; readonly children: ReactNode }) {
+  if (!props.active) {
+    return <View className="min-w-0 flex-1">{props.children}</View>;
+  }
+  return <BreathingTitleWrapActive>{props.children}</BreathingTitleWrapActive>;
+}
 
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
@@ -831,7 +892,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : undefined;
-  const recede = shouldRecedeThreadRow({ status, selected });
+  const titlePresentation = resolveThreadRowTitlePresentation({
+    status,
+    isActive,
+    isUnread,
+    showsWoke,
+    selected,
+    foregroundClassName: rowAppearance.foregroundClassName,
+    mutedForegroundClassName: rowAppearance.mutedForegroundClassName,
+    selectedForegroundClassName: selectedThreadRowColors.foregroundClassName,
+  });
   const isRegeneratingTitle = thread.titleRegeneration != null;
   // List items keep marked text so they stay the same objects across a language switch.
   const timeLabel = props.timeLabel && m(props.timeLabel);
@@ -1349,29 +1419,29 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             />
           </View>
         ) : null}
-        <Text
-          className={cn(
-            "flex-1 text-base",
-            !recede && "font-t3-medium",
-            selected
-              ? selectedThreadRowColors.foregroundClassName
-              : rowAppearance.foregroundClassName,
-            isRegeneratingTitle && "opacity-55",
-          )}
-          numberOfLines={2}
-          onTextLayout={
-            Platform.OS === "android"
-              ? ({ nativeEvent }) => {
-                  const firstLine = nativeEvent.lines[0];
-                  if (firstLine && Math.abs(firstLine.height - titleLineHeight) > 0.5) {
-                    setTitleLineHeight(firstLine.height);
+        <BreathingTitleWrap active={titlePresentation.pulse && !isRegeneratingTitle}>
+          <Text
+            className={cn(
+              "text-base",
+              titlePresentation.bold && "font-t3-medium",
+              titlePresentation.colorClassName,
+              isRegeneratingTitle && "opacity-55",
+            )}
+            numberOfLines={2}
+            onTextLayout={
+              Platform.OS === "android"
+                ? ({ nativeEvent }) => {
+                    const firstLine = nativeEvent.lines[0];
+                    if (firstLine && Math.abs(firstLine.height - titleLineHeight) > 0.5) {
+                      setTitleLineHeight(firstLine.height);
+                    }
                   }
-                }
-              : undefined
-          }
-        >
-          {thread.title}
-        </Text>
+                : undefined
+            }
+          >
+            {thread.title}
+          </Text>
+        </BreathingTitleWrap>
         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           {pinnedRow ? (
@@ -1636,11 +1706,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     </>
   );
 
-  const fadedCardContent = recede ? (
-    <View style={{ opacity: 0.55 }}>{cardContent}</View>
-  ) : (
-    cardContent
-  );
+  const fadedCardContent = cardContent;
 
   const rowContent = (close: () => void) =>
     variant === "card" ? (

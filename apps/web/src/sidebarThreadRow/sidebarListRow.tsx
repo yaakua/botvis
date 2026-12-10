@@ -41,6 +41,8 @@ const FADE_WHEN_REVEALED =
   "group-any-hover/sidebar-row:opacity-0 group-focus-visible/sidebar-row:opacity-0 group-has-[:focus-visible]/sidebar-row:opacity-0";
 const MAKE_ROOM_WHEN_REVEALED =
   "group-any-hover/sidebar-row:not-has-[[data-fading-label]]:pr-6 group-focus-visible/sidebar-row:not-has-[[data-fading-label]]:pr-6 group-has-[:focus-visible]/sidebar-row:not-has-[[data-fading-label]]:pr-6";
+const MAKE_ROOM_WITH_SECONDARY =
+  "group-any-hover/sidebar-row:pr-6 group-focus-visible/sidebar-row:pr-6 group-has-[:focus-visible]/sidebar-row:pr-6 group-any-hover/sidebar-row:[&_[data-fading-label]]:hidden group-focus-visible/sidebar-row:[&_[data-fading-label]]:hidden group-has-[:focus-visible]/sidebar-row:[&_[data-fading-label]]:hidden";
 const SHOW_WHEN_REVEALED =
   "pointer-events-none opacity-0 group-any-hover/sidebar-row:pointer-events-auto group-any-hover/sidebar-row:opacity-100 group-focus-visible/sidebar-row:pointer-events-auto group-focus-visible/sidebar-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
 
@@ -78,6 +80,7 @@ export function sidebarListRowExtraActionClassName(pinned: boolean) {
 export function SidebarListRowEnd(props: {
   readonly pinned: boolean;
   readonly children: ReactNode;
+  readonly secondaryAction?: ReactNode;
   readonly action: ReactNode;
   readonly labelClassName?: string | undefined;
 }) {
@@ -87,10 +90,15 @@ export function SidebarListRowEnd(props: {
         className={cn(
           "inline-flex items-center gap-1 text-sm tabular-nums text-secondary-label",
           props.labelClassName,
-          props.pinned ? "pr-6" : MAKE_ROOM_WHEN_REVEALED,
+          props.pinned
+            ? cn("pr-6", Boolean(props.secondaryAction) && "[&_[data-fading-label]]:hidden")
+            : props.secondaryAction
+              ? MAKE_ROOM_WITH_SECONDARY
+              : MAKE_ROOM_WHEN_REVEALED,
         )}
       >
         {props.children}
+        {props.secondaryAction}
       </span>
       {props.action}
     </span>

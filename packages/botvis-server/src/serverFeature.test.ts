@@ -153,7 +153,7 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(bots[0]?.projectScope?.mode).toBe("all");
     expect(bots[0]?.defaultProvider).toBeUndefined();
     expect(bots[0]?.defaultModel).toBeUndefined();
-    expect(bots[0]?.permissionMode).toBe("full");
+    expect(bots[0]?.permissionMode).toBeUndefined();
 
     const convsRes = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=bot-default`);
     expect(convsRes.status).toBe(200);

@@ -1087,6 +1087,75 @@ export function shouldRecedeSidebarThread(input: {
   return false;
 }
 
+export interface SidebarThreadTitleStyle {
+  readonly colorClassName: string;
+  readonly fontWeightClassName: string;
+  readonly pulse: boolean;
+}
+
+export function resolveSidebarThreadTitleStyle(input: {
+  readonly status: SidebarThreadStatus;
+  readonly isUnread: boolean;
+  readonly isWoke: boolean;
+  readonly isActive: boolean;
+  readonly isSelected?: boolean;
+}): SidebarThreadTitleStyle {
+  if (input.status === "failed") {
+    return {
+      colorClassName: "text-error-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    };
+  }
+  if (input.status === "approval" || input.status === "limited") {
+    return {
+      colorClassName: "text-warning-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    };
+  }
+  if (input.status === "input") {
+    return {
+      colorClassName: "text-indigo-600 dark:text-indigo-300",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    };
+  }
+  if (input.status === "request") {
+    return {
+      colorClassName: "text-guest-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    };
+  }
+  if (input.status === "preparing" || input.status === "working") {
+    return {
+      colorClassName: "text-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: true,
+    };
+  }
+  if (
+    input.status === "waiting" ||
+    input.isUnread ||
+    input.isWoke ||
+    input.isActive ||
+    input.isSelected
+  ) {
+    return {
+      colorClassName: "text-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    };
+  }
+  return {
+    colorClassName:
+      "text-sidebar-muted-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground group-focus-within/sidebar-row:text-foreground",
+    fontWeightClassName: "font-normal",
+    pulse: false,
+  };
+}
+
 type SidebarThreadStatusInput = Pick<
   SidebarThreadSummary,
   | "hasPendingApprovals"
@@ -1315,6 +1384,43 @@ export function searchSidebarThreads<
 }
 
 export const SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT = 8;
+export const SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT = 6;
+
+export function partitionSidebarProjectThreads<
+  TThread extends {
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+  },
+>(input: {
+  readonly threads: readonly TThread[];
+  readonly showAll: boolean;
+  readonly routeThreadKey: string | null;
+  readonly selectedThreadKeys?: ReadonlySet<string> | undefined;
+  readonly limit?: number;
+}): {
+  readonly visibleThreads: readonly TThread[];
+  readonly hiddenCount: number;
+} {
+  const limit = input.limit ?? SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT;
+  if (input.showAll || input.threads.length <= limit) {
+    return { visibleThreads: input.threads, hiddenCount: 0 };
+  }
+  const visibleThreads = input.threads.filter((thread, index) => {
+    if (index < limit) return true;
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (input.routeThreadKey !== null && key === input.routeThreadKey) {
+      return true;
+    }
+    if (input.selectedThreadKeys?.has(key)) {
+      return true;
+    }
+    return false;
+  });
+  return {
+    visibleThreads,
+    hiddenCount: Math.max(0, input.threads.length - visibleThreads.length),
+  };
+}
 
 export function partitionSidebarProjectFolders<
   TFolder extends {

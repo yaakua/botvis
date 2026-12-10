@@ -59,16 +59,31 @@ export const SidebarProjectSearchResultRow = memo(function SidebarProjectSearchR
         )}
       >
         <ProjectFavicon project={project} className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate font-medium text-foreground",
+            props.isHighlighted && props.threadCount === 0 && "pr-6",
+          )}
+        >
           {project.displayName}
         </span>
         {props.threadCount > 0 ? (
-          <span className="shrink-0 text-xs tabular-nums text-muted-foreground/60 group-hover/project-search-row:invisible group-focus-within/project-search-row:invisible pointer-coarse:invisible">
+          <span
+            className={cn(
+              "shrink-0 text-xs tabular-nums text-muted-foreground/60 group-hover/project-search-row:invisible group-focus-within/project-search-row:invisible pointer-coarse:invisible",
+              props.isHighlighted && "invisible",
+            )}
+          >
             {props.threadCount}
           </span>
         ) : null}
       </button>
-      <span className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-search-row:opacity-100 pointer-coarse:opacity-100">
+      <span
+        className={cn(
+          "absolute inset-y-0 right-1.5 flex items-center focus-within:opacity-100 group-hover/project-search-row:opacity-100 pointer-coarse:opacity-100",
+          props.isHighlighted ? "opacity-100" : "opacity-0",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger
             render={

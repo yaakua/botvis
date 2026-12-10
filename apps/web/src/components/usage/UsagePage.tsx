@@ -64,7 +64,6 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
-import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { AppRouteModalClose } from "../AppRouteModal";
 import { Skeleton } from "../ui/skeleton";
@@ -519,7 +518,7 @@ export function UsagePage() {
           <AppRouteModalClose />
         </header>
 
-        <ScrollArea className="min-h-0 flex-1">
+        <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <WorkspacePageContainer width="wide">
             {selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
@@ -569,7 +568,7 @@ export function UsagePage() {
               />
             )}
           </WorkspacePageContainer>
-        </ScrollArea>
+        </div>
       </div>
       {showingLimits ? null : (
         <UsageModelDialogHost

@@ -238,11 +238,168 @@ export interface BotSidebarLayout {
   readonly botOrder: ReadonlyArray<string>;
 }
 
+export const BOT_SIDEBAR_LAYOUT_STORAGE_KEY = "botvis:sidebar-layout.v1";
+
 export const EMPTY_BOT_SIDEBAR_LAYOUT: BotSidebarLayout = {
   groups: [],
   botGroupById: {},
   botOrder: [],
 };
+
+export function createBotGroupId(): string {
+  return `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function readStoredBotSidebarLayout(): BotSidebarLayout {
+  if (typeof window === "undefined") return EMPTY_BOT_SIDEBAR_LAYOUT;
+  try {
+    const raw = window.localStorage.getItem(BOT_SIDEBAR_LAYOUT_STORAGE_KEY);
+    if (!raw) return EMPTY_BOT_SIDEBAR_LAYOUT;
+    return normalizeBotSidebarLayout(JSON.parse(raw));
+  } catch {
+    return EMPTY_BOT_SIDEBAR_LAYOUT;
+  }
+}
+
+export function writeStoredBotSidebarLayout(layout: BotSidebarLayout): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(BOT_SIDEBAR_LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+  } catch {
+    // Ignore storage write failures.
+  }
+}
+
+export interface BotGroupPickerOption {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly parentName: string | null;
+  readonly depth: 1 | 2;
+  readonly displayLabel: string;
+}
+
+export function buildBotGroupOptions(
+  groups: ReadonlyArray<BotSidebarGroup>,
+): BotGroupPickerOption[] {
+  const level1Groups = groups.filter((group) => group.parentId === null);
+  const childrenByParent = new Map<string, BotSidebarGroup[]>();
+  for (const group of groups) {
+    if (group.parentId === null) continue;
+    const list = childrenByParent.get(group.parentId);
+    if (list) {
+      list.push(group);
+    } else {
+      childrenByParent.set(group.parentId, [group]);
+    }
+  }
+
+  const options: BotGroupPickerOption[] = [];
+  for (const parent of level1Groups) {
+    options.push({
+      id: parent.id,
+      name: parent.name,
+      parentId: null,
+      parentName: null,
+      depth: 1,
+      displayLabel: parent.name,
+    });
+    const children = childrenByParent.get(parent.id) ?? [];
+    for (const child of children) {
+      options.push({
+        id: child.id,
+        name: child.name,
+        parentId: parent.id,
+        parentName: parent.name,
+        depth: 2,
+        displayLabel: `${parent.name} / ${child.name}`,
+      });
+    }
+  }
+  return options;
+}
+
+export function applyCreatedBotGroupSelection(
+  layout: BotSidebarLayout,
+  input: {
+    readonly botId: string;
+    readonly selectedGroupId: string | null;
+    readonly pendingGroups?: ReadonlyArray<BotSidebarGroup>;
+    readonly draftGroupName?: string;
+    readonly createGroupId?: () => string;
+  },
+): {
+  readonly layout: BotSidebarLayout;
+  readonly changed: boolean;
+  readonly assignedGroupId: string | null;
+} {
+  const pendingGroups = input.pendingGroups ?? [];
+  const trimmedDraft = input.draftGroupName?.trim() ?? "";
+
+  let nextLayout = layout;
+  let targetGroupId = input.selectedGroupId;
+
+  if (trimmedDraft.length > 0) {
+    const existingByName =
+      nextLayout.groups.find((group) => group.parentId === null && group.name === trimmedDraft) ??
+      pendingGroups.find((group) => group.parentId === null && group.name === trimmedDraft);
+    if (existingByName) {
+      targetGroupId = existingByName.id;
+    } else {
+      const newGroupId = (input.createGroupId ?? createBotGroupId)();
+      nextLayout = createBotGroup(nextLayout, {
+        id: newGroupId,
+        name: trimmedDraft,
+        parentId: null,
+      });
+      targetGroupId = newGroupId;
+    }
+  }
+
+  if (targetGroupId === null) {
+    return {
+      layout,
+      changed: false,
+      assignedGroupId: null,
+    };
+  }
+
+  if (!nextLayout.groups.some((group) => group.id === targetGroupId)) {
+    const pendingTarget = pendingGroups.find((group) => group.id === targetGroupId);
+    if (!pendingTarget) {
+      return {
+        layout,
+        changed: false,
+        assignedGroupId: null,
+      };
+    }
+    if (
+      pendingTarget.parentId !== null &&
+      !nextLayout.groups.some((group) => group.id === pendingTarget.parentId)
+    ) {
+      const pendingParent = pendingGroups.find((group) => group.id === pendingTarget.parentId);
+      if (pendingParent) {
+        nextLayout = createBotGroup(nextLayout, {
+          id: pendingParent.id,
+          name: pendingParent.name,
+          parentId: null,
+        });
+      }
+    }
+    nextLayout = createBotGroup(nextLayout, {
+      id: pendingTarget.id,
+      name: pendingTarget.name,
+      parentId: pendingTarget.parentId,
+    });
+  }
+
+  nextLayout = moveBotToGroup(nextLayout, input.botId, targetGroupId);
+  return {
+    layout: nextLayout,
+    changed: nextLayout !== layout,
+    assignedGroupId: nextLayout.botGroupById[input.botId] ?? null,
+  };
+}
 
 export function getBotGroupDepth(
   groups: ReadonlyArray<BotSidebarGroup>,
@@ -486,12 +643,25 @@ export function moveBotToGroup(
   } else {
     nextBotGroupById[botId] = targetGroupId;
   }
-  const nextGroups =
+  const targetGroup =
     targetGroupId !== null
-      ? layout.groups.map((group) =>
-          group.id === targetGroupId && group.collapsed ? { ...group, collapsed: false } : group,
-        )
-      : layout.groups;
+      ? (layout.groups.find((group) => group.id === targetGroupId) ?? null)
+      : null;
+  const expandGroupIds = new Set<string>();
+  if (targetGroup) {
+    expandGroupIds.add(targetGroup.id);
+    if (targetGroup.parentId !== null) {
+      expandGroupIds.add(targetGroup.parentId);
+    }
+  }
+  const hasCollapsedTarget =
+    expandGroupIds.size > 0 &&
+    layout.groups.some((group) => expandGroupIds.has(group.id) && group.collapsed);
+  const nextGroups = hasCollapsedTarget
+    ? layout.groups.map((group) =>
+        expandGroupIds.has(group.id) && group.collapsed ? { ...group, collapsed: false } : group,
+      )
+    : layout.groups;
 
   if (currentGroupId === targetGroupId && nextGroups === layout.groups) {
     return layout;

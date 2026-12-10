@@ -362,6 +362,84 @@ describe("live Bot preview resolution", () => {
     expect(merged[0]?.lastMessagePreview).toBe("正在分析 BotsTabScreen 实时状态同步");
   });
 
+  it("keeps server lastMessagePreview while running when no local live turn preview is loaded (does not overwrite with thread title)", () => {
+    const bots = [
+      makeBot({
+        id: "bot-rd",
+        name: "产品研发",
+        description: "产品研发",
+        running: 1,
+        lastMessagePreview: "正在执行构建并检查移动端同步逻辑",
+        lastMessageAt: "2026-12-08T02:04:00.000Z",
+      }),
+    ];
+    const conversations = [
+      { id: "conv-rd", botId: "bot-rd", title: "@know-me-quiz-xhs 将这个做成一个小红书工具" },
+    ];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-rd",
+        title: "@know-me-quiz-xhs 将这个做成一个小红书工具",
+        updatedAt: "2026-12-08T02:05:00.000Z",
+        runtime: {
+          status: "running",
+          activeRunId: "run-12" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T02:00:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:05:00.000Z",
+        },
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+      environmentId: "env-1" as EnvironmentId,
+    });
+
+    expect(merged[0]?.running).toBe(1);
+    expect(merged[0]?.lastMessagePreview).toBe("正在执行构建并检查移动端同步逻辑");
+  });
+
+  it("does not overwrite newer server lastMessagePreview with stale cached mobile thread messages", () => {
+    const bots = [
+      makeBot({
+        id: "bot-seo",
+        name: "关键词和网站分析助手",
+        description: "关键词调研",
+        running: 0,
+        lastMessagePreview: "已完成最新关键词分析报告",
+        lastMessageAt: "2026-12-08T02:05:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-seo", botId: "bot-seo", title: "关键词分析" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-seo",
+        title: "关键词分析",
+        updatedAt: "2026-12-08T02:06:00.000Z",
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+      environmentId: "env-1" as EnvironmentId,
+      cachedMessagePreviewByThreadKey: {
+        "env-1:botvis:conv:conv-seo": {
+          text: "1天前的旧消息",
+          updatedAt: "2026-12-07T02:00:00.000Z",
+        },
+      },
+    });
+
+    expect(merged[0]?.lastMessagePreview).toBe("已完成最新关键词分析报告");
+  });
+
   it("ignores subagent and sideChat threads and falls back to cached thread messages when shell latestVisibleMessage is null", () => {
     const bots = [
       makeBot({
@@ -470,6 +548,17 @@ describe("live Bot preview resolution", () => {
         t,
       }),
     ).toBe("关键词调研、新词挖掘与竞品/市场分析");
+
+    expect(
+      resolveBotRowPreview({
+        bot,
+        rowStatus,
+        runningCount: 0,
+        waitingCount: 0,
+        latestConversationTitle: "Thread botvis:conv:conv_94456dbd-26a2-4f15-93da-f629",
+        t,
+      }),
+    ).toBe("关键词调研、新词挖掘与竞品/市场分析");
   });
 
   it("partitions pinned bots, 2-level directory groups, and ungrouped bots matching PC", () => {
@@ -478,7 +567,9 @@ describe("live Bot preview resolution", () => {
       { bot: makeBot({ id: "bot-pin", name: "Pinned Helper", createdAt: "2026-12-02T00:00:00Z" }) },
       { bot: makeBot({ id: "bot-g1", name: "Level 1 Bot", createdAt: "2026-12-03T00:00:00Z" }) },
       { bot: makeBot({ id: "bot-g2", name: "Level 2 Bot", createdAt: "2026-12-04T00:00:00Z" }) },
-      { bot: makeBot({ id: "bot-free", name: "Ungrouped Bot", createdAt: "2026-12-05T00:00:00Z" }) },
+      {
+        bot: makeBot({ id: "bot-free", name: "Ungrouped Bot", createdAt: "2026-12-05T00:00:00Z" }),
+      },
     ];
 
     let layout = createBotGroup(EMPTY_BOT_SIDEBAR_LAYOUT, { id: "g1", name: "Work" });

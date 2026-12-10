@@ -2054,10 +2054,22 @@ function activeProviderNativeThreadRefForShell(
   providerThreads: ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>,
   activeProviderThreadId: OrchestrationV2ThreadProjection["thread"]["activeProviderThreadId"],
 ): OrchestrationV2ThreadShell["activeProviderNativeThreadRef"] {
-  if (activeProviderThreadId === null) return null;
-  const nativeThreadRef =
-    providerThreads.find((thread) => thread.id === activeProviderThreadId)?.nativeThreadRef ?? null;
-  return nativeThreadRef?.nativeId ? nativeThreadRef : null;
+  if (activeProviderThreadId !== null) {
+    const activeRef =
+      providerThreads.find((thread) => thread.id === activeProviderThreadId)?.nativeThreadRef ??
+      null;
+    if (activeRef?.nativeId) {
+      return activeRef;
+    }
+  }
+  const latestRootWithNativeRef = providerThreads
+    .filter((thread) => thread.ownerNodeId === null && Boolean(thread.nativeThreadRef?.nativeId))
+    .toSorted(
+      (left, right) =>
+        DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
+        right.id.localeCompare(left.id),
+    )[0];
+  return latestRootWithNativeRef?.nativeThreadRef ?? null;
 }
 
 function isSilentRunForShell(

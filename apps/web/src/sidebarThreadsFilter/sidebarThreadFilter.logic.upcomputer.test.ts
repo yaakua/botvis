@@ -6,7 +6,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   classifySidebarThreadFilterState,
   filterSidebarThreads,
+  resolveAttentionBadgeTone,
   sortSidebarProjectFolders,
+  sortSidebarProjectThreads,
 } from "./sidebarThreadFilter.logic";
 
 const ENV_ID = EnvironmentId.make("env-local");
@@ -177,7 +179,13 @@ describe("sidebarThreadFilter.logic", () => {
       "pinned-late",
     ]);
     expect(result.hiddenCount).toBe(2);
-    expect(result.counts).toEqual({ total: 7, running: 1, attention: 1 });
+    expect(result.counts).toEqual({
+      total: 7,
+      running: 1,
+      attention: 1,
+      awaitingAction: 1,
+      unread: 0,
+    });
   });
 
   it("keeps threads viewed or handled during the current filter session visible instead of vanishing", () => {
@@ -196,7 +204,13 @@ describe("sidebarThreadFilter.logic", () => {
 
     expect(result.threads.map((t) => t.id)).toEqual(["handled-1", "pending-3"]);
     expect(result.hiddenCount).toBe(1);
-    expect(result.counts).toEqual({ total: 3, running: 0, attention: 1 });
+    expect(result.counts).toEqual({
+      total: 3,
+      running: 0,
+      attention: 1,
+      awaitingAction: 1,
+      unread: 0,
+    });
   });
 
   it("keeps multi-selected threads and active route thread visible in every filter mode", () => {
@@ -255,7 +269,7 @@ describe("sidebarThreadFilter.logic", () => {
       retainedThreadKeys: new Set(),
       selectedThreadKeys: new Set(),
     });
-    expect(byStatus.threads.map((t) => t.id)).toEqual(["running", "attention", "idle-new"]);
+    expect(byStatus.threads.map((t) => t.id)).toEqual(["attention", "running", "idle-new"]);
 
     const byCreated = filterSidebarThreads({
       threads: [running, attention, idleNewest],
@@ -350,8 +364,8 @@ describe("sidebarThreadFilter.logic", () => {
     expect(
       sortSidebarProjectFolders(folders, "status", {}).map((f) => f.group.displayName),
     ).toEqual([
-      "plausible-analytics",
       "getproxy-dev",
+      "plausible-analytics",
       "fresh-empty-project",
       "yinziai-v3-web",
       "alpha-archived",
@@ -376,5 +390,111 @@ describe("sidebarThreadFilter.logic", () => {
       "plausible-analytics",
       "alpha-archived",
     ]);
+  });
+
+  it("sorts threads within a project by awaiting action, running, unread completed, read, then createdAt descending", () => {
+    const readOld = makeThread("read-old", {
+      createdAt: "2026-12-01T08:00:00.000Z",
+    });
+    const readNew = makeThread("read-new", {
+      createdAt: "2026-12-01T14:00:00.000Z",
+    });
+    const unreadOld = makeThread("unread-old", {
+      createdAt: "2026-12-01T09:00:00.000Z",
+      lastVisitedAt: "2026-12-01T09:05:00.000Z",
+      latestRun: {
+        runId: "run-u1",
+        status: "completed",
+        completedAt: "2026-12-01T09:10:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const unreadNew = makeThread("unread-new", {
+      createdAt: "2026-12-01T13:00:00.000Z",
+      lastVisitedAt: "2026-12-01T13:05:00.000Z",
+      latestRun: {
+        runId: "run-u2",
+        status: "completed",
+        completedAt: "2026-12-01T13:10:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const runningOld = makeThread("running-old", {
+      createdAt: "2026-12-01T10:00:00.000Z",
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+    });
+    const runningNew = makeThread("running-new", {
+      createdAt: "2026-12-01T12:00:00.000Z",
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+    });
+    const approvalOld = makeThread("approval-old", {
+      createdAt: "2026-12-01T07:00:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const inputNew = makeThread("input-new", {
+      createdAt: "2026-12-01T11:00:00.000Z",
+      hasPendingUserInput: true,
+    });
+
+    const sorted = sortSidebarProjectThreads(
+      [readOld, unreadOld, runningOld, approvalOld, readNew, unreadNew, runningNew, inputNew],
+      {},
+    );
+
+    expect(sorted.map((t) => t.id)).toEqual([
+      "input-new",
+      "approval-old",
+      "running-new",
+      "running-old",
+      "unread-new",
+      "unread-old",
+      "read-new",
+      "read-old",
+    ]);
+  });
+
+  it("uses success tone for the attention badge when only completed unread threads need attention", () => {
+    const unread = makeThread("unread-done", {
+      lastVisitedAt: "2026-12-01T10:00:00.000Z",
+      latestRun: {
+        runId: "run-1",
+        status: "completed",
+        completedAt: "2026-12-01T10:05:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const approval = makeThread("pending-approval", { hasPendingApprovals: true });
+
+    const unreadOnly = filterSidebarThreads({
+      threads: [unread],
+      mode: "attention",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(unreadOnly.counts).toEqual({
+      total: 1,
+      running: 0,
+      attention: 1,
+      awaitingAction: 0,
+      unread: 1,
+    });
+    expect(resolveAttentionBadgeTone(unreadOnly.counts)).toBe("success");
+
+    const mixed = filterSidebarThreads({
+      threads: [unread, approval],
+      mode: "attention",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+    });
+    expect(mixed.counts).toEqual({
+      total: 2,
+      running: 0,
+      attention: 2,
+      awaitingAction: 1,
+      unread: 1,
+    });
+    expect(resolveAttentionBadgeTone(mixed.counts)).toBe("warning");
+    expect(resolveAttentionBadgeTone({ awaitingAction: 0, unread: 0 })).toBe("warning");
   });
 });

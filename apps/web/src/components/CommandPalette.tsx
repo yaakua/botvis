@@ -159,6 +159,7 @@ import {
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
   useProjects,
+  useQuietThreadProjection,
   useServerConfigs,
   useVisibleThreadShells,
   waitForProject,
@@ -593,6 +594,9 @@ function OpenCommandPaletteDialog(props: {
             activeThread?.linkedPullRequest?.url ?? activeThread?.branchPullRequest?.url ?? null,
           hostedAppUrl: threadLinkOrigin(),
         });
+  const activeThreadProjection = useQuietThreadProjection(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const copyActiveThreadReference = async () => {
     if (activeThreadReferenceCopyTarget === null) return;
     await copyThreadReference(activeThreadReferenceCopyTarget);
@@ -1653,7 +1657,10 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (activeThread !== null) {
-    const activeNativeSession = resolveThreadNativeSession(activeThread);
+    const activeNativeSession = resolveThreadNativeSession(
+      activeThread,
+      activeThreadProjection?.projection.providerThreads,
+    );
     if (activeNativeSession !== null) {
       actionItems.push({
         kind: "action",

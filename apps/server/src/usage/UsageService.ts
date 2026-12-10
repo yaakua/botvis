@@ -781,37 +781,48 @@ export const make = Effect.gen(function* () {
     awaitRefresh: boolean,
     fromMemory: boolean,
   ) {
-    const scans = Effect.forEach(
-      scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
-          Effect.flatMap((instances) =>
-            reader.scan({ instances, settings, windowStartMs, retentionCutoffMs, awaitRefresh }),
-          ),
-          Effect.flatMap((sources) =>
-            Effect.forEach(sources, ({ volumeId, ...source }) =>
-              Effect.map(
-                // A reader's own volumeId names a remote account, not a local directory.
-                volumeId === undefined
-                  ? Effect.all([
-                      Effect.promise(() => readDirectoryVolumeId(source.dir)),
-                      physicalSourceId(source.dir),
-                    ])
-                  : Effect.succeed<[string, string | undefined]>([volumeId, undefined]),
-                ([resolved, sourceId]): ScannedDir => ({
-                  ...source,
-                  files: source.files?.map((file) => ({ ...file, malformedRecords: 0 })) ?? null,
-                  provider: reader.provider,
-                  volumeId: resolved,
-                  ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
+    // Provisional reads answer from the saved transcript cache so slow SQLite/API scan readers
+    // (Antigravity, OpenCode, Cursor) cannot hold the skeleton screen; the follow-up exact read runs them.
+    const scans = fromMemory
+      ? Effect.succeed<ReadonlyArray<ReadonlyArray<ScannedDir>>>([])
+      : Effect.forEach(
+          scanReaders,
+          ({ driver, reader }) =>
+            usageInstances(driver, settings).pipe(
+              Effect.flatMap((instances) =>
+                reader.scan({
+                  instances,
+                  settings,
+                  windowStartMs,
+                  retentionCutoffMs,
+                  awaitRefresh,
                 }),
               ),
+              Effect.flatMap((sources) =>
+                Effect.forEach(sources, ({ volumeId, ...source }) =>
+                  Effect.map(
+                    // A reader's own volumeId names a remote account, not a local directory.
+                    volumeId === undefined
+                      ? Effect.all([
+                          Effect.promise(() => readDirectoryVolumeId(source.dir)),
+                          physicalSourceId(source.dir),
+                        ])
+                      : Effect.succeed<[string, string | undefined]>([volumeId, undefined]),
+                    ([resolved, sourceId]): ScannedDir => ({
+                      ...source,
+                      files:
+                        source.files?.map((file) => ({ ...file, malformedRecords: 0 })) ?? null,
+                      provider: reader.provider,
+                      volumeId: resolved,
+                      ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
+                    }),
+                  ),
+                ),
+              ),
+              Effect.provideContext(readerContext),
             ),
-          ),
-          Effect.provideContext(readerContext),
-        ),
-      { concurrency: "unbounded" },
-    );
+          { concurrency: "unbounded" },
+        );
 
     // Scan independent sources together, directories sequentially to bound open files; keep order, since the first copy decides a duplicate's bucket.
     const [transcripts, scanDirs] = yield* Effect.all(

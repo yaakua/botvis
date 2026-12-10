@@ -3,8 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   partitionSidebarProjectFolders,
+  partitionSidebarProjectThreads,
   searchSidebarProjects,
   SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT,
+  SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
 } from "./Sidebar.logic";
 
 describe("searchSidebarProjects", () => {
@@ -93,5 +95,54 @@ describe("partitionSidebarProjectFolders", () => {
     });
     expect(expanded.visibleFolders).toHaveLength(12);
     expect(expanded.hiddenCount).toBe(0);
+  });
+});
+
+describe("partitionSidebarProjectThreads", () => {
+  const envId = EnvironmentId.make("local");
+  const makeThreads = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      environmentId: envId,
+      id: ThreadId.make(`thread-${index + 1}`),
+    }));
+
+  it("hides threads beyond the preview limit while keeping the active route and selected threads visible", () => {
+    const threads = makeThreads(10);
+
+    const collapsed = partitionSidebarProjectThreads({
+      threads,
+      showAll: false,
+      routeThreadKey: `${envId}:thread-9`,
+      selectedThreadKeys: new Set([`${envId}:thread-10`]),
+    });
+
+    expect(collapsed.visibleThreads.map((t) => t.id)).toEqual([
+      ...Array.from(
+        { length: SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT },
+        (_, idx) => `thread-${idx + 1}`,
+      ),
+      "thread-9",
+      "thread-10",
+    ]);
+    expect(collapsed.hiddenCount).toBe(2);
+
+    const expanded = partitionSidebarProjectThreads({
+      threads,
+      showAll: true,
+      routeThreadKey: null,
+    });
+    expect(expanded.visibleThreads).toHaveLength(10);
+    expect(expanded.hiddenCount).toBe(0);
+  });
+
+  it("returns all threads with zero hiddenCount when within the preview limit", () => {
+    const threads = makeThreads(SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT);
+    const result = partitionSidebarProjectThreads({
+      threads,
+      showAll: false,
+      routeThreadKey: null,
+    });
+    expect(result.visibleThreads).toHaveLength(SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT);
+    expect(result.hiddenCount).toBe(0);
   });
 });

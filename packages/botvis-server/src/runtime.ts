@@ -606,7 +606,7 @@ export class BotvisControlPlane {
     defaultModelOptions?: BotProfile["defaultModelOptions"];
     provider?: string | null | undefined;
     model?: string | null | undefined;
-    permissionMode?: PermissionMode | undefined;
+    permissionMode?: PermissionMode | "" | null | undefined;
     toolWhitelist?: string[] | undefined;
     tags?: string[] | undefined;
     capabilities?: string[] | undefined;
@@ -652,7 +652,10 @@ export class BotvisControlPlane {
       ...(defaultModelOptions ? { defaultModelOptions } : {}),
       provider,
       model,
-      permissionMode: input.permissionMode ?? "full",
+      permissionMode:
+        input.permissionMode && input.permissionMode.trim().length > 0
+          ? input.permissionMode
+          : undefined,
       toolWhitelist: input.toolWhitelist ?? [],
       tags: input.tags ?? [],
       capabilities: input.capabilities ?? [],
@@ -738,13 +741,20 @@ export class BotvisControlPlane {
     patch: Partial<
       Omit<
         BotProfile,
-        "id" | "createdAt" | "defaultProvider" | "defaultModel" | "provider" | "model"
+        | "id"
+        | "createdAt"
+        | "defaultProvider"
+        | "defaultModel"
+        | "provider"
+        | "model"
+        | "permissionMode"
       >
     > & {
       defaultProvider?: string | null | undefined;
       defaultModel?: string | null | undefined;
       provider?: string | null | undefined;
       model?: string | null | undefined;
+      permissionMode?: PermissionMode | "" | null | undefined;
     },
   ): BotProfile {
     const existing = this.store.getBot(botId);

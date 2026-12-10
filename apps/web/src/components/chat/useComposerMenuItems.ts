@@ -215,8 +215,23 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      // An answer to an agent's question carries thread links, not machines.
+      const matchedEnvironmentItems =
+        questionAttachmentTarget === null && offersMachines
+          ? matchComposerEnvironmentItems(
+              {
+                environments: mentionableEnvironments,
+                environmentId,
+                query: composerTrigger.query,
+              },
+              messages,
+            )
+          : [];
       if (disableWorkspacePathSearch) {
-        return recipientMenu.items(composerTrigger.query, questionAttachmentTarget === null);
+        return [
+          ...recipientMenu.items(composerTrigger.query, questionAttachmentTarget === null),
+          ...matchedEnvironmentItems,
+        ];
       }
       return [
         ...recipientMenu.items(composerTrigger.query, questionAttachmentTarget === null),
@@ -231,17 +246,7 @@ export function useComposerMenuItems({
           },
           messages,
         ),
-        // An answer to an agent's question carries thread links, not machines.
-        ...(questionAttachmentTarget === null && offersMachines
-          ? matchComposerEnvironmentItems(
-              {
-                environments: mentionableEnvironments,
-                environmentId,
-                query: composerTrigger.query,
-              },
-              messages,
-            )
-          : []),
+        ...matchedEnvironmentItems,
         ...matchComposerModelItems({
           instanceEntries: modelMentions.instanceEntries,
           modelOptionsByInstance: modelMentions.modelOptionsByInstance,

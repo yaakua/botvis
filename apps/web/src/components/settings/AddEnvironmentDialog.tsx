@@ -1,7 +1,18 @@
 import { plainErrorSentence, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { pipe } from "effect/Function";
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronsLeftRightEllipsisIcon,
+  CopyIcon,
+  GlobeIcon,
+  LaptopIcon,
+  Link2Icon,
+  PlusIcon,
+  RefreshCwIcon,
+  Share2Icon,
+  TerminalIcon,
+} from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -19,7 +30,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import * as Option from "effect/Option";
 
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
+import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { formatDesktopSshTarget } from "./EnvironmentRow";
 import { Input } from "../ui/input";
 import { CommandShortcut } from "../ui/command";
@@ -40,6 +53,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog";
+import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Alert, AlertDescription } from "../ui/alert";
@@ -52,7 +66,12 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
-import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
+import {
+  type EnvironmentPresentation,
+  useEnvironmentHttpBaseUrl,
+  usePrimaryEnvironmentId,
+  useRelayEnvironmentDiscovery,
+} from "~/state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
@@ -67,6 +86,12 @@ import {
   parseRemotePairingFields,
   formatDesktopSshConnectionError,
 } from "./ConnectionsSettings.logic";
+import {
+  formatPairingCodeDisplay,
+  resolveRelayApiUrl,
+  resolveRelayConnectionBadge,
+} from "./RemoteRelayCard.logic";
+import { useRemotePairingSession } from "./useRemotePairingSession";
 import {
   DEFAULT_CLIENT_RELAY_NODES,
   applyRelayNodeToHost,
@@ -91,6 +116,8 @@ export function AddEnvironmentDialog({
   savedEnvironments,
   onOpenChange,
   onErrorChange,
+  onOpenRelaySettings,
+  onLightweightSshHostAdded,
   showTrigger = true,
 }: {
   readonly open: boolean;
@@ -99,11 +126,15 @@ export function AddEnvironmentDialog({
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly onOpenChange: (open: boolean) => void;
   readonly onErrorChange: (error: string | null) => void;
+  readonly onOpenRelaySettings?: () => void;
+  readonly onLightweightSshHostAdded?: () => void;
   readonly showTrigger?: boolean;
 }) {
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironmentId);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
@@ -129,15 +160,19 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
+  const [dialogDirection, setDialogDirection] = useState<"connect" | "share">("connect");
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState("");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
+  const [pairingLinkDetected, setPairingLinkDetected] = useState(false);
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
+  const [sshInstallMode, setSshInstallMode] = useState<"full" | "lightweight">("full");
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [lastCopiedKind, setLastCopiedKind] = useState<"code" | "url" | null>(null);
   const [relayProbes, setRelayProbes] = useState<ReadonlyArray<ClientRelayNodeProbeResult>>(() =>
     DEFAULT_CLIENT_RELAY_NODES.map((node) => ({
       ...node,
@@ -146,6 +181,36 @@ export function AddEnvironmentDialog({
     })),
   );
   const [isProbingRelays, setIsProbingRelays] = useState(false);
+
+  const isShareDirectionActive = open && routeTarget === null && dialogDirection === "share";
+  const isConnectDirectionActive = open && (routeTarget !== null || dialogDirection === "connect");
+
+  const sharePairingSession = useRemotePairingSession({
+    active: isShareDirectionActive,
+    httpBaseUrl,
+    primaryEnvironmentId,
+    unavailableErrorMessage: gt(
+      "Could not generate a pairing link for this computer. Check that the local server and public relay are running.",
+    ),
+    fallbackErrorAction: "generate a pairing link",
+  });
+
+  const { copyToClipboard, isCopied } = useCopyToClipboard<{ kind: "code" | "url" }>({
+    onError: (copyError) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Copy failed"),
+          description: copyError.message,
+        }),
+      );
+    },
+  });
+
+  const handleCopyShareField = (value: string, kind: "code" | "url") => {
+    setLastCopiedKind(kind);
+    copyToClipboard(value, { kind });
+  };
 
   const runRelayProbe = async () => {
     setIsProbingRelays(true);
@@ -159,10 +224,18 @@ export function AddEnvironmentDialog({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes regional relay endpoints when the remote connection dialog opens
   useEffect(() => {
-    if (open && savedBackendMode === "remote") {
-      void runRelayProbe();
-    }
-  }, [open, savedBackendMode]);
+    if (!isConnectDirectionActive || savedBackendMode !== "remote") return;
+    let cancelled = false;
+    void probeClientRelayNodes(DEFAULT_CLIENT_RELAY_NODES).then((results) => {
+      if (!cancelled) {
+        setRelayProbes(results);
+        setIsProbingRelays(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnectDirectionActive, savedBackendMode]);
 
   const selectedRelayRegion = detectSelectedRelayRegion(
     savedBackendHost,
@@ -170,7 +243,8 @@ export function AddEnvironmentDialog({
   );
   const fastestRelayNode = pickFastestRelayNode(relayProbes);
   const savedBackendSessionRef = useRef(0);
-  const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
+  const isSshDiscoveryActive =
+    desktopBridge !== undefined && isConnectDirectionActive && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
     useMessages(),
@@ -202,12 +276,16 @@ export function AddEnvironmentDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
+      setDialogDirection("connect");
       setSavedBackendMode("remote");
       setSavedBackendHost("");
       setSavedBackendPairingCode("");
+      setPairingLinkDetected(false);
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setSshInstallMode("full");
+      setLastCopiedKind(null);
     }
     onOpenChange(nextOpen);
   };
@@ -242,6 +320,81 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(false);
   };
 
+  const connectLightweightSshHost = async (target: DesktopSshEnvironmentTarget) => {
+    const session = savedBackendSessionRef.current;
+    setIsAddingSavedBackend(true);
+    onErrorChange(null);
+    try {
+      let os: string | null = null;
+      let arch: string | null = null;
+      let hasBotvisServer: boolean | null = null;
+      let lastCheckedAt: string | null = null;
+
+      if (desktopBridge?.testSshHost) {
+        const probe = await desktopBridge.testSshHost(target);
+        if (session !== savedBackendSessionRef.current) return;
+        if (!probe.ok) {
+          onErrorChange(
+            probe.error?.trim()
+              ? formatDesktopSshConnectionError(new Error(probe.error))
+              : gt("Could not connect to SSH host."),
+          );
+          setIsAddingSavedBackend(false);
+          return;
+        }
+        os = probe.os ?? null;
+        arch = probe.arch ?? null;
+        hasBotvisServer = typeof probe.hasBotvisServer === "boolean" ? probe.hasBotvisServer : null;
+        // oxlint-disable-next-line react/purity -- async submit handler timestamp
+        lastCheckedAt = new Date().toISOString();
+      }
+
+      const response = await fetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          label: target.alias,
+          alias: target.alias,
+          hostname: target.hostname,
+          username: target.username,
+          port: target.port,
+          os,
+          arch,
+          hasBotvisServer,
+          lastCheckedAt,
+        }),
+      });
+      if (session !== savedBackendSessionRef.current) return;
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error || `HTTP ${response.status}`);
+      }
+
+      onLightweightSshHostAdded?.();
+      handleOpenChange(false);
+      toastManager.add({
+        type: "success",
+        title: gt("SSH host added"),
+        description: gt(
+          "{host} saved in lightweight SSH mode (no software installed on the server).",
+          { host: target.alias },
+        ),
+      });
+    } catch (err) {
+      if (session === savedBackendSessionRef.current) {
+        onErrorChange(formatDesktopSshConnectionError(err));
+      }
+    } finally {
+      if (session === savedBackendSessionRef.current) {
+        setIsAddingSavedBackend(false);
+      }
+    }
+  };
+
   const handleAddSavedBackend = async () => {
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
@@ -256,6 +409,10 @@ export function AddEnvironmentDialog({
         return;
       }
 
+      if (routeTarget === null && sshInstallMode === "lightweight") {
+        await connectLightweightSshHost(target);
+        return;
+      }
       await connectSavedBackendSshTarget(target);
       return;
     }
@@ -354,6 +511,10 @@ export function AddEnvironmentDialog({
     if (target.port !== null) resolved = { ...resolved, port: target.port };
     setSavedBackendSshUsername(resolved.username ?? "");
     setSavedBackendSshPort(resolved.port === null ? "" : String(resolved.port));
+    if (routeTarget === null && sshInstallMode === "lightweight") {
+      await connectLightweightSshHost(resolved);
+      return;
+    }
     await connectSavedBackendSshTarget(resolved);
   };
 
@@ -401,9 +562,37 @@ export function AddEnvironmentDialog({
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
       setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
+      setPairingLinkDetected(true);
       return;
     }
+    setPairingLinkDetected(false);
     setSavedBackendHost(value);
+  };
+
+  const handleSavedBackendPairingCodeChange = (value: string) => {
+    const parsedPairingUrl = parsePairingUrlFields(value);
+    if (parsedPairingUrl) {
+      setSavedBackendHost(parsedPairingUrl.host);
+      setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
+      setPairingLinkDetected(true);
+      return;
+    }
+    setPairingLinkDetected(false);
+    setSavedBackendPairingCode(value);
+  };
+
+  const handleSavedBackendRemoteKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (
+      event.key === "Enter" &&
+      !isAddingSavedBackend &&
+      savedBackendHost.trim().length > 0 &&
+      (savedBackendPairingCode.trim().length > 0 ||
+        parsePairingUrlFields(savedBackendHost) !== null)
+    ) {
+      event.preventDefault();
+      void handleAddSavedBackend();
+    }
   };
   const renderConnectionModeCard = (input: {
     readonly mode: "remote" | "ssh";
@@ -453,11 +642,12 @@ export function AddEnvironmentDialog({
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
         <label className="block">
           <span className="mb-1.5 block text-xs font-medium text-foreground">
-            <T>Host</T>
+            <T>Pairing link or host</T>
           </span>
           <Input
             value={savedBackendHost}
             onChange={(event) => handleSavedBackendHostChange(event.target.value)}
+            onKeyDown={handleSavedBackendRemoteKeyDown}
             placeholder="backend.example.com"
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -469,7 +659,8 @@ export function AddEnvironmentDialog({
           </span>
           <Input
             value={savedBackendPairingCode}
-            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+            onChange={(event) => handleSavedBackendPairingCodeChange(event.target.value)}
+            onKeyDown={handleSavedBackendRemoteKeyDown}
             placeholder={gt("PAIRCODE")}
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -477,13 +668,22 @@ export function AddEnvironmentDialog({
         </label>
       </div>
       <div>
-        <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a full pairing URL here to fill both fields automatically.</T>
-        </span>
+        {pairingLinkDetected ? (
+          <span className="mt-1 flex items-center gap-1.5 text-2xs text-success">
+            <CheckIcon aria-hidden className="size-3 shrink-0" />
+            <T>Pairing link detected. Press Enter or click below to connect.</T>
+          </span>
+        ) : (
+          <span className="mt-1 block text-2xs text-muted-foreground">
+            <T>Paste a full pairing URL here to fill both fields automatically.</T>
+          </span>
+        )}
       </div>
       <div className="rounded-lg border border-border/80 bg-muted/20 p-2.5">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-foreground">中继线路与响应时间</span>
+          <span className="text-xs font-medium text-foreground">
+            {gt("Relay regions & latency")}
+          </span>
           <Button
             type="button"
             size="xs"
@@ -491,7 +691,7 @@ export function AddEnvironmentDialog({
             disabled={isProbingRelays || isAddingSavedBackend}
             onClick={() => void runRelayProbe()}
           >
-            {isProbingRelays ? "测速中…" : "重新测速"}
+            {isProbingRelays ? gt("Testing…") : gt("Retest")}
           </Button>
         </div>
         <div className="grid grid-cols-3 gap-2">
@@ -503,9 +703,7 @@ export function AddEnvironmentDialog({
                 key={node.id}
                 type="button"
                 disabled={isAddingSavedBackend}
-                onClick={() =>
-                  setSavedBackendHost((prev) => applyRelayNodeToHost(prev, node.url))
-                }
+                onClick={() => setSavedBackendHost((prev) => applyRelayNodeToHost(prev, node.url))}
                 className={cn(
                   "flex flex-col items-start rounded-md border px-2.5 py-2 text-left transition-colors",
                   isSelected
@@ -516,8 +714,8 @@ export function AddEnvironmentDialog({
                 <div className="flex w-full items-center justify-between gap-1">
                   <span className="text-xs font-medium">{node.label}</span>
                   {isFastest ? (
-                    <span className="rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium text-primary">
-                      最快
+                    <span className="rounded bg-primary/15 px-1 py-0.5 text-3xs font-medium text-primary">
+                      {gt("Fastest")}
                     </span>
                   ) : null}
                 </div>
@@ -525,7 +723,7 @@ export function AddEnvironmentDialog({
                   className={cn(
                     "mt-1 text-xs tabular-nums",
                     node.status === "online"
-                      ? "text-emerald-600 dark:text-emerald-400"
+                      ? "text-success"
                       : node.status === "probing"
                         ? "text-muted-foreground"
                         : "text-destructive",
@@ -728,6 +926,98 @@ export function AddEnvironmentDialog({
             />
           </label>
         </div>
+        {routeTarget === null ? (
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-foreground">
+              <T>Connection mode</T>
+            </span>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                aria-pressed={sshInstallMode === "full"}
+                disabled={isAddingSavedBackend}
+                onClick={() => {
+                  if (sshInstallMode !== "full") onErrorChange(null);
+                  setSshInstallMode("full");
+                }}
+                className={cn(
+                  "flex flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition-colors",
+                  sshInstallMode === "full"
+                    ? "border-primary/40 bg-primary/5"
+                    : "border-border/70 bg-background hover:bg-accent/50",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    <T>Full environment</T>
+                  </span>
+                  <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-3xs font-medium text-primary">
+                    <T>Auto-installs server</T>
+                  </span>
+                </div>
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  <T>
+                    Installs lightweight botvis-server to ~/.botvis/bin/ (or reuses an existing
+                    install) and tunnels over SSH.
+                  </T>
+                </p>
+                <ul className="space-y-0.5 text-2xs text-muted-foreground">
+                  <li>
+                    <T>• Run remote Coding Agents (Claude, Codex, etc.)</T>
+                  </li>
+                  <li>
+                    <T>• Remote workspaces, Git diff &amp; checkpoints</T>
+                  </li>
+                  <li>
+                    <T>• Background tasks &amp; multi-device sync</T>
+                  </li>
+                </ul>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={sshInstallMode === "lightweight"}
+                disabled={isAddingSavedBackend}
+                onClick={() => {
+                  if (sshInstallMode !== "lightweight") onErrorChange(null);
+                  setSshInstallMode("lightweight");
+                }}
+                className={cn(
+                  "flex flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition-colors",
+                  sshInstallMode === "lightweight"
+                    ? "border-primary/40 bg-primary/5"
+                    : "border-border/70 bg-background hover:bg-accent/50",
+                )}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    <T>Lightweight SSH</T>
+                  </span>
+                  <span className="rounded-full border border-border/80 bg-muted/60 px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
+                    <T>No install</T>
+                  </span>
+                </div>
+                <p className="text-2xs leading-relaxed text-muted-foreground">
+                  <T>
+                    Installs nothing on the remote server. Connects purely over standard SSH for ops
+                    and terminal work.
+                  </T>
+                </p>
+                <ul className="space-y-0.5 text-2xs text-muted-foreground">
+                  <li>
+                    <T>• One-click native SSH terminal</T>
+                  </li>
+                  <li>
+                    <T>• Local Agents/Bots run remote commands &amp; edit files</T>
+                  </li>
+                  <li>
+                    <T>• Upgrade to full environment anytime</T>
+                  </li>
+                </ul>
+              </button>
+            </div>
+          </div>
+        ) : null}
         {error || discoveredSshHostsError ? (
           <Alert variant="error">
             <AlertDescription>{error ?? discoveredSshHostsError}</AlertDescription>
@@ -741,14 +1031,175 @@ export function AddEnvironmentDialog({
         >
           <PlusIcon className="size-3.5" />
           {isAddingSavedBackend
-            ? gt("Adding…")
+            ? sshInstallMode === "lightweight" && routeTarget === null
+              ? gt("Testing & saving…")
+              : gt("Adding…")
             : routeTarget
               ? gt("Add route")
-              : gt("Add environment")}
+              : sshInstallMode === "lightweight"
+                ? gt("Add SSH host (No install)")
+                : gt("Add environment")}
         </Button>
       </div>
     </div>
   );
+
+  const shareRelayBadge = sharePairingSession.relayStatus
+    ? resolveRelayConnectionBadge(sharePairingSession.relayStatus)
+    : null;
+
+  const renderShareThisComputerBody = () => {
+    const { pairing, isLoading, errorMessage, refresh } = sharePairingSession;
+    return (
+      <div className="space-y-4">
+        <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+              {shareRelayBadge ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background px-2 py-0.5">
+                  <ConnectionStatusDot
+                    dotClassName={
+                      shareRelayBadge.tone === "connected"
+                        ? "bg-success"
+                        : shareRelayBadge.tone === "connecting"
+                          ? "bg-warning"
+                          : shareRelayBadge.tone === "error"
+                            ? "bg-destructive"
+                            : "bg-muted-foreground/40"
+                    }
+                  />
+                  <span>
+                    <T>
+                      Public relay: <Var>{shareRelayBadge.label}</Var>
+                    </T>
+                  </span>
+                </span>
+              ) : null}
+              {pairing?.expiresAt ? (
+                <span>
+                  <T>
+                    Expires at <Var>{new Date(pairing.expiresAt).toLocaleTimeString()}</Var>
+                  </T>
+                </span>
+              ) : null}
+            </div>
+            <Button type="button" size="xs" variant="ghost" disabled={isLoading} onClick={refresh}>
+              <RefreshCwIcon className={cn("size-3", isLoading && "animate-spin")} />
+              <span>
+                <T>Refresh link</T>
+              </span>
+            </Button>
+          </div>
+
+          {isLoading && !pairing ? (
+            <div className="flex min-h-32 flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Spinner size="md" />
+              <span>
+                <T>Generating pairing link…</T>
+              </span>
+            </div>
+          ) : errorMessage && !pairing ? (
+            <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-2 text-center">
+              <Link2Icon aria-hidden className="size-7 text-muted-foreground/50" />
+              <p className="text-xs text-destructive">{errorMessage}</p>
+              <Button type="button" size="xs" variant="outline" onClick={refresh}>
+                <RefreshCwIcon className="size-3" />
+                <span>
+                  <T>Retry</T>
+                </span>
+              </Button>
+            </div>
+          ) : pairing ? (
+            <div className="space-y-2">
+              {pairing.pairingUrl ? (
+                <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-3 py-2.5">
+                  <div className="min-w-0">
+                    <span className="block text-3xs text-muted-foreground">
+                      <T>Pairing link</T>
+                    </span>
+                    <code className="mt-0.5 block truncate font-mono text-xs text-foreground">
+                      {pairing.pairingUrl}
+                    </code>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => handleCopyShareField(pairing.pairingUrl, "url")}
+                  >
+                    {isCopied && lastCopiedKind === "url" ? (
+                      <CheckIcon className="size-3 text-success" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                    <span>
+                      {isCopied && lastCopiedKind === "url" ? gt("Copied") : gt("Copy link")}
+                    </span>
+                  </Button>
+                </div>
+              ) : null}
+
+              {pairing.code ? (
+                <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-3 py-2.5">
+                  <div className="min-w-0">
+                    <span className="block text-3xs text-muted-foreground">
+                      <T>Pairing code</T>
+                    </span>
+                    <code className="mt-0.5 block truncate font-mono text-xs font-semibold tracking-wider text-foreground">
+                      {formatPairingCodeDisplay(pairing.code)}
+                    </code>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => handleCopyShareField(pairing.code, "code")}
+                  >
+                    {isCopied && lastCopiedKind === "code" ? (
+                      <CheckIcon className="size-3 text-success" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                    <span>
+                      {isCopied && lastCopiedKind === "code" ? gt("Copied") : gt("Copy code")}
+                    </span>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          <T>
+            Copy the pairing link above and paste it into Add Environment on another computer to
+            connect directly.
+          </T>
+        </p>
+
+        {onOpenRelaySettings ? (
+          <div className="flex items-center justify-start">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost-muted"
+              onClick={() => {
+                handleOpenChange(false);
+                onOpenRelaySettings();
+              }}
+            >
+              <GlobeIcon className="size-3.5" />
+              <span>
+                <T>Public relay settings</T>
+              </span>
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -785,29 +1236,88 @@ export function AddEnvironmentDialog({
               ? gt(
                   "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
                 )
-              : gt("Pair another environment to this client.")}
+              : gt("Connect to another computer, or share this computer's pairing link.")}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {renderConnectionModeCard({
-                mode: "remote",
-                title: gt("Remote link"),
-                description: gt("Enter a backend host and pairing code."),
-                icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
-              })}
-              {desktopBridge
-                ? renderConnectionModeCard({
-                    mode: "ssh",
-                    title: SSH_PROTOCOL_NAME,
-                    description: gt("Use local SSH config, agent, and tunnels for the backend."),
-                    icon: <TerminalIcon aria-hidden className="size-4" />,
-                  })
-                : null}
-            </div>
+            {routeTarget === null ? (
+              <div
+                role="tablist"
+                aria-label={gt("Connection direction")}
+                className="grid grid-cols-2 gap-1 rounded-lg border border-border/60 bg-muted/40 p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={dialogDirection === "connect"}
+                  disabled={isAddingSavedBackend}
+                  onClick={() => {
+                    if (dialogDirection !== "connect") onErrorChange(null);
+                    setDialogDirection("connect");
+                  }}
+                  className={cn(
+                    "flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors",
+                    dialogDirection === "connect"
+                      ? "bg-background text-foreground shadow-xs ring-1 ring-border/60"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <LaptopIcon aria-hidden className="size-3.5 shrink-0" />
+                  <span>
+                    <T>Connect to another computer</T>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={dialogDirection === "share"}
+                  disabled={isAddingSavedBackend}
+                  onClick={() => {
+                    if (dialogDirection !== "share") onErrorChange(null);
+                    setDialogDirection("share");
+                  }}
+                  className={cn(
+                    "flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors",
+                    dialogDirection === "share"
+                      ? "bg-background text-foreground shadow-xs ring-1 ring-border/60"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Share2Icon aria-hidden className="size-3.5 shrink-0" />
+                  <span>
+                    <T>Share this computer</T>
+                  </span>
+                </button>
+              </div>
+            ) : null}
+
             <AnimatedHeight>
-              {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+              {routeTarget === null && dialogDirection === "share" ? (
+                renderShareThisComputerBody()
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {renderConnectionModeCard({
+                      mode: "remote",
+                      title: gt("Remote link"),
+                      description: gt("Paste a pairing link, or enter a host and pairing code."),
+                      icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
+                    })}
+                    {desktopBridge
+                      ? renderConnectionModeCard({
+                          mode: "ssh",
+                          title: SSH_PROTOCOL_NAME,
+                          description: gt(
+                            "Use local SSH config, agent, and tunnels for the backend.",
+                          ),
+                          icon: <TerminalIcon aria-hidden className="size-4" />,
+                        })
+                      : null}
+                  </div>
+                  {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+                </div>
+              )}
             </AnimatedHeight>
           </div>
         </DialogPanel>

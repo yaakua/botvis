@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGT, useMessages } from "gt-react";
 import { ShuffleIcon, Trash2Icon } from "lucide-react";
 import type {
   BotMemoryPolicy,
@@ -13,6 +14,7 @@ import type {
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
 import { CustomBotCharacter } from "~/components/bot-character-configurable/CustomBotCharacter";
+import { runtimeModeConfig } from "~/components/chat/runtimeModeConfig";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -24,9 +26,17 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { usePrimarySettings } from "~/hooks/useSettings";
 
 import type { BotRosterItem, BotUpsertInput, BotvisProviderInfo } from "../api.ts";
 import {
@@ -43,9 +53,17 @@ import {
 } from "../botAvatar.ts";
 import { hashAvatarKey, processCustomBotAvatarFile } from "../customBotAvatar.ts";
 import { BotAvatarCustomControls } from "./BotAvatarCustomControls.tsx";
+import { BotGroupPicker, useBotGroupSelection } from "./BotGroupPicker.tsx";
 import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
 import { DEFAULT_BOT_ID } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
+  BOT_PERMISSION_MODES,
+  BOT_PERMISSION_SYSTEM_DEFAULT_META,
+  BOT_PERMISSION_SYSTEM_DEFAULT_VALUE,
+  getBotPermissionModeMeta,
+  type BotPermissionSelectValue,
+} from "../permissionMode.ts";
 import { parseCsvTokens } from "../sorting.ts";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import { ScheduleExecutorPicker } from "./ScheduleExecutorControls.tsx";
@@ -140,6 +158,9 @@ export function BotEditorForm({
   const api = useBotvisApi();
   const locale = useBotvisLocale();
   const t = useBotvisText();
+  const gt = useGT();
+  const m = useMessages();
+  const primarySettings = usePrimarySettings();
 
   const initialAppearance = bot
     ? resolveBotAppearance(bot.avatar, bot.id)
@@ -173,8 +194,8 @@ export function BotEditorForm({
   const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(() =>
     botToExecutorSelection(bot, initialTemplate),
   );
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>(
-    bot?.permissionMode ?? initialTemplate?.permissionMode ?? "full",
+  const [permissionMode, setPermissionMode] = useState<PermissionMode | null>(
+    bot ? (bot.permissionMode ?? null) : (initialTemplate?.permissionMode ?? null),
   );
   const [scopeMode, setScopeMode] = useState<BotProjectScopeMode>(initialScope.mode);
   const [scopeTagsCsv, setScopeTagsCsv] = useState((initialScope.tags ?? []).join(", "));
@@ -191,6 +212,7 @@ export function BotEditorForm({
   const [savedNotice, setSavedNotice] = useState(initialSavedNotice);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const groupSelection = useBotGroupSelection(!bot);
 
   const applyTemplate = (tpl: BotTemplate) => {
     setName(tpl.name);
@@ -253,7 +275,7 @@ export function BotEditorForm({
           : [],
       provider: executorSelection?.provider?.trim() ?? "",
       model: executorSelection?.model.trim() ?? "",
-      permissionMode,
+      permissionMode: permissionMode ?? "",
       projectScope,
       memoryPolicy,
       enabled: bot?.enabled ?? true,
@@ -262,6 +284,9 @@ export function BotEditorForm({
 
     try {
       const saved = bot ? await api.updateBot(bot.id, payload) : await api.createBot(payload);
+      if (!bot) {
+        await groupSelection.persistForCreatedBot(saved.id);
+      }
       bumpBotvisEventVersion();
       onSaved(saved);
       if (inline) {
@@ -547,6 +572,12 @@ export function BotEditorForm({
         </label>
       </div>
 
+      {!bot ? (
+        <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+          <BotGroupPicker state={groupSelection} disabled={submitting} />
+        </div>
+      ) : null}
+
       <label className="block space-y-1 text-xs">
         <span className="font-medium text-foreground">{t("Description", "简介")}</span>
         <Input
@@ -591,19 +622,78 @@ export function BotEditorForm({
           />
         </div>
 
-        <label className="block space-y-1 text-xs sm:max-w-xs">
-          <span className="font-medium text-foreground">{t("Permission Mode", "权限模式")}</span>
-          <select
-            className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground outline-none focus:border-ring"
-            value={permissionMode}
-            onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-          >
-            <option value="full">full</option>
-            <option value="workspace_write">workspace_write</option>
-            <option value="approval_required">approval_required</option>
-            <option value="read_only">read_only</option>
-          </select>
-        </label>
+        {(() => {
+          const systemDefaultMode = primarySettings.defaultRuntimeMode;
+          const systemDefaultLabel = m(runtimeModeConfig[systemDefaultMode].label);
+          const systemDefaultDescription = gt(
+            "Automatically follows the global default permission ({mode}).",
+            { mode: systemDefaultLabel },
+          );
+          const selectedMeta = getBotPermissionModeMeta(permissionMode);
+          const SelectedIcon = selectedMeta?.icon ?? BOT_PERMISSION_SYSTEM_DEFAULT_META.icon;
+          const selectedLabel = selectedMeta
+            ? m(selectedMeta.label)
+            : m(BOT_PERMISSION_SYSTEM_DEFAULT_META.label);
+          const selectedDescription = selectedMeta
+            ? m(selectedMeta.description)
+            : systemDefaultDescription;
+          const selectValue: BotPermissionSelectValue =
+            permissionMode ?? BOT_PERMISSION_SYSTEM_DEFAULT_VALUE;
+
+          return (
+            <div className="space-y-1.5 text-xs sm:max-w-md">
+              <span className="font-medium text-foreground">{gt("Permission mode")}</span>
+              <Select
+                value={selectValue}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  if (value === BOT_PERMISSION_SYSTEM_DEFAULT_VALUE) {
+                    setPermissionMode(null);
+                    return;
+                  }
+                  setPermissionMode(value as PermissionMode);
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full" aria-label={gt("Permission mode")}>
+                  <SelectedIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <SelectValue>
+                    {selectedMeta ? selectedLabel : `${selectedLabel} (${systemDefaultLabel})`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="start" alignItemWithTrigger={false}>
+                  <SelectItem value={BOT_PERMISSION_SYSTEM_DEFAULT_VALUE} className="min-w-64">
+                    <div className="grid gap-0.5">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <BOT_PERMISSION_SYSTEM_DEFAULT_META.icon className="size-3.5 shrink-0 text-muted-foreground" />
+                        {m(BOT_PERMISSION_SYSTEM_DEFAULT_META.label)}
+                      </span>
+                      <span className="text-xs leading-4 text-muted-foreground">
+                        {systemDefaultDescription}
+                      </span>
+                    </div>
+                  </SelectItem>
+                  {BOT_PERMISSION_MODES.map((option) => {
+                    const Icon = option.icon;
+                    return (
+                      <SelectItem key={option.value} value={option.value} className="min-w-64">
+                        <div className="grid gap-0.5">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                            {m(option.label)}
+                          </span>
+                          <span className="text-xs leading-4 text-muted-foreground">
+                            {m(option.description)}
+                          </span>
+                        </div>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+              <p className="text-[11px] leading-4 text-muted-foreground">{selectedDescription}</p>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Project Scope Configuration */}
@@ -976,6 +1066,7 @@ function BotQuickCreateForm({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const groupSelection = useBotGroupSelection(true);
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1002,13 +1093,14 @@ function BotQuickCreateForm({
             : [],
         provider: executorSelection?.provider?.trim() ?? "",
         model: executorSelection?.model.trim() ?? "",
-        permissionMode: "full",
+        permissionMode: "",
         projectScope: { mode: "all" },
         memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
         enabled: true,
         autoOnboard: true,
         locale,
       });
+      await groupSelection.persistForCreatedBot(saved.id);
       bumpBotvisEventVersion();
       onSaved(saved);
       onClose();
@@ -1219,6 +1311,10 @@ function BotQuickCreateForm({
                 "默认跟随系统智能体、模型与思考强度：",
               )}
             />
+          </div>
+
+          <div className="border-t border-border/60 px-1 pt-3">
+            <BotGroupPicker state={groupSelection} disabled={submitting} />
           </div>
 
           <p className="text-center text-[11px] text-muted-foreground">

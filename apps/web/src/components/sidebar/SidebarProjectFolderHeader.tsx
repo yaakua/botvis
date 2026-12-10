@@ -106,6 +106,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             isEmphasized
               ? "font-semibold text-foreground"
               : "font-normal text-sidebar-foreground/85 group-hover/project-folder:text-sidebar-foreground",
+            isEmphasized && !(collapsed && hiddenThreads.length > 0) && "pr-6",
           )}
         >
           {group.displayName}
@@ -116,7 +117,12 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           </span>
         ) : null}
         {collapsed && hiddenThreads.length > 0 ? (
-          <span className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
+          <span
+            className={cn(
+              "shrink-0 text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible",
+              isEmphasized && "invisible",
+            )}
+          >
             {hiddenThreads.length}
           </span>
         ) : null}
@@ -128,8 +134,13 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           )}
         />
       </button>
-      {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
-      <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+      {/* Sits over the count, which hides on hover, focus, or highlight, and left of the chevron. */}
+      <span
+        className={cn(
+          "absolute inset-y-0 right-6 flex items-center focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
+          isEmphasized ? "opacity-100" : "opacity-0",
+        )}
+      >
         <Tooltip>
           <TooltipTrigger
             render={

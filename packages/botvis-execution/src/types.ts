@@ -529,7 +529,7 @@ export interface DynamicExecutorSpec {
     | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
     | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
-  permissionMode?: PermissionMode | undefined;
+  permissionMode?: PermissionMode | null | undefined;
   skillIds?: string[] | undefined;
 }
 
@@ -567,7 +567,7 @@ export interface BotProfile {
   allowedTags?: string[] | undefined;
   toolWhitelist?: string[] | undefined;
   skills?: string[] | undefined;
-  permissionMode?: PermissionMode | undefined;
+  permissionMode?: PermissionMode | null | undefined;
   triggerStatuses?: TaskStatus[] | undefined;
   fallbackBotId?: string | null | undefined;
   createdAt?: string | undefined;

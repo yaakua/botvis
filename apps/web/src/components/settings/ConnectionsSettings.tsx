@@ -146,6 +146,7 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { LightweightSshHostsSection } from "./LightweightSshHostsSection";
 import { RemoteRelayCard } from "./RemoteRelayCard";
 import { isProductFeatureShown } from "../../product/productFlags";
 import { useIsServerStillUpToDate } from "../../serverUpToDate/serverUpToDate";
@@ -357,6 +358,7 @@ function ConnectionsSettingsContent({
   >(null);
   const [isRevokingOtherDesktopClients, setIsRevokingOtherDesktopClients] = useState(false);
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
+  const [sshHostsRefreshSignal, setSshHostsRefreshSignal] = useState(0);
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
   const [savedBackendError, setSavedBackendError] = useState<string | null>(null);
   const handleAddBackendDialogOpenChange = (open: boolean) => {
@@ -1798,6 +1800,7 @@ function ConnectionsSettingsContent({
               savedEnvironments={savedEnvironments}
               onOpenChange={handleAddBackendDialogOpenChange}
               onErrorChange={setSavedBackendError}
+              onLightweightSshHostAdded={() => setSshHostsRefreshSignal((n) => n + 1)}
             />
           </div>
         }
@@ -1821,6 +1824,7 @@ function ConnectionsSettingsContent({
           savedEnvironments={savedEnvironments}
         />
       </SettingsSection>
+      <LightweightSshHostsSection refreshSignal={sshHostsRefreshSignal} />
       <RemoteRelayCard />
       {hasCloudPublicConfig() ? (
         <RemoveT3ConnectEnvironmentDialog

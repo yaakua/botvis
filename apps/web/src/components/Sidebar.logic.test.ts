@@ -22,6 +22,7 @@ import {
   resolveWindowTitleThreadStatus,
   resolveWorkingStartedAt,
   searchSidebarThreads,
+  resolveSidebarThreadTitleStyle,
   shouldRecedeSidebarThread,
   sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
@@ -1830,5 +1831,100 @@ describe("shouldCreateNewThreadInCurrentProject", () => {
     expect(shouldCreateNewThreadInCurrentProject(false, 1, 3)).toBe(true);
     expect(shouldCreateNewThreadInCurrentProject(false, 0, 0)).toBe(true);
     expect(shouldCreateNewThreadInCurrentProject(true, 2, 2)).toBe(true);
+  });
+});
+
+describe("resolveSidebarThreadTitleStyle", () => {
+  it("uses muted gray for read idle threads, bright for unread, pulse for running, and status colors for failures or pending actions", () => {
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "ready",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toMatchObject({
+      colorClassName: expect.stringContaining("text-sidebar-muted-foreground/75"),
+      fontWeightClassName: "font-normal",
+      pulse: false,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "ready",
+        isUnread: true,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "working",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: true,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "failed",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-error-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "approval",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-warning-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "input",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-indigo-600 dark:text-indigo-300",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    });
+
+    expect(
+      resolveSidebarThreadTitleStyle({
+        status: "request",
+        isUnread: false,
+        isWoke: false,
+        isActive: false,
+      }),
+    ).toEqual({
+      colorClassName: "text-guest-foreground",
+      fontWeightClassName: "font-medium",
+      pulse: false,
+    });
   });
 });

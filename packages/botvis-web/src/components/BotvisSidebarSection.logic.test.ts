@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BotRosterItem } from "../api.ts";
 import {
+  applyCreatedBotGroupSelection,
   buildBotContextMenuItems,
   buildBotGroupContextMenuItems,
+  buildBotGroupOptions,
   buildSidebarPanelContextMenuItems,
   createBotGroup,
   deleteBotGroup,
@@ -443,5 +445,96 @@ describe("BotvisSidebarSection.logic", () => {
     expect(normalized.groups.map((g) => g.id)).toEqual(["l1", "l2"]);
     expect(normalized.botGroupById).toEqual({ b1: "l2" });
     expect(normalized.botOrder).toEqual(["b1", "b2"]);
+  });
+
+  it("builds picker options and applies optional existing or new group selection for newly created bots", () => {
+    let layout = EMPTY_BOT_SIDEBAR_LAYOUT;
+    layout = createBotGroup(layout, { id: "g1", name: "运营" });
+    layout = createBotGroup(layout, { id: "g2", name: "SEO", parentId: "g1" });
+    layout = createBotGroup(layout, { id: "g3", name: "研发" });
+
+    expect(buildBotGroupOptions(layout.groups)).toEqual([
+      {
+        id: "g1",
+        name: "运营",
+        parentId: null,
+        parentName: null,
+        depth: 1,
+        displayLabel: "运营",
+      },
+      {
+        id: "g2",
+        name: "SEO",
+        parentId: "g1",
+        parentName: "运营",
+        depth: 2,
+        displayLabel: "运营 / SEO",
+      },
+      {
+        id: "g3",
+        name: "研发",
+        parentId: null,
+        parentName: null,
+        depth: 1,
+        displayLabel: "研发",
+      },
+    ]);
+
+    // Selecting no group leaves layout untouched.
+    const ungrouped = applyCreatedBotGroupSelection(layout, {
+      botId: "bot-new-1",
+      selectedGroupId: null,
+    });
+    expect(ungrouped.changed).toBe(false);
+    expect(ungrouped.assignedGroupId).toBeNull();
+    expect(ungrouped.layout).toBe(layout);
+
+    // Selecting a collapsed subgroup expands both the subgroup and its collapsed parent.
+    let collapsedLayout = toggleBotGroupCollapsed(layout, "g2");
+    collapsedLayout = toggleBotGroupCollapsed(collapsedLayout, "g1");
+    const intoSubgroup = applyCreatedBotGroupSelection(collapsedLayout, {
+      botId: "bot-new-2",
+      selectedGroupId: "g2",
+    });
+    expect(intoSubgroup.changed).toBe(true);
+    expect(intoSubgroup.assignedGroupId).toBe("g2");
+    expect(intoSubgroup.layout.botGroupById["bot-new-2"]).toBe("g2");
+    expect(intoSubgroup.layout.groups.find((g) => g.id === "g1")?.collapsed).toBe(false);
+    expect(intoSubgroup.layout.groups.find((g) => g.id === "g2")?.collapsed).toBe(false);
+
+    // Selecting a newly created pending group persists both the group and bot assignment.
+    const withPendingGroup = applyCreatedBotGroupSelection(layout, {
+      botId: "bot-new-3",
+      selectedGroupId: "g-new",
+      pendingGroups: [{ id: "g-new", name: "产品", parentId: null, collapsed: false }],
+    });
+    expect(withPendingGroup.changed).toBe(true);
+    expect(withPendingGroup.assignedGroupId).toBe("g-new");
+    expect(withPendingGroup.layout.groups.map((g) => g.id)).toEqual(["g1", "g2", "g3", "g-new"]);
+    expect(withPendingGroup.layout.botGroupById["bot-new-3"]).toBe("g-new");
+
+    // Submitting with an uncommitted draft group name creates and assigns it.
+    const withDraftGroup = applyCreatedBotGroupSelection(layout, {
+      botId: "bot-new-4",
+      selectedGroupId: null,
+      draftGroupName: "  设计  ",
+      createGroupId: () => "g-draft",
+    });
+    expect(withDraftGroup.changed).toBe(true);
+    expect(withDraftGroup.assignedGroupId).toBe("g-draft");
+    expect(withDraftGroup.layout.groups.find((g) => g.id === "g-draft")?.name).toBe("设计");
+    expect(withDraftGroup.layout.botGroupById["bot-new-4"]).toBe("g-draft");
+
+    // Matching an existing level-1 group name reuses it instead of duplicating.
+    const reusedByName = applyCreatedBotGroupSelection(layout, {
+      botId: "bot-new-5",
+      selectedGroupId: null,
+      draftGroupName: "研发",
+      createGroupId: () => "g-unused",
+    });
+    expect(reusedByName.changed).toBe(true);
+    expect(reusedByName.assignedGroupId).toBe("g3");
+    expect(reusedByName.layout.groups.map((g) => g.id)).toEqual(["g1", "g2", "g3"]);
+    expect(reusedByName.layout.botGroupById["bot-new-5"]).toBe("g3");
   });
 });

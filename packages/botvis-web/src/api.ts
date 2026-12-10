@@ -164,7 +164,7 @@ export interface BotUpsertInput {
   readonly defaultModelOptions?: BotProfile["defaultModelOptions"];
   readonly provider?: string | null | undefined;
   readonly model?: string | null | undefined;
-  readonly permissionMode?: PermissionMode | undefined;
+  readonly permissionMode?: PermissionMode | "" | null | undefined;
   readonly toolWhitelist?: string[] | undefined;
   readonly tags?: string[] | undefined;
   readonly capabilities?: string[] | undefined;

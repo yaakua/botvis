@@ -7,7 +7,9 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -45,6 +47,7 @@ import {
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
+import { SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
 import { readLocalApi } from "~/localApi";
@@ -58,14 +61,15 @@ import {
   buildBotGroupContextMenuItems,
   buildSidebarPanelContextMenuItems,
   createBotGroup,
+  createBotGroupId,
   deleteBotGroup,
-  EMPTY_BOT_SIDEBAR_LAYOUT,
   formatSidebarPreviewText,
   getBotGroupDepth,
   isBotCompletionUnread,
   moveBotToGroup,
   normalizeBotSidebarLayout,
   orderBotsStably,
+  readStoredBotSidebarLayout,
   renameBotGroup,
   reorderBotGroup,
   reorderBotInLayout,
@@ -75,6 +79,7 @@ import {
   resolveBotSidebarStatus,
   resolveMarkReadTimestamp,
   toggleBotGroupCollapsed,
+  writeStoredBotSidebarLayout,
 } from "./BotvisSidebarSection.logic.ts";
 import {
   type BotvisBotSettingsSection,
@@ -99,31 +104,6 @@ import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
 const PINNED_BOTS_STORAGE_KEY = "botvis:pinned-bots";
-const SIDEBAR_LAYOUT_STORAGE_KEY = "botvis:sidebar-layout.v1";
-
-function readStoredSidebarLayout(): BotSidebarLayout {
-  if (typeof window === "undefined") return EMPTY_BOT_SIDEBAR_LAYOUT;
-  try {
-    const raw = window.localStorage.getItem(SIDEBAR_LAYOUT_STORAGE_KEY);
-    if (!raw) return EMPTY_BOT_SIDEBAR_LAYOUT;
-    return normalizeBotSidebarLayout(JSON.parse(raw));
-  } catch {
-    return EMPTY_BOT_SIDEBAR_LAYOUT;
-  }
-}
-
-function writeStoredSidebarLayout(layout: BotSidebarLayout): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SIDEBAR_LAYOUT_STORAGE_KEY, JSON.stringify(layout));
-  } catch {
-    // Ignore storage write failures.
-  }
-}
-
-function createGroupId(): string {
-  return `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 type DragPayload =
   | { readonly kind: "bot"; readonly botId: string }
@@ -193,8 +173,8 @@ function BotActivityDot({
   readonly className?: string;
   readonly label?: string | null;
 }) {
-  const haloClass = kind === "running" ? "bg-emerald-400/75" : "bg-amber-400/75";
-  const dotClass = kind === "running" ? "bg-emerald-500" : "bg-amber-500";
+  const haloClass = kind === "running" ? "bg-sky-400/75" : "bg-muted-foreground/50";
+  const dotClass = kind === "running" ? "bg-sky-500" : "bg-muted-foreground";
   return (
     <span
       aria-label={label ?? undefined}
@@ -216,10 +196,11 @@ export function BotvisSidebarSection() {
   const compact = useSidebarCompact();
   const { eventVersion, localBotReadState, selectedBotId, workspaceMode } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
+  const gt = useGT();
   const t = useBotvisText();
 
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readStoredPinnedBotIds());
-  const [layout, setLayout] = useState<BotSidebarLayout>(() => readStoredSidebarLayout());
+  const [layout, setLayout] = useState<BotSidebarLayout>(() => readStoredBotSidebarLayout());
   const pinnedIdsRef = useRef(pinnedIds);
   const layoutRef = useRef(layout);
   const seededServerRef = useRef(false);
@@ -244,7 +225,7 @@ export function BotvisSidebarSection() {
           setPinnedIds(normalizedPinned);
           setLayout(normalizedLayout);
           writeStoredPinnedBotIds(normalizedPinned);
-          writeStoredSidebarLayout(normalizedLayout);
+          writeStoredBotSidebarLayout(normalizedLayout);
           return;
         }
         if (seededServerRef.current) return;
@@ -285,7 +266,7 @@ export function BotvisSidebarSection() {
     setLayout((prev) => {
       const next = updater(prev);
       if (next !== prev) {
-        writeStoredSidebarLayout(next);
+        writeStoredBotSidebarLayout(next);
         void api.updateBotSidebarPreferences({ layout: next }).catch(() => {});
       }
       return next;
@@ -325,7 +306,7 @@ export function BotvisSidebarSection() {
     if (groupDialog.mode === "create") {
       updateLayout((prev) =>
         createBotGroup(prev, {
-          id: createGroupId(),
+          id: createBotGroupId(),
           name: trimmed,
           parentId: groupDialog.parentId,
         }),
@@ -868,6 +849,7 @@ export function BotvisSidebarSection() {
   }, [layout.botGroupById, layout.groups, listBots]);
 
   const orderedCompactBots = useMemo(() => [...pinnedBots, ...listBots], [listBots, pinnedBots]);
+  const hasCustomBots = useMemo(() => bots.some((bot) => bot.id !== DEFAULT_BOT_ID), [bots]);
 
   if (compact) {
     return (
@@ -929,12 +911,12 @@ export function BotvisSidebarSection() {
                       ) : status.kind === "attention" ? (
                         <span
                           aria-hidden="true"
-                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
+                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar"
                         />
                       ) : status.kind === "unread" ? (
                         <span
                           aria-hidden="true"
-                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sky-500 ring-2 ring-sidebar"
+                          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
                         />
                       ) : null}
                     </span>
@@ -1082,7 +1064,7 @@ export function BotvisSidebarSection() {
             ) : status.kind === "unread" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
               />
             ) : null}
           </div>
@@ -1099,29 +1081,34 @@ export function BotvisSidebarSection() {
                 <span
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium transition-opacity group-hover/bot-row:opacity-0 ${
                     status.kind === "running"
-                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
-                      : "bg-amber-500/12 text-amber-700 dark:text-amber-400"
+                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-400"
+                      : "bg-muted text-muted-foreground"
                   }`}
                 >
                   <span
                     aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
-                      status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
+                    className={`size-1.5 shrink-0 rounded-full ${
+                      status.kind === "running"
+                        ? "bg-sky-500 motion-safe:animate-pulse"
+                        : "bg-muted-foreground"
                     }`}
                   />
                   <span className="tabular-nums">{status.compactLabel}</span>
                 </span>
               ) : status.kind === "attention" ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-opacity group-hover/bot-row:opacity-0">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-amber-300">
                   <span
                     aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                    className="size-1.5 shrink-0 rounded-full bg-amber-500"
                   />
                   <span className="tabular-nums">{status.compactLabel}</span>
                 </span>
               ) : status.kind === "unread" ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-sky-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-sky-400">
-                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-emerald-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-emerald-400">
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                  />
                   <span>{status.compactLabel}</span>
                 </span>
               ) : null}
@@ -1129,7 +1116,7 @@ export function BotvisSidebarSection() {
             <p
               className={`mt-0.5 flex items-center gap-1 truncate text-[12px] leading-snug ${
                 status.kind === "running"
-                  ? "text-emerald-700/90 dark:text-emerald-400/90"
+                  ? "text-sky-700/90 dark:text-sky-400/90"
                   : active || status.kind === "unread"
                     ? "text-sidebar-foreground/75"
                     : "text-sidebar-muted-foreground"
@@ -1138,7 +1125,7 @@ export function BotvisSidebarSection() {
               {status.kind === "running" ? (
                 <Loader2Icon
                   aria-hidden="true"
-                  className="size-2.5 shrink-0 motion-safe:animate-spin text-emerald-600 dark:text-emerald-400"
+                  className="size-2.5 shrink-0 motion-safe:animate-spin text-sky-600 dark:text-sky-400"
                 />
               ) : null}
               <span className="min-w-0 truncate">{preview}</span>
@@ -1408,11 +1395,16 @@ export function BotvisSidebarSection() {
       <div className="flex shrink-0 flex-col" data-botvis-sidebar-fixed="">
         {/* Top action bar: sits in the titlebar row right after macOS traffic lights */}
         <div
-          className={`relative z-20 flex h-11 shrink-0 items-center justify-end gap-2 pr-3 md:h-[var(--workspace-topbar-height)] ${
-            isElectron ? "drag-region pl-3 md:pl-[var(--workspace-controls-left)]" : "pl-3"
+          className={`relative z-20 flex h-11 shrink-0 items-center gap-2 pr-3 md:h-[var(--workspace-topbar-height)] ${
+            isElectron ? "drag-region pl-3 md:pl-21.5" : "pl-3"
           }`}
           data-botvis-sidebar-header=""
         >
+          <div
+            className={`mr-auto flex min-w-0 items-center ${isElectron ? "md:translate-y-0.5" : ""}`}
+          >
+            <SidebarVersionBadge />
+          </div>
           <Tooltip>
             <TooltipTrigger
               render={
@@ -1701,6 +1693,44 @@ export function BotvisSidebarSection() {
               }`}
             >
               {t("Drop here to ungroup", "拖到此处移出分组")}
+            </div>
+          ) : null}
+
+          {bots.length > 0 && !hasCustomBots ? (
+            <div
+              data-botvis-empty-custom-bots=""
+              className={`mx-0.5 flex flex-col gap-3 rounded-xl border border-dashed border-sidebar-border/80 bg-sidebar-row-hover/30 px-3.5 py-4 text-left ${
+                level1Groups.length > 0 ? "mt-2" : "mt-1"
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
+                  <BotIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+                  <span>{gt("Create your own Bot")}</span>
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-sidebar-muted-foreground">
+                  {gt(
+                    "Build custom Bots with dedicated instructions, skills, schedules, and project scopes.",
+                  )}
+                </p>
+                <p className="text-[11.5px] leading-relaxed text-sidebar-muted-foreground/85">
+                  {gt(
+                    "You can also use the default Bot above anytime for everyday chat, quick tasks, and daily workflows.",
+                  )}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="botvis-sidebar-empty-create-bot"
+                data-track="sidebar.botvis.empty_create_bot"
+                onClick={createBot}
+                className="w-full justify-center gap-1.5 text-xs"
+              >
+                <PlusIcon className="size-3.5" />
+                <span>{gt("Create Bot")}</span>
+              </Button>
             </div>
           ) : null}
 

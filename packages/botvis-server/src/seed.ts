@@ -31,7 +31,6 @@ export const DEFAULT_PERSONAL_BOT: BotProfile = {
   projectScope: { mode: "all" },
   skillIds: [],
   memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
-  permissionMode: "full",
   toolWhitelist: [...BOT_TOOL_NAMES],
   tags: [],
   capabilities: ["read", "write", "test"],

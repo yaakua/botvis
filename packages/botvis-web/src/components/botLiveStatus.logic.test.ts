@@ -142,6 +142,44 @@ describe("botLiveStatus.logic", () => {
     expect(merged[0]?.hasUnreadCompletion).toBe(false);
   });
 
+  it("keeps server lastMessagePreview while running instead of overwriting it with thread title", () => {
+    const bots = [
+      makeBot({
+        id: "bot-rd",
+        name: "产品研发",
+        running: 1,
+        lastMessagePreview: "正在运行单元测试验证修复",
+        lastMessageAt: "2026-12-08T02:01:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-rd", botId: "bot-rd", title: "用户的初始提问标题" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-rd",
+        title: "用户的初始提问标题",
+        runtime: {
+          status: "running",
+          activeRunId: "run-9" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T02:00:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:01:11.000Z",
+        },
+        updatedAt: "2026-12-08T02:01:11.000Z",
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+    });
+
+    expect(merged[0]?.running).toBe(1);
+    expect(merged[0]?.lastMessagePreview).toBe("正在运行单元测试验证修复");
+  });
+
   it("marks bot unread and refreshes preview when a live host thread completes after lastReadAt", () => {
     const bots = [
       makeBot({

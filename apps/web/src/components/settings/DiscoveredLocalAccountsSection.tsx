@@ -103,17 +103,21 @@ export function sortDiscoveredLocalAccounts(
   );
 }
 
-function formatAuthKind(authKind: string | undefined, plan: string | undefined): string | null {
+function formatAuthKind(
+  authKind: string | undefined,
+  plan: string | undefined,
+  gt: ReturnType<typeof useGT>,
+): string | null {
   if (!authKind) return null;
   const base =
     authKind === "chatgpt"
       ? "ChatGPT"
       : authKind === "apiKey"
-        ? "API key"
+        ? gt("API key")
         : authKind === "oauth-personal"
           ? "Google"
           : authKind === "oauth-business"
-            ? "Enterprise"
+            ? gt("Enterprise")
             : authKind === "oauth"
               ? "OAuth"
               : authKind;
@@ -294,7 +298,8 @@ export function DiscoveredLocalAccountRow({
   readonly variant?: "card" | "page";
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
-  const authBadge = formatAuthKind(account.authKind, account.plan);
+  const gt = useGT();
+  const authBadge = formatAuthKind(account.authKind, account.plan, gt);
   const driverLabel = providerClients.get(account.driver)?.label ?? String(account.driver);
   return (
     <label
@@ -386,6 +391,7 @@ interface DiscoveredLocalAccountsSectionProps {
     }>,
   ) => void;
   readonly onClose?: () => void;
+  readonly onVisibilityChange?: (visible: boolean) => void;
 }
 
 export function DiscoveredLocalAccountsSection({
@@ -402,6 +408,7 @@ export function DiscoveredLocalAccountsSection({
   onOpenImportPage,
   onAdded,
   onClose,
+  onVisibilityChange,
 }: DiscoveredLocalAccountsSectionProps) {
   const gt = useGT();
   const {
@@ -454,13 +461,18 @@ export function DiscoveredLocalAccountsSection({
     selectedKeys.has(discoveredLocalAccountKey(account)),
   );
 
-  if (!open || !canManageProviders) {
-    return null;
-  }
-  if (hideWhenNoNew && !showEmptyState && (isScanning || totalNewCount === 0)) {
-    return null;
-  }
-  if (!isScanning && allowedAccounts.length === 0 && !showEmptyState) {
+  const isVisible =
+    open &&
+    canManageProviders &&
+    !(hideWhenNoNew && !showEmptyState && (isScanning || totalNewCount === 0)) &&
+    !(!isScanning && allowedAccounts.length === 0 && !showEmptyState);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- informs parent whether the banner rendered so duplicate scan actions stay hidden
+  useEffect(() => {
+    onVisibilityChange?.(isVisible);
+  }, [isVisible, onVisibilityChange]);
+
+  if (!isVisible) {
     return null;
   }
 

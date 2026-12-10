@@ -36,7 +36,10 @@ export function WorkspaceTabToolbarButtons() {
           accessibilityLabel={m(WORKSPACE_TAB_LABELS[tab])}
           icon={NAVIGATION_TAB_ICONS[tab]}
           tintColor={selected === tab ? selectedTint : undefined}
-          onPress={() => selectTab(tab)}
+          onPress={() => {
+            selectTab(tab);
+            workspace.handleTabBarPress(tab);
+          }}
         />
       ))}
       <Toolbar.Button
@@ -44,7 +47,10 @@ export function WorkspaceTabToolbarButtons() {
         accessibilityLabel={gt("Settings")}
         icon="gearshape"
         tintColor={selected === "settings" ? selectedTint : undefined}
-        onPress={() => selectTab("settings")}
+        onPress={() => {
+          selectTab("settings");
+          workspace.handleTabBarPress("settings");
+        }}
       />
     </>
   );

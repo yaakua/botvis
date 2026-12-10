@@ -100,8 +100,31 @@ export function claudeMirrorInstallScriptUrl(
   return `${baseUrl}/claude/install.${platform === "windows" ? "ps1" : "sh"}`;
 }
 
+export function deviceToolMirrorManifestUrl(
+  baseUrl: string,
+  toolName: string,
+  version: string,
+): string {
+  return `${baseUrl}/device-tools/${toolName}/v${version}/manifest.json`;
+}
+
 const SemverString = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u));
 const Sha256String = Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64}$/u));
+
+export const DeviceToolMirrorTargetAssetSchema = Schema.Struct({
+  target: Schema.String,
+  fileName: Schema.String,
+  url: Schema.String,
+  sha256: Sha256String,
+  archiveBytes: Schema.Number,
+});
+
+export const DeviceToolMirrorManifestSchema = Schema.Struct({
+  name: Schema.String,
+  version: SemverString,
+  updatedAt: Schema.optional(Schema.String),
+  targets: Schema.Record(Schema.String, DeviceToolMirrorTargetAssetSchema),
+});
 
 export const CodexMirrorTargetAssetSchema = Schema.Struct({
   target: Schema.String,

@@ -1290,7 +1290,6 @@ func DefaultBotProfile(now string) domain.BotProfile {
 		ProjectScope:        &scope,
 		SkillIDs:            []string{},
 		MemoryPolicy:        &policy,
-		PermissionMode:      "full",
 		Tags:                []string{},
 		Capabilities:        []string{},
 		AllowedRootGroupIDs: []string{},

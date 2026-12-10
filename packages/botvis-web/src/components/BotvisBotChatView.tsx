@@ -27,6 +27,7 @@ import {
   summarizeThreadOverlayContext,
 } from "./BotvisThreadIntegration.logic.ts";
 import { useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
+import { resolveBotRuntimeMode } from "../permissionMode.ts";
 import { findProviderEntryForSelection } from "./scheduleExecutor.logic.ts";
 
 export interface BotvisBotChatViewProps {
@@ -408,8 +409,10 @@ export function BotvisBotChatView({
     executorCtx.entries,
   ]);
 
-  const botDefaultRuntimeMode: RuntimeMode =
-    activeBot.permissionMode === "approval_required" ? "approval-required" : "full-access";
+  const botDefaultRuntimeMode: RuntimeMode = resolveBotRuntimeMode(
+    activeBot.permissionMode,
+    executorCtx.primarySettings.defaultRuntimeMode,
+  );
 
   const botModeConfig = useMemo<ChatViewBotModeConfig>(
     () => ({

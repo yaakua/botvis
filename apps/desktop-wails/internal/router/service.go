@@ -186,11 +186,10 @@ func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (d
 	}
 
 	permMode := strings.TrimSpace(input.PermissionMode)
-	if permMode == "" {
-		permMode = "full"
-	}
-	if _, ok := validPermissionModes[permMode]; !ok {
-		return domain.BotProfile{}, domain.NewValidationError("invalid permissionMode %q", permMode)
+	if permMode != "" {
+		if _, ok := validPermissionModes[permMode]; !ok {
+			return domain.BotProfile{}, domain.NewValidationError("invalid permissionMode %q", permMode)
+		}
 	}
 
 	var defaultInstanceID *string
@@ -487,10 +486,6 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 	bot.Provider = provider
 	bot.DefaultModel = model
 	bot.Model = model
-
-	if bot.PermissionMode == "" {
-		bot.PermissionMode = "full"
-	}
 
 	now := nowISO()
 	if bot.CreatedAt == "" {
