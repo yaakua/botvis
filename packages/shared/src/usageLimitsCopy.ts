@@ -64,16 +64,42 @@ export function collectExternalUsageLinks(
   );
 }
 
+function localizeUnavailableLimitsMessage(
+  message: string | undefined,
+  resolve: MFunctionType,
+): string | undefined {
+  switch (message) {
+    case "Sign in with Google to see Antigravity limits.":
+      return resolve(msg("Sign in with Google to see Antigravity limits."));
+    case "Antigravity CLI is not available to read usage limits.":
+      return resolve(msg("Antigravity CLI is not available to read usage limits."));
+    case "Could not read Antigravity limits via agy CLI. Refresh provider status to retry.":
+      return resolve(
+        msg("Could not read Antigravity limits via agy CLI. Refresh provider status to retry."),
+      );
+    case "Antigravity CLI did not return usable quota information.":
+      return resolve(msg("Antigravity CLI did not return usable quota information."));
+    default:
+      return message;
+  }
+}
+
 /** @public */
 export function limitsNotice(
   limits: ServerProviderUsageLimits,
   resolve: MFunctionType = mFallback,
 ): string | null {
   if (limits.unavailable?.reason === "unsupported") {
-    return limits.unavailable.message ?? resolve(msg("This account has no subscription limits."));
+    return (
+      localizeUnavailableLimitsMessage(limits.unavailable.message, resolve) ??
+      resolve(msg("This account has no subscription limits."))
+    );
   }
   if (limits.unavailable?.reason === "probeFailed") {
-    return limits.unavailable.message ?? resolve(msg("Could not read limits."));
+    return (
+      localizeUnavailableLimitsMessage(limits.unavailable.message, resolve) ??
+      resolve(msg("Could not read limits."))
+    );
   }
   return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }

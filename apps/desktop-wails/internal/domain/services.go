@@ -125,10 +125,12 @@ type CreateBotInput struct {
 	Role                string           `json:"role,omitempty"`
 	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
 	SkillIDs            []string         `json:"skillIds,omitempty"`
-	MemoryPolicy        *BotMemoryPolicy `json:"memoryPolicy,omitempty"`
-	DefaultProvider     string           `json:"defaultProvider,omitempty"`
-	DefaultModel        string           `json:"defaultModel,omitempty"`
-	Provider            string           `json:"provider,omitempty"`
+	MemoryPolicy        *BotMemoryPolicy   `json:"memoryPolicy,omitempty"`
+	DefaultInstanceID   *string            `json:"defaultInstanceId,omitempty"`
+	DefaultProvider     string             `json:"defaultProvider,omitempty"`
+	DefaultModel        string             `json:"defaultModel,omitempty"`
+	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
+	Provider            string             `json:"provider,omitempty"`
 	Model               string           `json:"model,omitempty"`
 	PermissionMode      string           `json:"permissionMode,omitempty"`
 	ToolWhitelist       []string         `json:"toolWhitelist,omitempty"`
@@ -150,10 +152,12 @@ type UpdateBotInput struct {
 	Role                *string          `json:"role,omitempty"`
 	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
 	SkillIDs            []string         `json:"skillIds,omitempty"`
-	MemoryPolicy        *BotMemoryPolicy `json:"memoryPolicy,omitempty"`
-	DefaultProvider     *string          `json:"defaultProvider,omitempty"`
-	DefaultModel        *string          `json:"defaultModel,omitempty"`
-	Provider            *string          `json:"provider,omitempty"`
+	MemoryPolicy        *BotMemoryPolicy   `json:"memoryPolicy,omitempty"`
+	DefaultInstanceID   *string            `json:"defaultInstanceId,omitempty"`
+	DefaultProvider     *string            `json:"defaultProvider,omitempty"`
+	DefaultModel        *string            `json:"defaultModel,omitempty"`
+	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
+	Provider            *string            `json:"provider,omitempty"`
 	Model               *string          `json:"model,omitempty"`
 	PermissionMode      *string          `json:"permissionMode,omitempty"`
 	ToolWhitelist       []string         `json:"toolWhitelist,omitempty"`

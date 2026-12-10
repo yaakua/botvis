@@ -374,7 +374,7 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/botvis-cert.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/DeveloperIDG2CA.cer" "$RUNNER_TEMP/notary-result.json"
 
-      - name: Sign (optional PFX) and package Windows archive
+      - name: Sign (optional PFX) and package Windows NSIS installer
         if: matrix.platform == 'win'
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -389,17 +389,21 @@ jobs:
 
           "HAS_SIGNPATH=$($hasSignPath.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          $winOutDir = "dist/wails/windows-${{ matrix.arch }}"
-          if (-not $hasSignPath -and $hasPfx) {
-            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
-              Sort-Object FullName -Descending |
-              Select-Object -First 1 -ExpandProperty FullName
-            if (-not $signtool) {
-              throw "signtool.exe not found in Windows Kits"
-            }
+          $version = "${{ needs.prepare.outputs.version }}"
+          $winOutDir = (Resolve-Path "dist/wails/windows-${{ matrix.arch }}").Path
+          $signtool = $null
+          $pfxPath = $null
 
-            $pfxPath = Join-Path $env:RUNNER_TEMP "botvis-win-cert.pfx"
-            try {
+          try {
+            if (-not $hasSignPath -and $hasPfx) {
+              $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+              if (-not $signtool) {
+                throw "signtool.exe not found in Windows Kits"
+              }
+
+              $pfxPath = Join-Path $env:RUNNER_TEMP "botvis-win-cert.pfx"
               [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_P12_BASE64))
               foreach ($exe in @("botvis-desktop.exe", "botvis-server.exe")) {
                 $target = Join-Path $winOutDir $exe
@@ -408,29 +412,71 @@ jobs:
                 & $signtool verify /pa /v $target
                 if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $target" }
               }
-            } finally {
-              if (Test-Path $pfxPath) { Remove-Item $pfxPath -Force }
+            } elseif (-not $hasSignPath) {
+              Write-Host "::notice::Windows installer packaged unsigned. Configure SIGNPATH_API_TOKEN + SIGNPATH_ORGANIZATION_ID (SignPath Foundation) or WINDOWS_CERT_P12_BASE64 + WINDOWS_CERT_PASSWORD to sign Windows releases."
             }
-          } elseif (-not $hasSignPath) {
-            Write-Host "::notice::Windows binaries packaged unsigned. Configure SIGNPATH_API_TOKEN + SIGNPATH_ORGANIZATION_ID (SignPath Foundation) or WINDOWS_CERT_P12_BASE64 + WINDOWS_CERT_PASSWORD to sign Windows releases."
+
+            $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            if (-not $makensis) {
+              foreach ($candidate in @(
+                "C:\Program Files (x86)\NSIS\makensis.exe",
+                "C:\Program Files\NSIS\makensis.exe"
+              )) {
+                if (Test-Path $candidate) {
+                  $makensis = $candidate
+                  break
+                }
+              }
+            }
+            if (-not $makensis) {
+              choco install nsis -y
+              if ($LASTEXITCODE -ne 0) { throw "Failed to install NSIS via Chocolatey" }
+              $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+            }
+            if (-not (Test-Path $makensis)) {
+              throw "makensis.exe not found"
+            }
+
+            $coreVersion = ($version -replace '^v', '' -split '[-+]')[0]
+            $viParts = @($coreVersion.Split('.') | ForEach-Object {
+              $n = 0
+              if ([int]::TryParse($_, [ref]$n) -and $n -ge 0) { [Math]::Min($n, 65535) } else { 0 }
+            } | Select-Object -First 4)
+            while ($viParts.Count -lt 4) { $viParts += 0 }
+            $viVersion = $viParts -join '.'
+
+            New-Item -ItemType Directory -Force -Path release-out | Out-Null
+            $releaseOutDir = (Resolve-Path "release-out").Path
+            $installer = Join-Path $releaseOutDir "Botvis-$version-${{ matrix.id }}-setup.exe"
+            $nsiScript = (Resolve-Path "apps/desktop-wails/build/windows/installer.nsi").Path
+            $iconFile = (Resolve-Path "apps/desktop-wails/build/windows/icon.ico").Path
+
+            & $makensis /V3 "/DPRODUCT_VERSION=$version" "/DVI_VERSION=$viVersion" "/DSOURCE_DIR=$winOutDir" "/DOUT_FILE=$installer" "/DICON_FILE=$iconFile" $nsiScript
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+
+            if (-not $hasSignPath -and $hasPfx) {
+              & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $installer
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $installer" }
+              & $signtool verify /pa /v $installer
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $installer" }
+            }
+
+            Get-Item $installer
+          } finally {
+            if ($pfxPath -and (Test-Path $pfxPath)) { Remove-Item $pfxPath -Force }
           }
 
-          New-Item -ItemType Directory -Force -Path release-out | Out-Null
-          $archive = "release-out/Botvis-${{ needs.prepare.outputs.version }}-${{ matrix.id }}.zip"
-          Compress-Archive -Path "$winOutDir/*" -DestinationPath $archive -Force
-          Get-Item $archive
-
-      - name: Upload unsigned Windows archive for SignPath
+      - name: Upload unsigned Windows installer for SignPath
         id: upload-unsigned-win
         if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: unsigned-win32-x64
-          path: release-out/Botvis-${{ needs.prepare.outputs.version }}-win32-x64.zip
+          path: release-out/Botvis-${{ needs.prepare.outputs.version }}-win32-x64-setup.exe
           retention-days: 1
           if-no-files-found: error
 
-      - name: Sign Windows archive via SignPath Foundation
+      - name: Sign Windows installer via SignPath Foundation
         if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -443,32 +489,24 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: ${{ github.workspace }}/signed-win
 
-      - name: Replace and verify SignPath-signed Windows archive
+      - name: Replace and verify SignPath-signed Windows installer
         if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $signedZip = Get-ChildItem "${{ github.workspace }}/signed-win" -Filter "*.zip" -Recurse | Select-Object -First 1
-          if (-not $signedZip) {
-            throw "No signed ZIP returned by SignPath in ${{ github.workspace }}/signed-win"
+          $signedExe = Get-ChildItem "${{ github.workspace }}/signed-win" -Filter "*.exe" -Recurse | Select-Object -First 1
+          if (-not $signedExe) {
+            throw "No signed EXE returned by SignPath in ${{ github.workspace }}/signed-win"
           }
-          $destZip = "release-out/Botvis-${{ needs.prepare.outputs.version }}-win32-x64.zip"
-          Copy-Item $signedZip.FullName $destZip -Force
-
-          $verifyDir = Join-Path $env:RUNNER_TEMP "verify-signed-win"
-          if (Test-Path $verifyDir) { Remove-Item $verifyDir -Recurse -Force }
-          Expand-Archive -Path $destZip -DestinationPath $verifyDir -Force
+          $destExe = "release-out/Botvis-${{ needs.prepare.outputs.version }}-win32-x64-setup.exe"
+          Copy-Item $signedExe.FullName $destExe -Force
 
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending |
             Select-Object -First 1 -ExpandProperty FullName
-          foreach ($exe in @("botvis-desktop.exe", "botvis-server.exe")) {
-            $target = Join-Path $verifyDir $exe
-            & $signtool verify /pa /v $target
-            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for SignPath output $target" }
-          }
-          Remove-Item $verifyDir -Recurse -Force
-          Get-Item $destZip
+          & $signtool verify /pa /v $destExe
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for SignPath output $destExe" }
+          Get-Item $destExe
 
       - name: Upload packaged artifact
         uses: actions/upload-artifact@v4

@@ -77,11 +77,48 @@ export function hasManagedCliUpdate(
   return (
     installation !== null &&
     installation !== undefined &&
-    installation.source === "managed" &&
+    installation.source !== "local" &&
     installation.installedVersion !== null &&
     installation.version !== null &&
     installation.version !== installation.installedVersion
   );
+}
+
+export type CategoryCliBarAction =
+  | "managed_install"
+  | "managed_update"
+  | "terminal_install"
+  | "run_update"
+  | null;
+
+/**
+ * Resolves the single action button (if any) to display in the provider category CLI status bar.
+ * Never prompts to install when the CLI is already installed; only surfaces an update action when
+ * a newer version is available or a managed install/update is currently in progress.
+ */
+export function resolveCategoryCliBarAction(input: {
+  readonly installed: boolean;
+  readonly managedSupported: boolean;
+  readonly managedUpdateAvailable: boolean;
+  readonly installActive: boolean;
+  readonly hasNativeInstallCommand: boolean;
+  readonly hasRunUpdate: boolean;
+}): CategoryCliBarAction {
+  if (input.managedSupported) {
+    if (!input.installed) {
+      return "managed_install";
+    }
+    if (input.managedUpdateAvailable || input.installActive) {
+      return "managed_update";
+    }
+    return input.hasRunUpdate ? "run_update" : null;
+  }
+
+  if (!input.installed) {
+    return input.hasNativeInstallCommand ? "terminal_install" : null;
+  }
+
+  return input.hasRunUpdate ? "run_update" : null;
 }
 
 /**
@@ -131,7 +168,15 @@ export function resolveProviderCliAction(input: {
     return null;
   }
 
-  if (provider.auth.status === "unauthenticated") {
+  const isAntigravityAwaitingOAuth =
+    provider.driver === "antigravity" &&
+    provider.auth.status === "unknown" &&
+    provider.status !== "ready" &&
+    (provider.auth.type === undefined ||
+      provider.auth.type === "oauth-personal" ||
+      provider.auth.type === "oauth-business");
+
+  if (provider.auth.status === "unauthenticated" || isAntigravityAwaitingOAuth) {
     if (provider.setup?.canAuthenticate) {
       return { kind: "sign_in_oauth" };
     }

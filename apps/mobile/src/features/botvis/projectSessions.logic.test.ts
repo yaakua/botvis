@@ -191,6 +191,21 @@ describe("projectSessions.logic", () => {
       runtime: { status: "running", activeRunId: "r-1" } as EnvironmentThreadShell["runtime"],
     });
     const approval = makeThread("approval", { hasPendingApprovals: true });
+    const input = makeThread("input", { hasPendingUserInput: true });
+    const failed = makeThread("failed", {
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        lastError: "boom",
+        updatedAt: NOW,
+      } as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "r-f",
+        status: "failed",
+        completedAt: "2026-12-09T11:30:00.000Z",
+      } as EnvironmentThreadShell["latestRun"],
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+    });
     const unread = makeThread("unread", {
       latestRun: {
         runId: "r-u",
@@ -202,23 +217,43 @@ describe("projectSessions.logic", () => {
 
     expect(resolveProjectSessionStatusTone(running, t, { now: NOW })).toMatchObject({
       label: "运行中",
-      textClassName: "text-emerald-500",
-      dotClassName: "bg-emerald-500",
+      textClassName: "text-adaptive-sky-700-300",
+      dotClassName: "bg-adaptive-sky-600-400",
     });
     expect(resolveProjectSessionStatusTone(approval, t, { now: NOW })).toMatchObject({
       label: "待审批",
-      textClassName: "text-[#e54826]",
-      dotClassName: "bg-[#e54826]",
+      textClassName: "text-adaptive-amber-700-300",
+      dotClassName: "bg-adaptive-amber-700-400",
+    });
+    expect(resolveProjectSessionStatusTone(input, t, { now: NOW })).toMatchObject({
+      label: "待输入",
+      textClassName: "text-adaptive-indigo-600-300",
+      dotClassName: "bg-adaptive-indigo-600-300",
+    });
+    expect(resolveProjectSessionStatusTone(failed, t, { now: NOW })).toMatchObject({
+      label: "失败",
+      textClassName: "text-adaptive-red-700-300",
+      dotClassName: "bg-adaptive-red-700-300",
     });
     expect(resolveProjectSessionStatusTone(unread, t, { now: NOW })).toMatchObject({
       label: "未读",
-      textClassName: "text-sky-500",
-      dotClassName: "bg-sky-500",
+      textClassName: "text-adaptive-emerald-700-300",
+      dotClassName: "bg-adaptive-emerald-600-400",
     });
 
-    expect(resolveProjectSessionDotClassName(running, { now: NOW })).toBe("bg-emerald-500");
-    expect(resolveProjectSessionDotClassName(approval, { now: NOW })).toBe("bg-[#e54826]");
-    expect(resolveProjectSessionDotClassName(unread, { now: NOW })).toBe("bg-sky-500");
+    expect(resolveProjectSessionDotClassName(running, { now: NOW })).toBe(
+      "bg-adaptive-sky-600-400",
+    );
+    expect(resolveProjectSessionDotClassName(approval, { now: NOW })).toBe(
+      "bg-adaptive-amber-700-400",
+    );
+    expect(resolveProjectSessionDotClassName(input, { now: NOW })).toBe(
+      "bg-adaptive-indigo-600-300",
+    );
+    expect(resolveProjectSessionDotClassName(failed, { now: NOW })).toBe("bg-adaptive-red-700-300");
+    expect(resolveProjectSessionDotClassName(unread, { now: NOW })).toBe(
+      "bg-adaptive-emerald-600-400",
+    );
 
     expect(
       summarizeSessionStatusCounts([running, approval, unread, makeThread("idle")], { now: NOW }),

@@ -85,6 +85,47 @@ describe("ProviderSettingsForm helpers", () => {
 
     expect(next).toEqual({ experimental: false });
   });
+
+  it("shows only the Antigravity credential fields needed by the selected sign-in method", () => {
+    const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"));
+    expect(antigravity).toBeDefined();
+
+    const fieldKeys = (value: unknown) =>
+      deriveProviderSettingsFields(antigravity!, value).map((field) => field.key);
+
+    expect(fieldKeys(undefined)).toEqual(["authMethod", "binaryPath", "homePath"]);
+    expect(fieldKeys({ authMethod: "oauth-personal" })).toEqual([
+      "authMethod",
+      "binaryPath",
+      "homePath",
+    ]);
+    expect(fieldKeys({ authMethod: "oauth-business" })).toEqual([
+      "authMethod",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+      "homePath",
+    ]);
+    expect(fieldKeys({ authMethod: "gemini-api-key" })).toEqual([
+      "authMethod",
+      "apiKey",
+      "binaryPath",
+      "homePath",
+    ]);
+    expect(fieldKeys({ authMethod: "agent-platform" })).toEqual([
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+      "homePath",
+    ]);
+    expect(
+      deriveProviderSettingsFields(antigravity!, undefined, undefined, {
+        includeConditionallyHidden: true,
+      }).map((field) => field.key),
+    ).toEqual(["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath", "homePath"]);
+  });
 });
 
 describe("reconcileRowsDraft", () => {

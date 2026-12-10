@@ -10,6 +10,7 @@ import {
   formatBotMessagePreview,
   seedBotReadWatermarkBaselineIfNeeded,
   updateBotReadWatermark,
+  validateBotAvatarValue,
 } from "./runtime-helpers.ts";
 
 const cleanups: Array<() => void> = [];
@@ -538,5 +539,32 @@ describe("buildBotRoster", () => {
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("validates custom bot avatar data URLs and blocks unsafe SVGs or oversized payloads", () => {
+    expect(validateBotAvatarValue(null)).toBeNull();
+    expect(validateBotAvatarValue("star:orange")).toBeNull();
+    expect(validateBotAvatarValue("brand:botvis")).toBeNull();
+    expect(
+      validateBotAvatarValue(
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      ),
+    ).toBeNull();
+
+    const safeSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><circle cx="64" cy="64" r="32"/></svg>`,
+    ).toString("base64");
+    expect(validateBotAvatarValue(`data:image/svg+xml;base64,${safeSvg}`)).toBeNull();
+
+    const scriptSvg = Buffer.from(`<svg><script>alert(1)</script></svg>`).toString("base64");
+    expect(validateBotAvatarValue(`data:image/svg+xml;base64,${scriptSvg}`)).not.toBeNull();
+
+    const externalSvg = Buffer.from(
+      `<svg><image href="https://example.com/a.png"/></svg>`,
+    ).toString("base64");
+    expect(validateBotAvatarValue(`data:image/svg+xml;base64,${externalSvg}`)).not.toBeNull();
+
+    expect(validateBotAvatarValue("data:text/html;base64,PGh0bWw+PC9odG1sPg==")).not.toBeNull();
+    expect(validateBotAvatarValue(`data:image/png;base64,${"A".repeat(2_400_001)}`)).not.toBeNull();
   });
 });

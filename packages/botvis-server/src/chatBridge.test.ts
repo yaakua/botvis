@@ -93,7 +93,7 @@ describe("Botvis chatBridge", () => {
     expect(resolved?.modelSelection.options).toEqual([{ id: "effort", value: "medium" }]);
   });
 
-  it("uses systemDefaultSelection when executorSpec has no explicit provider/model", () => {
+  it("uses systemDefaultSelection when bot follows system default and executorSpec has no explicit provider/model", () => {
     const providers = [
       makeFakeProvider("claudeAgent", "claudeAgent", [
         { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
@@ -108,8 +108,6 @@ describe("Botvis chatBridge", () => {
         id: "bot-default",
         name: "Botvis",
         enabled: true,
-        defaultProvider: "claude",
-        defaultModel: "claude-sonnet-4-5",
       },
       {
         instanceId: ProviderInstanceId.make("codex-main"),
@@ -123,6 +121,40 @@ describe("Botvis chatBridge", () => {
     expect(resolved?.instanceId).toBe("codex-main");
     expect(resolved?.model).toBe("gpt-5.4");
     expect(resolved?.modelSelection.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+  });
+
+  it("uses bot custom defaultInstanceId, model, and defaultModelOptions when configured", () => {
+    const providers = [
+      makeFakeProvider("claudeAgent", "claudeAgent", [
+        { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      ]),
+      makeFakeProvider("codex-main", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
+    ];
+
+    const resolved = resolveHostModelSelection(
+      providers,
+      {},
+      {
+        id: "bot-custom",
+        name: "Custom Bot",
+        enabled: true,
+        defaultInstanceId: "claudeAgent",
+        defaultProvider: "claude",
+        defaultModel: "claude-sonnet-4-5",
+        defaultModelOptions: [{ id: "effort", value: "max" }],
+      },
+      {
+        instanceId: ProviderInstanceId.make("codex-main"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    );
+
+    expect(resolved).not.toBeNull();
+    expect(resolved?.providerId).toBe("claude");
+    expect(resolved?.instanceId).toBe("claudeAgent");
+    expect(resolved?.model).toBe("claude-sonnet-4-5");
+    expect(resolved?.modelSelection.options).toEqual([{ id: "effort", value: "max" }]);
   });
 
   it.effect(

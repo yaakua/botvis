@@ -7,11 +7,7 @@ import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { SIDEBAR_LIST_ROW_SPACING } from "../../sidebarMetrics/sidebarMetrics";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import {
-  SIDEBAR_LIST_ROW,
-  SIDEBAR_LIST_ROW_ACTIVE,
-  SIDEBAR_LIST_ROW_REST,
-} from "../../sidebarThreadRow/sidebarListRow";
+import { SIDEBAR_LIST_ROW, SIDEBAR_LIST_ROW_REST } from "../../sidebarThreadRow/sidebarListRow";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -52,7 +48,11 @@ export const SidebarPinnedProjectRow = memo(function SidebarPinnedProjectRow(pro
         }}
         className={cn(
           SIDEBAR_LIST_ROW,
-          isEmphasized ? SIDEBAR_LIST_ROW_ACTIVE : SIDEBAR_LIST_ROW_REST,
+          highlighted
+            ? "bg-primary/8 text-sidebar-foreground hover:bg-primary/12 dark:bg-primary/14 dark:hover:bg-primary/18"
+            : active
+              ? "bg-primary/[0.05] text-sidebar-foreground hover:bg-primary/10 dark:bg-primary/10 dark:hover:bg-primary/15"
+              : SIDEBAR_LIST_ROW_REST,
         )}
       >
         <ProjectFavicon project={project} className="size-(--sidebar-icon-size) shrink-0" />

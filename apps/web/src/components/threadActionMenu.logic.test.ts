@@ -96,4 +96,29 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("includes native provider session ID alongside Botvis thread ID in Copy submenu and allows read-only copy", () => {
+    const withNative = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      nativeSession: { id: "019a-codex-session", providerLabel: "Codex" },
+    });
+    const copyItem = withNative.find((item) => item.id === "copy");
+    expect(copyItem?.disabled).toBeFalsy();
+    const copyChildren = copyItem?.children ?? [];
+    expect(
+      copyChildren.map((child) => ({ id: child.id, label: child.label, disabled: child.disabled })),
+    ).toEqual([
+      { id: "copy-path", label: "Path", disabled: undefined },
+      { id: "copy-thread", label: "Thread", disabled: undefined },
+      { id: "copy-native-session-id", label: "Codex session ID", disabled: undefined },
+      { id: "copy-thread-id", label: "Botvis thread ID", disabled: undefined },
+    ]);
+
+    const withoutNative = buildThreadActionMenuItems({ ...baseState, nativeSession: null });
+    const withoutNativeIds =
+      withoutNative.find((item) => item.id === "copy")?.children?.map((child) => child.id) ?? [];
+    expect(withoutNativeIds).not.toContain("copy-native-session-id");
+    expect(withoutNativeIds).toContain("copy-thread-id");
+  });
 });

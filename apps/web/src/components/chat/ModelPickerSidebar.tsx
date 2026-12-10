@@ -2,7 +2,7 @@ import { Toolbar } from "@base-ui/react/toolbar";
 import { type ProviderInstanceId } from "@t3tools/contracts";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { msg, T, useMessages } from "gt-react";
-import { StarIcon } from "lucide-react";
+import { SettingsIcon, StarIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -54,6 +54,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
   onFocusSearch: () => void;
   groups: ReadonlyArray<ModelPickerProviderGroup>;
   showFavorites?: boolean;
+  onOpenProviderSettings?: () => void;
   disabledInstanceIds?: ReadonlySet<ProviderInstanceId>;
   selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId>;
   getDisabledInstanceTooltip?: (entry: ProviderInstanceEntry) => string;
@@ -89,7 +90,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
 
   return (
     <Toolbar.Root
-      className="w-11 shrink-0 overflow-hidden bg-muted/30"
+      className="flex w-11 shrink-0 flex-col overflow-hidden bg-muted/30"
       data-model-picker-sidebar="true"
       aria-label={m(msg("Providers"))}
       orientation="vertical"
@@ -102,7 +103,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
         }
       }}
     >
-      <div className="h-full overflow-y-auto overscroll-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div ref={sidebarContentRef} className="relative flex min-h-full flex-col gap-1 p-1">
           {selectedIndicatorTop !== null ? (
             <div
@@ -244,6 +245,32 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
           })}
         </div>
       </div>
+      {props.onOpenProviderSettings ? (
+        <div className="shrink-0 border-t border-border/70 p-1">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Toolbar.Button
+                  className="relative isolate flex aspect-square w-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground focus-visible:outline-none"
+                  onClick={props.onOpenProviderSettings}
+                  type="button"
+                  data-model-picker-agent-settings="true"
+                  aria-label={m(msg("Agent settings"))}
+                >
+                  <SettingsIcon className="size-4.5 shrink-0" aria-hidden />
+                </Toolbar.Button>
+              }
+            />
+            <TooltipPopup
+              side={PICKER_TOOLTIP_SIDE}
+              sideOffset={PICKER_TOOLTIP_SIDE_OFFSET}
+              align="center"
+            >
+              <T>Agent settings</T>
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      ) : null}
     </Toolbar.Root>
   );
 });

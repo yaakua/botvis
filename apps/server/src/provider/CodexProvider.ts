@@ -57,6 +57,7 @@ import {
   type CodexRateLimitSnapshot,
   type CodexResetCreditsSummary,
 } from "./codexUsageLimits.ts";
+import { discoverCodexCustomEndpointModels } from "./CodexCustomEndpointModels.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import packageJson from "../../package.json" with { type: "json" };
 const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
@@ -98,18 +99,22 @@ const CodexCyberAccessConfig = Schema.Struct({
 const decodeCodexCyberAccessConfig = Schema.decodeUnknownOption(CodexCyberAccessConfig);
 
 // Null is Codex's auth-dependent OpenAI default; undefined is a route that cannot be read.
-function codexRouteBaseUrl(config: unknown): string | null | undefined {
+function codexRouteBaseUrl(
+  config: unknown,
+  environment?: NodeJS.ProcessEnv,
+): string | null | undefined {
+  const envBaseUrl = environment?.OPENAI_BASE_URL?.trim() || undefined;
   const decoded = decodeCodexRoutingConfig(config);
-  if (Option.isNone(decoded)) return undefined;
+  if (Option.isNone(decoded)) return envBaseUrl ?? undefined;
   const routing = decoded.value;
   const providerId = routing.model_provider ?? "openai";
-  if (providerId === "openai") return routing.openai_base_url || null;
+  if (providerId === "openai") return routing.openai_base_url || envBaseUrl || null;
   const provider = routing.model_providers?.[providerId];
   return provider ? (provider.base_url ?? null) : undefined;
 }
 
-function routesToNativeOpenai(config: unknown): boolean {
-  const baseUrl = codexRouteBaseUrl(config);
+function routesToNativeOpenai(config: unknown, environment?: NodeJS.ProcessEnv): boolean {
+  const baseUrl = codexRouteBaseUrl(config, environment);
   if (baseUrl === undefined) return false;
   if (baseUrl === null) return true;
   if (!URL.canParse(baseUrl)) return false;
@@ -121,10 +126,13 @@ function routesToNativeOpenai(config: unknown): boolean {
 }
 
 /** The origin of the custom endpoint Codex sends model requests to, if it uses one. */
-export function codexCustomEndpoint(config: unknown): string | undefined {
-  const baseUrl = codexRouteBaseUrl(config);
+export function codexCustomEndpoint(
+  config: unknown,
+  environment?: NodeJS.ProcessEnv,
+): string | undefined {
+  const baseUrl = codexRouteBaseUrl(config, environment);
   const url = baseUrl ? URL.parse(baseUrl) : null;
-  return url && /^https?:$/.test(url.protocol) && !routesToNativeOpenai(config)
+  return url && /^https?:$/.test(url.protocol) && !routesToNativeOpenai(config, environment)
     ? url.origin
     : undefined;
 }
@@ -133,8 +141,11 @@ export function codexCustomEndpoint(config: unknown): string | undefined {
 export const codexRoutesSpendNativeQuota = (
   account: CodexSchema.V2GetAccountResponse,
   config: unknown,
+  environment?: NodeJS.ProcessEnv,
 ): boolean =>
-  account.requiresOpenaiAuth && account.account?.type !== "apiKey" && routesToNativeOpenai(config);
+  account.requiresOpenaiAuth &&
+  account.account?.type !== "apiKey" &&
+  routesToNativeOpenai(config, environment);
 
 const CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER = "2 seconds" as const;
 const CODEX_CATALOG_REFRESH_TIMEOUT_MS = 3_000;
@@ -791,7 +802,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
           const nativeUsage =
             !input.skipNativeUsage &&
             config !== undefined &&
-            codexRoutesSpendNativeQuota(accountResponse, config.config);
+            codexRoutesSpendNativeQuota(accountResponse, config.config, input.environment);
           const readUsage: Effect.Effect<CodexRateLimitsProbe | undefined> = nativeUsage
             ? readCodexRateLimits(client, deadlineMs)
             : Effect.undefined;
@@ -808,14 +819,31 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     { concurrency: "unbounded" },
   );
 
+  const resolvedCodexHome =
+    initialize.codexHome ||
+    (input.homePath ? expandHomePath(input.homePath, yield* HostProcess.HomeDirectory) : undefined);
+  const remainingDiscoveryMs = deadlineMs - DateTime.toEpochMillis(yield* DateTime.now);
+  const customEndpointModels =
+    !input.skipNativeUsage && remainingDiscoveryMs > 0
+      ? yield* discoverCodexCustomEndpointModels({
+          config,
+          codexHome: resolvedCodexHome,
+          environment: input.environment,
+          nativeModels: models ?? [],
+          mapCapabilities: mapCodexModelCapabilities,
+          timeoutMs: remainingDiscoveryMs,
+        })
+      : undefined;
+  const resolvedModels = customEndpointModels ?? models;
+
   const cyberAccess = Option.getOrUndefined(decodeCodexCyberAccessConfig(config));
   return {
     account: accountResponse,
-    endpoint: config ? codexCustomEndpoint(config) : undefined,
+    endpoint: codexCustomEndpoint(config, input.environment),
     nativeUsage,
     ...(rateLimits ? { rateLimits } : {}),
     version,
-    models,
+    models: resolvedModels,
     serviceTier: config?.service_tier ?? undefined,
     daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
     // An unread config cannot rule out an API key with the programs turned off.

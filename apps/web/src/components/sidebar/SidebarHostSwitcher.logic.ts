@@ -1,8 +1,14 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
+  type AuthClientMetadataDeviceType,
+  type AuthClientSession,
   type EnvironmentId,
   type EnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+
+import { m } from "~/i18n/messages";
+import type { RemotePairingResult } from "../settings/RemoteRelayCard.logic";
 
 export interface HostSwitcherSourceEnvironment {
   readonly environmentId: EnvironmentId;
@@ -26,6 +32,240 @@ export interface HostSwitcherState {
   readonly onlineCount: number;
   readonly totalCount: number;
   readonly hasMultipleHosts: boolean;
+}
+
+export type ConnectedDeviceSource = "upstream" | "gateway";
+
+export interface ConnectedDeviceItem {
+  readonly sessionId: string;
+  readonly source: ConnectedDeviceSource;
+  readonly label: string;
+  readonly detail: string | null;
+  readonly deviceType: AuthClientMetadataDeviceType;
+  readonly connected: boolean;
+  readonly statusLabel: string;
+  readonly lastConnectedAt: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readTrimmedString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeDeviceType(value: unknown): AuthClientMetadataDeviceType {
+  const normalized = readTrimmedString(value)?.toLowerCase();
+  switch (normalized) {
+    case "mobile":
+    case "phone":
+    case "ios":
+    case "android":
+      return "mobile";
+    case "tablet":
+    case "ipad":
+      return "tablet";
+    case "desktop":
+      return "desktop";
+    case "bot":
+      return "bot";
+    default:
+      return "unknown";
+  }
+}
+
+function fallbackDeviceLabel(
+  deviceType: AuthClientMetadataDeviceType,
+  subject: string | null,
+): string {
+  if (subject && subject !== "remote-device" && subject !== "cloud-connect") {
+    return subject;
+  }
+  switch (deviceType) {
+    case "mobile":
+      return "手机设备";
+    case "tablet":
+      return "平板设备";
+    case "desktop":
+      return "远程桌面";
+    case "bot":
+      return m(msg("Bot 客户端"));
+    default:
+      return "已连接设备";
+  }
+}
+
+function buildDeviceLabelAndDetail(input: {
+  readonly label: string | null;
+  readonly os: string | null;
+  readonly browser: string | null;
+  readonly ipAddress: string | null;
+  readonly deviceType: AuthClientMetadataDeviceType;
+  readonly subject: string | null;
+}): { readonly label: string; readonly detail: string | null } {
+  const osBrowser = [input.os, input.browser].filter((v): v is string => v !== null).join(" · ");
+  const primaryLabel =
+    input.label ??
+    (osBrowser.length > 0 ? osBrowser : fallbackDeviceLabel(input.deviceType, input.subject));
+
+  const detailParts: string[] = [];
+  if (input.label && osBrowser.length > 0) {
+    detailParts.push(osBrowser);
+  }
+  if (input.ipAddress) {
+    detailParts.push(input.ipAddress);
+  }
+
+  return {
+    label: primaryLabel,
+    detail: detailParts.length > 0 ? detailParts.join(" · ") : null,
+  };
+}
+
+function deviceTypeSortRank(deviceType: AuthClientMetadataDeviceType): number {
+  switch (deviceType) {
+    case "mobile":
+      return 0;
+    case "tablet":
+      return 1;
+    case "desktop":
+      return 2;
+    default:
+      return 3;
+  }
+}
+
+function parseTimestampMs(iso: string | null): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function parseGatewayConnectedDevices(raw: unknown): ReadonlyArray<ConnectedDeviceItem> {
+  if (!isRecord(raw)) return [];
+  const rawList = Array.isArray(raw.devices)
+    ? raw.devices
+    : Array.isArray(raw.sessions)
+      ? raw.sessions
+      : [];
+
+  const items: ConnectedDeviceItem[] = [];
+  for (const entry of rawList) {
+    if (!isRecord(entry)) continue;
+    if (entry.current === true) continue;
+    if (readTrimmedString(entry.revokedAt) !== null) continue;
+
+    const sessionId = readTrimmedString(entry.sessionId) ?? readTrimmedString(entry.id);
+    if (!sessionId) continue;
+
+    const deviceType = normalizeDeviceType(entry.deviceType);
+    const label = readTrimmedString(entry.clientLabel) ?? readTrimmedString(entry.label);
+    const os = readTrimmedString(entry.os);
+    const browser = readTrimmedString(entry.browser);
+    const ipAddress = readTrimmedString(entry.ipAddress);
+    const subject = readTrimmedString(entry.subject);
+    const connected = entry.connected === true;
+    const lastConnectedAt = readTrimmedString(entry.lastConnectedAt);
+
+    const formatted = buildDeviceLabelAndDetail({
+      label,
+      os,
+      browser,
+      ipAddress,
+      deviceType,
+      subject,
+    });
+
+    items.push({
+      sessionId,
+      source: "gateway",
+      label: formatted.label,
+      detail: formatted.detail,
+      deviceType,
+      connected,
+      statusLabel: connected ? m(msg("在线")) : m(msg("已配对")),
+      lastConnectedAt,
+    });
+  }
+
+  return items;
+}
+
+export function buildConnectedDevicesList(input: {
+  readonly upstreamSessions: ReadonlyArray<AuthClientSession>;
+  readonly gatewayDevices: ReadonlyArray<ConnectedDeviceItem>;
+}): ReadonlyArray<ConnectedDeviceItem> {
+  const byId = new Map<string, ConnectedDeviceItem>();
+
+  for (const session of input.upstreamSessions) {
+    if (session.current) continue;
+    // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- AuthClientSession.client is device metadata, not an RPC client
+    const { client: meta } = session;
+    const formatted = buildDeviceLabelAndDetail({
+      label: readTrimmedString(meta.label),
+      os: readTrimmedString(meta.os),
+      browser: readTrimmedString(meta.browser),
+      ipAddress: readTrimmedString(meta.ipAddress),
+      deviceType: meta.deviceType,
+      subject: readTrimmedString(session.subject),
+    });
+    const lastConnectedAt = session.lastConnectedAt ? String(session.lastConnectedAt) : null;
+    byId.set(session.sessionId, {
+      sessionId: session.sessionId,
+      source: "upstream",
+      label: formatted.label,
+      detail: formatted.detail,
+      deviceType: meta.deviceType,
+      connected: session.connected,
+      statusLabel: session.connected ? m(msg("在线")) : m(msg("已配对")),
+      lastConnectedAt,
+    });
+  }
+
+  for (const device of input.gatewayDevices) {
+    if (!byId.has(device.sessionId)) {
+      byId.set(device.sessionId, device);
+    }
+  }
+
+  return [...byId.values()].toSorted((left, right) => {
+    if (left.connected !== right.connected) {
+      return left.connected ? -1 : 1;
+    }
+    const leftRank = deviceTypeSortRank(left.deviceType);
+    const rightRank = deviceTypeSortRank(right.deviceType);
+    if (leftRank !== rightRank) {
+      return leftRank - rightRank;
+    }
+    const leftTime = parseTimestampMs(left.lastConnectedAt);
+    const rightTime = parseTimestampMs(right.lastConnectedAt);
+    if (leftTime !== rightTime) {
+      return rightTime - leftTime;
+    }
+    return left.label.localeCompare(right.label);
+  });
+}
+
+export function buildFallbackPhonePairingResult(input: {
+  readonly credential: string;
+  readonly expiresAt: string | null;
+  readonly baseUrl: string | null;
+}): RemotePairingResult {
+  const code = input.credential.trim();
+  const normalizedBase = input.baseUrl?.trim().replace(/\/+$/u, "") ?? "";
+  const pairingUrl = normalizedBase ? `${normalizedBase}#token=${code}` : `#token=${code}`;
+  const qrPayload = `botvis://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
+
+  return {
+    code,
+    pairingUrl,
+    qrPayload,
+    expiresAt: input.expiresAt,
+    publicUrl: normalizedBase || null,
+  };
 }
 
 export function resolveHostStatusLabel(
@@ -70,9 +310,8 @@ export function buildHostSwitcherState(input: {
 
   const preferred =
     input.preferredHostId !== null
-      ? (sorted.find(
-          (host) => host.environmentId === input.preferredHostId && host.enabled,
-        ) ?? null)
+      ? (sorted.find((host) => host.environmentId === input.preferredHostId && host.enabled) ??
+        null)
       : null;
 
   const fallbackActive =

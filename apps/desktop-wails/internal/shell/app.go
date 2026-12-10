@@ -130,8 +130,12 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	}
 
 	var shutdownOnce sync.Once
+	var nativeNotifications *nativeNotificationManager
 	runShutdown := func() {
 		shutdownOnce.Do(func() {
+			if nativeNotifications != nil {
+				nativeNotifications.Shutdown()
+			}
 			opts.AssetHandler.Close()
 			if opts.OnShutdown != nil {
 				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -245,11 +249,23 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	}
 
 	showMainWindow := func() {
-		if mainWin != nil {
-			mainWin.Show()
-			mainWin.Focus()
+		if mainWin == nil {
+			return
 		}
+		revealMainWindow(runtime.GOOS, app.Show, mainWin)
 	}
+
+	nativeNotifications = newNativeNotificationManager(ctx, nil, logger, func(id string) {
+		showMainWindow()
+		if mainWin == nil {
+			return
+		}
+		encoded, err := json.Marshal(id)
+		if err != nil {
+			return
+		}
+		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitNotificationClick(%s);", string(encoded)))
+	})
 
 	openTrayUnreadItem := func(item TrayUnreadItem) {
 		showMainWindow()
@@ -317,10 +333,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			return dlg.PromptForMultipleSelection()
 		},
 		RevealWindow: func() {
-			if mainWin != nil {
-				mainWin.Show()
-				mainWin.Focus()
-			}
+			showMainWindow()
 		},
 		ToggleWindowMaximise: func() {
 			if mainWin != nil && !mainWin.IsFullscreen() {
@@ -340,6 +353,18 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				// Follow system appearance; dark neutral fallback avoids bright white flashes.
 				mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
 			}
+		},
+		GetNotificationPermission: func() string {
+			return nativeNotifications.GetPermission()
+		},
+		RequestNotificationPermission: func() string {
+			return nativeNotifications.RequestPermission()
+		},
+		ShowNotification: func(input NativeNotificationInput) (bool, error) {
+			return nativeNotifications.Show(input)
+		},
+		CloseNotification: func(id string) {
+			nativeNotifications.Close(id)
 		},
 		SetNotificationBadge: func(count int, _ string) {
 			trayMu.Lock()
@@ -436,12 +461,57 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		},
 	})
 
+	mainWin.RegisterHook(events.Common.WindowClosing, func(evt *application.WindowEvent) {
+		if mainWin == nil {
+			return
+		}
+		handleMainWindowClosing(runtime.GOOS, quitConfirmed.Load(), evt, mainWin)
+	})
 	mainWin.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
 		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(true);")
 	})
 	mainWin.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
 		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(false);")
 	})
+	mainWin.OnWindowEvent(events.Common.WindowFilesDropped, func(evt *application.WindowEvent) {
+		if evt == nil || opts.AssetHandler == nil {
+			return
+		}
+		droppedPaths := evt.Context().DroppedFiles()
+		if len(droppedPaths) == 0 {
+			return
+		}
+		dropID, entries := opts.AssetHandler.RegisterDroppedFiles(droppedPaths)
+		if dropID == "" || len(entries) == 0 {
+			return
+		}
+		var x, y int
+		if details := evt.Context().DropTargetDetails(); details != nil {
+			x = details.X
+			y = details.Y
+		}
+		payload, err := json.Marshal(struct {
+			DropID  string             `json:"dropId"`
+			X       int                `json:"x"`
+			Y       int                `json:"y"`
+			Entries []DroppedFileEntry `json:"entries"`
+		}{
+			DropID:  dropID,
+			X:       x,
+			Y:       y,
+			Entries: entries,
+		})
+		if err != nil {
+			logger.Warn("failed to marshal native file drop payload", "error", err)
+			return
+		}
+		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.handleNativeFileDrop(%s);", string(payload)))
+	})
+	if runtime.GOOS == "darwin" {
+		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
+			showMainWindow()
+		})
+	}
 	app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(evt *application.ApplicationEvent) {
 		// Re-evaluate system theme background on OS dark/light change if user preference is system.
 		if opts.AssetHandler.loadDesktopSettings().Theme == "system" {
@@ -474,6 +544,44 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	err := app.Run()
 	runShutdown()
 	return err
+}
+
+type mainWindowSurface interface {
+	IsMinimised() bool
+	UnMinimise()
+	Show() application.Window
+	Focus()
+	Hide() application.Window
+}
+
+// revealMainWindow unhides the macOS app (if hidden via Cmd+H), deminiaturizes a minimized
+// window, and brings the main window to the front with focus.
+func revealMainWindow(goos string, showApp func(), win mainWindowSurface) {
+	if win == nil {
+		return
+	}
+	if goos == "darwin" && showApp != nil {
+		showApp()
+	}
+	if win.IsMinimised() {
+		win.UnMinimise()
+	}
+	win.Show()
+	win.Focus()
+}
+
+// handleMainWindowClosing intercepts user-initiated window close on macOS so the window is
+// hidden rather than destroyed while ApplicationShouldTerminateAfterLastWindowClosed is false.
+// Keeping the window alive ensures clicking the Dock icon or tray "Show Botvis" restores it.
+func handleMainWindowClosing(goos string, isQuitting bool, evt *application.WindowEvent, win mainWindowSurface) bool {
+	if goos != "darwin" || isQuitting || win == nil {
+		return false
+	}
+	if evt != nil {
+		evt.Cancel()
+	}
+	win.Hide()
+	return true
 }
 
 type systemTrayIconSetter interface {

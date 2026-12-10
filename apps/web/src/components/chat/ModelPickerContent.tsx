@@ -387,6 +387,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     onRequestClose,
     onOpenProviderSetup,
   } = props;
+  const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
@@ -705,6 +706,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       .filter((group) => group.entries.length > 1)
       .flatMap((group) => group.entries.map((entry) => entry.instanceId)),
   );
+  const groupHasQuotaWindows = (group: ModelPickerProviderGroup) =>
+    group.entries.some(
+      (entry) =>
+        entry.snapshot.usageLimits !== undefined &&
+        entry.snapshot.usageLimits.unavailable === undefined &&
+        entry.snapshot.usageLimits.windows.length > 0,
+    );
+  const hasAnyAccountBar =
+    multiAccountInstanceIds.size > 0 || sidebarGroups.some(groupHasQuotaWindows);
   const selectedGroup =
     selectedInstanceId === "favorites"
       ? null
@@ -1034,7 +1044,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   minHeight: `min(calc(var(--spacing) * ${
                     tallestTabUnits +
                     LIST_CHROME_UNITS +
-                    (multiAccountInstanceIds.size > 0 ? ACCOUNT_SWITCHER_UNITS : 0)
+                    (hasAnyAccountBar ? ACCOUNT_SWITCHER_UNITS : 0)
                   } + 1px), calc(var(--spacing) * 86.5))`,
                 }
         }
@@ -1047,6 +1057,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             onFocusSearch={focusSearchInput}
             groups={sidebarGroups}
             showFavorites
+            onOpenProviderSettings={() => {
+              onRequestClose?.();
+              void navigate({
+                to: "/settings/providers",
+                ...(props.environmentId ? { search: { environmentId: props.environmentId } } : {}),
+              });
+            }}
             {...(selectableUnavailableInstanceIds ? { selectableUnavailableInstanceIds } : {})}
             {...(lockedDisabledInstanceIds
               ? {
@@ -1115,8 +1132,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           >
             {!isSearching &&
             selectedGroup !== null &&
-            selectedGroup.entries.length > 1 &&
-            selectedInstanceId !== "favorites" ? (
+            selectedInstanceId !== "favorites" &&
+            (selectedGroup.entries.length > 1 || groupHasQuotaWindows(selectedGroup)) ? (
               <ModelPickerAccountSwitcher
                 environmentId={props.environmentId}
                 group={selectedGroup}

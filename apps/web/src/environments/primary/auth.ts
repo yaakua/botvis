@@ -286,10 +286,20 @@ async function waitForAuthenticatedSessionAfterBootstrap(): Promise<AuthSessionS
 
 const TRANSIENT_BOOTSTRAP_STATUS_CODES = new Set([502, 503, 504]);
 const BOOTSTRAP_RETRY_TIMEOUT_MS = 15_000;
+// Desktop startup spawns and waits for the local upstream server (up to 30s), so keep waiting
+// on the boot splash past that window before surfacing a startup error.
+const DESKTOP_BOOTSTRAP_RETRY_TIMEOUT_MS = 45_000;
 const BOOTSTRAP_RETRY_STEP_MS = 500;
+
+function getBootstrapRetryTimeoutMs(): number {
+  return typeof window !== "undefined" && window.desktopBridge !== undefined
+    ? DESKTOP_BOOTSTRAP_RETRY_TIMEOUT_MS
+    : BOOTSTRAP_RETRY_TIMEOUT_MS;
+}
 
 async function retryTransientBootstrap<T>(operation: () => Promise<T>): Promise<T> {
   const startedAt = Date.now();
+  const timeoutMs = getBootstrapRetryTimeoutMs();
   while (true) {
     try {
       return await operation();
@@ -298,7 +308,7 @@ async function retryTransientBootstrap<T>(operation: () => Promise<T>): Promise<
         throw error;
       }
 
-      if (Date.now() - startedAt >= BOOTSTRAP_RETRY_TIMEOUT_MS) {
+      if (Date.now() - startedAt >= timeoutMs) {
         throw error;
       }
 

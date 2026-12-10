@@ -344,6 +344,7 @@ import { ThreadSwarmStatusBar } from "./chat/SwarmStatusBanner";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
+import { resolveThreadNativeSession } from "../lib/threadSessionId";
 import { useSideChat } from "./chat/useSideChat";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
@@ -463,6 +464,8 @@ export interface ChatViewBotModeConfig {
   readonly botId: string;
   readonly conversationId: string | null;
   readonly botName: string;
+  readonly defaultModelSelection?: ModelSelection | null | undefined;
+  readonly defaultRuntimeMode?: RuntimeMode | undefined;
   readonly hideHeader?: boolean | undefined;
   readonly hideRightPanelTitlebarToggle?: boolean | undefined;
   readonly hideSingleRepoControls?: boolean | undefined;
@@ -588,7 +591,7 @@ export default function ChatView(props: ChatViewProps) {
           projectId: "botvis-chat-project" as ProjectId,
           logicalProjectKey: "botvis-chat-project",
           createdAt: BOT_FALLBACK_DRAFT_CREATED_AT,
-          runtimeMode: DEFAULT_RUNTIME_MODE,
+          runtimeMode: botMode.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE,
           interactionMode: DEFAULT_INTERACTION_MODE,
           branch: null,
           worktreePath: null,
@@ -899,11 +902,12 @@ export default function ChatView(props: ChatViewProps) {
   }
   const nowMinute = useNowMinute();
   const draftDefaultModelSelection = draftThread
-    ? resolveProjectSettings(
+    ? (botMode?.defaultModelSelection ??
+      resolveProjectSettings(
         settings,
         fallbackDraftProject?.id ?? null,
         fallbackDraftProject ?? undefined,
-      ).settings.defaultModelSelection
+      ).settings.defaultModelSelection)
     : null;
   const draftModelResolution = draftThread
     ? resolveNewThreadModelSelectionWithAutoSwitch({
@@ -1089,8 +1093,9 @@ export default function ChatView(props: ChatViewProps) {
   const [, setThreadErrorBannerDismissTick] = useState(0);
   const threadErrorIsServerRuntimeError =
     localServerError === null && visibleThreadError === serverRuntime?.lastError;
-  const defaultRuntimeMode = resolveProjectSettings(settings, activeThread?.projectId ?? null)
-    .settings.defaultRuntimeMode;
+  const defaultRuntimeMode =
+    botMode?.defaultRuntimeMode ??
+    resolveProjectSettings(settings, activeThread?.projectId ?? null).settings.defaultRuntimeMode;
   const runtimeMode =
     composerRuntimeMode ??
     (isServerThread ? activeThread?.runtimeMode : undefined) ??
@@ -3722,6 +3727,10 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+              activeNativeSession={resolveThreadNativeSession(
+                activeThreadShell,
+                serverProjection?.providerThreads,
+              )}
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
@@ -3749,6 +3758,7 @@ export default function ChatView(props: ChatViewProps) {
             detailsCardTopInset={isThreadFindActive ? THREAD_FIND_BAR_RESERVED_HEIGHT : 0}
             composerOverlayElement={isDraftHeroState ? null : composerOverlayElement}
             data-chat-workspace-drop-target="true"
+            data-file-drop-target="true"
             onDragEnter={workspaceFileDropHandlers.onDragEnter}
             onDragOver={workspaceFileDropHandlers.onDragOver}
             onDragLeave={workspaceFileDropHandlers.onDragLeave}

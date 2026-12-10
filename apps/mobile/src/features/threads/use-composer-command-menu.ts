@@ -541,12 +541,22 @@ export function useComposerCommandMenu({
         id: `recipient:${recipient.id}`,
         type: "recipient" as const,
         recipientId: recipient.name,
+        targetId: recipient.targetId,
         name: recipient.name,
         group: recipient.group,
         label: recipient.name,
         description: recipient.description,
         ...(recipient.disabled ? { disabled: true } : {}),
         ...(recipient.disabledReason ? { disabledReason: recipient.disabledReason } : {}),
+        ...(recipient.botAvatar !== undefined ? { botAvatar: recipient.botAvatar } : {}),
+        ...(environmentId ? { environmentId } : {}),
+        ...(recipient.projectWorkspaceRoot
+          ? { projectWorkspaceRoot: recipient.projectWorkspaceRoot }
+          : {}),
+        ...(recipient.projectFaviconPath
+          ? { projectFaviconPath: recipient.projectFaviconPath }
+          : {}),
+        ...(recipient.projectIcon ? { projectIcon: recipient.projectIcon } : {}),
       }));
       if (disableWorkspacePathSearch) {
         return recipientItems;

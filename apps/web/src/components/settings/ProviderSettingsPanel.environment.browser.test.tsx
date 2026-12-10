@@ -307,7 +307,6 @@ describe("EnvironmentProviderSettings routing", () => {
         () => new Promise((resolve) => replies.push(() => resolve(AsyncResult.success({})))),
       );
       await using screen = await render(panel({ targetInstanceId: customId }));
-      await userEvent.click(screen.getByRole("button", { name: /Models/ }));
       const rename = async (slug: string, name: string) => {
         await userEvent.click(screen.getByRole("button", { name: `Edit ${slug}`, exact: true }));
         await userEvent.fill(
@@ -364,7 +363,6 @@ describe("EnvironmentProviderSettings routing", () => {
       .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Save failed"))))
       .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Still offline"))));
     await using screen = await render(panel({ targetInstanceId: customId }));
-    await userEvent.click(screen.getByRole("button", { name: /Models/ }));
     await screen.getByRole("button", { name: "Edit model-a", exact: true }).click();
     const displayName = screen.getByRole("textbox", { name: "Display name", exact: true });
     await userEvent.fill(displayName, "Entered A");
@@ -456,7 +454,6 @@ describe("EnvironmentProviderSettings routing", () => {
       },
     ]);
     await using _screen = await render(panel({ targetInstanceId: codexId }));
-    await userEvent.click(page.getByRole("button", { name: /Account & authentication/ }));
     await expect.element(page.getByRole("button", { name: "Reconnect account" })).toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Use existing CLI" }).element());
 
@@ -476,7 +473,7 @@ describe("EnvironmentProviderSettings routing", () => {
 });
 
 describe("EnvironmentProviderSettings provider list", () => {
-  it("opens a provider category when its row is clicked near the edge", async () => {
+  it("opens a single-account provider directly into its detail page when clicked near the edge", async () => {
     await setup();
     await setProviders([provider()]);
     await using _screen = await render(panel());
@@ -486,7 +483,9 @@ describe("EnvironmentProviderSettings provider list", () => {
     await userEvent.click(row, { position: { x: 3, y: 3 } });
 
     await expect.element(page.getByRole("button", { name: "Back to Providers" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Select Claude" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: /Advanced & runtime settings/ }))
+      .toBeVisible();
   });
 });
 
@@ -496,7 +495,6 @@ describe("EnvironmentProviderSettings account email", () => {
     const email = "developer@example.com";
     await setProviders([{ ...provider(), auth: { status: "authenticated", email } }]);
     await using _screen = await render(panel({ targetInstanceId: codexId }));
-    await userEvent.click(page.getByRole("button", { name: /Account & authentication/ }));
     const toggle = page.getByRole("button", { name: "Toggle account email visibility" });
     const button = toggle.element() as HTMLButtonElement;
 
@@ -760,9 +758,12 @@ describe("EnvironmentProviderSettings instance removal", () => {
 });
 
 describe("EnvironmentProviderSettings health check interval", () => {
-  it("commits interval drafts and allows retrying rejected edits", async () => {
+  it("keeps global maintenance collapsed by default, then commits interval drafts and allows retrying rejected edits", async () => {
     await setup();
     await using _screen = await render(panel());
+    await userEvent.click(
+      page.getByRole("button", { name: /Global auxiliary models & maintenance/ }),
+    );
     const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
 
     await userEvent.type(input, "{ArrowUp}{ArrowDown}");
@@ -804,6 +805,9 @@ describe("EnvironmentProviderSettings health check interval", () => {
   it("restores the saved interval when a cleared field loses focus", async () => {
     await setup();
     await using _screen = await render(panel());
+    await userEvent.click(
+      page.getByRole("button", { name: /Global auxiliary models & maintenance/ }),
+    );
     const input = page.getByRole("textbox", { name: "Provider health check interval in seconds" });
 
     await userEvent.type(input, "{Backspace}{Backspace}{Backspace}");

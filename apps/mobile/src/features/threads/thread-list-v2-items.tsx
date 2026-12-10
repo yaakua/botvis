@@ -95,11 +95,14 @@ import { ThreadSearchMatchExcerpt } from "./thread-search-match";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
+import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
 import { useBotvisMobileText } from "../botvis/i18n";
+import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import {
   isProjectThreadActive,
   resolveProjectSessionStatusTone,
 } from "../botvis/projectSessions.logic";
+import type { ThreadBotBadgeInfo } from "../botvis/state";
 
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
@@ -699,6 +702,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly timeLabel: string;
   readonly snoozePresetMinute: string;
   readonly project: EnvironmentProject | null;
+  readonly bot?: ThreadBotBadgeInfo | null | undefined;
   readonly providers: ReadonlyArray<ThreadListProvider> | undefined;
   readonly providerInstance: ThreadRowProviderInstance | null;
   readonly environmentLabel: string | null;
@@ -1301,19 +1305,47 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ? primaryAction.swipeHint
       : primaryAction.swipeSnoozeHint;
 
-  const titleTextInset = props.project ? projectIconSize + 8 : 0;
+  const visibleProject =
+    props.project &&
+    !isInternalBotvisChatProject({
+      id: props.project.id,
+      title: props.project.title,
+      workspaceRoot: props.project.workspaceRoot,
+    })
+      ? props.project
+      : null;
+  const botAvatarState =
+    status === "approval" || status === "input" || status === "request" || status === "failed"
+      ? "attention"
+      : status === "waiting"
+        ? "waiting"
+        : isActive
+          ? "working"
+          : "idle";
+  const titleTextInset = props.bot || visibleProject ? projectIconSize + 8 : 0;
   const cardContent = (
     <>
       <View className="flex-row items-start gap-2">
-        {props.project ? (
+        {props.bot ? (
+          <View className="justify-center" style={{ height: titleLineHeight }}>
+            <BotvisMobileBotAvatar
+              botId={props.bot.id}
+              avatar={props.bot.avatar}
+              size={projectIconSize}
+              state={botAvatarState}
+              active={isActive}
+              accessibilityLabel={props.bot.name}
+            />
+          </View>
+        ) : visibleProject ? (
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={thread.environmentId}
-              faviconPath={props.project.faviconPath}
-              projectIcon={props.project.projectIcon}
+              faviconPath={visibleProject.faviconPath}
+              projectIcon={visibleProject.projectIcon}
               size={projectIconSize}
-              projectTitle={props.project.title}
-              workspaceRoot={props.project.workspaceRoot}
+              projectTitle={visibleProject.title}
+              workspaceRoot={visibleProject.workspaceRoot}
             />
           </View>
         ) : null}
@@ -1440,7 +1472,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         </View>
       ) : null}
       <View className="mt-1 flex-row items-center gap-2" style={{ paddingLeft: titleTextInset }}>
-        {props.project?.title ? (
+        {props.bot ? (
           <View
             className={cn(
               "max-w-[140px] shrink rounded-md px-1.5 py-0.5",
@@ -1456,7 +1488,27 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               )}
               numberOfLines={1}
             >
-              {props.project.title}
+              {props.bot.name}
+            </Text>
+          </View>
+        ) : null}
+        {visibleProject?.title ? (
+          <View
+            className={cn(
+              "max-w-[140px] shrink rounded-md px-1.5 py-0.5",
+              selected ? "bg-white/15" : "bg-subtle",
+            )}
+          >
+            <Text
+              className={cn(
+                "text-2xs font-t3-medium",
+                selected
+                  ? selectedThreadRowColors.foregroundClassName
+                  : rowAppearance.mutedForegroundClassName,
+              )}
+              numberOfLines={1}
+            >
+              {visibleProject.title}
             </Text>
           </View>
         ) : null}
@@ -1646,15 +1698,25 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             sidebarPane && "px-3",
           )}
         >
-          {props.project ? (
+          {props.bot ? (
+            <View className="opacity-45">
+              <BotvisMobileBotAvatar
+                botId={props.bot.id}
+                avatar={props.bot.avatar}
+                size={projectIconSize}
+                state="idle"
+                accessibilityLabel={props.bot.name}
+              />
+            </View>
+          ) : visibleProject ? (
             <View className="opacity-40">
               <ProjectFavicon
                 environmentId={thread.environmentId}
-                faviconPath={props.project.faviconPath}
-                projectIcon={props.project.projectIcon}
+                faviconPath={visibleProject.faviconPath}
+                projectIcon={visibleProject.projectIcon}
                 size={projectIconSize}
-                projectTitle={props.project.title}
-                workspaceRoot={props.project.workspaceRoot}
+                projectTitle={visibleProject.title}
+                workspaceRoot={visibleProject.workspaceRoot}
               />
             </View>
           ) : null}

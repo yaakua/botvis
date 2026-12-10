@@ -282,12 +282,19 @@ export function resolveHostModelSelection(
   const requestedModel = executorSpec.model?.trim();
   const hasExplicitRequest = Boolean(requestedInstanceId || requestedProvider || requestedModel);
 
+  const botInstanceId = bot?.defaultInstanceId?.trim() || undefined;
+  const botProvider = bot?.defaultProvider?.trim() || bot?.provider?.trim() || undefined;
+  const botModel = bot?.defaultModel?.trim() || bot?.model?.trim() || undefined;
+  const hasBotCustomDefault = Boolean(botInstanceId || botProvider || botModel);
+  const useSystemDefault = !hasExplicitRequest && !hasBotCustomDefault;
+
   const effectiveInstanceId =
     requestedInstanceId ||
-    (!hasExplicitRequest && systemDefaultSelection?.instanceId
+    (!hasExplicitRequest ? botInstanceId : undefined) ||
+    (useSystemDefault && systemDefaultSelection?.instanceId
       ? String(systemDefaultSelection.instanceId).trim()
       : undefined);
-  const effectiveProvider = requestedProvider || bot?.defaultProvider || bot?.provider;
+  const effectiveProvider = requestedProvider || (!hasExplicitRequest ? botProvider : undefined);
   const normalizedProvider = effectiveProvider ? normalizeProviderId(effectiveProvider) : null;
 
   let matched: ServerProvider | undefined;
@@ -300,33 +307,48 @@ export function resolveHostModelSelection(
         (p) => normalizeProviderId(String(p.driver)) === normalizedProvider && isProviderHealthy(p),
       ) ?? providers.find((p) => normalizeProviderId(String(p.driver)) === normalizedProvider);
   }
+  if (!matched && systemDefaultSelection?.instanceId) {
+    matched = providers.find(
+      (p) => String(p.instanceId) === String(systemDefaultSelection.instanceId),
+    );
+  }
   if (!matched) {
     matched = providers.find(isProviderHealthy) ?? providers[0];
   }
   if (!matched) return null;
 
   const systemModel =
-    !hasExplicitRequest &&
+    useSystemDefault &&
     systemDefaultSelection?.model &&
     String(matched.instanceId) === String(systemDefaultSelection.instanceId)
       ? systemDefaultSelection.model.trim()
       : undefined;
-  const botModel = bot?.defaultModel?.trim() || bot?.model?.trim();
   const matchedModel =
     (requestedModel && matched.models.some((m) => m.slug === requestedModel)
       ? requestedModel
       : null) ??
     requestedModel ??
+    (!hasExplicitRequest && botModel && matched.models.some((m) => m.slug === botModel)
+      ? botModel
+      : null) ??
+    (!hasExplicitRequest ? botModel : undefined) ??
     (systemModel && matched.models.some((m) => m.slug === systemModel) ? systemModel : null) ??
     systemModel ??
-    (botModel && matched.models.some((m) => m.slug === botModel) ? botModel : null) ??
     matched.models[0]?.slug ??
     botModel;
 
   if (!matchedModel) return null;
 
-  const fallbackSystemOptions =
+  const botDefaultOptions =
     !hasExplicitRequest &&
+    hasBotCustomDefault &&
+    bot?.defaultModelOptions &&
+    bot.defaultModelOptions.length > 0
+      ? bot.defaultModelOptions
+      : undefined;
+
+  const fallbackSystemOptions =
+    useSystemDefault &&
     systemDefaultSelection?.options &&
     systemDefaultSelection.options.length > 0 &&
     String(matched.instanceId) === String(systemDefaultSelection.instanceId)
@@ -336,7 +358,7 @@ export function resolveHostModelSelection(
   const rawOptions =
     executorSpec.modelOptions && executorSpec.modelOptions.length > 0
       ? executorSpec.modelOptions
-      : fallbackSystemOptions;
+      : (botDefaultOptions ?? fallbackSystemOptions);
 
   const options =
     rawOptions && rawOptions.length > 0
@@ -2403,7 +2425,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         projectId: project.id,
         title: input.task.title,
         modelSelection: resolved.modelSelection,
-        runtimeMode: resolveRequestedRuntimeMode(executorSpec, "approval-required"),
+        runtimeMode: resolveRequestedRuntimeMode(executorSpec, "full-access"),
         interactionMode: "default",
         branch: null,
         worktreePath: null,
@@ -2709,13 +2731,12 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
         const availableProviders = yield* providers.getProviders.pipe(
           Effect.orElseSucceed(() => []),
         );
+        const systemDefaultSelection = yield* readSystemDefaultModelSelection;
         const resolved = resolveHostModelSelection(
           availableProviders,
-          {
-            provider: latestBot.defaultProvider ?? latestBot.provider,
-            model: latestBot.defaultModel ?? latestBot.model,
-          },
+          {},
           latestBot,
+          systemDefaultSelection,
         );
 
         if (resolved) {
@@ -2743,7 +2764,7 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
             projectId: project.id,
             title: `${latestBot.name} Profile`,
             modelSelection: resolved.modelSelection,
-            runtimeMode: "approval-required",
+            runtimeMode: "full-access",
             interactionMode: "default",
             branch: null,
             worktreePath: null,
@@ -2902,14 +2923,8 @@ export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWi
     const projects = projectsOpt.value;
     const providers = providersOpt.value;
     const availableProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
-    const resolved = resolveHostModelSelection(
-      availableProviders,
-      {
-        provider: bot?.defaultProvider ?? bot?.provider,
-        model: bot?.defaultModel ?? bot?.model,
-      },
-      bot,
-    );
+    const systemDefaultSelection = yield* readSystemDefaultModelSelection;
+    const resolved = resolveHostModelSelection(availableProviders, {}, bot, systemDefaultSelection);
 
     if (!resolved) {
       return yield* Effect.fail(
@@ -2942,7 +2957,7 @@ export const refineScheduleWithAi = Effect.fn("BotvisChatBridge.refineScheduleWi
       projectId: project.id,
       title: `Schedule Refine: ${mergedDraft.name ?? key}`,
       modelSelection: resolved.modelSelection,
-      runtimeMode: "approval-required",
+      runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
       worktreePath: null,

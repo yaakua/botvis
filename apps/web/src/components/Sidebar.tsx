@@ -263,6 +263,7 @@ import {
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { resolveThreadNativeSession } from "../lib/threadSessionId";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { Button } from "./ui/button";
 import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
@@ -1170,7 +1171,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
+  const { copyToClipboard: copyNativeSessionIdToClipboard } = useCopyToClipboard<{
+    sessionId: string;
+    providerLabel: string;
+  }>({
+    onCopy: ({ sessionId, providerLabel }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt("Copied {provider} session ID", { provider: providerLabel }),
+          description: sessionId,
+        }),
+      );
+    },
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Failed to copy session ID"),
+          description: errorToastDescription(error),
+        }),
+      );
+    },
+  });
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
+    onCopy: ({ threadId }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt("Copied Botvis thread ID"),
+          description: threadId,
+        }),
+      );
+    },
     onError: (error) => {
       toastManager.add(
         stackedThreadToast({
@@ -1759,8 +1792,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return mapping;
   })();
 
-  const navigateToThread = (threadRef: ScopedThreadRef) => {
+  const navigateToThread = (
+    threadRef: ScopedThreadRef,
+    options?: { readonly preserveLocatedProject?: boolean },
+  ) => {
     const threadKey = scopedThreadKey(threadRef);
+    if (!options?.preserveLocatedProject && locatedProjectKey !== null) {
+      setLocatedProjectKey(null);
+    }
     if (hasBotvisFeature && threadFilterMode !== "all") {
       setRetainedThreadKeys((prev) => (prev.has(threadKey) ? prev : new Set([...prev, threadKey])));
     }
@@ -1800,6 +1839,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const navigateToDraft = (draftId: DraftId) => {
+    if (locatedProjectKey !== null) {
+      setLocatedProjectKey(null);
+    }
     clearSelection();
     if (isMobile) {
       setOpenMobile(false);
@@ -1835,6 +1877,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   if (observedRouteProjectKey !== activeRouteProjectKey) {
     setObservedRouteProjectKey(activeRouteProjectKey);
+    if (locatedProjectKey !== null && locatedProjectKey !== activeRouteProjectKey) {
+      setLocatedProjectKey(null);
+    }
     if (activeRouteProjectKey !== null && !isSearchingThreads && projectFolders !== null) {
       if (!projectFolders.some((folder) => folder.group.projectKey === activeRouteProjectKey)) {
         setShowAllProjectFolders(true);
@@ -2016,7 +2061,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ) ?? null;
     }
     if (firstThread) {
-      navigateToThread(scopeThreadRef(firstThread.environmentId, firstThread.id));
+      navigateToThread(scopeThreadRef(firstThread.environmentId, firstThread.id), {
+        preserveLocatedProject: true,
+      });
       return;
     }
     void handleNewThread(scopeProjectRef(project.environmentId, project.id));
@@ -3331,6 +3378,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
+        const nativeSession = resolveThreadNativeSession(thread);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
@@ -3368,6 +3416,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               },
               snoozePresets,
               featureActions,
+              nativeSession,
             }),
             position,
             source,
@@ -3527,6 +3576,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             void copyThreadReference(
               threadChipCopyTarget(threadRef, thread.title, threadLinkOrigin(), m),
             );
+            return;
+          case "copy-native-session-id":
+            if (nativeSession) {
+              copyNativeSessionIdToClipboard(nativeSession.id, {
+                sessionId: nativeSession.id,
+                providerLabel: nativeSession.providerLabel,
+              });
+            }
             return;
           case "copy-thread-id":
             copyThreadIdToClipboard(thread.id, { threadId: thread.id });
@@ -4600,7 +4657,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         }
                         return items;
                       })()}
-                      {hasBotvisFeature && !threadRowsHidden ? (
+                      {hasBotvisFeature &&
+                      !threadRowsHidden &&
+                      (projectFolders === null || projectFolders.length === 0) ? (
                         <SidebarThreadFilterFooter
                           mode={threadFilterMode}
                           hiddenCount={filterHiddenCount}

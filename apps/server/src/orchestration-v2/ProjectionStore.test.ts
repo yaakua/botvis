@@ -11908,7 +11908,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         providerSessionId: null,
         appThreadId: threadId,
         ownerNodeId: null,
-        nativeThreadRef: null,
+        nativeThreadRef: {
+          driver,
+          nativeId: "native-session-held-completion",
+          strength: "strong" as const,
+        },
         nativeConversationHeadRef: null,
         status: "idle" as const,
         firstRunOrdinal: 1,
@@ -11989,6 +11993,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const environmentId = EnvironmentId.make("environment:held-completion");
       yield* assertShellIndexCoversShells();
       const held = yield* store.getThreadShell(threadId);
+      assert.deepEqual(held?.activeProviderNativeThreadRef, providerThread.nativeThreadRef);
       assert.equal(
         held && projectThreadAwarenessV2({ environmentId, project, thread: held })?.phase,
         "running",

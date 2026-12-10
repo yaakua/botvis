@@ -3,8 +3,6 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import {
-  CheckIcon,
-  ChevronDownIcon,
   FolderCogIcon,
   FolderIcon,
   MessagesSquareIcon,
@@ -15,7 +13,7 @@ import { useRouter } from "@tanstack/react-router";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
 import { SidebarCompactNewThread } from "../adaptiveSidebar/adaptiveSidebar";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
+import { SlidingTabIndicator } from "../components/ui/motion";
 import { SidebarMenu, useSidebar } from "../components/ui/sidebar";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
@@ -27,12 +25,9 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { cn } from "../lib/utils";
 import {
   SIDEBAR_AFTER_SEARCH_GAP,
-  SIDEBAR_DIM_TEXT,
   SIDEBAR_MENU_SCOPE,
   SIDEBAR_ROW_HEIGHT,
-  SIDEBAR_ROW_INSET,
   SIDEBAR_ROW_INSET_END,
-  SIDEBAR_SECTION_CHEVRON_SIZE,
 } from "../sidebarMetrics/sidebarMetrics";
 import type { SidebarThreadListMode } from "../sidebarThreadsFilter/sidebarThreadFilter.logic";
 import { SidebarEmptyRow } from "./SidebarEmptyRow";
@@ -204,66 +199,54 @@ export function SidebarThreadsSectionHeader(
         data-sidebar-section-header=""
         data-open="true"
         className={cn(
-          "group/sidebar-section-header flex items-center gap-1",
+          "group/sidebar-section-header flex items-center justify-between gap-1.5 pl-1.5",
           SIDEBAR_ROW_HEIGHT,
           SIDEBAR_ROW_INSET_END,
         )}
       >
-        <Menu>
-          <MenuTrigger
-            render={
-              <button
-                type="button"
-                data-testid="sidebar-list-mode-trigger"
-                aria-label={gt("Switch sidebar list view")}
-                className={cn(
-                  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md text-left text-sm outline-none hover:text-sidebar-muted-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-                  SIDEBAR_DIM_TEXT,
-                  SIDEBAR_ROW_INSET,
-                )}
-              />
-            }
+        <div
+          role="tablist"
+          aria-label={gt("Switch sidebar list view")}
+          data-testid="sidebar-list-mode-toggle"
+          className="relative isolate inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5"
+        >
+          <SlidingTabIndicator variant="compact" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listMode === "sessions"}
+            data-testid="sidebar-list-mode-sessions"
+            data-track="sidebar.list_mode.sessions"
+            onClick={() => onChangeListMode("sessions")}
+            className={cn(
+              "relative z-1 inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              listMode === "sessions"
+                ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+            )}
           >
-            <span className="min-w-0 truncate">
-              {listMode === "sessions" ? gt("Sessions") : gt("Projects")}
-            </span>
-            <ChevronDownIcon aria-hidden className={cn(SIDEBAR_SECTION_CHEVRON_SIZE, "shrink-0")} />
-          </MenuTrigger>
-          <MenuPopup align="start" side="bottom" className="min-w-40">
-            <MenuItem
-              data-testid="sidebar-list-mode-projects"
-              onClick={() => onChangeListMode("projects")}
-            >
-              <span className="flex w-full items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{gt("Projects")}</span>
-                </span>
-                {listMode === "projects" ? (
-                  <CheckIcon aria-hidden className="size-3 shrink-0 text-foreground" />
-                ) : null}
-              </span>
-            </MenuItem>
-            <MenuItem
-              data-testid="sidebar-list-mode-sessions"
-              onClick={() => onChangeListMode("sessions")}
-            >
-              <span className="flex w-full items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <MessagesSquareIcon
-                    aria-hidden
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  <span className="truncate">{gt("Sessions")}</span>
-                </span>
-                {listMode === "sessions" ? (
-                  <CheckIcon aria-hidden className="size-3 shrink-0 text-foreground" />
-                ) : null}
-              </span>
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
-        {headerActions}
+            <MessagesSquareIcon aria-hidden className="size-3 shrink-0" />
+            <span>{gt("Sessions")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listMode === "projects"}
+            data-testid="sidebar-list-mode-projects"
+            data-track="sidebar.list_mode.projects"
+            onClick={() => onChangeListMode("projects")}
+            className={cn(
+              "relative z-1 inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2 text-2xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              listMode === "projects"
+                ? "bg-background font-medium text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                : "text-sidebar-muted-foreground hover:text-sidebar-foreground",
+            )}
+          >
+            <FolderIcon aria-hidden className="size-3 shrink-0" />
+            <span>{gt("Projects")}</span>
+          </button>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">{headerActions}</div>
       </div>
     ) : (
       <SidebarSectionHeader

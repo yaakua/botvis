@@ -1,7 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import * as Haptics from "expo-haptics";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Animated,
   Easing,
@@ -39,10 +39,7 @@ interface QuickSettingItem {
   readonly onPress: () => void;
 }
 
-function DrawerRow(props: {
-  readonly item: QuickSettingItem;
-  readonly isLast: boolean;
-}) {
+function DrawerRow(props: { readonly item: QuickSettingItem; readonly isLast: boolean }) {
   const { item } = props;
   return (
     <Pressable
@@ -94,15 +91,18 @@ export function QuickSettingsDrawer() {
   const noServerTargets = selectedTargets.length === 0;
   const envCount = Object.keys(savedConnectionsById).length;
 
+  const [prevVisible, setPrevVisible] = useState(visible);
   const [mounted, setMounted] = useState(visible);
-  const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer mount/unmount around slide animation
-  useEffect(() => {
-    if (visible && !mounted) {
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
       setMounted(true);
-      return;
     }
+  }
+  const [progress] = useState(() => new Animated.Value(visible ? 1 : 0));
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer slide animation and unmounts on completion
+  useEffect(() => {
     if (visible && mounted) {
       Animated.timing(progress, {
         toValue: 1,
@@ -194,7 +194,7 @@ export function QuickSettingsDrawer() {
     {
       id: "providers",
       icon: "person.crop.circle",
-      label: t("Providers", "模型服务商"),
+      label: t("Providers", "智能体提供方"),
       disabled: noServerTargets,
       onPress: () => navigateDirect("SettingsProviderAccounts"),
     },
@@ -254,111 +254,111 @@ export function QuickSettingsDrawer() {
           >
             <View className="flex-1 border-r border-border-subtle bg-screen shadow-2xl">
               <SafeAreaView edges={["top", "bottom", "left"]} style={{ flex: 1 }}>
-              {/* Drawer Header */}
-              <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
-                <View className="flex-row items-center gap-2.5">
-                  <BotvisLogoMark size={26} />
-                  <View>
-                    <Text textRole="headline" className="font-t3-bold text-foreground">
-                      Botvis
-                    </Text>
-                    <Text textRole="micro" className="text-foreground-muted">
-                      {t("Quick Settings", "快捷设置")}
-                    </Text>
+                {/* Drawer Header */}
+                <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
+                  <View className="flex-row items-center gap-2.5">
+                    <BotvisLogoMark size={26} />
+                    <View>
+                      <Text textRole="headline" className="font-t3-bold text-foreground">
+                        Botvis
+                      </Text>
+                      <Text textRole="micro" className="text-foreground-muted">
+                        {t("Quick Settings", "快捷设置")}
+                      </Text>
+                    </View>
                   </View>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
-                  hitSlop={8}
-                  onPress={closeQuickSettingsDrawer}
-                  className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
-                >
-                  <SymbolView name="xmark" size={13} tintColorClassName="accent-icon-muted" />
-                </Pressable>
-              </View>
-
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                className="flex-1"
-                contentContainerClassName="gap-4 px-4 pt-1 pb-6"
-              >
-                {/* Host / Environments Card */}
-                <View className="gap-1.5">
-                  <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
-                    {t("ENVIRONMENT", "运行环境")}
-                  </Text>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t("Manage Environments", "管理运行环境")}
-                    onPress={() => navigateDirect("SettingsEnvironments")}
-                    className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3 active:opacity-75"
+                    accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
+                    hitSlop={8}
+                    onPress={closeQuickSettingsDrawer}
+                    className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
                   >
-                    <View className="size-8 items-center justify-center rounded-xl bg-subtle">
-                      <SymbolView
-                        name="desktopcomputer"
-                        size={17}
-                        tintColorClassName="accent-icon"
-                      />
-                    </View>
-                    <View className="min-w-0 flex-1 gap-0.5">
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className="font-t3-bold text-foreground"
-                      >
-                        {primaryEnv.label?.trim() || t("Environments", "运行环境")}
-                      </Text>
-                      <View className="flex-row items-center gap-1.5">
-                        <View className={cn("size-1.5 rounded-full", envDotClass)} />
-                        <Text textRole="micro" className="text-foreground-muted">
-                          {envStatusText}
-                        </Text>
-                      </View>
-                    </View>
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {envCount}
-                    </Text>
-                    <SymbolView
-                      name="chevron.right"
-                      size={12}
-                      tintColorClassName="accent-icon-muted"
-                    />
+                    <SymbolView name="xmark" size={13} tintColorClassName="accent-icon-muted" />
                   </Pressable>
                 </View>
 
-                {/* Preferences */}
-                <View className="gap-1.5">
-                  <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
-                    {t("PREFERENCES", "常用设置")}
-                  </Text>
-                  <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
-                    {preferencesItems.map((item, index) => (
-                      <DrawerRow
-                        key={item.id}
-                        item={item}
-                        isLast={index === preferencesItems.length - 1}
+                <ScrollView
+                  showsVerticalScrollIndicator={false}
+                  className="flex-1"
+                  contentContainerClassName="gap-4 px-4 pt-1 pb-6"
+                >
+                  {/* Host / Environments Card */}
+                  <View className="gap-1.5">
+                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                      {t("ENVIRONMENT", "运行环境")}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("Manage Environments", "管理运行环境")}
+                      onPress={() => navigateDirect("SettingsEnvironments")}
+                      className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3 active:opacity-75"
+                    >
+                      <View className="size-8 items-center justify-center rounded-xl bg-subtle">
+                        <SymbolView
+                          name="desktopcomputer"
+                          size={17}
+                          tintColorClassName="accent-icon"
+                        />
+                      </View>
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className="font-t3-bold text-foreground"
+                        >
+                          {primaryEnv.label?.trim() || t("Environments", "运行环境")}
+                        </Text>
+                        <View className="flex-row items-center gap-1.5">
+                          <View className={cn("size-1.5 rounded-full", envDotClass)} />
+                          <Text textRole="micro" className="text-foreground-muted">
+                            {envStatusText}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {envCount}
+                      </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={12}
+                        tintColorClassName="accent-icon-muted"
                       />
-                    ))}
+                    </Pressable>
                   </View>
-                </View>
 
-                {/* System & Agents */}
-                <View className="gap-1.5">
-                  <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
-                    {t("SYSTEM", "系统与账号")}
-                  </Text>
-                  <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
-                    {systemItems.map((item, index) => (
-                      <DrawerRow
-                        key={item.id}
-                        item={item}
-                        isLast={index === systemItems.length - 1}
-                      />
-                    ))}
+                  {/* Preferences */}
+                  <View className="gap-1.5">
+                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                      {t("PREFERENCES", "常用设置")}
+                    </Text>
+                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                      {preferencesItems.map((item, index) => (
+                        <DrawerRow
+                          key={item.id}
+                          item={item}
+                          isLast={index === preferencesItems.length - 1}
+                        />
+                      ))}
+                    </View>
                   </View>
-                </View>
-              </ScrollView>
+
+                  {/* System & Agents */}
+                  <View className="gap-1.5">
+                    <Text textRole="micro" className="px-1 font-t3-medium text-foreground-muted">
+                      {t("SYSTEM", "系统与账号")}
+                    </Text>
+                    <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                      {systemItems.map((item, index) => (
+                        <DrawerRow
+                          key={item.id}
+                          item={item}
+                          isLast={index === systemItems.length - 1}
+                        />
+                      ))}
+                    </View>
+                  </View>
+                </ScrollView>
               </SafeAreaView>
             </View>
           </Animated.View>

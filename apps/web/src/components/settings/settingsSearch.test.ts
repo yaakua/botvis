@@ -81,6 +81,17 @@ describe("searchSettings", () => {
     expect(searchSettings("1password").map((item) => item.to)).not.toContain("/settings/secrets");
   });
 
+  it("keeps Worktrees and Source control & issues searchable without top-level sidebar nav entries", () => {
+    const navPaths = SETTINGS_NAV_GROUPS.flatMap((group) => group.paths);
+    expect(navPaths).toContain("/settings/projects");
+    expect(navPaths).not.toContain("/settings/worktrees");
+    expect(navPaths).not.toContain("/settings/source-control");
+    expect(searchSettings("worktree").some((item) => item.to === "/settings/worktrees")).toBe(true);
+    expect(searchSettings("github").some((item) => item.to === "/settings/source-control")).toBe(
+      true,
+    );
+  });
+
   it("finds the Scheduled tasks page", () => {
     expect(searchSettings("scheduled tasks")[0]).toMatchObject({
       id: "scheduled-tasks",

@@ -117,4 +117,31 @@ describe("BotvisBrandCharacter", () => {
     );
     expect(idleHtml).not.toContain("data-live=");
   });
+
+  it("renders custom uploaded avatars with image markup, live motion, and status overlays", () => {
+    const customSrc =
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+    const workingHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar={customSrc}
+        botId="bot-custom"
+        state="working"
+        active
+        size={48}
+        decorative
+      />,
+    );
+    expect(workingHtml).toContain('data-custom="true"');
+    expect(workingHtml).toContain('data-state="working"');
+    expect(workingHtml).toContain('data-live="working"');
+    expect(workingHtml).toContain(`src="${customSrc}"`);
+    expect(workingHtml).toContain("cbc-laptop");
+
+    const idleHtml = renderToStaticMarkup(
+      <BotvisBotAvatar avatar={customSrc} botId="bot-custom" state="idle" size={32} decorative />,
+    );
+    expect(idleHtml).toContain('data-custom="true"');
+    expect(idleHtml).not.toContain("cbc-laptop");
+  });
 });

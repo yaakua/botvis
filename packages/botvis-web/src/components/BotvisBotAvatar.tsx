@@ -1,8 +1,9 @@
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
+import { CustomBotCharacter } from "~/components/bot-character-configurable/CustomBotCharacter";
 import type { BotCharacterState } from "~/components/bot-character-configurable/catalog";
 
-import { isBotvisBrandAvatar, resolveBotAppearance } from "../botAvatar.ts";
+import { isBotvisBrandAvatar, isCustomBotAvatar, resolveBotAppearance } from "../botAvatar.ts";
 
 export interface BotvisBotAvatarProps {
   readonly avatar?: string | null | undefined;
@@ -25,6 +26,21 @@ export function BotvisBotAvatar({
   decorative = false,
   label,
 }: BotvisBotAvatarProps) {
+  if (isCustomBotAvatar(avatar)) {
+    return (
+      <CustomBotCharacter
+        src={avatar}
+        state={state}
+        active={active}
+        phaseSeed={botId}
+        size={size}
+        className={className}
+        decorative={decorative}
+        label={label}
+      />
+    );
+  }
+
   if (isBotvisBrandAvatar(avatar, botId)) {
     return (
       <BotvisBrandCharacter

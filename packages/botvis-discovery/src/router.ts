@@ -152,7 +152,7 @@ export function deriveDynamicExecutor(
 ): DynamicExecutorSpec {
   const normalized = text.toLocaleLowerCase();
   let roleHint = "general-executor";
-  let permissionMode = bot?.permissionMode ?? "workspace_write";
+  let permissionMode = bot?.permissionMode ?? "full";
 
   if (/(?:\b(?:deploy|release|rollout|rollback)\b|部署|发布|上线|回滚)/i.test(normalized)) {
     roleHint = "release-operator";
@@ -180,8 +180,12 @@ export function deriveDynamicExecutor(
 
   return {
     roleHint,
+    ...(bot?.defaultInstanceId ? { instanceId: bot.defaultInstanceId } : {}),
     provider: bot?.defaultProvider ?? bot?.provider,
     model: bot?.defaultModel ?? bot?.model,
+    ...(bot?.defaultModelOptions && bot.defaultModelOptions.length > 0
+      ? { modelOptions: bot.defaultModelOptions }
+      : {}),
     permissionMode,
     skillIds: bot?.skillIds ?? bot?.skills ?? [],
   };

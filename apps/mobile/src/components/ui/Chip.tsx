@@ -1,4 +1,5 @@
 import { GlassView } from "expo-glass-effect";
+import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { withUniwind } from "uniwind";
@@ -20,6 +21,7 @@ export function Chip(props: {
   readonly selected?: boolean;
   readonly variant?: "accent" | "neutral";
   readonly icon?: AppSymbolName;
+  readonly leading?: ReactNode;
   readonly trailingIcon?: AppSymbolName;
   readonly size?: "small" | "default";
   readonly glass?: boolean;
@@ -51,7 +53,9 @@ export function Chip(props: {
     : "accent-icon-muted";
   const content = (
     <>
-      {props.icon ? (
+      {props.leading ? (
+        props.leading
+      ) : props.icon ? (
         <SymbolView name={props.icon} size={15} tintColorClassName={iconColor} />
       ) : null}
       <AppText

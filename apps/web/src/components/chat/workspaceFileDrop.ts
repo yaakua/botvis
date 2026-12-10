@@ -56,6 +56,7 @@ export function splitTransferredFiles(
 
 export function makeWorkspaceFileDropHandlers(host: WorkspaceFileDropHost) {
   return {
+    "data-file-drop-target": "true",
     onDragEnter(event: WorkspaceFileDragEvent) {
       if (!isFileDrag(event)) return;
       event.preventDefault();

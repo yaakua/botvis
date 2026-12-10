@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useState } from "react";
 import { ShuffleIcon, Trash2Icon } from "lucide-react";
 import type {
   BotMemoryPolicy,
@@ -10,9 +10,9 @@ import type {
   ProjectRootGroup,
 } from "@botvis/contracts";
 
-import { ProviderModelPicker } from "~/components/chat/ProviderModelPicker";
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
+import { CustomBotCharacter } from "~/components/bot-character-configurable/CustomBotCharacter";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -27,11 +27,6 @@ import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { usePrimarySettings } from "~/hooks/useSettings";
-import { getCustomModelOptionsByInstance } from "~/modelSelection";
-import { providerInstanceEntriesFor } from "~/providerInstances";
-import { useEnvironmentProviders, usePrimaryEnvironment } from "~/state/environments";
-import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 
 import type { BotRosterItem, BotUpsertInput, BotvisProviderInfo } from "../api.ts";
 import {
@@ -41,20 +36,20 @@ import {
   encodeBotAvatar,
   getDefaultNewBotAvatar,
   isBotvisBrandAvatar,
+  isCustomBotAvatar,
   resolveBotAppearance,
   type BotColor,
   type BotShape,
 } from "../botAvatar.ts";
+import { hashAvatarKey, processCustomBotAvatarFile } from "../customBotAvatar.ts";
+import { BotAvatarCustomControls } from "./BotAvatarCustomControls.tsx";
 import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
-import {
-  pickFirstValidModelWithQuota,
-  resolveGlobalDefaultAgentModel,
-  useGlobalDefaultAgentModel,
-} from "../defaultAgentModel.ts";
 import { DEFAULT_BOT_ID } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { parseCsvTokens } from "../sorting.ts";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
+import { ScheduleExecutorPicker } from "./ScheduleExecutorControls.tsx";
+import type { ScheduleExecutorSelection } from "./scheduleExecutor.logic.ts";
 
 export const FALLBACK_PROVIDERS: ReadonlyArray<BotvisProviderInfo> = [
   {
@@ -76,6 +71,41 @@ const DEFAULT_MEMORY_POLICY: BotMemoryPolicy = {
   inheritGlobalMemory: true,
   shareProjectMemory: true,
 };
+
+function botToExecutorSelection(
+  bot: BotRosterItem | null,
+  initialTemplate?: BotTemplate | null,
+): ScheduleExecutorSelection | null {
+  if (bot) {
+    const instanceId = bot.defaultInstanceId?.trim() || undefined;
+    const provider = bot.defaultProvider?.trim() || bot.provider?.trim() || undefined;
+    const model = bot.defaultModel?.trim() || bot.model?.trim() || "";
+    if (!instanceId && !provider && !model) return null;
+    return {
+      ...(instanceId ? { instanceId } : {}),
+      ...(provider ? { provider } : {}),
+      model,
+      ...(bot.defaultModelOptions && bot.defaultModelOptions.length > 0
+        ? {
+            modelOptions: bot.defaultModelOptions.map((item) => ({
+              id: item.id,
+              value: item.value,
+            })),
+          }
+        : {}),
+    };
+  }
+  if (initialTemplate) {
+    const provider = initialTemplate.defaultProvider?.trim() || undefined;
+    const model = initialTemplate.defaultModel?.trim() || "";
+    if (!provider && !model) return null;
+    return {
+      ...(provider ? { provider } : {}),
+      model,
+    };
+  }
+  return null;
+}
 
 export interface BotEditorDialogProps {
   readonly open: boolean;
@@ -110,7 +140,6 @@ export function BotEditorForm({
   const api = useBotvisApi();
   const locale = useBotvisLocale();
   const t = useBotvisText();
-  const globalDefault = useGlobalDefaultAgentModel();
 
   const initialAppearance = bot
     ? resolveBotAppearance(bot.avatar, bot.id)
@@ -120,7 +149,12 @@ export function BotEditorForm({
   const initialPolicy: BotMemoryPolicy = bot?.memoryPolicy ??
     initialTemplate?.memoryPolicy ?? { ...DEFAULT_MEMORY_POLICY };
 
-  const [providers, setProviders] = useState<BotvisProviderInfo[]>(() => [...FALLBACK_PROVIDERS]);
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(() =>
+    bot && isCustomBotAvatar(bot.avatar) ? bot.avatar : null,
+  );
+  const [customAvatarAnimated, setCustomAvatarAnimated] = useState<boolean | undefined>(undefined);
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+  const [avatarDragging, setAvatarDragging] = useState(false);
   const [useBrandAvatar, setUseBrandAvatar] = useState<boolean>(() =>
     Boolean(bot && isBotvisBrandAvatar(bot.avatar, bot.id)),
   );
@@ -136,17 +170,11 @@ export function BotEditorForm({
   const [instructions, setInstructions] = useState(
     bot?.instructions ?? initialTemplate?.instructions ?? "",
   );
-  const [defaultProvider, setDefaultProvider] = useState(
-    bot?.defaultProvider ??
-      bot?.provider ??
-      initialTemplate?.defaultProvider ??
-      globalDefault.provider,
-  );
-  const [defaultModel, setDefaultModel] = useState(
-    bot?.defaultModel ?? bot?.model ?? initialTemplate?.defaultModel ?? globalDefault.model,
+  const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(() =>
+    botToExecutorSelection(bot, initialTemplate),
   );
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
-    bot?.permissionMode ?? initialTemplate?.permissionMode ?? "workspace_write",
+    bot?.permissionMode ?? initialTemplate?.permissionMode ?? "full",
   );
   const [scopeMode, setScopeMode] = useState<BotProjectScopeMode>(initialScope.mode);
   const [scopeTagsCsv, setScopeTagsCsv] = useState((initialScope.tags ?? []).join(", "));
@@ -164,28 +192,12 @@ export function BotEditorForm({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches available providers once when dialog opens
-  useEffect(() => {
-    let active = true;
-    void api
-      .listProviders()
-      .then((list) => {
-        if (!active || list.length === 0) return;
-        setProviders(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [api]);
-
   const applyTemplate = (tpl: BotTemplate) => {
     setName(tpl.name);
     setCustomRoleLabel(tpl.customRoleLabel);
     setDescription(tpl.description);
     setInstructions(tpl.instructions);
-    setDefaultProvider(tpl.defaultProvider);
-    setDefaultModel(tpl.defaultModel);
+    setExecutorSelection(botToExecutorSelection(null, tpl));
     setPermissionMode(tpl.permissionMode);
     setScopeMode(tpl.projectScope.mode);
     setScopeTagsCsv((tpl.projectScope.tags ?? []).join(", "));
@@ -224,14 +236,23 @@ export function BotEditorForm({
 
     const payload: BotUpsertInput = {
       name: trimmedName,
-      avatar: useBrandAvatar ? BOTVIS_BRAND_AVATAR : encodeBotAvatar(avatarShape, avatarColor),
+      avatar: customAvatarUrl
+        ? customAvatarUrl
+        : useBrandAvatar
+          ? BOTVIS_BRAND_AVATAR
+          : encodeBotAvatar(avatarShape, avatarColor),
       description: description.trim(),
       instructions: instructions.trim(),
       customRoleLabel: customRoleLabel.trim() || null,
-      defaultProvider,
-      defaultModel: defaultModel.trim() || undefined,
-      provider: defaultProvider,
-      model: defaultModel.trim() || undefined,
+      defaultInstanceId: executorSelection?.instanceId?.trim() ?? "",
+      defaultProvider: executorSelection?.provider?.trim() ?? "",
+      defaultModel: executorSelection?.model.trim() ?? "",
+      defaultModelOptions:
+        executorSelection?.modelOptions && executorSelection.modelOptions.length > 0
+          ? executorSelection.modelOptions.map((item) => ({ id: item.id, value: item.value }))
+          : [],
+      provider: executorSelection?.provider?.trim() ?? "",
+      model: executorSelection?.model.trim() ?? "",
       permissionMode,
       projectScope,
       memoryPolicy,
@@ -273,8 +294,6 @@ export function BotEditorForm({
     }
   };
 
-  const selectedProviderInfo = providers.find((p) => p.id === defaultProvider) ?? null;
-
   const formBody = (
     <>
       {error ? (
@@ -310,114 +329,197 @@ export function BotEditorForm({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-4 rounded-xl border border-border bg-background p-3.5">
-        <div className="relative flex size-18 shrink-0 items-center justify-center rounded-2xl bg-muted/40">
+      <div className="space-y-3 rounded-xl border border-border bg-background p-3.5">
+        <div className="flex flex-wrap items-center gap-4">
           <div
-            key={useBrandAvatar ? "brand" : `${avatarShape}:${avatarColor}`}
-            className="cbc-preview-pop"
+            className={`relative flex size-18 shrink-0 items-center justify-center rounded-2xl bg-muted/40 transition-shadow ${
+              avatarDragging ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""
+            }`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!avatarDragging) setAvatarDragging(true);
+            }}
+            onDragLeave={() => setAvatarDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setAvatarDragging(false);
+              const file = event.dataTransfer.files?.[0];
+              if (!file) return;
+              setAvatarUploadError(null);
+              void processCustomBotAvatarFile(file, locale)
+                .then((processed) => {
+                  setCustomAvatarUrl(processed.dataUrl);
+                  setCustomAvatarAnimated(processed.animated);
+                  setUseBrandAvatar(false);
+                })
+                .catch((err) => {
+                  setAvatarUploadError(
+                    err instanceof Error
+                      ? err.message
+                      : t("Failed to process custom icon.", "处理自定义图标失败。"),
+                  );
+                });
+            }}
           >
-            {useBrandAvatar ? (
-              <BotvisBrandCharacter state="idle" active size={64} decorative />
-            ) : (
-              <ConfigurableBotCharacter
-                appearance={{ shape: avatarShape, color: avatarColor, accessory: "none" }}
-                state="idle"
-                active
-                phaseSeed={bot?.id ?? "editor-preview"}
-                size={64}
-                decorative
-              />
-            )}
-          </div>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t("Randomize appearance", "随机外观")}
-                  onClick={() => {
-                    const nextShape = botShapes[Math.floor(Math.random() * botShapes.length)]?.id;
-                    const nextColor = botColors[Math.floor(Math.random() * botColors.length)]?.id;
-                    setUseBrandAvatar(false);
-                    if (nextShape) setAvatarShape(nextShape);
-                    if (nextColor) setAvatarColor(nextColor);
-                  }}
-                  className="absolute -right-1.5 -bottom-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs transition-transform hover:scale-105 hover:text-foreground active:scale-95"
-                >
-                  <ShuffleIcon className="size-3" />
-                </button>
+            <div
+              key={
+                customAvatarUrl
+                  ? hashAvatarKey(customAvatarUrl)
+                  : useBrandAvatar
+                    ? "brand"
+                    : `${avatarShape}:${avatarColor}`
               }
-            />
-            <TooltipPopup side="bottom">{t("Randomize appearance", "随机外观")}</TooltipPopup>
-          </Tooltip>
-        </div>
-        <div className="min-w-0 flex-1 space-y-2.5">
-          <div className="flex flex-wrap gap-1.5">
-            {isDefaultBot ? (
-              <button
-                type="button"
-                aria-label="Botvis"
-                aria-pressed={useBrandAvatar}
-                data-bot-interactive=""
-                onClick={() => setUseBrandAvatar(true)}
-                className={`flex size-9 cursor-pointer items-center justify-center rounded-xl transition-colors ${
-                  useBrandAvatar ? "bg-accent ring-2 ring-foreground/40" : "hover:bg-accent/55"
-                }`}
-              >
-                <BotvisBrandCharacter state="idle" size={30} decorative />
-              </button>
-            ) : null}
-            {botShapes.map((shape) => {
-              const selected = !useBrandAvatar && avatarShape === shape.id;
-              return (
+              className="cbc-preview-pop"
+            >
+              {customAvatarUrl ? (
+                <CustomBotCharacter
+                  src={customAvatarUrl}
+                  state="idle"
+                  active
+                  phaseSeed={bot?.id ?? "editor-preview"}
+                  size={64}
+                  decorative
+                />
+              ) : useBrandAvatar ? (
+                <BotvisBrandCharacter state="idle" active size={64} decorative />
+              ) : (
+                <ConfigurableBotCharacter
+                  appearance={{ shape: avatarShape, color: avatarColor, accessory: "none" }}
+                  state="idle"
+                  active
+                  phaseSeed={bot?.id ?? "editor-preview"}
+                  size={64}
+                  decorative
+                />
+              )}
+            </div>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Randomize appearance", "随机外观")}
+                    onClick={() => {
+                      const nextShape = botShapes[Math.floor(Math.random() * botShapes.length)]?.id;
+                      const nextColor = botColors[Math.floor(Math.random() * botColors.length)]?.id;
+                      setCustomAvatarUrl(null);
+                      setCustomAvatarAnimated(undefined);
+                      setAvatarUploadError(null);
+                      setUseBrandAvatar(false);
+                      if (nextShape) setAvatarShape(nextShape);
+                      if (nextColor) setAvatarColor(nextColor);
+                    }}
+                    className="absolute -right-1.5 -bottom-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-xs transition-transform hover:scale-105 hover:text-foreground active:scale-95"
+                  >
+                    <ShuffleIcon className="size-3" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">{t("Randomize appearance", "随机外观")}</TooltipPopup>
+            </Tooltip>
+          </div>
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              {isDefaultBot ? (
                 <button
-                  key={shape.id}
                   type="button"
-                  aria-label={shape.id}
-                  aria-pressed={selected}
+                  aria-label="Botvis"
+                  aria-pressed={!customAvatarUrl && useBrandAvatar}
                   data-bot-interactive=""
                   onClick={() => {
-                    setUseBrandAvatar(false);
-                    setAvatarShape(shape.id);
+                    setCustomAvatarUrl(null);
+                    setCustomAvatarAnimated(undefined);
+                    setAvatarUploadError(null);
+                    setUseBrandAvatar(true);
                   }}
                   className={`flex size-9 cursor-pointer items-center justify-center rounded-xl transition-colors ${
-                    selected ? "bg-accent ring-2 ring-foreground/40" : "hover:bg-accent/55"
+                    !customAvatarUrl && useBrandAvatar
+                      ? "bg-accent ring-2 ring-foreground/40"
+                      : "hover:bg-accent/55"
                   }`}
                 >
-                  <ConfigurableBotCharacter
-                    appearance={{ shape: shape.id, color: avatarColor, accessory: "none" }}
-                    state="idle"
-                    size={30}
-                    decorative
-                  />
+                  <BotvisBrandCharacter state="idle" size={30} decorative />
                 </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {botColors.map((color) => {
-              const selected = !useBrandAvatar && avatarColor === color.id;
-              return (
-                <button
-                  key={color.id}
-                  type="button"
-                  aria-label={color.id}
-                  aria-pressed={selected}
-                  onClick={() => {
-                    setUseBrandAvatar(false);
-                    setAvatarColor(color.id);
-                  }}
-                  className={`size-5.5 cursor-pointer rounded-full transition-transform ${
-                    selected
-                      ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
-                      : "hover:scale-110 active:scale-95"
-                  }`}
-                  style={{ backgroundColor: color.fill }}
-                />
-              );
-            })}
+              ) : null}
+              {botShapes.map((shape) => {
+                const selected = !customAvatarUrl && !useBrandAvatar && avatarShape === shape.id;
+                return (
+                  <button
+                    key={shape.id}
+                    type="button"
+                    aria-label={shape.id}
+                    aria-pressed={selected}
+                    data-bot-interactive=""
+                    onClick={() => {
+                      setCustomAvatarUrl(null);
+                      setCustomAvatarAnimated(undefined);
+                      setAvatarUploadError(null);
+                      setUseBrandAvatar(false);
+                      setAvatarShape(shape.id);
+                    }}
+                    className={`flex size-9 cursor-pointer items-center justify-center rounded-xl transition-colors ${
+                      selected ? "bg-accent ring-2 ring-foreground/40" : "hover:bg-accent/55"
+                    }`}
+                  >
+                    <ConfigurableBotCharacter
+                      appearance={{ shape: shape.id, color: avatarColor, accessory: "none" }}
+                      state="idle"
+                      size={30}
+                      decorative
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {botColors.map((color) => {
+                const selected = !customAvatarUrl && !useBrandAvatar && avatarColor === color.id;
+                return (
+                  <button
+                    key={color.id}
+                    type="button"
+                    aria-label={color.id}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setCustomAvatarUrl(null);
+                      setCustomAvatarAnimated(undefined);
+                      setAvatarUploadError(null);
+                      setUseBrandAvatar(false);
+                      setAvatarColor(color.id);
+                    }}
+                    className={`size-5.5 cursor-pointer rounded-full transition-transform ${
+                      selected
+                        ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
+                        : "hover:scale-110 active:scale-95"
+                    }`}
+                    style={{ backgroundColor: color.fill }}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
+
+        <BotAvatarCustomControls
+          customAvatarUrl={customAvatarUrl}
+          customAvatarAnimated={customAvatarAnimated}
+          botName={name}
+          description={description}
+          uploadError={avatarUploadError}
+          onUploadErrorChange={setAvatarUploadError}
+          onApplyCustomAvatar={(processed) => {
+            setCustomAvatarUrl(processed.dataUrl);
+            setCustomAvatarAnimated(processed.animated);
+            setUseBrandAvatar(false);
+          }}
+          onResetToBuiltIn={() => {
+            setCustomAvatarUrl(null);
+            setCustomAvatarAnimated(undefined);
+            if (isDefaultBot) {
+              setUseBrandAvatar(true);
+            }
+          }}
+        />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -470,50 +572,36 @@ export function BotEditorForm({
         />
       </label>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="space-y-1 text-xs">
+      <div className="space-y-3">
+        <div className="space-y-1.5 text-xs">
           <span className="font-medium text-foreground">
-            {t("Default Provider", "默认 Provider")}
+            {t("Default Agent & Model", "默认智能体与模型")}
           </span>
-          <select
-            className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground outline-none focus:border-ring"
-            value={defaultProvider}
-            onChange={(e) => {
-              const nextId = e.target.value;
-              setDefaultProvider(nextId);
-              const found = providers.find((p) => p.id === nextId);
-              if (found?.models[0]) setDefaultModel(found.models[0]);
-            }}
-          >
-            {providers.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.name} ({provider.id})
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="space-y-1 text-xs">
-          <span className="font-medium text-foreground">{t("Default Model", "默认模型")}</span>
-          <Input
-            size="sm"
-            value={defaultModel}
-            onChange={(e) => setDefaultModel(e.target.value)}
-            placeholder={selectedProviderInfo?.models[0] ?? "claude-sonnet-4"}
+          <ScheduleExecutorPicker
+            value={executorSelection}
+            onChange={setExecutorSelection}
+            triggerAriaLabel={t(
+              "Select default agent, model, and effort for this Bot",
+              "选择该 Bot 的默认智能体、模型与思考强度",
+            )}
+            systemDefaultDescription={t(
+              "Follows the global default agent, model & thinking effort:",
+              "自动跟随系统默认智能体、模型与思考强度：",
+            )}
           />
-        </label>
+        </div>
 
-        <label className="space-y-1 text-xs">
+        <label className="block space-y-1 text-xs sm:max-w-xs">
           <span className="font-medium text-foreground">{t("Permission Mode", "权限模式")}</span>
           <select
             className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground outline-none focus:border-ring"
             value={permissionMode}
             onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
           >
-            <option value="read_only">read_only</option>
+            <option value="full">full</option>
             <option value="workspace_write">workspace_write</option>
             <option value="approval_required">approval_required</option>
-            <option value="full">full</option>
+            <option value="read_only">read_only</option>
           </select>
         </label>
       </div>
@@ -874,60 +962,20 @@ function BotQuickCreateForm({
   const api = useBotvisApi();
   const locale = useBotvisLocale();
   const t = useBotvisText();
-  const primaryEnvironment = usePrimaryEnvironment();
-  const primarySettings = usePrimarySettings();
-  const providersByEnvironment = useEnvironmentProviders();
-
-  type PickerInstanceId = ComponentProps<typeof ProviderModelPicker>["activeInstanceId"];
-
-  const serverProviders =
-    (primaryEnvironment?.serverConfig
-      ? providersByEnvironment.get(primaryEnvironment.environmentId)
-      : undefined) ?? EMPTY_SERVER_PROVIDERS;
-
-  const entries = useMemo(
-    () => providerInstanceEntriesFor(serverProviders, primarySettings, null),
-    [primarySettings, serverProviders],
-  );
-
-  const fallback = useMemo(() => pickFirstValidModelWithQuota(entries), [entries]);
 
   const initialAvatar = getDefaultNewBotAvatar();
   const [name, setName] = useState("");
+  const [customAvatarUrl, setCustomAvatarUrl] = useState<string | null>(null);
+  const [customAvatarAnimated, setCustomAvatarAnimated] = useState<boolean | undefined>(undefined);
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+  const [avatarDragging, setAvatarDragging] = useState(false);
   const [shape, setShape] = useState<BotShape>(initialAvatar.shape);
   const [color, setColor] = useState<BotColor>(initialAvatar.color);
-  const [overrideSelection, setOverrideSelection] = useState<{
-    readonly instanceId: PickerInstanceId;
-    readonly model: string;
-  } | null>(null);
+  const [executorSelection, setExecutorSelection] = useState<ScheduleExecutorSelection | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const savedSelection = primarySettings.defaultModelSelection;
-  const activeInstanceId =
-    overrideSelection?.instanceId ??
-    savedSelection?.instanceId ??
-    fallback?.entry.instanceId ??
-    null;
-  const activeModel = overrideSelection?.model ?? savedSelection?.model ?? fallback?.model ?? "";
-
-  const resolvedModel = useMemo(
-    () => resolveGlobalDefaultAgentModel(overrideSelection ?? savedSelection, entries),
-    [entries, overrideSelection, savedSelection],
-  );
-
-  const modelOptionsByInstance = useMemo(
-    () =>
-      activeInstanceId
-        ? getCustomModelOptionsByInstance(
-            primarySettings,
-            serverProviders,
-            activeInstanceId,
-            activeModel,
-          )
-        : undefined,
-    [activeInstanceId, activeModel, primarySettings, serverProviders],
-  );
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -942,14 +990,19 @@ function BotQuickCreateForm({
     try {
       const saved = await api.createBot({
         name: trimmedName,
-        avatar: encodeBotAvatar(shape, color),
+        avatar: customAvatarUrl ?? encodeBotAvatar(shape, color),
         description: "",
         instructions: "",
-        defaultProvider: resolvedModel.provider,
-        defaultModel: resolvedModel.model,
-        provider: resolvedModel.provider,
-        model: resolvedModel.model,
-        permissionMode: "workspace_write",
+        defaultInstanceId: executorSelection?.instanceId?.trim() ?? "",
+        defaultProvider: executorSelection?.provider?.trim() ?? "",
+        defaultModel: executorSelection?.model.trim() ?? "",
+        defaultModelOptions:
+          executorSelection?.modelOptions && executorSelection.modelOptions.length > 0
+            ? executorSelection.modelOptions.map((item) => ({ id: item.id, value: item.value }))
+            : [],
+        provider: executorSelection?.provider?.trim() ?? "",
+        model: executorSelection?.model.trim() ?? "",
+        permissionMode: "full",
         projectScope: { mode: "all" },
         memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
         enabled: true,
@@ -976,16 +1029,58 @@ function BotQuickCreateForm({
         ) : null}
 
         {/* Large centered Bot avatar preview (Grok Bot style) */}
-        <div className="relative flex flex-col items-center justify-center pt-1">
-          <div key={`${shape}:${color}`} className="cbc-preview-pop">
-            <ConfigurableBotCharacter
-              appearance={{ shape, color, accessory: "none" }}
-              state="idle"
-              active
-              phaseSeed="quick-create-preview"
-              size={112}
-              decorative
-            />
+        <div
+          className={`relative flex flex-col items-center justify-center rounded-2xl pt-1 transition-shadow ${
+            avatarDragging ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""
+          }`}
+          onDragOver={(event) => {
+            event.preventDefault();
+            if (!avatarDragging) setAvatarDragging(true);
+          }}
+          onDragLeave={() => setAvatarDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setAvatarDragging(false);
+            const file = event.dataTransfer.files?.[0];
+            if (!file) return;
+            setAvatarUploadError(null);
+            void processCustomBotAvatarFile(file, locale)
+              .then((processed) => {
+                setCustomAvatarUrl(processed.dataUrl);
+                setCustomAvatarAnimated(processed.animated);
+              })
+              .catch((err) => {
+                setAvatarUploadError(
+                  err instanceof Error
+                    ? err.message
+                    : t("Failed to process custom icon.", "处理自定义图标失败。"),
+                );
+              });
+          }}
+        >
+          <div
+            key={customAvatarUrl ? hashAvatarKey(customAvatarUrl) : `${shape}:${color}`}
+            className="cbc-preview-pop"
+          >
+            {customAvatarUrl ? (
+              <CustomBotCharacter
+                src={customAvatarUrl}
+                state="idle"
+                active
+                phaseSeed="quick-create-preview"
+                size={112}
+                decorative
+              />
+            ) : (
+              <ConfigurableBotCharacter
+                appearance={{ shape, color, accessory: "none" }}
+                state="idle"
+                active
+                phaseSeed="quick-create-preview"
+                size={112}
+                decorative
+              />
+            )}
           </div>
           <Tooltip>
             <TooltipTrigger
@@ -996,6 +1091,9 @@ function BotQuickCreateForm({
                   onClick={() => {
                     const nextShape = botShapes[Math.floor(Math.random() * botShapes.length)]?.id;
                     const nextColor = botColors[Math.floor(Math.random() * botColors.length)]?.id;
+                    setCustomAvatarUrl(null);
+                    setCustomAvatarAnimated(undefined);
+                    setAvatarUploadError(null);
                     if (nextShape) setShape(nextShape);
                     if (nextColor) setColor(nextColor);
                   }}
@@ -1027,7 +1125,7 @@ function BotQuickCreateForm({
         {/* Shape picker grid */}
         <div className="grid grid-cols-6 justify-items-center gap-2 px-2">
           {botShapes.map((item) => {
-            const selected = shape === item.id;
+            const selected = !customAvatarUrl && shape === item.id;
             return (
               <button
                 key={item.id}
@@ -1035,7 +1133,12 @@ function BotQuickCreateForm({
                 aria-label={item.id}
                 aria-pressed={selected}
                 data-bot-interactive=""
-                onClick={() => setShape(item.id)}
+                onClick={() => {
+                  setCustomAvatarUrl(null);
+                  setCustomAvatarAnimated(undefined);
+                  setAvatarUploadError(null);
+                  setShape(item.id);
+                }}
                 className={`flex size-12 cursor-pointer items-center justify-center rounded-2xl transition-colors ${
                   selected ? "bg-accent ring-2 ring-foreground/45" : "hover:bg-accent/55"
                 }`}
@@ -1054,14 +1157,19 @@ function BotQuickCreateForm({
         {/* Color swatch grid */}
         <div className="grid grid-cols-6 justify-items-center gap-3 px-6 pt-1">
           {botColors.map((item) => {
-            const selected = color === item.id;
+            const selected = !customAvatarUrl && color === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 aria-label={item.id}
                 aria-pressed={selected}
-                onClick={() => setColor(item.id)}
+                onClick={() => {
+                  setCustomAvatarUrl(null);
+                  setCustomAvatarAnimated(undefined);
+                  setAvatarUploadError(null);
+                  setColor(item.id);
+                }}
                 className={`size-6.5 cursor-pointer rounded-full transition-transform ${
                   selected
                     ? "scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background"
@@ -1073,33 +1181,44 @@ function BotQuickCreateForm({
           })}
         </div>
 
+        {/* Custom icon upload & AI prompt guide */}
+        <div className="border-t border-border/60 pt-3">
+          <BotAvatarCustomControls
+            compact
+            customAvatarUrl={customAvatarUrl}
+            customAvatarAnimated={customAvatarAnimated}
+            botName={name}
+            uploadError={avatarUploadError}
+            onUploadErrorChange={setAvatarUploadError}
+            onApplyCustomAvatar={(processed) => {
+              setCustomAvatarUrl(processed.dataUrl);
+              setCustomAvatarAnimated(processed.animated);
+            }}
+            onResetToBuiltIn={() => {
+              setCustomAvatarUrl(null);
+              setCustomAvatarAnimated(undefined);
+            }}
+          />
+        </div>
+
         {/* Default agent & model selector */}
         <div className="space-y-2 border-t border-border/60 pt-3">
-          <div className="flex items-center justify-between gap-3 px-1">
-            <span className="shrink-0 text-xs font-medium text-muted-foreground">
-              {t("Default Model", "默认模型")}
+          <div className="space-y-1.5 px-1">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("Default Agent & Model", "默认智能体与模型")}
             </span>
-            {activeInstanceId && modelOptionsByInstance ? (
-              <div className="min-w-0">
-                <ProviderModelPicker
-                  environmentId={primaryEnvironment?.environmentId ?? null}
-                  activeInstanceId={activeInstanceId}
-                  model={activeModel}
-                  lockedProvider={null}
-                  instanceEntries={entries}
-                  modelOptionsByInstance={modelOptionsByInstance}
-                  popupAlign="end"
-                  triggerAriaLabel={t("Select default model for this Bot", "选择该 Bot 的默认模型")}
-                  onInstanceModelChange={(instanceId, model) => {
-                    setOverrideSelection({ instanceId, model });
-                  }}
-                />
-              </div>
-            ) : (
-              <span className="truncate text-xs text-muted-foreground">
-                {resolvedModel.provider} · {resolvedModel.model}
-              </span>
-            )}
+            <ScheduleExecutorPicker
+              value={executorSelection}
+              onChange={setExecutorSelection}
+              triggerAriaLabel={t(
+                "Select default agent and model for this Bot",
+                "选择该 Bot 的默认智能体与模型",
+              )}
+              systemDefaultDescription={t(
+                "Follows the global default agent & model:",
+                "默认跟随系统智能体、模型与思考强度：",
+              )}
+            />
           </div>
 
           <p className="text-center text-[11px] text-muted-foreground">

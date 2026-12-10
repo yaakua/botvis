@@ -1,9 +1,10 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectIconOverride, ThreadId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Modal, Pressable, ScrollView, type TextInputInstance, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -13,13 +14,11 @@ import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useProjects } from "../../state/entities";
 import { useComposerDraft } from "../../state/use-composer-drafts";
 import { ActionPillButton } from "./ActionPillButton";
-import {
-  localizeBuiltInBotDescription,
-  resolveBotRoleLabel,
-  useBotvisMobileText,
-} from "./i18n";
+import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { localizeBuiltInBotDescription, resolveBotRoleLabel, useBotvisMobileText } from "./i18n";
 import {
   addInlineMention,
   clearSelectedProjectMentions,
@@ -34,7 +33,11 @@ import {
   toggleProjectMention,
   useSelectedProjectMentions,
 } from "./multiProjectComposer.logic";
-import { extractBotConversationIdFromThreadId, selectCoreProjectTags } from "./projectIdentity";
+import {
+  extractBotConversationIdFromThreadId,
+  normalizeProjectRootPath,
+  selectCoreProjectTags,
+} from "./projectIdentity";
 import { useBotManagedProjects, useBotvisWorkspaceSnapshot } from "./state";
 import type { BotRosterItem, ProjectInstance, Schedule } from "./types";
 
@@ -68,7 +71,11 @@ function parseMentionDeepLinkParams(url: string): {
 type MentionPickerTab = "projects" | "bots" | "schedules";
 
 function PickerProjectRow(props: {
+  readonly environmentId: EnvironmentId;
   readonly project: ProjectInstance;
+  readonly faviconPath?: string | null | undefined;
+  readonly projectIcon?: ProjectIconOverride | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
   readonly selected: boolean;
   readonly managed: boolean;
   readonly onToggle: () => void;
@@ -90,10 +97,15 @@ function PickerProjectRow(props: {
     >
       <View className="min-w-0 flex-1 gap-1">
         <View className="flex-row items-center gap-2">
-          <SymbolView
-            name="folder"
-            size={15}
-            tintColorClassName={props.selected ? "accent-primary-text" : "accent-icon-muted"}
+          <ProjectFavicon
+            environmentId={props.environmentId}
+            size={18}
+            projectTitle={props.project.name}
+            workspaceRoot={
+              props.workspaceRoot ?? props.project.workspaceRoot ?? props.project.realPath
+            }
+            faviconPath={props.faviconPath ?? props.project.userLogoRef ?? props.project.logoRef}
+            projectIcon={props.projectIcon}
           />
           <Text
             textRole="footnote"
@@ -165,8 +177,13 @@ function PickerBotRow(props: {
         props.mentioned ? "border-primary bg-primary/10" : "border-border-subtle bg-grouped-card",
       )}
     >
-      <View className="size-9 items-center justify-center rounded-xl bg-primary/12">
-        <SymbolView name="robot" size={18} tintColorClassName="accent-primary-text" />
+      <View className="size-9 items-center justify-center rounded-xl bg-subtle">
+        <BotvisMobileBotAvatar
+          botId={props.bot.id}
+          avatar={props.bot.avatar}
+          size={28}
+          state="idle"
+        />
       </View>
       <View className="min-w-0 flex-1 gap-0.5">
         <View className="flex-row items-center gap-2">
@@ -187,8 +204,7 @@ function PickerBotRow(props: {
           {(props.bot.description
             ? localizeBuiltInBotDescription(props.bot.description, t)
             : ""
-          ).trim() ||
-            t("Mention this Bot to collaborate or delegate", "提及此 Bot 协作或同步任务")}
+          ).trim() || t("Mention this Bot to collaborate or delegate", "提及此 Bot 协作或同步任务")}
         </Text>
       </View>
       <SymbolView
@@ -257,6 +273,27 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const selectedProjectNames = useSelectedProjectMentions(threadKey);
   const draft = useComposerDraft(threadKey);
   const snapshot = useBotvisWorkspaceSnapshot(props.environmentId);
+  const allWorkspaceProjects = useProjects();
+  const workspaceProjectByRoot = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        readonly workspaceRoot: string;
+        readonly faviconPath?: string | null | undefined;
+        readonly projectIcon?: ProjectIconOverride | null | undefined;
+      }
+    >();
+    for (const wp of allWorkspaceProjects) {
+      if (wp.environmentId !== props.environmentId) continue;
+      const key = normalizeProjectRootPath(wp.workspaceRoot);
+      if (key) map.set(key, wp);
+    }
+    return map;
+  }, [allWorkspaceProjects, props.environmentId]);
+  const resolveWorkspaceProjectMeta = (project: ProjectInstance) =>
+    workspaceProjectByRoot.get(normalizeProjectRootPath(project.workspaceRoot)) ??
+    workspaceProjectByRoot.get(normalizeProjectRootPath(project.realPath)) ??
+    null;
 
   const [pickerVisible, setPickerVisible] = useState(props.mentionPicker === "1");
   const [activeTab, setActiveTab] = useState<MentionPickerTab>("projects");
@@ -642,15 +679,22 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                     />
                   ) : (
                     <>
-                      {filteredManagedProjects.map((project) => (
-                        <PickerProjectRow
-                          key={project.id}
-                          project={project}
-                          managed
-                          selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
-                          onToggle={() => handleToggleProject(project.name)}
-                        />
-                      ))}
+                      {filteredManagedProjects.map((project) => {
+                        const meta = resolveWorkspaceProjectMeta(project);
+                        return (
+                          <PickerProjectRow
+                            key={project.id}
+                            environmentId={props.environmentId}
+                            project={project}
+                            workspaceRoot={meta?.workspaceRoot}
+                            faviconPath={meta?.faviconPath}
+                            projectIcon={meta?.projectIcon}
+                            managed
+                            selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
+                            onToggle={() => handleToggleProject(project.name)}
+                          />
+                        );
+                      })}
 
                       {filteredUnmanagedProjects.length > 0 ? (
                         <>
@@ -660,15 +704,22 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                           >
                             {t("Other Workspace Projects", "其他工作区项目")}
                           </Text>
-                          {filteredUnmanagedProjects.map((project) => (
-                            <PickerProjectRow
-                              key={project.id}
-                              project={project}
-                              managed={false}
-                              selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
-                              onToggle={() => handleToggleProject(project.name)}
-                            />
-                          ))}
+                          {filteredUnmanagedProjects.map((project) => {
+                            const meta = resolveWorkspaceProjectMeta(project);
+                            return (
+                              <PickerProjectRow
+                                key={project.id}
+                                environmentId={props.environmentId}
+                                project={project}
+                                workspaceRoot={meta?.workspaceRoot}
+                                faviconPath={meta?.faviconPath}
+                                projectIcon={meta?.projectIcon}
+                                managed={false}
+                                selected={selectedNameKeys.has(project.name.trim().toLowerCase())}
+                                onToggle={() => handleToggleProject(project.name)}
+                              />
+                            );
+                          })}
                         </>
                       ) : null}
                     </>

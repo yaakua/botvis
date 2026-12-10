@@ -151,12 +151,16 @@ interface ScheduleExecutorPickerProps {
   readonly value: ScheduleExecutorSelection | null;
   readonly onChange: (next: ScheduleExecutorSelection | null) => void;
   readonly disabled?: boolean | undefined;
+  readonly triggerAriaLabel?: string | undefined;
+  readonly systemDefaultDescription?: string | undefined;
 }
 
 export function ScheduleExecutorPicker({
   value,
   onChange,
   disabled = false,
+  triggerAriaLabel,
+  systemDefaultDescription,
 }: ScheduleExecutorPickerProps) {
   const t = useBotvisText();
   const resolveMessage = useMessages();
@@ -294,10 +298,11 @@ export function ScheduleExecutorPicker({
       {!isCustom ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
           <span>
-            {t(
-              "Automatically uses the global default agent & model at run time:",
-              "运行时自动跟随系统默认智能体与模型：",
-            )}
+            {systemDefaultDescription ??
+              t(
+                "Automatically uses the global default agent & model at run time:",
+                "运行时自动跟随系统默认智能体与模型：",
+              )}
           </span>
           <ScheduleExecutorBadge
             selection={null}
@@ -320,10 +325,10 @@ export function ScheduleExecutorPicker({
             triggerSuffix={effort.suffix}
             triggerDetail={effort.detail}
             effortColumn={<ComposerEffortColumn traits={traitsInput} />}
-            triggerAriaLabel={t(
-              "Select agent and model for schedule",
-              "选择定时任务的智能体与模型",
-            )}
+            triggerAriaLabel={
+              triggerAriaLabel ??
+              t("Select agent and model for schedule", "选择定时任务的智能体与模型")
+            }
             onInstanceModelChange={(instanceId, model) => {
               const nextEntry = ctx.entries.find(
                 (entry) => String(entry.instanceId) === String(instanceId),

@@ -46,9 +46,9 @@ export function secretProviderUses(
     value: unknown,
   ): ReadonlyArray<SecretProviderUse> => {
     const labels = new Map(
-      deriveProviderSettingsFields(definition, undefined, resolve).map(
-        (field) => [field.key, field.label] as const,
-      ),
+      deriveProviderSettingsFields(definition, undefined, resolve, {
+        includeConditionallyHidden: true,
+      }).map((field) => [field.key, field.label] as const),
     );
     return secretReferencesInSettings(definition.settingsSchema, value).flatMap(
       ({ field, key, reference }) =>

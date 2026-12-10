@@ -1,3 +1,4 @@
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -29,6 +30,12 @@ export function homeListFilterEnvironments(environments: ReadonlyArray<Workspace
 export interface HomeListFilterMenuProject {
   readonly key: string;
   readonly label: string;
+  readonly representative?: EnvironmentProject | undefined;
+  readonly isScratch?: boolean | undefined;
+  readonly sessionCount?: number | undefined;
+  readonly activeCount?: number | undefined;
+  readonly abnormalCount?: number | undefined;
+  readonly unreadCount?: number | undefined;
 }
 
 export function buildHomeListFilterMenuItems(

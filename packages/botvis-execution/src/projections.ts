@@ -182,6 +182,28 @@ function normalizeBotStarterPrompts(raw: unknown): BotStarterPrompt[] {
   return prompts;
 }
 
+function normalizeBotModelOptions(
+  raw: unknown,
+): ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const normalized: Array<{ readonly id: string; readonly value: string | boolean }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as { id?: unknown; value?: unknown };
+    const id = typeof record.id === "string" ? record.id.trim() : "";
+    const value = record.value;
+    if (!id || (typeof value !== "string" && typeof value !== "boolean")) continue;
+    normalized.push({ id, value });
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function normalizeOptionalString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function rowToBot(row: Record<string, unknown>): BotProfile {
   const allowedRootGroupIds = parseJson<string[]>(row.allowed_root_group_ids, []);
   const allowedTags = parseJson<string[]>(row.allowed_tags, []);
@@ -190,16 +212,13 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
     row.memory_policy_json,
     null,
   );
-  const provider = row.default_provider
-    ? String(row.default_provider)
-    : row.provider
-      ? String(row.provider)
-      : undefined;
-  const model = row.default_model
-    ? String(row.default_model)
-    : row.model
-      ? String(row.model)
-      : undefined;
+  const defaultInstanceId = normalizeOptionalString(row.default_instance_id) ?? null;
+  const provider =
+    normalizeOptionalString(row.default_provider) ?? normalizeOptionalString(row.provider);
+  const model = normalizeOptionalString(row.default_model) ?? normalizeOptionalString(row.model);
+  const defaultModelOptions = normalizeBotModelOptions(
+    parseJson<unknown>(row.default_model_options_json, []),
+  );
   const skillIds = parseJson<string[]>(row.skill_ids, parseJson<string[]>(row.skills, []));
   const starterPrompts = normalizeBotStarterPrompts(parseJson<unknown>(row.starter_prompts, []));
   return {
@@ -216,8 +235,10 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
     projectScope: normalizeBotProjectScope(parsedScope, allowedRootGroupIds, allowedTags),
     skillIds,
     memoryPolicy: normalizeBotMemoryPolicy(parsedMemoryPolicy),
+    defaultInstanceId,
     defaultProvider: provider,
     defaultModel: model,
+    ...(defaultModelOptions ? { defaultModelOptions } : {}),
     policyRef: row.policy_ref ? String(row.policy_ref) : null,
     tags: parseJson<string[]>(row.tags, []),
     capabilities: parseJson<string[]>(row.capabilities, []),
@@ -543,8 +564,11 @@ export class BotvisProjectionsStore {
   saveBot(bot: BotProfile): BotProfile {
     const existing = this.getBot(bot.id);
     const nowIso = this.now().toISOString();
-    const provider = bot.defaultProvider ?? bot.provider;
-    const model = bot.defaultModel ?? bot.model;
+    const defaultInstanceId = normalizeOptionalString(bot.defaultInstanceId) ?? null;
+    const provider =
+      normalizeOptionalString(bot.defaultProvider) ?? normalizeOptionalString(bot.provider);
+    const model = normalizeOptionalString(bot.defaultModel) ?? normalizeOptionalString(bot.model);
+    const defaultModelOptions = normalizeBotModelOptions(bot.defaultModelOptions);
     const projectScope = normalizeBotProjectScope(
       bot.projectScope,
       bot.allowedRootGroupIds,
@@ -559,10 +583,12 @@ export class BotvisProjectionsStore {
       ...bot,
       chatIntro,
       starterPrompts,
+      defaultInstanceId,
       provider,
       model,
       defaultProvider: provider,
       defaultModel: model,
+      defaultModelOptions,
       projectScope,
       memoryPolicy,
       skillIds,
@@ -573,8 +599,8 @@ export class BotvisProjectionsStore {
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_provider, default_model, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -588,8 +614,10 @@ export class BotvisProjectionsStore {
           project_scope_json = excluded.project_scope_json,
           skill_ids = excluded.skill_ids,
           memory_policy_json = excluded.memory_policy_json,
+          default_instance_id = excluded.default_instance_id,
           default_provider = excluded.default_provider,
           default_model = excluded.default_model,
+          default_model_options_json = excluded.default_model_options_json,
           policy_ref = excluded.policy_ref,
           tags = excluded.tags,
           capabilities = excluded.capabilities,
@@ -618,8 +646,10 @@ export class BotvisProjectionsStore {
         JSON.stringify(projectScope),
         JSON.stringify(skillIds),
         JSON.stringify(memoryPolicy),
+        defaultInstanceId,
         provider ?? null,
         model ?? null,
+        JSON.stringify(defaultModelOptions ?? []),
         stored.policyRef ?? null,
         JSON.stringify(stored.tags ?? []),
         JSON.stringify(stored.capabilities ?? []),
@@ -629,7 +659,7 @@ export class BotvisProjectionsStore {
         JSON.stringify(stored.allowedTags ?? projectScope.tags ?? []),
         JSON.stringify(stored.toolWhitelist ?? []),
         JSON.stringify(skillIds),
-        stored.permissionMode ?? "workspace_write",
+        stored.permissionMode ?? "full",
         JSON.stringify(stored.triggerStatuses ?? []),
         stored.fallbackBotId ?? null,
         stored.createdAt ?? nowIso,
@@ -645,29 +675,52 @@ export class BotvisProjectionsStore {
     return row ? rowToBot(row) : null;
   }
 
-  updateBot(botId: string, patch: Partial<Omit<BotProfile, "id" | "createdAt">>): BotProfile {
+  updateBot(
+    botId: string,
+    patch: Partial<
+      Omit<
+        BotProfile,
+        "id" | "createdAt" | "defaultProvider" | "defaultModel" | "provider" | "model"
+      >
+    > & {
+      defaultProvider?: string | null | undefined;
+      defaultModel?: string | null | undefined;
+      provider?: string | null | undefined;
+      model?: string | null | undefined;
+    },
+  ): BotProfile {
     const current = this.getBot(botId);
     if (!current) throw new Error(`Bot "${botId}" not found`);
+    const nextInstanceId =
+      patch.defaultInstanceId !== undefined
+        ? (normalizeOptionalString(patch.defaultInstanceId) ?? null)
+        : (current.defaultInstanceId ?? null);
     const nextProvider =
       patch.defaultProvider !== undefined
-        ? patch.defaultProvider
+        ? normalizeOptionalString(patch.defaultProvider)
         : patch.provider !== undefined
-          ? patch.provider
+          ? normalizeOptionalString(patch.provider)
           : (current.defaultProvider ?? current.provider);
     const nextModel =
       patch.defaultModel !== undefined
-        ? patch.defaultModel
+        ? normalizeOptionalString(patch.defaultModel)
         : patch.model !== undefined
-          ? patch.model
+          ? normalizeOptionalString(patch.model)
           : (current.defaultModel ?? current.model);
+    const nextModelOptions =
+      patch.defaultModelOptions !== undefined
+        ? normalizeBotModelOptions(patch.defaultModelOptions)
+        : current.defaultModelOptions;
     return this.saveBot({
       ...current,
       ...patch,
       id: current.id,
+      defaultInstanceId: nextInstanceId,
       provider: nextProvider,
       model: nextModel,
       defaultProvider: nextProvider,
       defaultModel: nextModel,
+      defaultModelOptions: nextModelOptions,
       projectScope: patch.projectScope ?? current.projectScope,
       memoryPolicy: patch.memoryPolicy
         ? normalizeBotMemoryPolicy({ ...current.memoryPolicy, ...patch.memoryPolicy })

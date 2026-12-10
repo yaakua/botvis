@@ -28,6 +28,7 @@ export type ThreadActionMenuId =
   | "copy-path"
   | "copy-branch"
   | "copy-thread"
+  | "copy-native-session-id"
   | "copy-thread-id"
   | "archive"
   | "delete"
@@ -127,6 +128,11 @@ export interface ThreadActionMenuState {
     readonly icon?: string;
     readonly children?: ReadonlyArray<ContextMenuItem<`feature:${string}`>>;
   }>;
+  /** Native provider session ID of the active provider thread, when available. */
+  readonly nativeSession?: {
+    readonly id: string;
+    readonly providerLabel: string;
+  } | null;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
@@ -145,6 +151,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "copy-path",
     "copy-branch",
     "copy-thread",
+    "copy-native-session-id",
     "copy-thread-id",
   ].includes(action);
 }
@@ -305,7 +312,22 @@ export function buildThreadActionMenuItems(
           label: resolve(msg("Thread", { $context: "copy the thread contents" })),
           icon: "message-square",
         },
-        { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
+        ...(state.nativeSession
+          ? [
+              {
+                id: "copy-native-session-id" as const,
+                label: resolve(
+                  msg("{provider} session ID", { provider: state.nativeSession.providerLabel }),
+                ),
+                icon: "hash",
+              },
+            ]
+          : []),
+        {
+          id: "copy-thread-id",
+          label: state.nativeSession ? resolve(msg("Botvis thread ID")) : resolve(msg("Thread ID")),
+          icon: "hash",
+        },
       ],
     },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },

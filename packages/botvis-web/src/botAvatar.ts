@@ -16,8 +16,30 @@ const DEFAULT_COLOR: BotColor = "red";
 
 export const BOTVIS_BRAND_AVATAR = "brand:botvis" as const;
 
+export const MAX_CUSTOM_BOT_AVATAR_URL_LENGTH = 2_400_000;
+
+const CUSTOM_BOT_AVATAR_DATA_URL_RE =
+  /^data:image\/(?:png|webp|gif|jpeg|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+export type CustomBotAvatarDataUrl = `data:image/${string}`;
+
+export function isCustomBotAvatar(
+  avatar: string | null | undefined,
+): avatar is CustomBotAvatarDataUrl {
+  if (typeof avatar !== "string") return false;
+  if (avatar.length === 0 || avatar.length > MAX_CUSTOM_BOT_AVATAR_URL_LENGTH) return false;
+  return CUSTOM_BOT_AVATAR_DATA_URL_RE.test(avatar);
+}
+
+export function getCustomBotAvatarMimeType(avatar: string | null | undefined): string | null {
+  if (!isCustomBotAvatar(avatar)) return null;
+  const semiIdx = avatar.indexOf(";");
+  return semiIdx > 5 ? avatar.slice(5, semiIdx) : null;
+}
+
 export function isBotvisBrandAvatar(avatar: string | null | undefined, seed: string): boolean {
   if (avatar === BOTVIS_BRAND_AVATAR) return true;
+  if (isCustomBotAvatar(avatar)) return false;
   if (avatar && avatar.includes(":")) return false;
   return seed === "bot-default";
 }
@@ -38,7 +60,7 @@ export function resolveBotAppearance(
   avatar: string | null | undefined,
   seed: string,
 ): BotAppearance {
-  if (avatar && avatar.includes(":")) {
+  if (avatar && !isCustomBotAvatar(avatar) && avatar.includes(":")) {
     const [rawShape, rawColor] = avatar.split(":");
     const shape = rawShape && SHAPE_IDS.has(rawShape) ? (rawShape as BotShape) : DEFAULT_SHAPE;
     const color = rawColor && COLOR_IDS.has(rawColor) ? (rawColor as BotColor) : DEFAULT_COLOR;

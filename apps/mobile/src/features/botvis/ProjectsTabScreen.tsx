@@ -392,28 +392,28 @@ export function ProjectsTabScreen(
               {totalAbnormalSessions > 0 ? (
                 <StatusPill
                   size="compact"
-                  dotClassName="bg-[#e54826]"
+                  dotClassName="bg-adaptive-amber-700-400"
                   label={t(`Alert ${totalAbnormalSessions}`, `待处理 ${totalAbnormalSessions}`)}
-                  pillClassName="bg-[#e54826]/15"
-                  textClassName="text-[#e54826]"
+                  pillClassName="bg-adaptive-amber-500-a12-a16"
+                  textClassName="text-adaptive-amber-700-300"
                 />
               ) : null}
               {totalActiveSessions > 0 ? (
                 <StatusPill
                   size="compact"
-                  dotClassName="bg-emerald-500"
+                  dotClassName="bg-adaptive-sky-600-400"
                   label={t(`Running ${totalActiveSessions}`, `运行中 ${totalActiveSessions}`)}
-                  pillClassName="bg-emerald-500/15"
-                  textClassName="text-emerald-500"
+                  pillClassName="bg-adaptive-sky-500-a12-a16"
+                  textClassName="text-adaptive-sky-700-300"
                 />
               ) : null}
               {totalUnreadSessions > 0 ? (
                 <StatusPill
                   size="compact"
-                  dotClassName="bg-sky-500"
+                  dotClassName="bg-adaptive-emerald-600-400"
                   label={t(`Unread ${totalUnreadSessions}`, `未读 ${totalUnreadSessions}`)}
-                  pillClassName="bg-sky-500/15"
-                  textClassName="text-sky-500"
+                  pillClassName="bg-adaptive-emerald-500-a12-a16"
+                  textClassName="text-adaptive-emerald-700-300"
                 />
               ) : null}
             </View>
@@ -491,32 +491,44 @@ export function ProjectsTabScreen(
                         {item.project.title}
                       </Text>
                       {item.abnormalCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-[#e54826]/15 px-1.5 py-0.5">
-                          <View className="size-1.5 rounded-full bg-[#e54826]" />
-                          <Text textRole="micro" className="font-t3-semibold text-[#e54826]">
+                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-adaptive-amber-700-300"
+                          >
                             {item.abnormalCount}
                           </Text>
                         </View>
                       ) : null}
                       {item.activeCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5">
-                          <View className="size-1.5 rounded-full bg-emerald-500" />
-                          <Text textRole="micro" className="font-t3-semibold text-emerald-500">
+                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-adaptive-sky-700-300"
+                          >
                             {item.activeCount}
                           </Text>
                         </View>
                       ) : null}
                       {item.unreadCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-sky-500/15 px-1.5 py-0.5">
-                          <View className="size-1.5 rounded-full bg-sky-500" />
-                          <Text textRole="micro" className="font-t3-semibold text-sky-500">
+                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                          <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-adaptive-emerald-700-300"
+                          >
                             {item.unreadCount}
                           </Text>
                         </View>
                       ) : null}
                     </View>
                     {compactSubtitle.length > 0 ? (
-                      <Text className="font-mono text-2xs text-foreground-tertiary" numberOfLines={1}>
+                      <Text
+                        className="font-mono text-2xs text-foreground-tertiary"
+                        numberOfLines={1}
+                      >
                         {compactSubtitle}
                       </Text>
                     ) : null}

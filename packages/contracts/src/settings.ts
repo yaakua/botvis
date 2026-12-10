@@ -416,7 +416,7 @@ export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination
 
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
-    Schema.withDecodingDefault(Effect.succeed("off" as const)),
+    Schema.withDecodingDefault(Effect.succeed("notifications" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
@@ -661,10 +661,16 @@ export interface ProviderSettingsFormOption {
   readonly label: string;
 }
 
+export interface ProviderSettingsFormVisibility {
+  readonly field: string;
+  readonly values: readonly string[];
+}
+
 export interface ProviderSettingsFormAnnotation {
   readonly control?: ProviderSettingsFormControl | undefined;
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
+  readonly visibleWhen?: ProviderSettingsFormVisibility | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
@@ -916,6 +922,7 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         providerSettingsForm: {
           control: "password",
           placeholder: "Optional",
+          visibleWhen: { field: "authMethod", values: ["gemini-api-key", "agent-platform"] },
           clearWhenEmpty: "omit",
         },
       }),
@@ -926,7 +933,11 @@ export const AntigravitySettings = makeProviderSettingsSchema(
         title: "GCP project",
         description:
           "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
-        providerSettingsForm: { placeholder: "my-project-id", clearWhenEmpty: "omit" },
+        providerSettingsForm: {
+          placeholder: "my-project-id",
+          visibleWhen: { field: "authMethod", values: ["oauth-business", "agent-platform"] },
+          clearWhenEmpty: "omit",
+        },
       }),
     ),
     gcpLocation: TrimmedString.pipe(
@@ -934,7 +945,11 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "GCP location",
         description: "Region for Gemini Enterprise or Agent Platform.",
-        providerSettingsForm: { placeholder: "us-central1", clearWhenEmpty: "omit" },
+        providerSettingsForm: {
+          placeholder: "us-central1",
+          visibleWhen: { field: "authMethod", values: ["oauth-business", "agent-platform"] },
+          clearWhenEmpty: "omit",
+        },
       }),
     ),
     binaryPath: TrimmedString.pipe(

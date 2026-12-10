@@ -1171,6 +1171,16 @@ export interface DesktopInterruptedTasksSnapshot {
   readonly tasks: readonly DesktopRunningTaskItem[];
 }
 
+export type DesktopNotificationPermission = "granted" | "denied" | "default" | "unsupported";
+
+export interface DesktopNotificationInput {
+  readonly id: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly subtitle?: string;
+  readonly silent?: boolean;
+}
+
 export interface DesktopBridge {
   getAppBranding: () => DesktopAppBranding | null;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */
@@ -1178,6 +1188,11 @@ export interface DesktopBridge {
   getPathForFile: (file: File) => string;
   getClientPlatform: () => string;
   restartAudioService?: () => Promise<boolean>;
+  getNotificationPermission?: () => Promise<DesktopNotificationPermission>;
+  requestNotificationPermission?: () => Promise<DesktopNotificationPermission>;
+  showNotification?: (input: DesktopNotificationInput) => Promise<boolean>;
+  closeNotification?: (id: string) => Promise<void>;
+  onNotificationClick?: (listener: (id: string) => void) => () => void;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
   setTrayUnreadState?: (state: DesktopTrayUnreadState) => Promise<void>;

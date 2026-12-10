@@ -324,8 +324,10 @@ describe("resolveIdleCompaction", () => {
 });
 
 describe("ClientSettings notifications", () => {
-  it("requires opt-in when existing settings omit notification preferences", () => {
-    expect(decodeClientSettings({}).notificationMode).toBe("off");
+  it("defaults desktop notifications on and allows turning them off", () => {
+    expect(decodeClientSettings({}).notificationMode).toBe("notifications");
+    expect(decodeClientSettings({ notificationMode: "off" }).notificationMode).toBe("off");
+    expect(decodeClientSettingsPatch({ notificationMode: "off" }).notificationMode).toBe("off");
     expect(decodeClientSettings({}).inAppNotificationsEnabled).toBe(false);
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("inAppNotificationsEnabled");
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("notificationMode");

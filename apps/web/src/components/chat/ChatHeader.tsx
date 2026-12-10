@@ -11,7 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, CopyIcon, HashIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -22,10 +22,13 @@ import {
 } from "react";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
+import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { toastManager } from "../ui/toast";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
+import { formatSessionIdPreview, type ThreadNativeSessionInfo } from "~/lib/threadSessionId";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
@@ -54,6 +57,7 @@ interface ChatHeaderProps {
   activeThreadId: ThreadId;
   activeThreadTitle: string;
   activeThreadLinkOrigin?: string | null | undefined;
+  activeNativeSession?: ThreadNativeSessionInfo | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
@@ -79,6 +83,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadId,
   activeThreadTitle,
   activeThreadLinkOrigin,
+  activeNativeSession,
   isServerThread,
   activeProject,
   parentThreadLink,
@@ -210,6 +215,50 @@ export const ChatHeader = memo(function ChatHeader({
     onFind: onFindInThread,
     canShareWithGuest,
   });
+  const { copyToClipboard: copyNativeSessionId, isCopied: isNativeSessionCopied } =
+    useCopyToClipboard<{ sessionId: string; providerLabel: string }>({
+      onCopy: ({ sessionId, providerLabel }) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt("Copied {provider} session ID", { provider: providerLabel }),
+            description: sessionId,
+          }),
+        );
+      },
+      onError: (error) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Failed to copy session ID"),
+            description: errorToastDescription(error),
+          }),
+        );
+      },
+    });
+  const { copyToClipboard: copyThreadId, isCopied: isThreadIdCopied } = useCopyToClipboard<{
+    threadId: ThreadId;
+  }>({
+    onCopy: ({ threadId }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt("Copied Botvis thread ID"),
+          description: threadId,
+        }),
+      );
+    },
+    onError: (error) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Failed to copy thread ID"),
+          description: errorToastDescription(error),
+        }),
+      );
+    },
+  });
+  const isSessionIdCopied = isNativeSessionCopied || isThreadIdCopied;
   const openMenuFromTitle = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (isTrailingDoubleClick(event.detail)) return;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -407,6 +456,62 @@ export const ChatHeader = memo(function ChatHeader({
               <TooltipPopup side="top">{activeThreadTitle}</TooltipPopup>
             </Tooltip>
           )}
+          {isServerThread && renamingTitle === null ? (
+            <Menu>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <MenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={gt("Copy session ID")}
+                          data-testid="copy-session-id-trigger"
+                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [-webkit-app-region:no-drag]"
+                        />
+                      }
+                    />
+                  }
+                >
+                  {isSessionIdCopied ? (
+                    <CheckIcon aria-hidden className="size-3.5 text-success" />
+                  ) : (
+                    <CopyIcon aria-hidden className="size-3.5" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{gt("Copy session ID")}</TooltipPopup>
+              </Tooltip>
+              <MenuPopup align="start">
+                {activeNativeSession ? (
+                  <MenuItem
+                    onClick={() =>
+                      copyNativeSessionId(activeNativeSession.id, {
+                        sessionId: activeNativeSession.id,
+                        providerLabel: activeNativeSession.providerLabel,
+                      })
+                    }
+                  >
+                    <HashIcon className="size-3.5" />
+                    <span>
+                      {gt("{provider} session ID", {
+                        provider: activeNativeSession.providerLabel,
+                      })}
+                    </span>
+                    <MenuItemDetail>
+                      {formatSessionIdPreview(activeNativeSession.id)}
+                    </MenuItemDetail>
+                  </MenuItem>
+                ) : null}
+                <MenuItem
+                  onClick={() => copyThreadId(activeThreadId, { threadId: activeThreadId })}
+                >
+                  <HashIcon className="size-3.5" />
+                  <span>{activeNativeSession ? gt("Botvis thread ID") : gt("Thread ID")}</span>
+                  <MenuItemDetail>{formatSessionIdPreview(activeThreadId)}</MenuItemDetail>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
           {isServerThread ? (
             <ProductChatHeaderAccessory
               environmentId={activeThreadEnvironmentId}

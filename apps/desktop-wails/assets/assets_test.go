@@ -26,6 +26,14 @@ func TestBridgeScriptStubPayloadsMatchContracts(t *testing.T) {
 			name: "startScreencast returns PreviewCaptureFailureEncoded",
 			want: `stage: "recording-start"`,
 		},
+		{
+			name: "receiveProviderAuthCallback uses desktop IPC",
+			want: `ipcPost("receiveProviderAuthCallback"`,
+		},
+		{
+			name: "cancelProviderAuthCallback uses desktop IPC",
+			want: `ipcPost("cancelProviderAuthCallback"`,
+		},
 	}
 
 	for _, tc := range checks {

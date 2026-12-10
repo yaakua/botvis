@@ -1,6 +1,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMemo, useState } from "react";
 
+import { useProjects } from "../../state/entities";
 import {
   buildMobileBotvisComposerRecipients,
   isBotModeThreadId,
@@ -25,6 +26,14 @@ export function useMobileBotvisComposerRecipients(input: {
   const isBotMode = isBotModeThreadId(rawThreadId);
 
   const snapshot = useBotvisWorkspaceSnapshot(input.environmentId);
+  const allWorkspaceProjects = useProjects();
+  const environmentWorkspaceProjects = useMemo(
+    () =>
+      input.environmentId === null
+        ? []
+        : allWorkspaceProjects.filter((project) => project.environmentId === input.environmentId),
+    [allWorkspaceProjects, input.environmentId],
+  );
 
   const resolvedBot = useMemo(() => {
     if (!isBotMode || !rawThreadId) return null;
@@ -62,12 +71,14 @@ export function useMobileBotvisComposerRecipients(input: {
             currentBotId: resolvedBot?.id ?? null,
             bots: snapshot.bots,
             projects: snapshot.projects,
+            workspaceProjects: environmentWorkspaceProjects,
             managedProjectIds,
             schedules: snapshot.schedules,
             locale,
             now,
           }),
     [
+      environmentWorkspaceProjects,
       input.currentProjectId,
       input.currentProjectWorkspaceRoot,
       input.environmentId,

@@ -421,8 +421,13 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
   await screen.getByRole("button", { name: "Choose model" }).click();
 
   // Two Codex accounts collapse into a single Codex icon alongside Favorites and Claude.
-  const sidebarButtons = document.querySelectorAll("[data-model-picker-sidebar] button");
-  expect(sidebarButtons.length).toBe(3);
+  const providerButtons = document.querySelectorAll(
+    "[data-model-picker-sidebar] [data-model-picker-provider] button",
+  );
+  expect(providerButtons.length).toBe(3);
+  await expect
+    .element(page.getByRole("button", { name: "Agent settings", exact: true }))
+    .toBeVisible();
 
   const accountTrigger = page.getByRole("button", { name: "Switch account for Codex" });
   await expect.element(accountTrigger.getByText("alpha@example.com")).toBeVisible();
@@ -433,4 +438,9 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
   await expect
     .element(screen.getByRole("status", { name: "Active instance" }))
     .toHaveTextContent("codex_backup");
+
+  await page.getByRole("button", { name: "Agent settings", exact: true }).click();
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-model-picker-content]")).toBeNull();
+  });
 });

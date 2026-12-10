@@ -1,8 +1,12 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId, type AuthClientSession } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildConnectedDevicesList,
+  buildFallbackPhonePairingResult,
   buildHostSwitcherState,
+  parseGatewayConnectedDevices,
   resolveHostStatusLabel,
   type HostSwitcherSourceEnvironment,
 } from "./SidebarHostSwitcher.logic";
@@ -117,5 +121,169 @@ describe("resolveHostStatusLabel", () => {
     ["connected", false, "已停用"],
   ] as const)("maps (%s, enabled=%s) -> %s", (phase, enabled, expected) => {
     expect(resolveHostStatusLabel(phase, enabled)).toBe(expected);
+  });
+});
+
+function makeUpstreamSession(
+  overrides: Omit<Partial<AuthClientSession>, "sessionId"> & { sessionId: string },
+): AuthClientSession {
+  const now = DateTime.makeUnsafe("2026-12-10T03:00:00.000Z");
+  return {
+    sessionId: AuthSessionId.make(overrides.sessionId),
+    subject: overrides.subject ?? "remote-device",
+    scopes: overrides.scopes ?? [],
+    method: overrides.method ?? "bearer-access-token",
+    client: overrides.client ?? {
+      deviceType: "mobile",
+      os: "iOS",
+      label: "iPhone 16 Pro",
+    },
+    issuedAt: overrides.issuedAt ?? now,
+    expiresAt: overrides.expiresAt ?? now,
+    lastConnectedAt: overrides.lastConnectedAt ?? now,
+    connected: overrides.connected ?? true,
+    current: overrides.current ?? false,
+  };
+}
+
+describe("parseGatewayConnectedDevices", () => {
+  it("parses active non-current gateway devices and filters out revoked/current entries", () => {
+    const devices = parseGatewayConnectedDevices({
+      devices: [
+        {
+          id: "sess-current",
+          sessionId: "sess-current",
+          deviceType: "desktop",
+          clientLabel: "This Mac",
+          connected: true,
+          current: true,
+        },
+        {
+          id: "sess-revoked",
+          sessionId: "sess-revoked",
+          deviceType: "mobile",
+          clientLabel: "Old iPhone",
+          revokedAt: "2026-12-09T10:00:00Z",
+          connected: false,
+          current: false,
+        },
+        {
+          id: "sess-phone",
+          sessionId: "sess-phone",
+          deviceType: "iOS",
+          clientLabel: "My iPhone",
+          os: "iOS 18",
+          ipAddress: "192.168.1.20",
+          connected: true,
+          current: false,
+          lastConnectedAt: "2026-12-10T02:00:00Z",
+        },
+        {
+          id: "sess-ipad",
+          sessionId: "sess-ipad",
+          deviceType: "iPad",
+          os: "iPadOS",
+          browser: "Safari",
+          connected: false,
+          current: false,
+        },
+      ],
+    });
+
+    expect(devices).toHaveLength(2);
+    expect(devices[0]).toMatchObject({
+      sessionId: "sess-phone",
+      source: "gateway",
+      label: "My iPhone",
+      detail: "iOS 18 · 192.168.1.20",
+      deviceType: "mobile",
+      connected: true,
+      statusLabel: "在线",
+    });
+    expect(devices[1]).toMatchObject({
+      sessionId: "sess-ipad",
+      source: "gateway",
+      label: "iPadOS · Safari",
+      detail: null,
+      deviceType: "tablet",
+      connected: false,
+      statusLabel: "已配对",
+    });
+  });
+});
+
+describe("buildConnectedDevicesList", () => {
+  it("merges upstream and gateway sessions, deduplicates by sessionId, excludes current, and sorts online & mobile first", () => {
+    const upstreamSessions = [
+      makeUpstreamSession({
+        sessionId: "sess-self",
+        current: true,
+        connected: true,
+        client: { deviceType: "desktop", label: "Current Browser" },
+      }),
+      makeUpstreamSession({
+        sessionId: "sess-desktop-online",
+        connected: true,
+        client: { deviceType: "desktop", label: "Office Browser", os: "macOS" },
+      }),
+      makeUpstreamSession({
+        sessionId: "sess-phone-offline",
+        connected: false,
+        client: { deviceType: "mobile", label: "Backup Android", os: "Android" },
+      }),
+      makeUpstreamSession({
+        sessionId: "sess-shared",
+        connected: true,
+        client: { deviceType: "mobile", label: "Primary iPhone", os: "iOS" },
+      }),
+    ];
+
+    const gatewayDevices = parseGatewayConnectedDevices({
+      devices: [
+        {
+          sessionId: "sess-shared",
+          deviceType: "mobile",
+          clientLabel: "Duplicate Gateway Entry",
+          connected: true,
+          current: false,
+        },
+        {
+          sessionId: "sess-gateway-only",
+          deviceType: "tablet",
+          clientLabel: "Studio iPad",
+          connected: true,
+          current: false,
+        },
+      ],
+    });
+
+    const list = buildConnectedDevicesList({ upstreamSessions, gatewayDevices });
+
+    expect(list.map((d) => d.sessionId)).toEqual([
+      "sess-shared",
+      "sess-gateway-only",
+      "sess-desktop-online",
+      "sess-phone-offline",
+    ]);
+    expect(list[0]?.source).toBe("upstream");
+    expect(list[0]?.label).toBe("Primary iPhone");
+    expect(list[1]?.source).toBe("gateway");
+  });
+});
+
+describe("buildFallbackPhonePairingResult", () => {
+  it("builds a botvis://pair QR payload with encoded pairing URL", () => {
+    const result = buildFallbackPhonePairingResult({
+      credential: "ABCD1234EFGH5678",
+      expiresAt: "2026-12-10T04:00:00.000Z",
+      baseUrl: "http://192.168.1.5:3773/",
+    });
+
+    expect(result.code).toBe("ABCD1234EFGH5678");
+    expect(result.pairingUrl).toBe("http://192.168.1.5:3773#token=ABCD1234EFGH5678");
+    expect(result.qrPayload).toBe(
+      `botvis://pair?pairingUrl=${encodeURIComponent("http://192.168.1.5:3773#token=ABCD1234EFGH5678")}`,
+    );
+    expect(result.publicUrl).toBe("http://192.168.1.5:3773");
   });
 });

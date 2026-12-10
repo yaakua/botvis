@@ -73,7 +73,7 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
   const [targetProvider, setTargetProvider] = useState("codex");
   const [targetAccountId, setTargetAccountId] = useState("");
   const [targetModel, setTargetModel] = useState("gpt-5.2-codex");
-  const [permissionMode, setPermissionMode] = useState("workspace_write");
+  const [permissionMode, setPermissionMode] = useState("full");
   const [reason, setReason] = useState(() =>
     t(
       "Switch agent/provider while preserving task and worktree context",

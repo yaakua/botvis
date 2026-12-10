@@ -2,9 +2,20 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BOTVIS_BRAND_AVATAR,
   encodeBotAvatar,
+  getCustomBotAvatarMimeType,
   isBotvisBrandAvatar,
+  isCustomBotAvatar,
   resolveBotAppearance,
 } from "./botAvatar.ts";
+import {
+  buildBotAvatarPrompts,
+  hashAvatarKey,
+  isAnimatedPngBuffer,
+  isAnimatedWebpBuffer,
+  isGifBuffer,
+  processCustomBotAvatarSvgText,
+  validateSvgMarkup,
+} from "./customBotAvatar.ts";
 import {
   driverKindToBotvisProvider,
   pickFirstValidModelWithQuota,
@@ -41,6 +52,131 @@ describe("botAvatar", () => {
     expect(isBotvisBrandAvatar(BOTVIS_BRAND_AVATAR, "bot-custom")).toBe(true);
     expect(isBotvisBrandAvatar("star:teal", "bot-default")).toBe(false);
     expect(isBotvisBrandAvatar("sparkles", "bot-alpha")).toBe(false);
+  });
+
+  it("recognizes valid custom image data URLs and rejects unsafe or non-image strings", () => {
+    const pngDataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    const gifDataUrl =
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const svgDataUrl = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+
+    expect(isCustomBotAvatar(pngDataUrl)).toBe(true);
+    expect(isCustomBotAvatar(gifDataUrl)).toBe(true);
+    expect(isCustomBotAvatar(svgDataUrl)).toBe(true);
+    expect(getCustomBotAvatarMimeType(gifDataUrl)).toBe("image/gif");
+    expect(getCustomBotAvatarMimeType(svgDataUrl)).toBe("image/svg+xml");
+
+    expect(isCustomBotAvatar("data:text/html;base64,PHNjcmlwdD4=")).toBe(false);
+    expect(isCustomBotAvatar("https://example.com/icon.png")).toBe(false);
+    expect(isCustomBotAvatar("star:teal")).toBe(false);
+    expect(isBotvisBrandAvatar(pngDataUrl, "bot-default")).toBe(false);
+
+    // Switching from a custom avatar falls back deterministically for built-in picker defaults.
+    expect(resolveBotAppearance(pngDataUrl, "bot-alpha")).toEqual(
+      resolveBotAppearance(null, "bot-alpha"),
+    );
+  });
+
+  it("detects animated GIF, APNG, and animated WebP binary headers", () => {
+    const gifHeader = new TextEncoder().encode("GIF89a\x01\x00\x01\x00");
+    expect(isGifBuffer(gifHeader)).toBe(true);
+    expect(isGifBuffer(new TextEncoder().encode("PNG123"))).toBe(false);
+
+    // Minimal PNG header + acTL chunk (APNG) vs IDAT chunk (static PNG)
+    const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const ihdr = [
+      0,
+      0,
+      0,
+      13,
+      0x49,
+      0x48,
+      0x44,
+      0x52,
+      ...new Array<number>(13).fill(0),
+      0,
+      0,
+      0,
+      0,
+    ];
+    const actl = [0, 0, 0, 8, 0x61, 0x63, 0x54, 0x4c, ...new Array<number>(8).fill(0), 0, 0, 0, 0];
+    const idat = [0, 0, 0, 4, 0x49, 0x44, 0x41, 0x54, 0, 0, 0, 0, 0, 0, 0, 0];
+    expect(isAnimatedPngBuffer(new Uint8Array([...pngSig, ...ihdr, ...actl, ...idat]))).toBe(true);
+    expect(isAnimatedPngBuffer(new Uint8Array([...pngSig, ...ihdr, ...idat]))).toBe(false);
+
+    // Minimal RIFF WEBP with VP8X animation flag (bit 1 = 0x02) vs static VP8X
+    const webpHeader = [
+      0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+      0x58, 0x0a, 0x00, 0x00, 0x00,
+    ];
+    expect(
+      isAnimatedWebpBuffer(new Uint8Array([...webpHeader, 0x02, ...new Array<number>(9).fill(0)])),
+    ).toBe(true);
+    expect(
+      isAnimatedWebpBuffer(new Uint8Array([...webpHeader, 0x10, ...new Array<number>(9).fill(0)])),
+    ).toBe(false);
+  });
+
+  it("validates safe animated SVGs and blocks scripts, handlers, and external URLs", () => {
+    const safeAnimatedSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><style>@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}</style><circle cx="64" cy="64" r="40" fill="#ff8424"/></svg>`;
+    expect(validateSvgMarkup(safeAnimatedSvg, "en")).toEqual({ ok: true, animated: true });
+
+    const safeStaticSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><circle cx="64" cy="64" r="40"/></svg>`;
+    expect(validateSvgMarkup(safeStaticSvg, "en")).toEqual({ ok: true, animated: false });
+
+    expect(validateSvgMarkup(`<svg><script>alert(1)</script></svg>`, "en").ok).toBe(false);
+    expect(validateSvgMarkup(`<svg onload="alert(1)"></svg>`, "en").ok).toBe(false);
+    expect(validateSvgMarkup(`<svg><image href="https://evil.test/x.png"/></svg>`, "en").ok).toBe(
+      false,
+    );
+    expect(validateSvgMarkup(`<svg><foreignObject></foreignObject></svg>`, "en").ok).toBe(false);
+  });
+
+  it("extracts and encodes pasted SVG code including markdown-fenced AI replies", () => {
+    const fencedReply = [
+      "Here is your animated bot icon:",
+      "```svg",
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><style>@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}</style><circle cx="64" cy="64" r="40" fill="#ff8424"/></svg>',
+      "```",
+      "Save or paste it directly!",
+    ].join("\n");
+
+    const processed = processCustomBotAvatarSvgText(fencedReply, "zh");
+    expect(processed.mimeType).toBe("image/svg+xml");
+    expect(processed.animated).toBe(true);
+    expect(isCustomBotAvatar(processed.dataUrl)).toBe(true);
+
+    expect(() => processCustomBotAvatarSvgText("not an svg at all", "en")).toThrow();
+    expect(() =>
+      processCustomBotAvatarSvgText("```svg\n<svg><script>alert(1)</script></svg>\n```", "en"),
+    ).toThrow();
+  });
+
+  it("hashes long custom avatar keys and builds bilingual AI icon generation prompts", () => {
+    const longA = `data:image/png;base64,${"A".repeat(400)}`;
+    const longB = `data:image/png;base64,${"A".repeat(399)}B`;
+    expect(hashAvatarKey("star:orange")).toBe("star:orange");
+    expect(hashAvatarKey(longA)).not.toBe(hashAvatarKey(longB));
+    expect(hashAvatarKey(longA).length).toBeLessThan(48);
+
+    const zhPrompts = buildBotAvatarPrompts({
+      botName: "运维橘猫",
+      description: "负责服务器巡检",
+      locale: "zh",
+    });
+    expect(zhPrompts.map((p) => p.mode)).toEqual([
+      "animated_svg",
+      "static_image",
+      "animated_raster",
+    ]);
+    for (const item of zhPrompts) {
+      expect(item.prompt).toContain("运维橘猫");
+      expect(item.prompt).toContain("负责服务器巡检");
+    }
+
+    const enPrompts = buildBotAvatarPrompts({ locale: "en" });
+    expect(enPrompts).toHaveLength(3);
+    expect(enPrompts[0]?.prompt).toContain('viewBox="0 0 128 128"');
   });
 });
 

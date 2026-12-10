@@ -58,8 +58,8 @@ export function resolveBotMotionStyle(
 }
 
 /** A ref that marks its drawing paused while off screen or the page is hidden, so nothing repaints. */
-export function usePausedWhenHidden() {
-  const root = useRef<SVGSVGElement>(null);
+export function usePausedWhenHidden<T extends HTMLElement | SVGSVGElement = SVGSVGElement>() {
+  const root = useRef<T>(null);
   useEffect(() => {
     const element = root.current;
     if (!element) return;

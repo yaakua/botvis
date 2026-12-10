@@ -26,6 +26,7 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { resolveThreadNativeSession } from "../lib/threadSessionId";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -111,7 +112,31 @@ export function useThreadActionMenu(input: {
     },
     onError: (error) => failureToast(m(msg("Failed to copy branch")), error),
   });
+  const { copyToClipboard: copyNativeSessionIdToClipboard } = useCopyToClipboard<{
+    sessionId: string;
+    providerLabel: string;
+  }>({
+    onCopy: ({ sessionId, providerLabel }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: m(msg("Copied {provider} session ID", { provider: providerLabel })),
+          description: sessionId,
+        }),
+      );
+    },
+    onError: (error) => failureToast(m(msg("Failed to copy session ID")), error),
+  });
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
+    onCopy: ({ threadId }) => {
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: m(msg("Copied Botvis thread ID")),
+          description: threadId,
+        }),
+      );
+    },
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error),
   });
 
@@ -138,6 +163,7 @@ export function useThreadActionMenu(input: {
         titleRegeneration: configLoaded,
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
+      const nativeSession = resolveThreadNativeSession(thread);
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
       const featureActions = productThreadActions(
         { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
@@ -158,6 +184,7 @@ export function useThreadActionMenu(input: {
         supports,
         snoozePresets,
         featureActions,
+        nativeSession,
         canShareWithGuest,
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       });
@@ -325,6 +352,14 @@ export function useThreadActionMenu(input: {
           void copyThreadReference(
             threadChipCopyTarget(threadRef, thread.title, threadLinkOrigin(), m),
           );
+          return;
+        case "copy-native-session-id":
+          if (nativeSession) {
+            copyNativeSessionIdToClipboard(nativeSession.id, {
+              sessionId: nativeSession.id,
+              providerLabel: nativeSession.providerLabel,
+            });
+          }
           return;
         case "copy-thread-id":
           copyThreadIdToClipboard(thread.id, { threadId: thread.id });

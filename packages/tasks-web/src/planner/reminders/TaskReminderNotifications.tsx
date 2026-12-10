@@ -95,25 +95,52 @@ function EnvironmentReminders(props: {
       });
       if (
         !hasDesktopNotifications(mode) ||
-        (document.visibilityState === "visible" && document.hasFocus()) ||
-        typeof Notification === "undefined" ||
-        Notification.permission !== "granted"
+        (document.visibilityState === "visible" && document.hasFocus())
       )
         return;
-      try {
-        const notification = new Notification(reminder.title, {
-          body,
-          tag: `task-reminder:${environmentId}:${reminder.entryId}`,
-        });
-        notification.addEventListener("click", () => {
-          notification.close();
+      const tag = `task-reminder:${environmentId}:${reminder.entryId}`;
+      const showWebFallback = () => {
+        if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+        try {
+          const notification = new Notification(reminder.title, {
+            body,
+            tag,
+          });
+          notification.addEventListener("click", () => {
+            notification.close();
+            toastManager.close(toastId);
+            window.focus();
+            open(reminder);
+          });
+        } catch {
+          // Some browsers expose Notification but reject desktop presentation.
+        }
+      };
+      const bridge = window.desktopBridge;
+      if (bridge?.showNotification) {
+        const unsubscribeClick = bridge.onNotificationClick?.((clickedId) => {
+          if (clickedId !== tag) return;
+          unsubscribeClick?.();
+          void bridge.closeNotification?.(tag).catch(() => undefined);
           toastManager.close(toastId);
           window.focus();
+          void bridge.revealWindow().catch(() => undefined);
           open(reminder);
         });
-      } catch {
-        // Some browsers expose Notification but reject desktop presentation.
+        void bridge
+          .showNotification({ id: tag, title: reminder.title, body, silent: false })
+          .then((shown) => {
+            if (shown) return;
+            unsubscribeClick?.();
+            showWebFallback();
+          })
+          .catch(() => {
+            unsubscribeClick?.();
+            showWebFallback();
+          });
+        return;
       }
+      showWebFallback();
     };
     return client.tasks.subscribe((change) => {
       for (const reminder of change.reminders ?? []) present(reminder);

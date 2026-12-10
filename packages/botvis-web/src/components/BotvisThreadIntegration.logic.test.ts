@@ -362,6 +362,11 @@ describe("BotvisThreadIntegration logic", () => {
       },
     ];
 
+    const botIconById = new Map(bots.map((bot) => [bot.id, () => null] as const));
+    const projectIconById = new Map(projects.map((project) => [project.id, () => null] as const));
+    const fallbackBotIcon = () => null;
+    const fallbackProjectIcon = () => null;
+
     const projectViewRecipients = buildBotvisComposerRecipients({
       threadId: "thread-project-123",
       currentProjectId: "proj-1",
@@ -371,8 +376,10 @@ describe("BotvisThreadIntegration logic", () => {
       projects,
       schedules,
       locale: "zh",
-      botIcon: undefined,
-      projectIcon: undefined,
+      botIcon: fallbackBotIcon,
+      getBotIcon: (bot) => botIconById.get(bot.id),
+      projectIcon: fallbackProjectIcon,
+      getProjectIcon: (project) => projectIconById.get(project.id),
       sendToBot,
       openBot,
       sendToProject,
@@ -387,6 +394,9 @@ describe("BotvisThreadIntegration logic", () => {
       "Reviewer:inline-mention",
       "other-repo:reroute",
     ]);
+    expect(projectViewRecipients[0]?.icon).toBe(botIconById.get("bot-1"));
+    expect(projectViewRecipients[1]?.icon).toBe(botIconById.get("bot-2"));
+    expect(projectViewRecipients[2]?.icon).toBe(projectIconById.get("proj-2"));
     expect(projectViewRecipients[0]?.description).toBe("提及此 Bot 协作或同步任务");
     await projectViewRecipients[2]?.send("Run tests");
     expect(sendToProject).toHaveBeenCalledWith(projects[1], "Run tests");
@@ -459,8 +469,10 @@ describe("BotvisThreadIntegration logic", () => {
         },
       ],
       locale: "zh",
-      botIcon: undefined,
-      projectIcon: undefined,
+      botIcon: fallbackBotIcon,
+      getBotIcon: (bot) => botIconById.get(bot.id),
+      projectIcon: fallbackProjectIcon,
+      getProjectIcon: (project) => projectIconById.get(project.id),
       sendToBot,
       openBot,
       sendToProject,
@@ -469,9 +481,13 @@ describe("BotvisThreadIntegration logic", () => {
     });
 
     expect(scopedRecipients.some((r) => r.id.includes("proj-internal-chat"))).toBe(false);
+    const scopedBot = scopedRecipients.find((r) => r.id === "botvis-bot:bot-2");
     const managedProj = scopedRecipients.find((r) => r.id === "botvis-project:proj-1");
     const unmanagedProj = scopedRecipients.find((r) => r.id === "botvis-project:proj-2");
+    expect(scopedBot?.icon).toBe(botIconById.get("bot-2"));
+    expect(managedProj?.icon).toBe(projectIconById.get("proj-1"));
     expect(managedProj?.disabled).toBeUndefined();
+    expect(unmanagedProj?.icon).toBe(projectIconById.get("proj-2"));
     expect(unmanagedProj?.disabled).toBe(true);
     expect(unmanagedProj?.disabledReason).toBe("当前项目不属于当前 Bot 管辖");
 

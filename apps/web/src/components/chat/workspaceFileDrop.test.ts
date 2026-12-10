@@ -1,5 +1,5 @@
-import { describe, expect, it } from "@effect/vitest";
-import { splitTransferredFiles } from "./workspaceFileDrop";
+import { describe, expect, it, vi } from "@effect/vitest";
+import { makeWorkspaceFileDropHandlers, splitTransferredFiles } from "./workspaceFileDrop";
 
 describe("splitTransferredFiles", () => {
   it("separates copied folders from files before attachment validation", () => {
@@ -49,5 +49,47 @@ describe("splitTransferredFiles", () => {
         ],
       }),
     ).toEqual({ files: [], folders: [] });
+  });
+});
+
+describe("makeWorkspaceFileDropHandlers", () => {
+  it("marks drop targets for Wails file drop and dispatches files and folders", () => {
+    const setDragActive = vi.fn();
+    const addFiles = vi.fn();
+    const addFolders = vi.fn();
+    const handlers = makeWorkspaceFileDropHandlers({ setDragActive, addFiles, addFolders });
+
+    expect(handlers["data-file-drop-target"]).toBe("true");
+
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+    const folder = new File([], "docs");
+    const preventDefault = vi.fn();
+    handlers.onDrop({
+      dataTransfer: {
+        types: ["Files"],
+        files: [file, folder],
+        items: [
+          {
+            kind: "file",
+            getAsFile: () => file,
+            webkitGetAsEntry: () => ({ isDirectory: false }),
+          },
+          {
+            kind: "file",
+            getAsFile: () => folder,
+            webkitGetAsEntry: () => ({ isDirectory: true }),
+          },
+        ],
+        dropEffect: "none",
+      },
+      relatedTarget: null,
+      currentTarget: { contains: () => false },
+      preventDefault,
+    });
+
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(setDragActive).toHaveBeenCalledWith(false);
+    expect(addFiles).toHaveBeenCalledWith([file]);
+    expect(addFolders).toHaveBeenCalledWith([folder]);
   });
 });

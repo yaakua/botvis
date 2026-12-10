@@ -271,22 +271,83 @@ describe("SidebarCompactThreadRow", () => {
     }
   });
 
-  it("keeps every title one tone: unread and statuses show only through the label", async () => {
+  it("matches status dot colors to the sidebar filter bar (blue running, orange needs-me)", async () => {
+    const completedAt = "2026-12-01T10:05:00.000Z";
+    const visitedBefore = "2026-12-01T10:00:00.000Z";
+    await render([
+      rowProps({ thread: thread("working", { runtime: { status: "running" } }) }),
+      rowProps({ thread: thread("waiting", { runtime: { status: "idle" } }) }),
+      rowProps({ thread: thread("input", { hasPendingUserInput: true }) }),
+      rowProps({ thread: thread("approval", { hasPendingApprovals: true }) }),
+      rowProps({
+        thread: thread("failed-unseen", {
+          lastVisitedAt: visitedBefore,
+          runtime: { status: "failed" },
+          latestRun: { status: "failed", completedAt },
+        }),
+      }),
+      rowProps({
+        thread: thread("failed-seen", {
+          lastVisitedAt: completedAt,
+          runtime: { status: "failed" },
+          latestRun: { status: "failed", completedAt: visitedBefore },
+        }),
+      }),
+      rowProps({
+        thread: thread("limited-unseen", {
+          lastVisitedAt: visitedBefore,
+          runtime: { status: "failed", lastErrorClass: "usage_limit" },
+          latestRun: { status: "failed", completedAt },
+        }),
+      }),
+      rowProps({
+        thread: thread("unread", {
+          lastVisitedAt: visitedBefore,
+          latestRun: { completedAt },
+        }),
+      }),
+    ]);
+    const dots = compactRows().map((row) =>
+      row.querySelector<HTMLElement>("[data-testid='sidebar-row-status-dot']"),
+    );
+    // Running threads (working, waiting) share the blue running dot.
+    expect(dots[0]?.classList.contains("bg-info")).toBe(true);
+    expect(dots[1]?.classList.contains("bg-info")).toBe(true);
+    // Needs-me threads (input, approval, unseen failed/limited, unread done) share the orange attention dot.
+    expect(dots[2]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[3]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[4]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[6]?.classList.contains("bg-warning")).toBe(true);
+    expect(dots[7]?.classList.contains("bg-warning")).toBe(true);
+    // An already-visited failed thread no longer uses the orange attention dot.
+    expect(dots[5]?.classList.contains("bg-warning")).toBe(false);
+    expect(dots[5]?.classList.contains("bg-error")).toBe(true);
+  });
+
+  it("keeps running, unread, and active titles full-contrast while dimming read idle titles", async () => {
     const completedAt = new Date().toISOString();
     await render([
       rowProps({ thread: thread("read") }),
       rowProps({ thread: thread("unread", { latestRun: { completedAt } }) }),
-      rowProps({ thread: thread("working", { runtime: { status: "running" } }) }),
+      rowProps({
+        thread: thread("working", {
+          runtime: { status: "running" },
+          titleRegeneration: { startedAt: completedAt, trigger: "auto" },
+        }),
+      }),
       rowProps({ thread: thread("open"), isActive: true }),
     ]);
     const titles = compactRows().map((row) => row.querySelector("span[aria-hidden]")!.className);
-    expect(titles[1]).toBe(titles[0]);
-    expect(titles[2]).toBe(titles[0]);
+    // Read idle threads stay soft muted gray.
     expect(titles[0]).toContain("text-sidebar-muted-foreground");
     expect(titles[0]).not.toContain("font-medium");
-    // Only the open thread is brighter.
-    expect(titles[3]).not.toBe(titles[0]);
-    expect(titles[3]).not.toContain("text-sidebar-muted-foreground");
+    // Unread, running (even while regenerating title), and active threads stay full-contrast.
+    for (const activeTitle of [titles[1], titles[2], titles[3]]) {
+      expect(activeTitle).toContain("text-foreground");
+      expect(activeTitle).toContain("font-medium");
+      expect(activeTitle).not.toContain("text-sidebar-muted-foreground");
+      expect(activeTitle).not.toContain("opacity-55");
+    }
   });
 
   it("renders the shelves' rows compactly: snoozed and working", async () => {

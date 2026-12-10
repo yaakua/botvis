@@ -1,4 +1,3 @@
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -6,6 +5,7 @@ import {
   hasDesktopNotifications,
   hasNotificationSound,
   NOTIFICATION_MODE_LABELS,
+  requestDesktopNotificationPermission,
   unlockNotificationAudio,
 } from "../../threadNotifications";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -46,7 +46,10 @@ export function NotificationSettings() {
             setPermissionMessage(null);
             if (hasNotificationSound(value)) unlockNotificationAudio();
             if (hasDesktopNotifications(value)) {
-              if (typeof Notification === "undefined" || !window.isSecureContext) {
+              setRequesting(true);
+              const permission = await requestDesktopNotificationPermission();
+              setRequesting(false);
+              if (permission === "unsupported") {
                 setPermissionMessage(
                   gt(
                     "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
@@ -54,18 +57,7 @@ export function NotificationSettings() {
                 );
                 return;
               }
-              setRequesting(true);
-              const permission = await settlePromise(() => Notification.requestPermission());
-              setRequesting(false);
-              if (permission._tag === "Failure") {
-                setPermissionMessage(
-                  gt(
-                    "Notifications are unavailable in this browser. Sound only is still available.",
-                  ),
-                );
-                return;
-              }
-              if (permission.value !== "granted") {
+              if (permission !== "granted") {
                 setPermissionMessage(
                   gt(
                     "Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.",

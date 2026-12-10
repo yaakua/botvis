@@ -228,10 +228,7 @@ export function formatAccountSecondaryLabel(
   if (email && !normalizedPrimary.includes(email.toLowerCase())) {
     parts.push(email);
   }
-  const authLabel = entry.snapshot.auth.label?.trim();
-  if (authLabel && !normalizedPrimary.includes(authLabel.toLowerCase())) {
-    parts.push(authLabel);
-  } else if (entry.snapshot.auth.type === "apiKey") {
+  if (entry.snapshot.auth.type === "apiKey") {
     parts.push("API key");
   }
   const endpoint = entry.snapshot.auth.endpoint?.trim();

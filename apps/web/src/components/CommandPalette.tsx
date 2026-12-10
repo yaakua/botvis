@@ -72,6 +72,7 @@ import {
   FolderOpenIcon,
   FolderPlusIcon,
   FolderSearchIcon,
+  HashIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -108,6 +109,8 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { areIssuesShown } from "../issuesSetting/issuesShown";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { resolveThreadNativeSession } from "../lib/threadSessionId";
+import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import {
   queueWorkspaceFocusFromPalette,
   restoreWorkspaceFocusFromPalette,
@@ -1646,6 +1649,80 @@ function OpenCommandPaletteDialog(props: {
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "thread.copyReference",
       run: copyActiveThreadReference,
+    });
+  }
+
+  if (activeThread !== null) {
+    const activeNativeSession = resolveThreadNativeSession(activeThread);
+    if (activeNativeSession !== null) {
+      actionItems.push({
+        kind: "action",
+        value: "action:copy-native-session-id",
+        searchTerms: [
+          "copy",
+          "session",
+          "session id",
+          "native",
+          "resume",
+          activeNativeSession.providerLabel.toLowerCase(),
+          activeNativeSession.driver.toLowerCase(),
+        ],
+        title: gt("Copy {provider} session ID", {
+          provider: activeNativeSession.providerLabel,
+        }),
+        description: activeNativeSession.id,
+        icon: <HashIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          try {
+            await writeTextToClipboard(activeNativeSession.id);
+            toastManager.add(
+              stackedThreadToast({
+                type: "success",
+                title: gt("Copied {provider} session ID", {
+                  provider: activeNativeSession.providerLabel,
+                }),
+                description: activeNativeSession.id,
+              }),
+            );
+          } catch (error) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt("Failed to copy session ID"),
+                description: errorToastDescription(error),
+              }),
+            );
+          }
+        },
+      });
+    }
+    actionItems.push({
+      kind: "action",
+      value: "action:copy-thread-id",
+      searchTerms: ["copy", "thread", "thread id", "session", "session id", "botvis"],
+      title: activeNativeSession !== null ? gt("Copy Botvis thread ID") : gt("Copy thread ID"),
+      description: activeThread.id,
+      icon: <HashIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        try {
+          await writeTextToClipboard(activeThread.id);
+          toastManager.add(
+            stackedThreadToast({
+              type: "success",
+              title: gt("Copied Botvis thread ID"),
+              description: activeThread.id,
+            }),
+          );
+        } catch (error) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt("Failed to copy thread ID"),
+              description: errorToastDescription(error),
+            }),
+          );
+        }
+      },
     });
   }
 

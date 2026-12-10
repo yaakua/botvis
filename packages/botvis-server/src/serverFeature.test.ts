@@ -151,9 +151,9 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(bots[0]?.name).toBe("Botvis");
     expect(bots[0]?.customRoleLabel).toBe("Personal Agent");
     expect(bots[0]?.projectScope?.mode).toBe("all");
-    expect(bots[0]?.defaultProvider).toBe("claude");
-    expect(bots[0]?.defaultModel).toBe("claude-sonnet-4-5");
-    expect(bots[0]?.permissionMode).toBe("approval_required");
+    expect(bots[0]?.defaultProvider).toBeUndefined();
+    expect(bots[0]?.defaultModel).toBeUndefined();
+    expect(bots[0]?.permissionMode).toBe("full");
 
     const convsRes = await api(`${BOTVIS_HTTP_ROUTES.conversations}?botId=bot-default`);
     expect(convsRes.status).toBe(200);

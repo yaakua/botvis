@@ -27,10 +27,12 @@ import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  type DesktopNotificationHandle,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
   setNotificationBadge,
+  showDesktopNotification,
   threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
@@ -70,17 +72,18 @@ export function startThreadNotifications(
 ): () => void {
   const pending = new Map<
     string,
-    { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
+    { environmentId: EnvironmentId; threadId: ThreadId; notification: DesktopNotificationHandle }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
 
   const trackNotification = (
     environmentId: EnvironmentId,
     threadId: ThreadId,
-    notification: Notification,
+    tag: string,
+    notification: DesktopNotificationHandle,
   ) => {
-    pending.get(notification.tag)?.notification.close();
-    pending.set(notification.tag, { environmentId, threadId, notification });
+    pending.get(tag)?.notification.close();
+    pending.set(tag, { environmentId, threadId, notification });
     setNotificationBadge(pending.size);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
@@ -205,31 +208,28 @@ export function startThreadNotifications(
     }
     if (
       !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      (document.visibilityState === "visible" && document.hasFocus())
     )
       return;
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        tag: threadNotificationTag(environmentId, thread.id),
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
-      });
-      trackNotification(environmentId, thread.id, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
+    const tag = threadNotificationTag(environmentId, thread.id);
+    const notification = showDesktopNotification({
+      tag,
+      title,
+      body: thread.title,
+      silent: true,
+      // Windows drops clicks after a toast moves into Notification Center.
+      requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
+      onClick: () => {
+        pending.delete(tag);
+        setNotificationBadge(pending.size);
         void router.navigate({
           to: "/$environmentId/$threadId",
           params: { environmentId, threadId: thread.id },
         });
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
+      },
+    });
+    if (notification) {
+      trackNotification(environmentId, thread.id, tag, notification);
     }
   };
 
@@ -392,6 +392,7 @@ export function startThreadNotifications(
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
   let appliedMode: ClientSettings["notificationMode"] | null = null;
+  let requestedNativePermission = false;
   let stopModeListeners = () => {};
   const applyMode = () => {
     const nextMode = getClientSettings().notificationMode;
@@ -401,6 +402,10 @@ export function startThreadNotifications(
     clearPending();
     const stops: Array<() => void> = [];
     if (hasDesktopNotifications(nextMode)) {
+      if (!requestedNativePermission && window.desktopBridge?.requestNotificationPermission) {
+        requestedNativePermission = true;
+        void window.desktopBridge.requestNotificationPermission().catch(() => undefined);
+      }
       const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
       window.addEventListener("focus", clearPending);
       stops.push(() => {

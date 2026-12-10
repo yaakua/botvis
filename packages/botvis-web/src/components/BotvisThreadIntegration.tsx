@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+} from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   BotIcon,
@@ -33,6 +41,7 @@ import { AuthOrchestrationOperateScope, type EnvironmentId, ThreadId } from "@t3
 import { deriveThreadPendingBackgroundTasks } from "~/components/ChatView.logic";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { cn } from "~/lib/utils";
 import type {
   ExperimentalWebChatComposerAccessoryProps,
   ExperimentalWebChatMessageFooterProps,
@@ -80,6 +89,8 @@ import {
 import { filterHostScheduledTasksForBot } from "../scheduledTasksAdapter.ts";
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
+import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BotvisProjectIcon, type BotvisProjectIconTarget } from "./BotvisProjectIdentity.tsx";
 import {
   BotProjectActionDialog,
   BotProjectActionInlineCard,
@@ -428,6 +439,66 @@ export function subscribeBotvisComposerRecipients(
   };
 }
 
+type RecipientIconComponent = ComponentType<{ readonly className?: string }>;
+
+const botRecipientIconCache = new Map<string, RecipientIconComponent>();
+const projectRecipientIconCache = new Map<string, RecipientIconComponent>();
+
+function getBotRecipientIcon(bot: BotRosterItem): RecipientIconComponent {
+  const cacheKey = `${bot.id}\0${bot.avatar ?? ""}`;
+  const cached = botRecipientIconCache.get(cacheKey);
+  if (cached) return cached;
+
+  const botId = bot.id;
+  const avatar = bot.avatar;
+  const BotRecipientIcon: RecipientIconComponent = function BotRecipientIcon({ className }) {
+    return (
+      <span className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}>
+        <BotvisBotAvatar
+          avatar={avatar}
+          botId={botId}
+          state="idle"
+          size={18}
+          className="size-full!"
+          decorative
+        />
+      </span>
+    );
+  };
+  botRecipientIconCache.set(cacheKey, BotRecipientIcon);
+  return BotRecipientIcon;
+}
+
+function getProjectRecipientIcon(project: ProjectInstance): RecipientIconComponent {
+  const cacheKey = [
+    project.id,
+    project.name,
+    project.realPath ?? "",
+    project.workspaceRoot ?? "",
+    project.logoRef ?? "",
+    project.userLogoRef ?? "",
+    project.logoArtifactId ?? "",
+  ].join("\0");
+  const cached = projectRecipientIconCache.get(cacheKey);
+  if (cached) return cached;
+
+  const target: BotvisProjectIconTarget = {
+    name: project.name,
+    realPath: project.realPath,
+    workspaceRoot: project.workspaceRoot,
+    logoRef: project.logoRef,
+    userLogoRef: project.userLogoRef,
+    logoArtifactId: project.logoArtifactId,
+  };
+  const ProjectRecipientIcon: RecipientIconComponent = function ProjectRecipientIcon({
+    className,
+  }) {
+    return <BotvisProjectIcon project={target} className={cn("size-4 shrink-0", className)} />;
+  };
+  projectRecipientIconCache.set(cacheKey, ProjectRecipientIcon);
+  return ProjectRecipientIcon;
+}
+
 export function botvisComposerRecipients(
   context: ExperimentalWebComposerRecipientContext,
 ): ReadonlyArray<ExperimentalWebComposerRecipient> {
@@ -474,7 +545,9 @@ export function botvisComposerRecipients(
     schedules: allSchedules,
     locale: cachedRecipientLocale,
     botIcon: BotIcon,
+    getBotIcon: getBotRecipientIcon,
     projectIcon: FolderGit2Icon,
+    getProjectIcon: getProjectRecipientIcon,
     scheduleIcon: CalendarClockIcon,
     sendToBot: async (bot, text) => {
       const targetThreadId =

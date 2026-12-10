@@ -37,6 +37,63 @@ export const BOT_READ_WATERMARKS_META_KEY = "botvis:bot-read-watermarks:v1";
 export const BOT_SIDEBAR_PREFERENCES_META_KEY = "botvis:bot-sidebar-preferences:v1";
 const DEFAULT_PINNED_BOT_ID = "bot-default";
 
+const MAX_CUSTOM_BOT_AVATAR_URL_LENGTH = 2_400_000;
+const MAX_CUSTOM_BOT_AVATAR_SVG_BYTES = 256 * 1024;
+const MAX_BUILTIN_BOT_AVATAR_LENGTH = 256;
+const CUSTOM_BOT_AVATAR_DATA_URL_RE =
+  /^data:image\/(png|webp|gif|jpeg|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$/;
+const UNSAFE_SVG_PATTERNS: ReadonlyArray<RegExp> = [
+  /<script\b/i,
+  /<foreignObject\b/i,
+  /<iframe\b/i,
+  /<object\b/i,
+  /<embed\b/i,
+  /\bon[a-z]+\s*=/i,
+  /(?:javascript|vbscript)\s*:/i,
+  /(?:xlink:href|href|src)\s*=\s*["']\s*(?:https?:|\/\/)/i,
+  /url\(\s*["']?\s*(?:https?:|\/\/)/i,
+  /@import\b/i,
+];
+
+/**
+ * Validates a Bot `avatar` string. Built-in tokens (`shape:color`, `brand:botvis`, legacy ids)
+ * and safe inline image data URLs (`png`, `webp`, `gif`, `jpeg`, sanitized `svg+xml`) are allowed.
+ * Returns an error message when invalid, or `null` when valid.
+ */
+export function validateBotAvatarValue(avatar: string | null | undefined): string | null {
+  if (avatar === null || avatar === undefined || avatar === "") return null;
+  if (!/^data:/i.test(avatar)) {
+    return avatar.length > MAX_BUILTIN_BOT_AVATAR_LENGTH
+      ? "Field 'avatar' exceeds maximum identifier length"
+      : null;
+  }
+  if (avatar.length > MAX_CUSTOM_BOT_AVATAR_URL_LENGTH) {
+    return "Custom avatar image exceeds maximum allowed size";
+  }
+  const match = CUSTOM_BOT_AVATAR_DATA_URL_RE.exec(avatar);
+  if (!match) {
+    return "Custom avatar must be a base64 PNG, WebP, GIF, JPEG, or SVG data URL";
+  }
+  const subtype = match[1];
+  const base64Body = match[2] ?? "";
+  if (subtype === "svg+xml") {
+    const decoded = Buffer.from(base64Body, "base64");
+    if (decoded.byteLength > MAX_CUSTOM_BOT_AVATAR_SVG_BYTES) {
+      return "Custom SVG avatar exceeds 256 KB limit";
+    }
+    const markup = decoded.toString("utf8").trim();
+    if (!/<svg\b[\s\S]*<\/svg>\s*$/i.test(markup)) {
+      return "Custom SVG avatar must be a complete <svg> document";
+    }
+    for (const pattern of UNSAFE_SVG_PATTERNS) {
+      if (pattern.test(markup)) {
+        return "Custom SVG avatar contains disallowed script, event handler, or external URL";
+      }
+    }
+  }
+  return null;
+}
+
 export interface BotReadWatermarks {
   readonly baselineAt: string | null;
   readonly byBotId: Readonly<Record<string, string>>;

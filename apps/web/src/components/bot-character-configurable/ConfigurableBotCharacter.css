@@ -546,3 +546,67 @@
 .cbc-icon {
   filter: drop-shadow(0 0 0.6px var(--cbc-outline)) drop-shadow(0 0 0.6px var(--cbc-outline));
 }
+
+/* Custom uploaded bot icon (static PNG/WebP/JPG or animated GIF/WebP/APNG/SVG) */
+.cbc-custom {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cbc-custom-shadow {
+  position: absolute;
+  bottom: 4%;
+  left: 22%;
+  right: 22%;
+  height: 6%;
+  border-radius: 9999px;
+  background: var(--cbc-shadow);
+  pointer-events: none;
+}
+.cbc-custom[data-detail="compact"] .cbc-custom-shadow {
+  display: none;
+}
+.cbc-custom-pose {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 82%;
+}
+.cbc-custom[data-state="working"] .cbc-custom-pose {
+  transform: translateY(-2%) rotate(-1.5deg);
+}
+.cbc-custom[data-state="waiting"] .cbc-custom-pose {
+  transform: translateX(-6%);
+}
+.cbc-custom:is([data-state="attention"], [data-state="done"], [data-state="failed"])
+  .cbc-custom-pose {
+  transform: translate(-5%, -2%);
+}
+.cbc-custom[data-state="limited"] .cbc-custom-pose {
+  transform: translateY(-6%) scale(0.84);
+}
+.cbc-custom-img {
+  display: block;
+  width: 88%;
+  height: 88%;
+  object-fit: contain;
+  border-radius: 22%;
+  pointer-events: none;
+  user-select: none;
+}
+.cbc-custom[data-detail="compact"] .cbc-custom-img {
+  width: 96%;
+  height: 96%;
+}
+.cbc-custom-props {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}

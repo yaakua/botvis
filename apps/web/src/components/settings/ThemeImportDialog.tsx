@@ -455,6 +455,7 @@ function ThemeImportBody({
 
       {(() => {
         const dropHandlers = {
+          "data-file-drop-target": "true",
           onDragEnter: (event: DragEvent<HTMLDivElement>) => {
             event.preventDefault();
             setIsDropTarget(true);

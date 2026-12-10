@@ -334,9 +334,13 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
 export function SettingsBreadcrumb({ pathname }: { pathname: string }) {
   const gt = useGT();
   const m = useMessages();
+  const navigate = useNavigate();
   const normalizedPathname = pathname.replace(/\/+$/, "") || "/";
   const sectionLabel = settingsBreadcrumbLabel(normalizedPathname);
   const resolvedSectionLabel = m(sectionLabel ?? SETTINGS_LABEL);
+  const isProjectSubpage =
+    normalizedPathname === "/settings/worktrees" ||
+    normalizedPathname === "/settings/source-control";
 
   return (
     <WorkspaceBreadcrumb ariaLabel={gt("Settings breadcrumb")}>
@@ -346,7 +350,27 @@ export function SettingsBreadcrumb({ pathname }: { pathname: string }) {
           <WorkspaceBreadcrumbSeparator />
         </>
       ) : null}
-      {normalizedPathname === "/settings/providers" && sectionLabel ? (
+      {isProjectSubpage ? (
+        <>
+          <WorkspaceBreadcrumbItem>
+            <BreadcrumbButton
+              label={m(SETTINGS_SECTION_LABELS["/settings/projects"])}
+              onClick={() => {
+                void navigate({
+                  to: "/settings/projects",
+                  hash: "",
+                  replace: true,
+                  hashScrollIntoView: false,
+                });
+              }}
+            />
+          </WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem current className="truncate">
+            {resolvedSectionLabel}
+          </WorkspaceBreadcrumbItem>
+        </>
+      ) : normalizedPathname === "/settings/providers" && sectionLabel ? (
         <ProviderSettingsBreadcrumbTrail sectionLabel={resolvedSectionLabel} />
       ) : (
         <WorkspaceBreadcrumbItem current className="truncate">

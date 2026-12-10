@@ -96,6 +96,7 @@ export function SidebarFolderDrop(props: { children: ReactNode }) {
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
+      data-file-drop-target="true"
       onDragEnter={onDragOver}
       onDragOver={onDragOver}
       onDragLeave={(event) => {

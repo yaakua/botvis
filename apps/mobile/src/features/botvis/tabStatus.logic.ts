@@ -41,9 +41,9 @@ export interface WorkspaceTabStatusBadge {
 export const TAB_STATUS_BADGE_COLORS: Readonly<
   Record<Exclude<WorkspaceTabActivityStatus, "idle">, string>
 > = {
-  abnormal: "#e54826",
-  running: "#10b981",
-  unread: "#0ea5e9",
+  abnormal: "#f59e0b",
+  running: "#0ea5e9",
+  unread: "#10b981",
 };
 
 export const IDLE_TAB_STATUS_BADGE: WorkspaceTabStatusBadge = {
@@ -138,10 +138,7 @@ export function computeBotsTabStatusCounts(input: {
   for (const thread of input.threads) {
     if (input.environmentId !== null && thread.environmentId !== input.environmentId) continue;
     if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-    if (
-      thread.lineage?.relationshipToParent === "subagent" ||
-      thread.lineage?.sideChat === true
-    ) {
+    if (thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.sideChat === true) {
       continue;
     }
     if (!isBotConversationThreadId(thread.id)) continue;
@@ -187,7 +184,11 @@ export function computeBotsTabStatusCounts(input: {
     const botRunning = Math.max(bot.running + bot.waiting, live?.running ?? 0);
     const isUnread = isBotCompletionUnread(bot, input.localReadState[bot.id]);
     const failedUnread = isUnread && isFailedRunStatus(bot.lastRunStatus) ? 1 : 0;
-    const botAbnormal = Math.max(bot.approvals + bot.needsAction, live?.abnormal ?? 0, failedUnread);
+    const botAbnormal = Math.max(
+      bot.approvals + bot.needsAction,
+      live?.abnormal ?? 0,
+      failedUnread,
+    );
 
     runningCount += botRunning;
     abnormalCount += botAbnormal;
@@ -215,10 +216,7 @@ export function computeSessionsTabStatusCounts(input: {
   for (const thread of input.threads) {
     if (input.environmentId !== null && thread.environmentId !== input.environmentId) continue;
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
-    if (
-      thread.lineage?.relationshipToParent === "subagent" ||
-      thread.lineage?.sideChat === true
-    ) {
+    if (thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.sideChat === true) {
       continue;
     }
     const category = classifyProjectSession(thread, { now: input.now });
@@ -310,19 +308,13 @@ export function formatTabBadgeAccessibilityLabel(
 ): string {
   const parts: string[] = [];
   if (badge.counts.abnormalCount > 0) {
-    parts.push(
-      t(`${badge.counts.abnormalCount} alert`, `${badge.counts.abnormalCount} 异常`),
-    );
+    parts.push(t(`${badge.counts.abnormalCount} alert`, `${badge.counts.abnormalCount} 异常`));
   }
   if (badge.counts.runningCount > 0) {
-    parts.push(
-      t(`${badge.counts.runningCount} running`, `${badge.counts.runningCount} 处理中`),
-    );
+    parts.push(t(`${badge.counts.runningCount} running`, `${badge.counts.runningCount} 处理中`));
   }
   if (badge.counts.unreadCount > 0) {
-    parts.push(
-      t(`${badge.counts.unreadCount} unread`, `${badge.counts.unreadCount} 未读`),
-    );
+    parts.push(t(`${badge.counts.unreadCount} unread`, `${badge.counts.unreadCount} 未读`));
   }
   if (parts.length === 0) return baseLabel;
   return `${baseLabel}, ${parts.join(", ")}`;

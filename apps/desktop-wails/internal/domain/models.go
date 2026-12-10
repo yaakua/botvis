@@ -172,6 +172,11 @@ type BotStarterPrompt struct {
 }
 
 // BotProfile configures an autonomous or interactive agent persona in Botvis.
+type BotModelOption struct {
+	ID    string `json:"id"`
+	Value any    `json:"value"`
+}
+
 type BotProfile struct {
 	ID                  string             `json:"id"`
 	Name                string             `json:"name"`
@@ -182,13 +187,15 @@ type BotProfile struct {
 	ChatIntro           *string            `json:"chatIntro,omitempty"`
 	StarterPrompts      []BotStarterPrompt `json:"starterPrompts,omitempty"`
 	CustomRoleLabel     *string            `json:"customRoleLabel,omitempty"`
-	Role                string           `json:"role,omitempty"`
-	ProjectScope        *BotProjectScope `json:"projectScope,omitempty"`
-	SkillIDs            []string         `json:"skillIds,omitempty"`
-	MemoryPolicy        *BotMemoryPolicy `json:"memoryPolicy,omitempty"`
-	DefaultProvider     string           `json:"defaultProvider,omitempty"`
-	DefaultModel        string           `json:"defaultModel,omitempty"`
-	PolicyRef           *string          `json:"policyRef,omitempty"`
+	Role                string             `json:"role,omitempty"`
+	ProjectScope        *BotProjectScope   `json:"projectScope,omitempty"`
+	SkillIDs            []string           `json:"skillIds,omitempty"`
+	MemoryPolicy        *BotMemoryPolicy   `json:"memoryPolicy,omitempty"`
+	DefaultInstanceID   *string            `json:"defaultInstanceId,omitempty"`
+	DefaultProvider     string             `json:"defaultProvider,omitempty"`
+	DefaultModel        string             `json:"defaultModel,omitempty"`
+	DefaultModelOptions []BotModelOption   `json:"defaultModelOptions,omitempty"`
+	PolicyRef           *string            `json:"policyRef,omitempty"`
 	Tags                []string         `json:"tags,omitempty"`
 	Capabilities        []string         `json:"capabilities,omitempty"`
 	Provider            string           `json:"provider,omitempty"`

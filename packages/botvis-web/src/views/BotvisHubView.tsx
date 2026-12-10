@@ -48,6 +48,11 @@ import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
+  ScheduleExecutorBadge,
+  useScheduleExecutorContext,
+} from "../components/ScheduleExecutorControls.tsx";
+import type { ScheduleExecutorSelection } from "../components/scheduleExecutor.logic.ts";
+import {
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
   selectWorkspaceProjectsNeedingSync,
@@ -661,6 +666,28 @@ export function BotvisHubView() {
         ? t("All Projects", "全部项目")
         : (activeBot?.name ?? t("Botvis", "Botvis"));
 
+  const executorCtx = useScheduleExecutorContext();
+  const activeBotExecutorSelection = useMemo<ScheduleExecutorSelection | null>(() => {
+    if (!activeBot) return null;
+    const instanceId = activeBot.defaultInstanceId?.trim() || undefined;
+    const provider = activeBot.defaultProvider?.trim() || activeBot.provider?.trim() || undefined;
+    const model = activeBot.defaultModel?.trim() || activeBot.model?.trim() || "";
+    if (!instanceId && !provider && !model) return null;
+    return {
+      ...(instanceId ? { instanceId } : {}),
+      ...(provider ? { provider } : {}),
+      model,
+      ...(activeBot.defaultModelOptions && activeBot.defaultModelOptions.length > 0
+        ? {
+            modelOptions: activeBot.defaultModelOptions.map((item) => ({
+              id: item.id,
+              value: item.value,
+            })),
+          }
+        : {}),
+    };
+  }, [activeBot]);
+
   const isFlushBotWorkspace = workspaceMode === "bot" && activeBot !== null;
 
   const botWorkspaceHeader =
@@ -689,9 +716,15 @@ export function BotvisHubView() {
                 {activeBotRoleLabel}
               </span>
             ) : null}
-            <span className="hidden truncate font-mono text-[11px] text-muted-foreground md:inline">
-              {activeBot.defaultProvider ?? activeBot.provider ?? "local"} ·{" "}
-              {activeBot.defaultModel ?? activeBot.model ?? "default"}
+            <span className="hidden min-w-0 md:inline-flex">
+              <ScheduleExecutorBadge
+                selection={activeBotExecutorSelection}
+                entries={executorCtx.entries}
+                systemDefaultSelection={executorCtx.systemDefaultSelection}
+                fallbackEntry={executorCtx.fallbackEntry}
+                fallbackModel={executorCtx.fallbackModel}
+                compact
+              />
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">

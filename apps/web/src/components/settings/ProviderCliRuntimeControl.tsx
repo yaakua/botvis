@@ -49,6 +49,7 @@ import { SettingsRow } from "./settingsLayout";
 import {
   hasManagedCliUpdate,
   isManagedCliInstallActive,
+  resolveCategoryCliBarAction,
   resolveCliInstallCommand,
   supportsManagedCliInstall,
 } from "./providerCliRuntime.logic";
@@ -775,6 +776,7 @@ export function ProviderCategoryCliBar({
     messages,
   );
   const installation = managedSupported ? installQuery.data : null;
+  const installActive = isManagedCliInstallActive(installation);
   const managedUpdateAvailable = managedSupported && hasManagedCliUpdate(installation);
   const installed =
     representativeProvider?.installed === true ||
@@ -787,6 +789,15 @@ export function ProviderCategoryCliBar({
   if (!managedSupported && !nativeInstallCommand && !onRunUpdate && installed) {
     return null;
   }
+
+  const barAction = resolveCategoryCliBarAction({
+    installed,
+    managedSupported,
+    managedUpdateAvailable,
+    installActive,
+    hasNativeInstallCommand: nativeInstallCommand !== null,
+    hasRunUpdate: onRunUpdate !== undefined,
+  });
 
   const versionLabel = getProviderVersionLabel(
     representativeProvider?.version ?? installation?.installedVersion ?? null,
@@ -819,41 +830,45 @@ export function ProviderCategoryCliBar({
             </span>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {managedSupported ? (
-            <ManagedCliQuickInstallButton
-              environmentId={environmentId}
-              instanceId={representativeInstanceId}
-              providerLabel={driverLabel}
-              mode={!installed ? "install" : managedUpdateAvailable ? "update" : "install"}
-              disabled={readOnly}
-              onSuccess={() => void refreshProviders({ environmentId, input: {} })}
-            />
-          ) : !installed && nativeInstallCommand && canOperateTerminal && serverConfig ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={readOnly || terminalOpen}
-              onClick={() => setTerminalOpen(true)}
-            >
-              <TerminalIcon aria-hidden />
-              <T>Install CLI</T>
-            </Button>
-          ) : null}
-          {onRunUpdate ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={readOnly || isUpdating}
-              onClick={onRunUpdate}
-            >
-              {isUpdating ? <Spinner size="sm" /> : <DownloadIcon aria-hidden />}
-              {isUpdating ? gt("Updating…") : gt("Update CLI")}
-            </Button>
-          ) : null}
-        </div>
+        {barAction !== null ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {barAction === "managed_install" || barAction === "managed_update" ? (
+              <ManagedCliQuickInstallButton
+                environmentId={environmentId}
+                instanceId={representativeInstanceId}
+                providerLabel={driverLabel}
+                mode={barAction === "managed_install" ? "install" : "update"}
+                disabled={readOnly}
+                onSuccess={() => void refreshProviders({ environmentId, input: {} })}
+              />
+            ) : barAction === "terminal_install" &&
+              nativeInstallCommand &&
+              canOperateTerminal &&
+              serverConfig ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={readOnly || terminalOpen}
+                onClick={() => setTerminalOpen(true)}
+              >
+                <TerminalIcon aria-hidden />
+                <T>Install CLI</T>
+              </Button>
+            ) : barAction === "run_update" && onRunUpdate ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={readOnly || isUpdating}
+                onClick={onRunUpdate}
+              >
+                {isUpdating ? <Spinner size="sm" /> : <DownloadIcon aria-hidden />}
+                {isUpdating ? gt("Updating…") : gt("Update CLI")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {terminalOpen && nativeInstallCommand && serverConfig ? (

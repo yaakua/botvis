@@ -158,10 +158,12 @@ export interface BotUpsertInput {
   readonly projectScope?: BotProjectScope | undefined;
   readonly skillIds?: string[] | undefined;
   readonly memoryPolicy?: BotMemoryPolicy | undefined;
-  readonly defaultProvider?: string | undefined;
-  readonly defaultModel?: string | undefined;
-  readonly provider?: string | undefined;
-  readonly model?: string | undefined;
+  readonly defaultInstanceId?: string | null | undefined;
+  readonly defaultProvider?: string | null | undefined;
+  readonly defaultModel?: string | null | undefined;
+  readonly defaultModelOptions?: BotProfile["defaultModelOptions"];
+  readonly provider?: string | null | undefined;
+  readonly model?: string | null | undefined;
   readonly permissionMode?: PermissionMode | undefined;
   readonly toolWhitelist?: string[] | undefined;
   readonly tags?: string[] | undefined;
@@ -732,18 +734,32 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
       ? roleCandidate
       : undefined;
 
+  const defaultInstanceId =
+    typeof raw.defaultInstanceId === "string" && raw.defaultInstanceId.trim()
+      ? raw.defaultInstanceId.trim()
+      : null;
   const defaultProvider =
-    typeof raw.defaultProvider === "string"
-      ? raw.defaultProvider
-      : typeof raw.provider === "string"
-        ? raw.provider
+    typeof raw.defaultProvider === "string" && raw.defaultProvider.trim()
+      ? raw.defaultProvider.trim()
+      : typeof raw.provider === "string" && raw.provider.trim()
+        ? raw.provider.trim()
         : undefined;
   const defaultModel =
-    typeof raw.defaultModel === "string"
-      ? raw.defaultModel
-      : typeof raw.model === "string"
-        ? raw.model
+    typeof raw.defaultModel === "string" && raw.defaultModel.trim()
+      ? raw.defaultModel.trim()
+      : typeof raw.model === "string" && raw.model.trim()
+        ? raw.model.trim()
         : undefined;
+  const defaultModelOptions = Array.isArray(raw.defaultModelOptions)
+    ? raw.defaultModelOptions.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const record = item as { id?: unknown; value?: unknown };
+        const id = typeof record.id === "string" ? record.id.trim() : "";
+        const value = record.value;
+        if (!id || (typeof value !== "string" && typeof value !== "boolean")) return [];
+        return [{ id, value }];
+      })
+    : undefined;
 
   return {
     id: String(raw.id ?? `bot-${idx}`),
@@ -760,8 +776,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     projectScope: normalizeProjectScope(raw.projectScope),
     skillIds: Array.isArray(raw.skillIds) ? raw.skillIds.map(String) : [],
     memoryPolicy: normalizeMemoryPolicy(raw.memoryPolicy),
+    defaultInstanceId,
     defaultProvider,
     defaultModel,
+    ...(defaultModelOptions && defaultModelOptions.length > 0 ? { defaultModelOptions } : {}),
     provider: defaultProvider,
     model: defaultModel,
     toolWhitelist: Array.isArray(raw.toolWhitelist) ? raw.toolWhitelist.map(String) : undefined,

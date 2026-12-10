@@ -9,7 +9,7 @@ This guide covers the open-source automated release flow for `apps/desktop-wails
 3. `.github/workflows/release-botvis.yml` builds and packages native Wails v3 desktop releases for:
    - `darwin-arm64` (Apple Silicon): signed & notarized `Botvis-<version>-darwin-arm64.dmg` + stapled `Botvis-<version>-darwin-arm64.zip`
    - `darwin-x64` (Intel): signed & notarized `Botvis-<version>-darwin-x64.dmg` + stapled `Botvis-<version>-darwin-x64.zip`
-   - `win32-x64`: `Botvis-<version>-win32-x64.zip` (signed via SignPath Foundation or PFX when configured; otherwise packaged cleanly unsigned)
+   - `win32-x64`: `Botvis-<version>-win32-x64-setup.exe` NSIS installer (signed via SignPath Foundation or PFX when configured; otherwise packaged cleanly unsigned)
 4. Each desktop binary embeds the release version and default backend URL (`https://api.botvis.dev`) via Go `-ldflags` (`main.appVersion`, `main.defaultBackendURL`), and macOS bundles stamp `Info.plist` with the release version.
 5. When `dry_run` is false, the `release` job generates `SHA256SUMS.txt`, creates the GitHub Release (marked as prerelease for `nightly`), and runs `scripts/publish-release-manifest.mjs` to publish release metadata and SHA-256 digests to `POST /api/v1/releases/publish` (prioritizing `.dmg` for macOS and `.exe`/`.msi`/`.zip` for Windows).
 6. Running Botvis Desktop installs check `GET /api/v1/updates/latest`, download the platform package, verify its SHA-256 checksum, and open the installer.
@@ -54,7 +54,7 @@ Configure these in GitHub Settings -> Secrets and variables -> Actions:
   - Policy: See [SECURITY.md](../../SECURITY.md#code-signing-policy).
 - **Alternative: Direct PFX Signing**
   - Secrets: `WINDOWS_CERT_P12_BASE64`, `WINDOWS_CERT_PASSWORD` (used automatically when SignPath secrets are unset).
-- If neither SignPath nor PFX secrets are configured, the workflow logs a notice and publishes an unsigned Windows `.zip`.
+- If neither SignPath nor PFX secrets are configured, the workflow logs a notice and publishes an unsigned Windows `.exe` installer.
 
 ## Local Build and Manual / Dry-Run Publishing
 

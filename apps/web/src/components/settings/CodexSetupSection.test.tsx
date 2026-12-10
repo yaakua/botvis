@@ -148,6 +148,16 @@ it("shows the redirect URL field along with a real sign-in failure", async () =>
   expect(container.querySelector('[aria-label="ChatGPT sign-in redirect URL"]')).not.toBeNull();
 });
 
+it("treats an empty callback URL from the desktop bridge as a sign-in failure instead of submitting it", async () => {
+  window.desktopBridge!.receiveProviderAuthCallback = vi.fn(async () => "");
+  render();
+  await openSignInPage();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "Could not finish sign-in on this computer. Try again.",
+  );
+  expect(container.querySelector('[aria-label="ChatGPT sign-in redirect URL"]')).not.toBeNull();
+});
+
 it("shows no status error while switching to the existing CLI", async () => {
   state.auth = { phase: "idle" };
   const onModeChange = vi.fn();

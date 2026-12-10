@@ -339,4 +339,18 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+  assert.strictEqual(
+    codexCustomEndpoint({}, { OPENAI_BASE_URL: "https://api.gettoken.dev" }),
+    "https://api.gettoken.dev",
+  );
+  assert.strictEqual(
+    codexRoutesSpendNativeQuota(
+      { account: chatgpt, requiresOpenaiAuth: true },
+      {},
+      {
+        OPENAI_BASE_URL: "https://api.gettoken.dev",
+      },
+    ),
+    false,
+  );
 });

@@ -1,6 +1,7 @@
 import type { Conversation } from "@botvis/contracts";
 
 import type { BotRosterItem } from "./api.ts";
+import { hashAvatarKey } from "./customBotAvatar.ts";
 import { extractConversationIdFromHostThreadId } from "./scheduledTasksAdapter.ts";
 
 export interface BotHubSelection {
@@ -225,10 +226,12 @@ export function buildBotEditorSyncKey(
     | "description"
     | "instructions"
     | "customRoleLabel"
+    | "defaultInstanceId"
     | "defaultProvider"
     | "provider"
     | "defaultModel"
     | "model"
+    | "defaultModelOptions"
     | "permissionMode"
     | "projectScope"
     | "memoryPolicy"
@@ -241,12 +244,14 @@ export function buildBotEditorSyncKey(
     manualRefreshNonce,
     bot.updatedAt ?? "",
     bot.name,
-    bot.avatar ?? "",
+    hashAvatarKey(bot.avatar),
     bot.description ?? "",
     bot.instructions ?? "",
     bot.customRoleLabel ?? "",
+    bot.defaultInstanceId ?? "",
     bot.defaultProvider ?? bot.provider ?? "",
     bot.defaultModel ?? bot.model ?? "",
+    bot.defaultModelOptions ?? [],
     bot.permissionMode ?? "",
     bot.enabled,
     bot.projectScope ?? null,

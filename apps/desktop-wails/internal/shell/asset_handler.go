@@ -43,10 +43,13 @@ const (
 	// BridgeNonceHeader carries the per-process secret required for all desktop IPC actions.
 	BridgeNonceHeader = "X-Botvis-Bridge-Nonce"
 
-	maxIPCBodyBytes       = 4 * 1024 * 1024
-	maxThemeFileBytes     = 256 * 1024
-	maxReadMediaBytes     = 32 * 1024 * 1024
-	primaryEnvironmentID  = "primary"
+	maxIPCBodyBytes         = 4 * 1024 * 1024
+	maxThemeFileBytes       = 256 * 1024
+	maxReadMediaBytes       = 32 * 1024 * 1024
+	maxDroppedFileReadBytes = 64 * 1024 * 1024
+	droppedBatchTTL         = 2 * time.Minute
+	maxDroppedBatches       = 16
+	primaryEnvironmentID    = "primary"
 	defaultAppVersion     = "0.1.0"
 	defaultTailscalePort  = 443
 )
@@ -96,8 +99,12 @@ type NativeShellHooks struct {
 	PickThemeFiles        func(ctx context.Context) ([]string, error)
 	RevealWindow          func()
 	ToggleWindowMaximise  func()
-	SetTheme              func(theme string)
-	SetNotificationBadge  func(count int, image string)
+	SetTheme                      func(theme string)
+	GetNotificationPermission     func() string
+	RequestNotificationPermission func() string
+	ShowNotification              func(input NativeNotificationInput) (bool, error)
+	CloseNotification             func(id string)
+	SetNotificationBadge          func(count int, image string)
 	SetTrayUnreadState    func(state TrayUnreadState)
 	SetRunningTasksState  func(state RunningTasksState)
 	PasteAsText           func()
@@ -201,6 +208,21 @@ type RunningTasksState struct {
 type InterruptedTasksSnapshot struct {
 	InterruptedAt string            `json:"interruptedAt"`
 	Tasks         []RunningTaskItem `json:"tasks"`
+}
+
+// DroppedFileEntry describes one OS file or directory dropped onto the native Wails window.
+type DroppedFileEntry struct {
+	Index       int    `json:"index"`
+	Path        string `json:"path"`
+	Name        string `json:"name"`
+	Size        int64  `json:"size"`
+	MimeType    string `json:"mimeType"`
+	IsDirectory bool   `json:"isDirectory"`
+}
+
+type droppedFileBatch struct {
+	createdAt time.Time
+	entries   []DroppedFileEntry
 }
 
 // DesktopAppBranding matches @t3tools/contracts DesktopAppBranding.
@@ -361,6 +383,10 @@ type AssetHandler struct {
 	updaterCtx       context.Context
 	updaterCancel    context.CancelFunc
 	closeOnce        sync.Once
+	droppedMu        sync.Mutex
+	droppedBatches   map[string]droppedFileBatch
+	authCallbackMu   sync.Mutex
+	authCallbacks    map[string]*providerAuthCallbackSession
 }
 
 // NewAssetHandler constructs an AssetHandler from options.
@@ -525,6 +551,7 @@ func (h *AssetHandler) Close() {
 		return
 	}
 	h.closeOnce.Do(func() {
+		h.cancelAllProviderAuthCallbacks()
 		if h.updaterCancel != nil {
 			h.updaterCancel()
 		}
@@ -865,6 +892,9 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 	h.mu.RUnlock()
 
 	switch action {
+	case "readDroppedFile":
+		h.serveReadDroppedFile(w, body)
+
 	case "pickFolder":
 		var req struct {
 			InitialPath string `json:"initialPath"`
@@ -947,6 +977,38 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		err := h.openExternal(req.URL, hooks)
 		writeJSON(w, http.StatusOK, err == nil)
 
+	case "receiveProviderAuthCallback":
+		var req struct {
+			AuthorizationURL string `json:"authorizationUrl"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid receiveProviderAuthCallback payload")
+			return
+		}
+		callbackURL, err := h.receiveProviderAuthCallback(r.Context(), req.AuthorizationURL, hooks)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, errInvalidProviderAuthURL):
+				status = http.StatusBadRequest
+			case errors.Is(err, errProviderAuthCallbackCancel):
+				status = http.StatusConflict
+			case errors.Is(err, errProviderAuthCallbackTimeout):
+				status = http.StatusRequestTimeout
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"callbackUrl": callbackURL})
+
+	case "cancelProviderAuthCallback":
+		var req struct {
+			AuthorizationURL string `json:"authorizationUrl"`
+		}
+		_ = decodeOptionalJSON(body, &req)
+		h.cancelProviderAuthCallback(req.AuthorizationURL)
+		writeJSON(w, http.StatusOK, map[string]any{})
+
 	case "openSystemSettings":
 		var req struct {
 			Pane string `json:"pane"`
@@ -998,6 +1060,45 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		_ = h.saveDesktopSettings(settings)
 		if hooks.SetTheme != nil {
 			hooks.SetTheme(req.Theme)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
+	case "getNotificationPermission":
+		permission := "unsupported"
+		if hooks.GetNotificationPermission != nil {
+			permission = hooks.GetNotificationPermission()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"permission": permission})
+
+	case "requestNotificationPermission":
+		permission := "unsupported"
+		if hooks.RequestNotificationPermission != nil {
+			permission = hooks.RequestNotificationPermission()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"permission": permission})
+
+	case "showNotification":
+		var req NativeNotificationInput
+		if err := decodeOptionalJSON(body, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid showNotification payload")
+			return
+		}
+		shown := false
+		if hooks.ShowNotification != nil {
+			ok, err := hooks.ShowNotification(req)
+			if err == nil {
+				shown = ok
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"shown": shown})
+
+	case "closeNotification":
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = decodeOptionalJSON(body, &req)
+		if hooks.CloseNotification != nil {
+			hooks.CloseNotification(req.ID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
@@ -2205,4 +2306,181 @@ func writeJSONError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
+}
+
+// RegisterDroppedFiles records a batch of OS paths explicitly dropped onto the Wails window
+// so the frontend bridge can read only those dropped files via authenticated IPC.
+func (h *AssetHandler) RegisterDroppedFiles(paths []string) (string, []DroppedFileEntry) {
+	entries := make([]DroppedFileEntry, 0, len(paths))
+	for _, rawPath := range paths {
+		cleaned := strings.TrimSpace(rawPath)
+		if cleaned == "" {
+			continue
+		}
+		cleaned = filepath.Clean(cleaned)
+		info, err := os.Stat(cleaned)
+		if err != nil {
+			continue
+		}
+		entry := DroppedFileEntry{
+			Index:       len(entries),
+			Path:        cleaned,
+			Name:        filepath.Base(cleaned),
+			Size:        info.Size(),
+			IsDirectory: info.IsDir(),
+		}
+		if entry.IsDirectory {
+			entry.Size = 0
+		} else {
+			entry.MimeType = detectDroppedFileMIME(cleaned)
+		}
+		entries = append(entries, entry)
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+
+	rawID := make([]byte, 16)
+	if _, err := rand.Read(rawID); err != nil {
+		return "", nil
+	}
+	dropID := hex.EncodeToString(rawID)
+
+	now := time.Now()
+	h.droppedMu.Lock()
+	if h.droppedBatches == nil {
+		h.droppedBatches = make(map[string]droppedFileBatch)
+	}
+	for id, batch := range h.droppedBatches {
+		if now.Sub(batch.createdAt) > droppedBatchTTL {
+			delete(h.droppedBatches, id)
+		}
+	}
+	for len(h.droppedBatches) >= maxDroppedBatches {
+		var oldestID string
+		var oldestTime time.Time
+		for id, batch := range h.droppedBatches {
+			if oldestID == "" || batch.createdAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = batch.createdAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(h.droppedBatches, oldestID)
+	}
+	h.droppedBatches[dropID] = droppedFileBatch{
+		createdAt: now,
+		entries:   entries,
+	}
+	h.droppedMu.Unlock()
+
+	return dropID, entries
+}
+
+func detectDroppedFileMIME(filePath string) string {
+	ext := strings.ToLower(filepath.Ext(filePath))
+	if ext != "" {
+		if ct := mime.TypeByExtension(ext); ct != "" {
+			if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+				ct = strings.TrimSpace(ct[:semi])
+			}
+			return ct
+		}
+		switch ext {
+		case ".md", ".markdown":
+			return "text/markdown"
+		case ".ts", ".tsx", ".mts", ".cts":
+			return "text/typescript"
+		case ".jsx":
+			return "text/javascript"
+		case ".yaml", ".yml":
+			return "text/yaml"
+		case ".toml":
+			return "application/toml"
+		case ".heic":
+			return "image/heic"
+		case ".heif":
+			return "image/heif"
+		}
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	var buf [512]byte
+	n, _ := f.Read(buf[:])
+	if n == 0 {
+		return ""
+	}
+	ct := http.DetectContentType(buf[:n])
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	return ct
+}
+
+func (h *AssetHandler) serveReadDroppedFile(w http.ResponseWriter, body []byte) {
+	var req struct {
+		DropID string `json:"dropId"`
+		Index  int    `json:"index"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid dropped file request")
+		return
+	}
+	dropID := strings.TrimSpace(req.DropID)
+	if dropID == "" || req.Index < 0 {
+		writeJSONError(w, http.StatusBadRequest, "missing dropId or invalid index")
+		return
+	}
+
+	now := time.Now()
+	h.droppedMu.Lock()
+	batch, ok := h.droppedBatches[dropID]
+	if ok && now.Sub(batch.createdAt) > droppedBatchTTL {
+		delete(h.droppedBatches, dropID)
+		ok = false
+	}
+	h.droppedMu.Unlock()
+
+	if !ok || req.Index >= len(batch.entries) {
+		writeJSONError(w, http.StatusNotFound, "dropped file not found or expired")
+		return
+	}
+
+	entry := batch.entries[req.Index]
+	if entry.IsDirectory {
+		writeJSONError(w, http.StatusBadRequest, "cannot read directory bytes")
+		return
+	}
+
+	info, err := os.Stat(entry.Path)
+	if err != nil || info.IsDir() {
+		writeJSONError(w, http.StatusNotFound, "dropped file unavailable")
+		return
+	}
+	if info.Size() > maxDroppedFileReadBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "dropped file exceeds maximum readable size")
+		return
+	}
+
+	f, err := os.Open(entry.Path)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "failed to open dropped file")
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	contentType := entry.MimeType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, io.LimitReader(f, maxDroppedFileReadBytes))
 }

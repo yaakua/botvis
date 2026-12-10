@@ -7,6 +7,10 @@ import { Button } from "../components/ui/button";
 import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
 import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
+import {
+  isProjectsSettingsTabPath,
+  ProjectsSettingsTabs,
+} from "../components/settings/ProjectsSettingsTabs";
 import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
 import { SettingsSidebarNav } from "../components/settings/SettingsSidebarNav";
 import { useShownPathname } from "../hooks/useShownPathname";
@@ -153,6 +157,9 @@ function SettingsContentLayout() {
               </div>
             </header>
           )}
+          {isProjectsSettingsTabPath(location.pathname) ? (
+            <ProjectsSettingsTabs pathname={location.pathname} />
+          ) : null}
           <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
             {/* UpComputer: until a page's lazy chunk has loaded on its first visit, the
                 outlet still holds the previous page, which must not sit under this header. */}

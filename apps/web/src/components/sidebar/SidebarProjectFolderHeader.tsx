@@ -16,8 +16,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const FOLDER_DOT_CLASS_NAME = {
   attention: "bg-warning",
-  failed: "bg-error",
-  unread: "bg-success",
+  failed: "bg-warning",
+  unread: "bg-warning",
   working: "bg-info",
 } as const;
 
@@ -92,8 +92,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         }}
         className={cn(
           "flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-2 text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          highlighted && "bg-sidebar-row-active ring-1 ring-inset ring-ring/50",
-          !highlighted && active && "bg-sidebar-row-active/60",
+          highlighted &&
+            "bg-primary/8 hover:bg-primary/12 dark:bg-primary/14 dark:hover:bg-primary/18",
+          !highlighted &&
+            active &&
+            "bg-primary/[0.05] hover:bg-primary/10 dark:bg-primary/10 dark:hover:bg-primary/15",
         )}
       >
         <ProjectFavicon project={group} className="size-(--sidebar-icon-size) shrink-0" />

@@ -93,6 +93,28 @@ function readFieldBooleanDefault(
   return Option.isSome(decoded) && typeof decoded.value === "boolean" ? decoded.value : undefined;
 }
 
+function readFieldStringDefault(
+  fieldSchema: ProviderClientDefinition["settingsSchema"]["fields"][string],
+): string | undefined {
+  const decodeDefault = Schema.decodeUnknownOption(fieldSchema as Schema.Decoder<unknown>);
+  const decoded = decodeDefault(undefined);
+  return Option.isSome(decoded) && typeof decoded.value === "string" ? decoded.value : undefined;
+}
+
+function readProviderFieldEffectiveString(
+  definition: SettingsFormDefinition,
+  value: unknown,
+  fieldKey: string,
+): string {
+  const configured = readProviderConfigString(value, fieldKey);
+  if (configured.length > 0) return configured;
+  const fieldSchema = definition.settingsSchema.fields[fieldKey];
+  if (!fieldSchema) return "";
+  const defaultValue = readFieldStringDefault(fieldSchema);
+  if (defaultValue !== undefined) return defaultValue;
+  return readProviderSettingsFormAnnotation(fieldSchema).options?.[0]?.value ?? "";
+}
+
 function fieldAcceptsString(
   fieldSchema: ProviderClientDefinition["settingsSchema"]["fields"][string],
 ): (value: string) => boolean {
@@ -114,6 +136,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   ["API key", msg("API key")],
   ["GCP project", msg("GCP project")],
   ["GCP location", msg("GCP location")],
+  ["GEMINI_HOME path", msg("GEMINI_HOME path")],
   ["ACP source", msg("ACP source")],
   ["Registry agent ID", msg("Registry agent ID")],
   ["Executable override", msg("Executable override")],
@@ -180,6 +203,10 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   [
     "Custom ACP executable. Leave empty to select automatically.",
     msg("Custom ACP executable. Leave empty to select automatically."),
+  ],
+  [
+    "Custom Antigravity home directory. Leave empty to use an isolated managed profile.",
+    msg("Custom Antigravity home directory. Leave empty to use an isolated managed profile."),
   ],
   [
     "Agent identifier from the official ACP Registry, for example 'devin'.",
@@ -263,6 +290,7 @@ export function deriveProviderSettingsFields(
   definition: SettingsFormDefinition,
   value?: unknown,
   resolve: MessageResolver = m,
+  options?: { readonly includeConditionallyHidden?: boolean | undefined },
 ): ReadonlyArray<ProviderSettingsFieldModel> {
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
@@ -285,6 +313,15 @@ export function deriveProviderSettingsFields(
       const fieldSchema = definition.settingsSchema.fields[key]!;
       const formAnnotation = readProviderSettingsFormAnnotation(fieldSchema);
       if (formAnnotation.hidden) return [];
+      if (
+        !options?.includeConditionallyHidden &&
+        formAnnotation.visibleWhen !== undefined &&
+        !formAnnotation.visibleWhen.values.includes(
+          readProviderFieldEffectiveString(definition, value, formAnnotation.visibleWhen.field),
+        )
+      ) {
+        return [];
+      }
       if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");

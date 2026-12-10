@@ -7,6 +7,7 @@ import { SessionsViewModeToggle } from "../botvis/SessionsViewModeToggle";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import { summarizeSessionStatusCounts } from "../botvis/projectSessions.logic";
+import { useBotvisThreadBotMap } from "../botvis/state";
 import type { SessionsViewMode } from "../botvis/use-sessions-view-mode";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -68,6 +69,7 @@ import {
 } from "../../native/native-layout-metrics";
 import { useWorkspaceListEmptyTopInset } from "../layout/workspace/workspace-list-insets";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
+import { useServerConfigs } from "../../state/entities";
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
@@ -111,6 +113,7 @@ import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { buildProjectFilterOptions } from "./projectFilterSheet.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
 
 interface HomeScreenProps {
@@ -346,13 +349,15 @@ export function HomeScreen(props: HomeScreenProps) {
     [projects, selectedEnvironmentId, projectGroupingMode, m],
   );
   const hasSearchQuery = props.searchQuery.trim().length > 0;
-  const projectByKey = (() => {
+  const serverConfigs = useServerConfigs();
+  const projectByKey = useMemo(() => {
     const map = new Map<string, EnvironmentProject>();
     for (const project of props.projects) {
       map.set(scopedProjectKey(project.environmentId, project.id), project);
     }
     return map;
-  })();
+  }, [props.projects]);
+  const threadBotByKey = useBotvisThreadBotMap(props.threads, projectByKey);
 
   const v2ProjectScopeKey = props.selectedProjectKey;
   // An archived project's filter reads as all projects, matching the filter menu.
@@ -383,9 +388,7 @@ export function HomeScreen(props: HomeScreenProps) {
           workspaceRoot: project.workspaceRoot,
         }),
       )
-      .map(
-        (project) => [scopedProjectKey(project.environmentId, project.id), "Bot"] as const,
-      ),
+      .map((project) => [scopedProjectKey(project.environmentId, project.id), "Bot"] as const),
   ]);
   const handleSettleThread = props.onSettleThread;
   const handleSnoozeThread = props.onSnoozeThread;
@@ -567,6 +570,7 @@ export function HomeScreen(props: HomeScreenProps) {
         timeLabel={item.timeLabel}
         showTrailingDivider={item.showTrailingDivider}
         project={projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null}
+        bot={threadBotByKey.get(scopedThreadKey(thread.environmentId, thread.id)) ?? null}
         providerInstance={resolveProviderInstance(thread)}
         providers={providersByEnvironmentId.get(thread.environmentId)}
         environmentLabel={
@@ -626,6 +630,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ExtraData = {
     activeNewTask,
     projectByKey,
+    threadBotByKey,
     projectTitleByProjectKey: v2ProjectTitleByProjectKey,
     listEnvironments,
     savedConnectionsById: props.savedConnectionsById,
@@ -706,6 +711,26 @@ export function HomeScreen(props: HomeScreenProps) {
     () => summarizeSessionStatusCounts(props.threads, { now }),
     [props.threads, now],
   );
+  const projectFilterOptions = useMemo(() => {
+    const scratchRootsByEnv = new Map<string, string | undefined>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
+    }
+    const sortedScopes = pickableProjectGroups(
+      sortHomeProjectScopes({
+        scopes: projectScopes,
+        threads: props.threads,
+        pendingTasks: [],
+        projectSortOrder: "updated_at",
+      }),
+    );
+    return buildProjectFilterOptions({
+      scopes: sortedScopes,
+      threads: props.threads,
+      scratchRootsByEnv,
+      now,
+    });
+  }, [now, projectScopes, props.threads, serverConfigs]);
   const v2ListHeader = (
     <>
       {listHeader}
@@ -714,44 +739,41 @@ export function HomeScreen(props: HomeScreenProps) {
           {!sidebarSurface && props.viewMode && props.onChangeViewMode ? (
             <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
               <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-                <SessionsViewModeToggle
-                  value={props.viewMode}
-                  onChange={props.onChangeViewMode}
-                />
+                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
                 {sessionStatusSummary.abnormalCount > 0 ? (
                   <StatusPill
                     size="compact"
-                    dotClassName="bg-[#e54826]"
+                    dotClassName="bg-adaptive-amber-700-400"
                     label={t(
                       `Alert ${sessionStatusSummary.abnormalCount}`,
                       `待处理 ${sessionStatusSummary.abnormalCount}`,
                     )}
-                    pillClassName="bg-[#e54826]/15"
-                    textClassName="text-[#e54826]"
+                    pillClassName="bg-adaptive-amber-500-a12-a16"
+                    textClassName="text-adaptive-amber-700-300"
                   />
                 ) : null}
                 {sessionStatusSummary.activeCount > 0 ? (
                   <StatusPill
                     size="compact"
-                    dotClassName="bg-emerald-500"
+                    dotClassName="bg-adaptive-sky-600-400"
                     label={t(
                       `Running ${sessionStatusSummary.activeCount}`,
                       `运行中 ${sessionStatusSummary.activeCount}`,
                     )}
-                    pillClassName="bg-emerald-500/15"
-                    textClassName="text-emerald-500"
+                    pillClassName="bg-adaptive-sky-500-a12-a16"
+                    textClassName="text-adaptive-sky-700-300"
                   />
                 ) : null}
                 {sessionStatusSummary.unreadCount > 0 ? (
                   <StatusPill
                     size="compact"
-                    dotClassName="bg-sky-500"
+                    dotClassName="bg-adaptive-emerald-600-400"
                     label={t(
                       `Unread ${sessionStatusSummary.unreadCount}`,
                       `未读 ${sessionStatusSummary.unreadCount}`,
                     )}
-                    pillClassName="bg-sky-500/15"
-                    textClassName="text-sky-500"
+                    pillClassName="bg-adaptive-emerald-500-a12-a16"
+                    textClassName="text-adaptive-emerald-700-300"
                   />
                 ) : null}
               </View>
@@ -771,17 +793,7 @@ export function HomeScreen(props: HomeScreenProps) {
               <ThreadListFilters
                 gutter={0}
                 environments={props.environments}
-                projects={pickableProjectGroups(
-                  sortHomeProjectScopes({
-                    scopes: projectScopes,
-                    threads: props.threads,
-                    pendingTasks: [],
-                    projectSortOrder: "updated_at",
-                  }),
-                ).map((scope) => ({
-                  key: scope.key,
-                  label: scope.title,
-                }))}
+                projects={projectFilterOptions}
                 selectedEnvironmentId={props.selectedEnvironmentId}
                 selectedProjectKey={props.selectedProjectKey}
                 onEnvironmentChange={props.onEnvironmentChange}
@@ -815,37 +827,37 @@ export function HomeScreen(props: HomeScreenProps) {
             {sessionStatusSummary.abnormalCount > 0 ? (
               <StatusPill
                 size="compact"
-                dotClassName="bg-[#e54826]"
+                dotClassName="bg-adaptive-amber-700-400"
                 label={t(
                   `Alert ${sessionStatusSummary.abnormalCount}`,
                   `待处理 ${sessionStatusSummary.abnormalCount}`,
                 )}
-                pillClassName="bg-[#e54826]/15"
-                textClassName="text-[#e54826]"
+                pillClassName="bg-adaptive-amber-500-a12-a16"
+                textClassName="text-adaptive-amber-700-300"
               />
             ) : null}
             {sessionStatusSummary.activeCount > 0 ? (
               <StatusPill
                 size="compact"
-                dotClassName="bg-emerald-500"
+                dotClassName="bg-adaptive-sky-600-400"
                 label={t(
                   `Running ${sessionStatusSummary.activeCount}`,
                   `运行中 ${sessionStatusSummary.activeCount}`,
                 )}
-                pillClassName="bg-emerald-500/15"
-                textClassName="text-emerald-500"
+                pillClassName="bg-adaptive-sky-500-a12-a16"
+                textClassName="text-adaptive-sky-700-300"
               />
             ) : null}
             {sessionStatusSummary.unreadCount > 0 ? (
               <StatusPill
                 size="compact"
-                dotClassName="bg-sky-500"
+                dotClassName="bg-adaptive-emerald-600-400"
                 label={t(
                   `Unread ${sessionStatusSummary.unreadCount}`,
                   `未读 ${sessionStatusSummary.unreadCount}`,
                 )}
-                pillClassName="bg-sky-500/15"
-                textClassName="text-sky-500"
+                pillClassName="bg-adaptive-emerald-500-a12-a16"
+                textClassName="text-adaptive-emerald-700-300"
               />
             ) : null}
           </View>

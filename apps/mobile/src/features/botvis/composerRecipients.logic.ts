@@ -1,5 +1,11 @@
+import type { ProjectIconOverride } from "@t3tools/contracts";
+
 import type { BotvisMobileLocale } from "./i18n";
-import { isBotConversationThreadId, isInternalBotvisChatProject } from "./projectIdentity";
+import {
+  isBotConversationThreadId,
+  isInternalBotvisChatProject,
+  normalizeProjectRootPath,
+} from "./projectIdentity";
 import type { BotRosterItem, ProjectInstance, Schedule } from "./types";
 
 const MAX_MENU_RECIPIENTS = 8;
@@ -9,6 +15,12 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type MobileComposerRecipientGroup = "bot" | "project" | "schedule";
 export type MobileComposerRecipientBehavior = "inline-mention" | "reroute";
+
+export interface MobileWorkspaceProjectIconSource {
+  readonly workspaceRoot: string;
+  readonly faviconPath?: string | null | undefined;
+  readonly projectIcon?: ProjectIconOverride | null | undefined;
+}
 
 export interface MobileComposerRecipient {
   readonly id: string;
@@ -20,6 +32,10 @@ export interface MobileComposerRecipient {
   readonly behavior: MobileComposerRecipientBehavior;
   readonly disabled?: boolean | undefined;
   readonly disabledReason?: string | undefined;
+  readonly botAvatar?: string | null | undefined;
+  readonly projectWorkspaceRoot?: string | null | undefined;
+  readonly projectFaviconPath?: string | null | undefined;
+  readonly projectIcon?: ProjectIconOverride | null | undefined;
 }
 
 export interface BuildMobileBotvisComposerRecipientsInput {
@@ -29,6 +45,7 @@ export interface BuildMobileBotvisComposerRecipientsInput {
   readonly currentBotId?: string | null | undefined;
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly projects: ReadonlyArray<ProjectInstance>;
+  readonly workspaceProjects?: ReadonlyArray<MobileWorkspaceProjectIconSource> | undefined;
   readonly managedProjectIds?: ReadonlySet<string> | null | undefined;
   readonly schedules?: ReadonlyArray<Schedule> | undefined;
   readonly locale: BotvisMobileLocale;
@@ -169,8 +186,32 @@ export function buildMobileBotvisComposerRecipients(
       group: "bot",
       searchTerms: [bot.id],
       behavior: "inline-mention",
+      ...(bot.avatar !== undefined ? { botAvatar: bot.avatar } : {}),
     });
   }
+
+  const workspaceProjectByRoot = new Map<string, MobileWorkspaceProjectIconSource>();
+  for (const wp of input.workspaceProjects ?? []) {
+    const key = normalizeProjectRootPath(wp.workspaceRoot);
+    if (key) workspaceProjectByRoot.set(key, wp);
+  }
+
+  const resolveProjectIconFields = (project: ProjectInstance) => {
+    const matched =
+      workspaceProjectByRoot.get(normalizeProjectRootPath(project.workspaceRoot)) ??
+      workspaceProjectByRoot.get(normalizeProjectRootPath(project.realPath)) ??
+      null;
+    const projectWorkspaceRoot =
+      matched?.workspaceRoot || project.workspaceRoot || project.realPath || null;
+    const projectFaviconPath =
+      matched?.faviconPath ?? project.userLogoRef ?? project.logoRef ?? null;
+    const projectIcon = matched?.projectIcon ?? null;
+    return {
+      ...(projectWorkspaceRoot ? { projectWorkspaceRoot } : {}),
+      ...(projectFaviconPath ? { projectFaviconPath } : {}),
+      ...(projectIcon ? { projectIcon } : {}),
+    };
+  };
 
   const uniqueActiveProjects: ProjectInstance[] = [];
   const seenProjectIds = new Set<string>();
@@ -208,6 +249,7 @@ export function buildMobileBotvisComposerRecipients(
         group: "project",
         searchTerms: buildProjectSearchTerms(project),
         behavior: "inline-mention",
+        ...resolveProjectIconFields(project),
       });
     }
     for (const project of rankProjects(otherProjects, now)) {
@@ -221,6 +263,7 @@ export function buildMobileBotvisComposerRecipients(
         behavior: "inline-mention",
         disabled: true,
         disabledReason: unmanagedProjectReason,
+        ...resolveProjectIconFields(project),
       });
     }
 
@@ -314,6 +357,7 @@ export function buildMobileBotvisComposerRecipients(
       group: "project",
       searchTerms: buildProjectSearchTerms(project),
       behavior: "reroute",
+      ...resolveProjectIconFields(project),
     });
   }
 
@@ -395,8 +439,7 @@ export function withoutBotvisInternalThreads<
 >(shells: ReadonlyArray<S>, environmentId: string): ReadonlyArray<S> {
   return shells.filter(
     (shell) =>
-      shell.environmentId !== environmentId ||
-      !shell.id.startsWith(BOTVIS_INTERNAL_THREAD_PREFIX),
+      shell.environmentId !== environmentId || !shell.id.startsWith(BOTVIS_INTERNAL_THREAD_PREFIX),
   );
 }
 
@@ -411,9 +454,7 @@ export function formatComposerRecipientMention(value: string): string {
 export function rerouteMobileComposerRecipients(
   recipients: ReadonlyArray<MobileComposerRecipient>,
 ): MobileComposerRecipient[] {
-  return recipients.filter(
-    (recipient) => !recipient.disabled && recipient.behavior === "reroute",
-  );
+  return recipients.filter((recipient) => !recipient.disabled && recipient.behavior === "reroute");
 }
 
 const QUOTED_NAME = /^"((?:\\.|[^"\\])*)"/u;
@@ -507,8 +548,7 @@ export function parseMobileRecipientRerouteMessage(
       : null;
   if (opening === null) return null;
 
-  const afterOpening =
-    opening.end + LEADING_SEPARATOR.exec(text.slice(opening.end))![0].length;
+  const afterOpening = opening.end + LEADING_SEPARATOR.exec(text.slice(opening.end))![0].length;
   return {
     recipient: opening.recipient,
     text: text.slice(afterOpening).trim(),

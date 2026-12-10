@@ -101,6 +101,7 @@ function parseArgs(argv) {
     signIdentity: resolveDefaultMacSignIdentity(),
     entitlements: resolveDefaultEntitlementsPath(),
     dmg: false,
+    nsis: false,
     withWeb: false,
     withServer: false,
     dev: false,
@@ -116,6 +117,8 @@ function parseArgs(argv) {
       args.withServer = true;
     } else if (arg === "--dmg") {
       args.dmg = true;
+    } else if (arg === "--nsis") {
+      args.nsis = true;
     } else if (arg === "--dev") {
       args.dev = true;
     } else if (arg === "--standalone") {
@@ -192,6 +195,7 @@ Options:
   --sign-identity <id>       macOS codesign identity (default: BOTVIS_MAC_SIGN_IDENTITY or "-")
   --entitlements <path>      macOS hardened-runtime entitlements plist path
   --dmg                      Create macOS .dmg installer in dist/wails/
+  --nsis                     Create Windows NSIS .exe installer in dist/wails/
   --with-web                 Rebuild apps/web/dist before compiling Go binaries
   --with-server              Rebuild apps/server/dist before packaging
   --dev                      Start Vite dev server + go run ./cmd/botvis-desktop
@@ -381,79 +385,79 @@ function stageServerRuntime({ serverTargetDir, platform, arch, version }) {
     "utf8",
   );
 
-function isStandaloneMacNodeBinary(nodePath) {
-  if (!nodePath || !NodeFS.existsSync(nodePath)) return false;
-  try {
-    const out = NodeChildProcess.execFileSync("otool", ["-L", nodePath], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const lines = out
-      .split("\n")
-      .slice(1)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    for (const line of lines) {
-      const dep = line.split(/\s+/)[0] ?? "";
-      if (!dep.startsWith("/System/Library/") && !dep.startsWith("/usr/lib/")) {
-        return false;
+  function isStandaloneMacNodeBinary(nodePath) {
+    if (!nodePath || !NodeFS.existsSync(nodePath)) return false;
+    try {
+      const out = NodeChildProcess.execFileSync("otool", ["-L", nodePath], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const lines = out
+        .split("\n")
+        .slice(1)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      for (const line of lines) {
+        const dep = line.split(/\s+/)[0] ?? "";
+        if (!dep.startsWith("/System/Library/") && !dep.startsWith("/usr/lib/")) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveBundledNodeBinary(platform) {
+    const overridePath = process.env.BOTVIS_BUNDLE_NODE_PATH?.trim();
+    if (overridePath) {
+      if (platform === "mac" && !isStandaloneMacNodeBinary(overridePath)) {
+        throw new Error(
+          `BOTVIS_BUNDLE_NODE_PATH (${overridePath}) links non-system dylibs (e.g. Homebrew libnode) and cannot run standalone inside Botvis.app.`,
+        );
+      }
+      return overridePath;
+    }
+
+    if (platform !== "mac") {
+      return process.execPath;
+    }
+
+    const candidates = [process.execPath];
+    const homeDir = NodeOS.homedir();
+    const nvmDir = NodePath.join(homeDir, ".nvm", "versions", "node");
+    if (NodeFS.existsSync(nvmDir)) {
+      const versions = NodeFS.readdirSync(nvmDir)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+        .map((ver) => NodePath.join(nvmDir, ver, "bin", "node"));
+      candidates.push(...versions);
+    }
+    const pathDirs = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
+    for (const dir of pathDirs) {
+      candidates.push(NodePath.join(dir, "node"));
+    }
+
+    const seen = new Set();
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      let resolved = candidate;
+      try {
+        resolved = NodeFS.realpathSync(candidate);
+      } catch {
+        continue;
+      }
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
+      if (isStandaloneMacNodeBinary(resolved)) {
+        return resolved;
       }
     }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
-function resolveBundledNodeBinary(platform) {
-  const overridePath = process.env.BOTVIS_BUNDLE_NODE_PATH?.trim();
-  if (overridePath) {
-    if (platform === "mac" && !isStandaloneMacNodeBinary(overridePath)) {
-      throw new Error(
-        `BOTVIS_BUNDLE_NODE_PATH (${overridePath}) links non-system dylibs (e.g. Homebrew libnode) and cannot run standalone inside Botvis.app.`,
-      );
-    }
-    return overridePath;
+    throw new Error(
+      `Cannot bundle dynamically-linked Node (${process.execPath}, e.g. Homebrew libnode.dylib) into Botvis.app. Install a standalone Node (such as via nvm or nodejs.org) or set BOTVIS_BUNDLE_NODE_PATH.`,
+    );
   }
-
-  if (platform !== "mac") {
-    return process.execPath;
-  }
-
-  const candidates = [process.execPath];
-  const homeDir = NodeOS.homedir();
-  const nvmDir = NodePath.join(homeDir, ".nvm", "versions", "node");
-  if (NodeFS.existsSync(nvmDir)) {
-    const versions = NodeFS.readdirSync(nvmDir)
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-      .map((ver) => NodePath.join(nvmDir, ver, "bin", "node"));
-    candidates.push(...versions);
-  }
-  const pathDirs = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
-  for (const dir of pathDirs) {
-    candidates.push(NodePath.join(dir, "node"));
-  }
-
-  const seen = new Set();
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    let resolved = candidate;
-    try {
-      resolved = NodeFS.realpathSync(candidate);
-    } catch {
-      continue;
-    }
-    if (seen.has(resolved)) continue;
-    seen.add(resolved);
-    if (isStandaloneMacNodeBinary(resolved)) {
-      return resolved;
-    }
-  }
-
-  throw new Error(
-    `Cannot bundle dynamically-linked Node (${process.execPath}, e.g. Homebrew libnode.dylib) into Botvis.app. Install a standalone Node (such as via nvm or nodejs.org) or set BOTVIS_BUNDLE_NODE_PATH.`,
-  );
-}
 
   // Bundle the host Node runtime when building natively so the desktop app is self-contained
   // even when launched from Finder/Explorer without Node on PATH.
@@ -745,6 +749,73 @@ function packageWin(arch, buildOpts) {
     version: buildOpts.version,
   });
   console.log(`[build-wails] Packaged Windows build at ${outDir}`);
+
+  if (buildOpts.nsis) {
+    const winArch = arch === "amd64" ? "x64" : arch;
+    const installerPath = NodePath.join(
+      distDir,
+      `Botvis-${buildOpts.version}-win32-${winArch}-setup.exe`,
+    );
+    createWinNsisInstaller(outDir, installerPath, buildOpts.version);
+  }
+}
+
+function toWindowsFileVersion(version) {
+  const core = String(version || "0.1.0")
+    .trim()
+    .replace(/^v/i, "")
+    .split(/[-+]/)[0];
+  const parts = core
+    .split(".")
+    .map((part) => {
+      const n = Number.parseInt(part, 10);
+      if (!Number.isFinite(n) || n < 0) return 0;
+      return Math.min(n, 65535);
+    })
+    .slice(0, 4);
+  while (parts.length < 4) {
+    parts.push(0);
+  }
+  return parts.join(".");
+}
+
+function resolveMakensisBinary() {
+  const override = process.env.MAKENSIS_PATH?.trim();
+  if (override) return override;
+  if (NodeOS.platform() === "win32") {
+    for (const candidate of [
+      "C:\\Program Files (x86)\\NSIS\\makensis.exe",
+      "C:\\Program Files\\NSIS\\makensis.exe",
+    ]) {
+      if (NodeFS.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return "makensis.exe";
+  }
+  return "makensis";
+}
+
+function createWinNsisInstaller(sourceDir, installerPath, version) {
+  const nsiScript = NodePath.join(wailsDir, "build", "windows", "installer.nsi");
+  const iconFile = NodePath.join(wailsDir, "build", "windows", "icon.ico");
+  if (!NodeFS.existsSync(nsiScript)) {
+    throw new Error(`NSIS installer script not found at ${nsiScript}`);
+  }
+  NodeFS.mkdirSync(NodePath.dirname(installerPath), { recursive: true });
+  NodeFS.rmSync(installerPath, { force: true });
+
+  const makensis = resolveMakensisBinary();
+  run(makensis, [
+    "/V3",
+    `/DPRODUCT_VERSION=${version}`,
+    `/DVI_VERSION=${toWindowsFileVersion(version)}`,
+    `/DSOURCE_DIR=${sourceDir}`,
+    `/DOUT_FILE=${installerPath}`,
+    `/DICON_FILE=${iconFile}`,
+    nsiScript,
+  ]);
+  console.log(`[build-wails] Packaged Windows NSIS installer at ${installerPath}`);
 }
 
 function packageLinux(arch, buildOpts) {
@@ -867,6 +938,7 @@ async function main() {
     signIdentity: args.signIdentity,
     entitlements: args.entitlements,
     dmg: args.dmg,
+    nsis: args.nsis,
   };
   if (args.platform === "mac") {
     packageMac(args.arch, buildOpts);

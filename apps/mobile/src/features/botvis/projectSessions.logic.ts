@@ -1,4 +1,7 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 
 import type { StatusTone } from "../../components/StatusPill";
@@ -8,6 +11,12 @@ import {
   resolveThreadListV2WokeAt,
   threadHasUnseenCompletion,
 } from "../threads/threadListV2";
+import {
+  extractBotConversationIdFromThreadId,
+  isBotConversationThreadId,
+  isInternalBotvisChatProject,
+} from "./projectIdentity";
+import type { BotRosterItem, Conversation } from "./types";
 
 export const MAX_INLINE_PROJECT_SESSIONS = 5;
 
@@ -179,15 +188,27 @@ export function resolveProjectSessionDotClassName(
   thread: EnvironmentThreadShell,
   options?: { readonly now?: string },
 ): string {
-  const category = classifyProjectSession(thread, options);
-  if (category === "running") {
-    return "bg-emerald-500";
+  const status = resolveThreadListV2RowStatus(thread);
+  if (status === "approval" || status === "limited") {
+    return "bg-adaptive-amber-700-400";
   }
-  if (category === "abnormal") {
-    return "bg-[#e54826]";
+  if (status === "input") {
+    return "bg-adaptive-indigo-600-300";
   }
-  if (category === "unread") {
-    return "bg-sky-500";
+  if (status === "request") {
+    return "bg-adaptive-fuchsia-600-300";
+  }
+  if (status === "failed") {
+    return "bg-adaptive-red-700-300";
+  }
+  if (status === "waiting") {
+    return "bg-foreground-tertiary";
+  }
+  if (status === "working" || isProjectThreadActive(thread)) {
+    return "bg-adaptive-sky-600-400";
+  }
+  if (isProjectThreadUnread(thread, options)) {
+    return "bg-adaptive-emerald-600-400";
   }
   return "bg-foreground-tertiary";
 }
@@ -201,55 +222,69 @@ export function resolveProjectSessionStatusTone(
   if (status === "approval") {
     return {
       label: t("Approval", "待审批"),
-      pillClassName: "bg-[#e54826]/15",
-      textClassName: "text-[#e54826]",
-      dotClassName: "bg-[#e54826]",
+      pillClassName: "bg-adaptive-amber-500-a12-a16",
+      textClassName: "text-adaptive-amber-700-300",
+      dotClassName: "bg-adaptive-amber-700-400",
     };
   }
   if (status === "input") {
     return {
       label: t("Input", "待输入"),
-      pillClassName: "bg-[#e54826]/15",
-      textClassName: "text-[#e54826]",
-      dotClassName: "bg-[#e54826]",
+      pillClassName: "bg-adaptive-indigo-500-a12-a16",
+      textClassName: "text-adaptive-indigo-600-300",
+      dotClassName: "bg-adaptive-indigo-600-300",
     };
   }
   if (status === "request") {
     return {
       label: t("Request", "待处理"),
-      pillClassName: "bg-[#e54826]/15",
-      textClassName: "text-[#e54826]",
-      dotClassName: "bg-[#e54826]",
+      pillClassName: "bg-fuchsia-500/15",
+      textClassName: "text-adaptive-fuchsia-600-300",
+      dotClassName: "bg-adaptive-fuchsia-600-300",
     };
   }
-  if (status === "working" || status === "waiting" || isProjectThreadActive(thread)) {
+  if (status === "waiting") {
+    return {
+      label: t("Waiting", "等待中"),
+      pillClassName: "bg-subtle",
+      textClassName: "text-foreground-muted",
+      dotClassName: "bg-foreground-tertiary",
+    };
+  }
+  if (status === "working" || isProjectThreadActive(thread)) {
     const label =
       status === "working" && thread.goal?.status === "active"
         ? t("Goal", "目标")
-        : status === "waiting"
-          ? t("Waiting", "等待中")
-          : t("Running", "运行中");
+        : t("Running", "运行中");
     return {
       label,
-      pillClassName: "bg-emerald-500/15",
-      textClassName: "text-emerald-500",
-      dotClassName: "bg-emerald-500",
+      pillClassName: "bg-adaptive-sky-500-a12-a16",
+      textClassName: "text-adaptive-sky-700-300",
+      dotClassName: "bg-adaptive-sky-600-400",
     };
   }
-  if (status === "failed" || status === "limited") {
+  if (status === "limited") {
     return {
-      label: status === "limited" ? t("Limited", "受限") : t("Failed", "失败"),
-      pillClassName: "bg-[#e54826]/15",
-      textClassName: "text-[#e54826]",
-      dotClassName: "bg-[#e54826]",
+      label: t("Limited", "受限"),
+      pillClassName: "bg-adaptive-amber-500-a12-a16",
+      textClassName: "text-adaptive-amber-700-300",
+      dotClassName: "bg-adaptive-amber-700-400",
+    };
+  }
+  if (status === "failed") {
+    return {
+      label: t("Failed", "失败"),
+      pillClassName: "bg-red-500/15",
+      textClassName: "text-adaptive-red-700-300",
+      dotClassName: "bg-adaptive-red-700-300",
     };
   }
   if (isProjectThreadUnread(thread, options)) {
     return {
       label: t("Unread", "未读"),
-      pillClassName: "bg-sky-500/15",
-      textClassName: "text-sky-500",
-      dotClassName: "bg-sky-500",
+      pillClassName: "bg-adaptive-emerald-500-a12-a16",
+      textClassName: "text-adaptive-emerald-700-300",
+      dotClassName: "bg-adaptive-emerald-600-400",
     };
   }
   return {
@@ -292,4 +327,47 @@ export function summarizeSessionStatusCounts(
   }
 
   return { activeCount, abnormalCount, unreadCount };
+}
+
+export interface ThreadBotBadgeInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly avatar?: string | null | undefined;
+}
+
+export function resolveThreadBotBadge(input: {
+  readonly thread: EnvironmentThreadShell;
+  readonly project: EnvironmentProject | null;
+  readonly bots: ReadonlyArray<BotRosterItem>;
+  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+}): ThreadBotBadgeInfo | null {
+  const isBotThread =
+    isBotConversationThreadId(input.thread.id) ||
+    isInternalBotvisChatProject({
+      id: input.project?.id ?? input.thread.projectId,
+      title: input.project?.title,
+      workspaceRoot: input.project?.workspaceRoot,
+    });
+  if (!isBotThread) {
+    return null;
+  }
+  const convId = extractBotConversationIdFromThreadId(input.thread.id);
+  if (convId) {
+    const conv = input.conversations.find((item) => item.id === convId);
+    if (conv?.botId) {
+      const bot = input.bots.find((item) => item.id === conv.botId);
+      if (bot) {
+        return {
+          id: bot.id,
+          name: bot.name,
+          avatar: bot.avatar ?? null,
+        };
+      }
+    }
+  }
+  return {
+    id: "bot",
+    name: "Bot",
+    avatar: null,
+  };
 }

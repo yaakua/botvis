@@ -455,8 +455,10 @@ export interface BuildBotvisComposerRecipientsInput {
   readonly managedProjectIds?: ReadonlySet<string> | null | undefined;
   readonly schedules?: ReadonlyArray<Schedule> | undefined;
   readonly locale: BotvisLocale;
-  readonly botIcon: ExperimentalWebComposerRecipient["icon"];
-  readonly projectIcon: ExperimentalWebComposerRecipient["icon"];
+  readonly botIcon?: ExperimentalWebComposerRecipient["icon"];
+  readonly getBotIcon?: (bot: BotRosterItem) => ExperimentalWebComposerRecipient["icon"];
+  readonly projectIcon?: ExperimentalWebComposerRecipient["icon"];
+  readonly getProjectIcon?: (project: ProjectInstance) => ExperimentalWebComposerRecipient["icon"];
   readonly scheduleIcon?: ExperimentalWebComposerRecipient["icon"];
   readonly sendToBot: (
     bot: BotRosterItem,
@@ -468,10 +470,7 @@ export interface BuildBotvisComposerRecipientsInput {
     text: string,
   ) => Promise<{ readonly repliesHere: boolean }>;
   readonly openProject: (project: ProjectInstance, ctx: ExperimentalWebThreadActionContext) => void;
-  readonly openSchedule?: (
-    schedule: Schedule,
-    ctx: ExperimentalWebThreadActionContext,
-  ) => void;
+  readonly openSchedule?: (schedule: Schedule, ctx: ExperimentalWebThreadActionContext) => void;
 }
 
 function isSameProject(
@@ -513,6 +512,7 @@ export function buildBotvisComposerRecipients(
       input.locale === "zh"
         ? "提及此 Bot 协作或同步任务"
         : "Mention this Bot to collaborate or delegate";
+    const icon = input.getBotIcon?.(bot) ?? input.botIcon;
 
     recipients.push({
       id: `botvis-bot:${bot.id}`,
@@ -520,7 +520,7 @@ export function buildBotvisComposerRecipients(
       description,
       group: "bot",
       searchTerms: [bot.id],
-      ...(input.botIcon ? { icon: input.botIcon } : {}),
+      ...(icon ? { icon } : {}),
       behavior: "inline-mention",
       send: async () => ({ repliesHere: true }),
       open: (ctx) => input.openBot(bot, ctx),
@@ -547,7 +547,10 @@ export function buildBotvisComposerRecipients(
     for (const alias of project.aliases ?? []) {
       if (alias.trim()) terms.add(alias.trim());
     }
-    const dirName = (project.workspaceRoot || project.realPath || "").split(/[\\/]/).filter(Boolean).at(-1);
+    const dirName = (project.workspaceRoot || project.realPath || "")
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .at(-1);
     if (dirName) terms.add(dirName);
     return Array.from(terms);
   };
@@ -569,32 +572,30 @@ export function buildBotvisComposerRecipients(
       rankingContext,
       emptyActivity,
     );
-    const rankedOtherProjects = rankProjectCandidates(
-      otherProjects,
-      rankingContext,
-      emptyActivity,
-    );
+    const rankedOtherProjects = rankProjectCandidates(otherProjects, rankingContext, emptyActivity);
     for (const { project } of rankedManagedProjects) {
+      const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
       recipients.push({
         id: `botvis-project:${project.id}`,
         name: project.name,
         description: project.workspaceRoot || project.realPath,
         group: "project",
         searchTerms: buildProjectSearchTerms(project),
-        ...(input.projectIcon ? { icon: input.projectIcon } : {}),
+        ...(icon ? { icon } : {}),
         behavior: "inline-mention",
         send: async () => ({ repliesHere: true }),
         open: (ctx) => input.openProject(project, ctx),
       });
     }
     for (const { project } of rankedOtherProjects) {
+      const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
       recipients.push({
         id: `botvis-project:${project.id}`,
         name: project.name,
         description: project.workspaceRoot || project.realPath,
         group: "project",
         searchTerms: buildProjectSearchTerms(project),
-        ...(input.projectIcon ? { icon: input.projectIcon } : {}),
+        ...(icon ? { icon } : {}),
         behavior: "inline-mention",
         disabled: true,
         disabledReason: unmanagedProjectReason,
@@ -655,9 +656,7 @@ export function buildBotvisComposerRecipients(
         ],
         ...(input.scheduleIcon ? { icon: input.scheduleIcon } : {}),
         behavior: "inline-mention",
-        ...(disabled
-          ? { disabled: true, disabledReason: unmanagedScheduleReason }
-          : {}),
+        ...(disabled ? { disabled: true, disabledReason: unmanagedScheduleReason } : {}),
         send: async () => ({ repliesHere: true }),
         open: (ctx) => input.openSchedule?.(schedule, ctx),
       });
@@ -690,13 +689,14 @@ export function buildBotvisComposerRecipients(
     const description = project.workspaceRoot
       ? `${baseDescription} (${project.workspaceRoot})`
       : baseDescription;
+    const icon = input.getProjectIcon?.(project) ?? input.projectIcon;
     recipients.push({
       id: `botvis-project:${project.id}`,
       name: project.name,
       description,
       group: "project",
       searchTerms: buildProjectSearchTerms(project),
-      ...(input.projectIcon ? { icon: input.projectIcon } : {}),
+      ...(icon ? { icon } : {}),
       behavior: "reroute",
       send: (text) => input.sendToProject(project, text),
       open: (ctx) => input.openProject(project, ctx),

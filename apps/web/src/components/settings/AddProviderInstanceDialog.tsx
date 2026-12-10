@@ -3,10 +3,9 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderSearchIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
-import type { MessageResolver } from "../../i18n/messages";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -30,7 +29,6 @@ import {
 } from "../../hooks/useSettings";
 
 import { cn } from "../../lib/utils";
-import { normalizeProviderAccentColor } from "../../providerInstances";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
@@ -38,23 +36,18 @@ import { ChatGptConnectionButton } from "./ChatGptConnectionButton";
 import { Dialog } from "../ui/dialog";
 import { Badge } from "../ui/badge";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { providerClients } from "./providerDriverMeta";
-import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { SettingsGroup } from "./SettingsGroup";
-import { SettingsRow } from "./settingsLayout";
 import { ProviderSettingsForm, deriveProviderSettingsFields } from "./ProviderSettingsForm";
 import { WizardPanel, WizardPopup, WizardHeader, WizardFooter } from "../ui/wizard";
 import {
   ADD_PROVIDER_WIZARD_STEPS,
   ACP_REGISTRY_WIZARD_STEPS,
-  LOCAL_ACP_WIZARD_STEPS,
   resolveAcpRegistryWizardNavigation,
   resolveWizardNavigation,
-  updateProviderIdentityDraft,
-  type ProviderIdentityDraft,
   type WizardNavigation,
 } from "./AddProviderInstanceDialog.logic";
 import { AddProviderInstanceWizardSteps } from "./AddProviderInstanceWizardSteps";
@@ -62,14 +55,26 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
-import { DiscoveredLocalAccountsSection } from "./DiscoveredLocalAccountsSection";
+import {
+  DiscoveredLocalAccountRow,
+  discoveredLocalAccountKey,
+  sortDiscoveredLocalAccounts,
+  useDiscoveredLocalAccounts,
+} from "./DiscoveredLocalAccountsSection";
 import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 
-const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+const GUIDED_SIGN_IN_DRIVERS = new Set<string>([
+  "antigravity",
+  "cursor",
+  "claudeAgent",
+  "opencode",
+  "grok",
+  "kiro",
+]);
 const DEFAULT_DRIVER_OPTION = providerClients.definitions[0]!;
 const DRIVER_OPTIONS = providerClients.definitions.filter(
   (option) => option.driverKind !== ACP_REGISTRY_DRIVER_KIND,
@@ -77,21 +82,6 @@ const DRIVER_OPTIONS = providerClients.definitions.filter(
 const FEATURED_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured !== false);
 const MORE_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured === false);
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
-function validateInstanceId(
-  id: string,
-  existing: ReadonlySet<string>,
-  resolve: MessageResolver,
-): string | null {
-  if (id.length === 0) return resolve(msg("Instance ID is required."));
-  if (id.length > 64) return resolve(msg("Instance ID must be 64 characters or fewer."));
-  if (!INSTANCE_ID_PATTERN.test(id)) {
-    return resolve(
-      msg("Instance ID must start with a letter and use only letters, digits, '-', or '_'."),
-    );
-  }
-  if (existing.has(id)) return resolve(msg("An instance named ''{id}'' already exists.", { id }));
-  return null;
-}
 
 function ProviderOptionGrid({
   options,
@@ -175,6 +165,7 @@ export function AddProviderInstanceDialog({
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
 
   const [wizardStep, setWizardStep] = useState(0);
+  const [addMode, setAddMode] = useState<"local" | "new">("local");
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
@@ -200,9 +191,6 @@ export function AddProviderInstanceDialog({
       (acpRegistryAllowed ? ACP_REGISTRY_DRIVER_KIND : DEFAULT_DRIVER_KIND)
     );
   });
-  const [identityByDriver, setIdentityByDriver] = useState<Record<string, ProviderIdentityDraft>>(
-    {},
-  );
   const [selectedAcp, setSelectedAcp] = useState<AcpRegistrySearchAgent | null>(null);
   const [localEnvironment, setLocalEnvironment] = useState<
     ReadonlyArray<ProviderInstanceEnvironmentVariable>
@@ -238,32 +226,11 @@ export function AddProviderInstanceDialog({
   // Searches while Show more is closed, so the fold opens on results.
   const registry = useAcpRegistrySearch(environmentId, showRegistrySearch);
   const isPreparingRegistryAgent = registry.preparingId !== null;
-  const defaultIdentity: ProviderIdentityDraft = {
-    label: driverOption.label,
-    accentColor: "",
-    instanceIdOverride: null,
-  };
-  const { label, accentColor, instanceIdOverride } = identityByDriver[driver] ?? defaultIdentity;
-  const instanceId =
-    instanceIdOverride ??
-    deriveAvailableInstanceId(
-      (candidateLabel) => {
-        if (!candidateLabel.trim() || candidateLabel === driverOption.label) {
-          return isAcpRegistry ? `${driver}_custom` : driver;
-        }
-        return deriveInstanceId(driver, candidateLabel);
-      },
-      label,
-      existingIds,
-    );
   const driverSettingsFields = deriveProviderSettingsFields(driverOption, undefined, m);
-  const instanceIdError = validateInstanceId(instanceId, existingIds, m);
-  const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
-  const identityStep = 1;
-  const previewLabel = label.trim() || gt("{provider} Workspace", { provider: driverOption.label });
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isLocalAcp = isAcpRegistry && isManualAcpConfiguration && configDraft.source === "local";
+  const hasConfigStep = !isAcpRegistry && driverSettingsFields.length > 0;
   const localCommandPath =
     typeof configDraft.commandPath === "string" ? configDraft.commandPath.trim() : "";
   const manualAgentId = typeof configDraft.agentId === "string" ? configDraft.agentId.trim() : "";
@@ -275,12 +242,8 @@ export function AddProviderInstanceDialog({
       ? null
       : gt("Select an ACP or configure one manually.");
   const wizardStepSummaries = isAcpRegistry
-    ? ([
-        isLocalAcp ? gt("Local ACP command") : (selectedAcp?.name ?? (manualAgentId || null)),
-        previewLabel,
-        null,
-      ] as const)
-    : ([driverOption.label, previewLabel, null] as const);
+    ? ([selectedAcp?.name ?? (manualAgentId || null), null] as const)
+    : ([driverOption.label, null] as const);
   const setConfigDraft = (config: Record<string, unknown> | undefined) => {
     setConfigByDriver((existing) => {
       const next = { ...existing };
@@ -294,14 +257,9 @@ export function AddProviderInstanceDialog({
   };
   const selectDriver = (value: string) => {
     setDriver(ProviderDriverKind.make(value));
+    setAddMode("local");
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
-  };
-  const setIdentityDraft = (update: Partial<ProviderIdentityDraft>) => {
-    setIdentityByDriver((existing) => ({
-      ...existing,
-      [driver]: { ...(existing[driver] ?? defaultIdentity), ...update },
-    }));
   };
 
   const applyWizardNavigation = (navigation: WizardNavigation) => {
@@ -309,7 +267,7 @@ export function AddProviderInstanceDialog({
     if (navigation.kind === "blocked") {
       setHasAttemptedSubmit(true);
     }
-    if (isAcpRegistry && !isLocalAcp && navigation.kind === "navigate" && navigation.step === 2) {
+    if (isAcpRegistry && !isLocalAcp && navigation.kind === "navigate" && navigation.step === 1) {
       void handleSave();
       return;
     }
@@ -319,111 +277,42 @@ export function AddProviderInstanceDialog({
   const navigateToStep = (requestedStep: number) => {
     applyWizardNavigation(
       isAcpRegistry
-        ? isLocalAcp
-          ? resolveWizardNavigation(wizardStep, requestedStep, LOCAL_ACP_WIZARD_STEPS.length, {
-              instanceIdError,
-              prerequisite: { step: 0, error: acpSelectionError },
-            })
-          : resolveAcpRegistryWizardNavigation(wizardStep, requestedStep, {
-              instanceIdError,
-              selectionError: acpSelectionError,
-            })
-        : resolveWizardNavigation(wizardStep, requestedStep, ADD_PROVIDER_WIZARD_STEPS.length, {
-            instanceIdError,
-          }),
+        ? resolveAcpRegistryWizardNavigation(wizardStep, requestedStep, {
+            selectionError: acpSelectionError,
+          })
+        : resolveWizardNavigation(wizardStep, requestedStep, ADD_PROVIDER_WIZARD_STEPS.length),
     );
   };
 
-  const handleAcpPrepared = (agent: AcpRegistrySearchAgent) => {
-    setDriver(ACP_REGISTRY_DRIVER_KIND);
-    const nextLabel = agent.name;
-    const registryIconUrl = resolveOfficialAcpRegistryIconUrl(agent.icon);
-    const nextInstanceId = deriveAvailableInstanceId(
-      (candidateLabel) => deriveInstanceId(ACP_REGISTRY_DRIVER_KIND, candidateLabel),
-      nextLabel,
-      existingIds,
-    );
-    setSelectedAcp(agent);
-    setIsManualAcpConfiguration(false);
-    setIdentityByDriver((existing) =>
-      updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
-        label: nextLabel,
-        instanceIdOverride: nextInstanceId,
-      }),
-    );
-    setConfigByDriver((existing) => ({
-      ...existing,
-      [ACP_REGISTRY_DRIVER_KIND]: {
-        agentId: agent.id,
-        distribution: "auto",
-        ...(registryIconUrl ? { registryIconUrl } : {}),
-      },
-    }));
-    setHasAttemptedSubmit(false);
-    setWizardStep(1);
-  };
-
-  const handleManualAcpConfiguration = () => {
-    setDriver(ACP_REGISTRY_DRIVER_KIND);
-    setSelectedAcp(null);
-    setIsManualAcpConfiguration(true);
-    setConfigByDriver((existing) => {
-      const next = { ...existing };
-      delete next[ACP_REGISTRY_DRIVER_KIND];
-      return next;
-    });
-    setIdentityByDriver((existing) =>
-      updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
-        label: "",
-        instanceIdOverride: null,
-      }),
-    );
-    setHasAttemptedSubmit(false);
-  };
-
-  const handleLocalAcpConfiguration = () => {
-    setDriver(ACP_REGISTRY_DRIVER_KIND);
-    setSelectedAcp(null);
-    setIsManualAcpConfiguration(true);
-    setConfigByDriver((existing) => ({
-      ...existing,
-      [ACP_REGISTRY_DRIVER_KIND]: { source: "local", commandArgs: [] },
-    }));
-    setIdentityByDriver((existing) =>
-      updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
-        label: gt("Local ACP"),
-        instanceIdOverride: null,
-      }),
-    );
-    setLocalEnvironment([]);
-    setHasAttemptedSubmit(false);
-  };
-
-  // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
-  const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
-
-  const handleSave = async () => {
+  const persistInstance = async ({
+    targetDriver,
+    targetLabel,
+    targetInstanceId,
+    config,
+    environment,
+    continueToSignIn,
+    providerLabel,
+  }: {
+    readonly targetDriver: ProviderDriverKind;
+    readonly targetLabel: string;
+    readonly targetInstanceId: string;
+    readonly config: Record<string, unknown>;
+    readonly environment?: ReadonlyArray<ProviderInstanceEnvironmentVariable>;
+    readonly continueToSignIn: boolean;
+    readonly providerLabel: string;
+  }) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     if (isSaving || createdInstanceId) return;
-    setHasAttemptedSubmit(true);
-    if (instanceIdError !== null || (isAcpRegistry && acpSelectionError !== null)) return;
 
-    const config =
-      driver === "codex"
-        ? { ...configByDriver[driver], setupMode: "existing" }
-        : (configByDriver[driver] ?? {});
     const hasConfig = Object.keys(config).length > 0;
-    const normalizedAccentColor = normalizeProviderAccentColor(accentColor);
-
     const nextInstance: ProviderInstanceConfig = {
-      driver,
+      driver: targetDriver,
       enabled: true,
-      ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
-      ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
+      ...(targetLabel.trim().length > 0 ? { displayName: targetLabel.trim() } : {}),
       ...(hasConfig ? { config } : {}),
-      ...(isLocalAcp && localEnvironment.length > 0 ? { environment: localEnvironment } : {}),
+      ...(environment && environment.length > 0 ? { environment } : {}),
     };
-    const brandedId = ProviderInstanceId.make(instanceId);
+    const brandedId = ProviderInstanceId.make(targetInstanceId);
     setIsSaving(true);
     const result = await persistProviderInstance({
       operation: "create",
@@ -443,22 +332,165 @@ export function AddProviderInstanceDialog({
       });
       return;
     }
-    onCreated?.(brandedId, driver);
-    if (isAcpRegistry && !isLocalAcp) {
+    onCreated?.(brandedId, targetDriver);
+    if (continueToSignIn) {
       setCreatedInstanceId(brandedId);
       setIsSaving(false);
-      setWizardStep(2);
+      setWizardStep(1);
       return;
     }
     toastManager.add({
       type: "success",
       title: gt("Provider instance added"),
       description: gt("{provider} instance ''{instanceId}'' was added.", {
-        provider: driverOption.label,
-        instanceId,
+        provider: providerLabel,
+        instanceId: targetInstanceId,
       }),
     });
     onOpenChange(false);
+  };
+
+  const handleAcpPrepared = (agent: AcpRegistrySearchAgent) => {
+    setDriver(ACP_REGISTRY_DRIVER_KIND);
+    const nextLabel = agent.name;
+    const registryIconUrl = resolveOfficialAcpRegistryIconUrl(agent.icon);
+    const nextInstanceId = deriveAvailableInstanceId(
+      (candidateLabel) => deriveInstanceId(ACP_REGISTRY_DRIVER_KIND, candidateLabel),
+      nextLabel,
+      existingIds,
+    );
+    const nextConfig: Record<string, unknown> = {
+      agentId: agent.id,
+      distribution: "auto",
+      ...(registryIconUrl ? { registryIconUrl } : {}),
+    };
+    setSelectedAcp(agent);
+    setIsManualAcpConfiguration(false);
+    setConfigByDriver((existing) => ({
+      ...existing,
+      [ACP_REGISTRY_DRIVER_KIND]: nextConfig,
+    }));
+    setHasAttemptedSubmit(false);
+    void persistInstance({
+      targetDriver: ACP_REGISTRY_DRIVER_KIND,
+      targetLabel: nextLabel,
+      targetInstanceId: nextInstanceId,
+      config: nextConfig,
+      continueToSignIn: true,
+      providerLabel: nextLabel,
+    });
+  };
+
+  const handleManualAcpConfiguration = () => {
+    setDriver(ACP_REGISTRY_DRIVER_KIND);
+    setSelectedAcp(null);
+    setIsManualAcpConfiguration(true);
+    setConfigByDriver((existing) => {
+      const next = { ...existing };
+      delete next[ACP_REGISTRY_DRIVER_KIND];
+      return next;
+    });
+    setHasAttemptedSubmit(false);
+  };
+
+  const handleLocalAcpConfiguration = () => {
+    setDriver(ACP_REGISTRY_DRIVER_KIND);
+    setSelectedAcp(null);
+    setIsManualAcpConfiguration(true);
+    setConfigByDriver((existing) => ({
+      ...existing,
+      [ACP_REGISTRY_DRIVER_KIND]: { source: "local", commandArgs: [] },
+    }));
+    setLocalEnvironment([]);
+    setHasAttemptedSubmit(false);
+  };
+
+  // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
+  const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
+
+  const allowedLocalDrivers = new Set([
+    ...featuredDriverOptions.map((option) => option.driverKind),
+    ...moreDriverOptions.map((option) => option.driverKind),
+  ]);
+  const localAccounts = useDiscoveredLocalAccounts({
+    environmentId,
+    open: open && wizardStep === 0,
+    allowedDrivers: allowedLocalDrivers,
+    autoSelectMode: "single-only",
+    onAdded: (added) => {
+      const last = added.at(-1);
+      if (last) onCreated?.(last.instanceId, last.driver);
+      onOpenChange(false);
+    },
+  });
+  const driverLocalAccounts = isAcpRegistry
+    ? []
+    : sortDiscoveredLocalAccounts(
+        localAccounts.allowedAccounts.filter((account) => account.driver === driver),
+      );
+  const readyDriverLocalAccounts = driverLocalAccounts.filter(
+    (account) => !account.alreadyConfigured,
+  );
+  const selectedDriverLocalAccounts = readyDriverLocalAccounts.filter((account) =>
+    localAccounts.selectedKeys.has(discoveredLocalAccountKey(account)),
+  );
+  const allReadyDriverAccountsSelected =
+    readyDriverLocalAccounts.length > 0 &&
+    selectedDriverLocalAccounts.length === readyDriverLocalAccounts.length;
+  const hasReadyLocalAccounts =
+    !isAcpRegistry && wizardStep === 0 && readyDriverLocalAccounts.length > 0;
+  const effectiveAddMode: "local" | "new" = hasReadyLocalAccounts ? addMode : "new";
+  const isImportingLocal = wizardStep === 0 && effectiveAddMode === "local";
+  const supportsGuidedSignIn = GUIDED_SIGN_IN_DRIVERS.has(driver);
+  const antigravityUsesApiCredentials =
+    driver === "antigravity" &&
+    (configDraft.authMethod === "gemini-api-key" || configDraft.authMethod === "agent-platform");
+  const manualSaveContinuesToSignIn =
+    (isAcpRegistry && !isLocalAcp) ||
+    (driver === "antigravity" && !antigravityUsesApiCredentials) ||
+    driver === "cursor";
+  const showWizardSteps =
+    !isImportingLocal &&
+    (createdInstanceId !== null ||
+      (isAcpRegistry && !isLocalAcp) ||
+      hasConfigStep ||
+      supportsGuidedSignIn);
+
+  const handleSave = async (options?: { readonly forceSignIn?: boolean }) => {
+    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    if (isSaving || createdInstanceId) return;
+    setHasAttemptedSubmit(true);
+    if (isAcpRegistry && acpSelectionError !== null) return;
+
+    const targetLabel = isLocalAcp
+      ? gt("Local ACP")
+      : isAcpRegistry
+        ? (selectedAcp?.name ?? manualAgentId)
+        : driverOption.label;
+    const targetInstanceId = deriveAvailableInstanceId(
+      (candidateLabel) => {
+        if (!candidateLabel.trim() || candidateLabel === driverOption.label) {
+          return isAcpRegistry ? `${driver}_custom` : driver;
+        }
+        return deriveInstanceId(driver, candidateLabel);
+      },
+      targetLabel,
+      existingIds,
+    );
+    const config =
+      driver === "codex"
+        ? { ...configByDriver[driver], setupMode: "existing" }
+        : (configByDriver[driver] ?? {});
+
+    await persistInstance({
+      targetDriver: driver,
+      targetLabel,
+      targetInstanceId,
+      config,
+      ...(isLocalAcp && localEnvironment.length > 0 ? { environment: localEnvironment } : {}),
+      continueToSignIn: Boolean(options?.forceSignIn) || manualSaveContinuesToSignIn,
+      providerLabel: driverOption.label,
+    });
   };
 
   if (addingChatGptAccount) {
@@ -482,22 +514,35 @@ export function AddProviderInstanceDialog({
             </T>
           }
         >
-          {isAcpRegistry ? (
+          {!showWizardSteps ? null : isAcpRegistry ? (
             <AddProviderInstanceWizardSteps
               currentStep={wizardStep}
               summaries={wizardStepSummaries}
-              instanceIdError={instanceIdError}
-              steps={isLocalAcp ? LOCAL_ACP_WIZARD_STEPS : ACP_REGISTRY_WIZARD_STEPS}
+              steps={ACP_REGISTRY_WIZARD_STEPS}
               disabled={isSaving || isPreparingRegistryAgent || createdInstanceId !== null}
-              identityStep={1}
               prerequisite={{ step: 0, error: acpSelectionError }}
               onNavigation={applyWizardNavigation}
+            />
+          ) : createdInstanceId !== null || (supportsGuidedSignIn && wizardStep === 0) ? (
+            <AddProviderInstanceWizardSteps
+              currentStep={createdInstanceId !== null ? 1 : wizardStep}
+              summaries={wizardStepSummaries}
+              steps={ACP_REGISTRY_WIZARD_STEPS}
+              disabled={isSaving || isPreparingRegistryAgent || createdInstanceId !== null}
+              onNavigation={
+                supportsGuidedSignIn && wizardStep === 0
+                  ? (navigation) => {
+                      if (navigation.kind === "navigate" && navigation.step === 1) {
+                        void handleSave({ forceSignIn: true });
+                      }
+                    }
+                  : applyWizardNavigation
+              }
             />
           ) : (
             <AddProviderInstanceWizardSteps
               currentStep={wizardStep}
               summaries={wizardStepSummaries}
-              instanceIdError={instanceIdError}
               disabled={isSaving || isPreparingRegistryAgent}
               onNavigation={applyWizardNavigation}
             />
@@ -513,7 +558,7 @@ export function AddProviderInstanceDialog({
           />
         ) : (
           <>
-            <WizardPanel className={cn(isAcpRegistry && wizardStep === identityStep && "min-h-72")}>
+            <WizardPanel>
               <div className={cn("grid gap-2", wizardStep !== 0 && "hidden")}>
                 <div id="add-instance-driver-label" className="text-sm font-medium text-foreground">
                   {gt("Provider", { $context: "wizard step" })}
@@ -521,27 +566,10 @@ export function AddProviderInstanceDialog({
                 <ProviderOptionGrid
                   options={featuredDriverOptions}
                   value={driver}
-                  disabled={isPreparingRegistryAgent}
+                  disabled={isPreparingRegistryAgent || localAccounts.isAdding}
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
                 />
-                <DiscoveredLocalAccountsSection
-                  environmentId={environmentId}
-                  selectedDriver={driver}
-                  open={open && wizardStep === 0}
-                  allowedDrivers={
-                    new Set([
-                      ...featuredDriverOptions.map((option) => option.driverKind),
-                      ...moreDriverOptions.map((option) => option.driverKind),
-                    ])
-                  }
-                  onAdded={(added) => {
-                    const last = added.at(-1);
-                    if (last) onCreated?.(last.instanceId, last.driver);
-                    onOpenChange(false);
-                  }}
-                />
-                <MultipleAccountsNote environmentId={environmentId} driver={driver} />
               </div>
 
               {wizardStep === 0 && (moreDriverOptions.length > 0 || acpRegistryAllowed) ? (
@@ -561,7 +589,7 @@ export function AddProviderInstanceDialog({
                       <ProviderOptionGrid
                         options={moreDriverOptions}
                         value={driver}
-                        disabled={isPreparingRegistryAgent}
+                        disabled={isPreparingRegistryAgent || localAccounts.isAdding}
                         onValueChange={selectDriver}
                         aria-label={gt("More providers")}
                       />
@@ -644,133 +672,115 @@ export function AddProviderInstanceDialog({
                 </Collapsible>
               ) : null}
 
-              {isAcpRegistry && wizardStep === 1 && selectedAcp ? (
-                <div className="mb-4 flex items-start justify-between gap-3 border-b border-border/70 pb-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {selectedAcp.name}
-                    </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      v{selectedAcp.version} · {selectedAcp.distribution}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 gap-2 text-2xs">
-                    {selectedAcp.website ? (
-                      <a
-                        aria-label={gt("Open documentation for {name} ({id})", {
-                          name: selectedAcp.name,
-                          id: selectedAcp.id,
+              {wizardStep === 0 && hasReadyLocalAccounts ? (
+                <div className="grid min-w-0 gap-3 pt-4">
+                  <ToggleGroup
+                    value={[effectiveAddMode]}
+                    onValueChange={(nextValue) => {
+                      const nextMode = nextValue[0];
+                      if (nextMode === "local" || nextMode === "new") {
+                        setAddMode(nextMode);
+                      }
+                    }}
+                    className="grid w-full grid-cols-2"
+                    aria-label={gt("Add method")}
+                  >
+                    <ToggleGroupItem
+                      value="local"
+                      disabled={localAccounts.isAdding}
+                      className="w-full justify-center"
+                    >
+                      <FolderSearchIcon aria-hidden className="size-3.5" />
+                      <span>
+                        <T>Import local</T>
+                      </span>
+                      <Badge variant="info" size="sm">
+                        {readyDriverLocalAccounts.length}
+                      </Badge>
+                    </ToggleGroupItem>
+                    <ToggleGroupItem
+                      value="new"
+                      disabled={localAccounts.isAdding}
+                      className="w-full justify-center"
+                    >
+                      <T>Set up new</T>
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+
+                  {effectiveAddMode === "local" ? (
+                    <div className="min-w-0 rounded-lg border border-border/70 bg-muted/30 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-foreground">
+                            <T>Detected local accounts</T>
+                          </span>
+                          <span className="text-2xs text-muted-foreground">
+                            <T>Select accounts to import</T>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {readyDriverLocalAccounts.length > 1 ? (
+                            <Button
+                              type="button"
+                              variant="ghost-muted"
+                              size="xs"
+                              disabled={localAccounts.isScanning || localAccounts.isAdding}
+                              onClick={() =>
+                                localAccounts.toggleSelectAll(readyDriverLocalAccounts)
+                              }
+                            >
+                              {allReadyDriverAccountsSelected
+                                ? gt("Clear selection")
+                                : gt("Select all ready")}
+                            </Button>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost-muted"
+                            size="xs"
+                            disabled={localAccounts.isScanning || localAccounts.isAdding}
+                            onClick={localAccounts.triggerRescan}
+                          >
+                            <RefreshCwIcon
+                              aria-hidden
+                              className={cn(localAccounts.isScanning && "animate-spin")}
+                            />
+                            {localAccounts.isScanning ? gt("Scanning…") : gt("Rescan")}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="mt-2.5 grid max-h-52 min-w-0 gap-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
+                        {driverLocalAccounts.map((account) => {
+                          const key = discoveredLocalAccountKey(account);
+                          const checked =
+                            !account.alreadyConfigured && localAccounts.selectedKeys.has(key);
+                          return (
+                            <DiscoveredLocalAccountRow
+                              key={key}
+                              account={account}
+                              checked={checked}
+                              disabled={account.alreadyConfigured || localAccounts.isAdding}
+                              variant="card"
+                              onCheckedChange={(nextChecked) =>
+                                localAccounts.toggleAccount(account, nextChecked)
+                              }
+                            />
+                          );
                         })}
-                        className="text-muted-foreground hover:text-foreground"
-                        href={selectedAcp.website}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        <T>Docs</T>
-                      </a>
-                    ) : null}
-                    {selectedAcp.repository ? (
-                      <a
-                        aria-label={gt("Open source for {name} ({id})", {
-                          name: selectedAcp.name,
-                          id: selectedAcp.id,
-                        })}
-                        className="text-muted-foreground hover:text-foreground"
-                        href={selectedAcp.repository}
-                        rel="noreferrer"
-                        target="_blank"
-                      >
-                        {gt("Source", { $context: "link to source code" })}
-                      </a>
-                    ) : null}
-                  </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
-              <SettingsGroup
-                variant="plain"
-                className={cn(wizardStep !== identityStep && "hidden")}
-              >
-                <SettingsRow
-                  title={
-                    <label htmlFor="add-provider-label">
-                      {gt("Label", { $context: "noun, display name" })}
-                    </label>
-                  }
-                  description={
-                    <span id="add-provider-label-description">
-                      <T>Shown in the provider list.</T>
-                    </span>
-                  }
-                  control={
-                    <Input
-                      id="add-provider-label"
-                      aria-describedby="add-provider-label-description"
-                      size="sm"
-                      className="w-full @min-[32rem]/settings-row:w-56"
-                      placeholder={gt("e.g. Work")}
-                      value={label}
-                      onChange={(event) => setIdentityDraft({ label: event.target.value })}
-                    />
-                  }
-                />
-                <SettingsRow
-                  title={
-                    <label htmlFor="add-provider-instance-id">
-                      <T>Instance ID</T>
-                    </label>
-                  }
-                  description={
-                    <span id="add-provider-instance-id-description">
-                      <T>Letters, digits, '-', or '_'.</T>
-                    </span>
-                  }
-                  status={
-                    showInstanceIdError ? (
-                      <span
-                        id="add-provider-instance-id-error"
-                        role="alert"
-                        className="text-destructive"
-                      >
-                        {instanceIdError}
-                      </span>
-                    ) : undefined
-                  }
-                  control={
-                    <Input
-                      id="add-provider-instance-id"
-                      aria-describedby={
-                        showInstanceIdError
-                          ? "add-provider-instance-id-description add-provider-instance-id-error"
-                          : "add-provider-instance-id-description"
-                      }
-                      size="sm"
-                      className="w-full @min-[32rem]/settings-row:w-56"
-                      placeholder={`${driver}_work`}
-                      value={instanceId}
-                      onChange={(event) => {
-                        setIdentityDraft({ instanceIdOverride: event.target.value });
-                      }}
-                      aria-invalid={showInstanceIdError}
-                    />
-                  }
-                />
-                <SettingsRow
-                  title={gt("Accent color")}
-                  description={gt("Optional marker shown in the picker.")}
-                  control={
-                    <ProviderAccentColorPicker
-                      displayName={label || driverOption.label}
-                      value={accentColor || undefined}
-                      onCommit={(value) => setIdentityDraft({ accentColor: value })}
-                      layout="inline"
-                    />
-                  }
-                />
-              </SettingsGroup>
+              {wizardStep === 0 ? (
+                <div className="pt-3 empty:hidden">
+                  <MultipleAccountsNote environmentId={environmentId} driver={driver} />
+                </div>
+              ) : null}
 
-              {!isAcpRegistry && driverSettingsFields.length > 0 ? (
-                <SettingsGroup variant="plain" className={cn(wizardStep !== 2 && "hidden")}>
+              {hasConfigStep ? (
+                <SettingsGroup variant="plain" className={cn(wizardStep !== 1 && "hidden")}>
                   <ProviderSettingsForm
                     definition={driverOption}
                     value={configDraft}
@@ -783,20 +793,22 @@ export function AddProviderInstanceDialog({
                     environmentId={environmentId}
                   />
                 </SettingsGroup>
-              ) : !isAcpRegistry && wizardStep === 2 ? (
-                <div className="grid gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    <T>This driver has no required configuration. You can add the instance now.</T>
-                  </p>
-                </div>
               ) : null}
             </WizardPanel>
 
-            <WizardFooter>
+            <WizardFooter
+              leading={
+                isImportingLocal ? (
+                  <span className="text-xs text-muted-foreground">
+                    <T>Reuses existing local sign-ins without logging in again.</T>
+                  </span>
+                ) : undefined
+              }
+            >
               <Button
                 variant={wizardStep === 0 ? "ghost-muted" : "outline"}
                 size="sm"
-                disabled={isSaving || isPreparingRegistryAgent}
+                disabled={isSaving || isPreparingRegistryAgent || localAccounts.isAdding}
                 onClick={() => {
                   if (wizardStep === 0) {
                     onOpenChange(false);
@@ -807,7 +819,27 @@ export function AddProviderInstanceDialog({
               >
                 {wizardStep === 0 ? gt("Cancel") : gt("Back")}
               </Button>
-              {wizardStep === 0 && driver === "codex" ? (
+              {isImportingLocal ? (
+                <Button
+                  size="sm"
+                  disabled={
+                    localAccounts.isAdding ||
+                    selectedDriverLocalAccounts.length === 0 ||
+                    !canManageProviders
+                  }
+                  onClick={() => void localAccounts.addAccounts(selectedDriverLocalAccounts)}
+                >
+                  {localAccounts.isAdding ? (
+                    gt("Adding…")
+                  ) : selectedDriverLocalAccounts.length > 0 ? (
+                    <T>
+                      Import selected (<Var>{selectedDriverLocalAccounts.length}</Var>)
+                    </T>
+                  ) : (
+                    <T>Import selected</T>
+                  )}
+                </Button>
+              ) : wizardStep === 0 && driver === "codex" ? (
                 <>
                   <Button variant="outline" size="sm" onClick={() => navigateToStep(1)}>
                     <T>Configure manually</T>
@@ -819,23 +851,43 @@ export function AddProviderInstanceDialog({
                     />
                   )}
                 </>
-              ) : wizardStep < (isAcpRegistry ? 1 : 2) ? (
+              ) : wizardStep === 0 && supportsGuidedSignIn ? (
+                <>
+                  {hasConfigStep ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isSaving || isPreparingRegistryAgent}
+                      onClick={() => navigateToStep(1)}
+                    >
+                      <T>Configure manually</T>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
+                    onClick={() => void handleSave({ forceSignIn: true })}
+                  >
+                    {isSaving ? gt("Adding...") : gt("Continue to sign-in")}
+                  </Button>
+                </>
+              ) : wizardStep === 0 && hasConfigStep ? (
                 <Button
                   size="sm"
                   disabled={isPreparingRegistryAgent}
-                  onClick={() => navigateToStep(wizardStep + 1)}
+                  onClick={() => navigateToStep(1)}
                 >
                   <T>Next</T>
                 </Button>
               ) : (
                 <Button
                   size="sm"
-                  disabled={isSaving || !canManageProviders}
+                  disabled={isSaving || isPreparingRegistryAgent || !canManageProviders}
                   onClick={() => void handleSave()}
                 >
                   {isSaving
                     ? gt("Adding...")
-                    : isAcpRegistry && !isLocalAcp
+                    : manualSaveContinuesToSignIn
                       ? gt("Continue to sign-in")
                       : gt("Add instance")}
                 </Button>

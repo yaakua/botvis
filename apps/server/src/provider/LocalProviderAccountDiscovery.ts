@@ -386,7 +386,13 @@ const inspectAntigravityDirectory = Effect.fn(
   const authState = yield* readJsonRecord(authStatePath);
   const authStateMethod = nonEmptyString(authState?.methodId);
 
-  if (!hasAcpToken && !hasCliToken && !authStateMethod) {
+  const googleAccountsPath = path.join(fullPath, "google_accounts.json");
+  const googleAccounts = yield* readJsonRecord(googleAccountsPath);
+  const activeGoogleEmail = nonEmptyString(googleAccounts?.active);
+  const hasDefaultKeyringAccount =
+    !hints?.source && dirName === ".gemini" && activeGoogleEmail !== undefined;
+
+  if (!hasAcpToken && !hasCliToken && !authStateMethod && !hasDefaultKeyringAccount) {
     return undefined;
   }
 
@@ -394,6 +400,7 @@ const inspectAntigravityDirectory = Effect.fn(
     hasAcpToken ? readFileMtimeMs(acpTokenPath) : Effect.succeed(0),
     cliTokenPath ? readFileMtimeMs(cliTokenPath) : Effect.succeed(0),
     authStateMethod ? readFileMtimeMs(authStatePath) : Effect.succeed(0),
+    hasDefaultKeyringAccount ? readFileMtimeMs(googleAccountsPath) : Effect.succeed(0),
   ]);
   const freshnessMs = Math.max(...mtimes);
 
@@ -407,13 +414,12 @@ const inspectAntigravityDirectory = Effect.fn(
   const gcpProject = nonEmptyString(settingsGcp?.project) ?? nonEmptyString(acpToken?.project_id);
   const gcpLocation = nonEmptyString(settingsGcp?.location);
 
-  const googleAccounts = yield* readJsonRecord(path.join(fullPath, "google_accounts.json"));
   let accountEmail =
     nonEmptyString(cliToken?.id_token_email) ??
     nonEmptyString(acpToken?.email) ??
     nonEmptyString(cliToken?.email) ??
     (cliIdToken ? nonEmptyString(decodeJwtPayload(cliIdToken)?.email) : undefined) ??
-    nonEmptyString(googleAccounts?.active) ??
+    activeGoogleEmail ??
     nonEmptyString(hints?.email);
   if (!accountEmail && !hints?.source && dirName === ".gemini" && authStateMethod) {
     const platform = yield* HostProcess.Platform;

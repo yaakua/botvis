@@ -11,6 +11,7 @@
 
   const listeners = {
     notificationBadgeClear: new Set(),
+    notificationClick: new Set(),
     trayUnreadItemClick: new Set(),
     trackpadScrollBegin: new Set(),
     trackpadScrollEnd: new Set(),
@@ -356,6 +357,19 @@
 
     // Core async IPC methods
     restartAudioService: () => Promise.resolve(false),
+    getNotificationPermission: () =>
+      ipcPost("getNotificationPermission").then((res) =>
+        res && typeof res.permission === "string" ? res.permission : "unsupported",
+      ),
+    requestNotificationPermission: () =>
+      ipcPost("requestNotificationPermission").then((res) =>
+        res && typeof res.permission === "string" ? res.permission : "unsupported",
+      ),
+    showNotification: (input) =>
+      ipcPost("showNotification", input || {}).then((res) => Boolean(res && res.shown)),
+    closeNotification: (id) =>
+      ipcPost("closeNotification", { id: typeof id === "string" ? id : "" }).then(() => undefined),
+    onNotificationClick: (listener) => subscribe(listeners.notificationClick, listener),
     setNotificationBadge: (badge) =>
       ipcPost("setNotificationBadge", badge || { count: 0, image: null }).then(() => undefined),
     onNotificationBadgeClear: (listener) => subscribe(listeners.notificationBadgeClear, listener),
@@ -450,8 +464,15 @@
         return showDomContextMenu(items, position);
       }
     },
-    receiveProviderAuthCallback: () => Promise.resolve(""),
-    cancelProviderAuthCallback: noopPromiseVoid,
+    receiveProviderAuthCallback: async (authorizationUrl) => {
+      const res = await ipcPost("receiveProviderAuthCallback", { authorizationUrl });
+      if (!res || typeof res.callbackUrl !== "string" || !res.callbackUrl) {
+        throw new Error("Could not receive provider sign-in callback.");
+      }
+      return res.callbackUrl;
+    },
+    cancelProviderAuthCallback: (authorizationUrl) =>
+      ipcPost("cancelProviderAuthCallback", { authorizationUrl }).then(() => undefined),
     startFileDrag: () => Promise.resolve(false),
     openExternal: (url) => ipcPost("openExternal", { url }).then(Boolean),
     readMedia: async (url) => {
@@ -854,11 +875,379 @@
     );
   }
 
+  // Native OS file-drop bridge for Wails v3: native drag overlays intercept external drags on
+  // macOS/Linux, so we synthesize DOM drag/drop events with File objects (and .path for folders).
+  const MAX_NATIVE_DROPPED_FILE_BYTES = 64 * 1024 * 1024;
+  let activeNativeDropTarget = null;
+  let lastNativeDomFileDropAt = 0;
+
+  async function ipcPostBinary(action, payload) {
+    const headers = {
+      "Content-Type": "application/json",
+    };
+    if (bridgeNonce) {
+      headers["X-Botvis-Bridge-Nonce"] = bridgeNonce;
+    }
+    const response = await fetch(`/__botvis_desktop_ipc/${encodeURIComponent(action)}`, {
+      method: "POST",
+      headers,
+      credentials: "same-origin",
+      body: payload === undefined ? "{}" : JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      throw new Error(`Desktop IPC ${action} failed with HTTP ${response.status}`);
+    }
+    return response.arrayBuffer();
+  }
+
+  function makeHoverDataTransfer() {
+    return {
+      types: ["Files"],
+      files: [],
+      items: [],
+      dropEffect: "copy",
+      effectAllowed: "copy",
+    };
+  }
+
+  function createSyntheticDragEvent(type, options) {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", {
+      value: options.dataTransfer,
+      configurable: true,
+    });
+    if (typeof options.clientX === "number") {
+      Object.defineProperty(ev, "clientX", { value: options.clientX, configurable: true });
+    }
+    if (typeof options.clientY === "number") {
+      Object.defineProperty(ev, "clientY", { value: options.clientY, configurable: true });
+    }
+    if ("relatedTarget" in options) {
+      Object.defineProperty(ev, "relatedTarget", {
+        value: options.relatedTarget ?? null,
+        configurable: true,
+      });
+    }
+    Object.defineProperty(ev, "__botvisSyntheticDrop", {
+      value: true,
+      configurable: true,
+    });
+    return ev;
+  }
+
+  function findFileDropTarget(x, y) {
+    if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") {
+      return null;
+    }
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || typeof hit.closest !== "function") {
+      return null;
+    }
+    return hit.closest("[data-file-drop-target]");
+  }
+
+  function clearNativeDragHover() {
+    const prev = activeNativeDropTarget;
+    activeNativeDropTarget = null;
+    if (prev && prev.isConnected) {
+      prev.dispatchEvent(
+        createSyntheticDragEvent("dragleave", {
+          relatedTarget: null,
+          dataTransfer: makeHoverDataTransfer(),
+        }),
+      );
+    }
+  }
+
+  function syncNativeDragHover(x, y) {
+    const next = findFileDropTarget(x, y);
+    const prev = activeNativeDropTarget;
+    if (prev !== next) {
+      if (prev && prev.isConnected) {
+        prev.dispatchEvent(
+          createSyntheticDragEvent("dragleave", {
+            clientX: x,
+            clientY: y,
+            relatedTarget: next,
+            dataTransfer: makeHoverDataTransfer(),
+          }),
+        );
+      }
+      if (next) {
+        next.dispatchEvent(
+          createSyntheticDragEvent("dragenter", {
+            clientX: x,
+            clientY: y,
+            relatedTarget: prev,
+            dataTransfer: makeHoverDataTransfer(),
+          }),
+        );
+      }
+      activeNativeDropTarget = next;
+    }
+    if (next) {
+      next.dispatchEvent(
+        createSyntheticDragEvent("dragover", {
+          clientX: x,
+          clientY: y,
+          dataTransfer: makeHoverDataTransfer(),
+        }),
+      );
+    }
+  }
+
+  function installWailsDragHoverWrappers() {
+    if (typeof window === "undefined" || window !== window.top) return;
+    window._wails = window._wails || {};
+    const wrapMethod = (prop, makeWrapper) => {
+      let original = typeof window._wails[prop] === "function" ? window._wails[prop] : null;
+      let wrapped = original ? makeWrapper(original) : undefined;
+      try {
+        Object.defineProperty(window._wails, prop, {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return wrapped;
+          },
+          set(fn) {
+            original = typeof fn === "function" ? fn : null;
+            wrapped = original ? makeWrapper(original) : fn;
+          },
+        });
+      } catch {}
+    };
+
+    wrapMethod(
+      "handleDragEnter",
+      (orig) =>
+        function (...args) {
+          return orig.apply(this, args);
+        },
+    );
+    wrapMethod(
+      "handleDragOver",
+      (orig) =>
+        function (x, y, ...rest) {
+          const result = orig.apply(this, [x, y, ...rest]);
+          if (window._wails?.flags?.enableFileDrop !== false) {
+            syncNativeDragHover(x, y);
+          }
+          return result;
+        },
+    );
+    wrapMethod(
+      "handleDragLeave",
+      (orig) =>
+        function (...args) {
+          const result = orig.apply(this, args);
+          clearNativeDragHover();
+          return result;
+        },
+    );
+  }
+  installWailsDragHoverWrappers();
+
+  // On Windows WebView2, native DOM drop events fire directly for files (so we record a
+  // short window to avoid duplicating them when Wails also fires WindowFilesDropped). For
+  // folders, WebView2 File objects lack .path, so we route folder drops through Wails's
+  // postMessageWithAdditionalObjects -> WindowFilesDropped -> handleNativeFileDrop.
+  if (
+    typeof window !== "undefined" &&
+    typeof window.addEventListener === "function" &&
+    window === window.top &&
+    clientPlatform === "win32"
+  ) {
+    window.addEventListener(
+      "drop",
+      (event) => {
+        if (!event || event.__botvisSyntheticDrop) return;
+        const dt = event.dataTransfer;
+        if (!dt || !dt.types || !Array.from(dt.types).includes("Files")) return;
+
+        let hasDirectory = false;
+        const droppedFiles = [];
+        if (dt.items) {
+          for (const item of Array.from(dt.items)) {
+            if (item.kind !== "file") continue;
+            if (
+              typeof item.webkitGetAsEntry === "function" &&
+              item.webkitGetAsEntry()?.isDirectory
+            ) {
+              hasDirectory = true;
+            }
+            const f = item.getAsFile();
+            if (f) droppedFiles.push(f);
+          }
+        }
+        if (
+          hasDirectory &&
+          droppedFiles.length > 0 &&
+          window.chrome?.webview?.postMessageWithAdditionalObjects &&
+          window._wails?.flags?.enableFileDrop !== false
+        ) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          const x = typeof event.clientX === "number" ? Math.round(event.clientX) : 0;
+          const y = typeof event.clientY === "number" ? Math.round(event.clientY) : 0;
+          window.chrome.webview.postMessageWithAdditionalObjects(
+            `file:drop:${x}:${y}`,
+            droppedFiles,
+          );
+          return;
+        }
+        lastNativeDomFileDropAt = Date.now();
+      },
+      { capture: true },
+    );
+  }
+
+  async function handleNativeFileDrop(payload) {
+    const hoveredTarget = activeNativeDropTarget;
+    activeNativeDropTarget = null;
+    if (Date.now() - lastNativeDomFileDropAt < 1500) {
+      if (hoveredTarget && hoveredTarget.isConnected) {
+        hoveredTarget.dispatchEvent(
+          createSyntheticDragEvent("dragleave", {
+            relatedTarget: null,
+            dataTransfer: makeHoverDataTransfer(),
+          }),
+        );
+      }
+      return;
+    }
+    if (
+      !payload ||
+      typeof payload.dropId !== "string" ||
+      !payload.dropId ||
+      !Array.isArray(payload.entries) ||
+      payload.entries.length === 0
+    ) {
+      if (hoveredTarget && hoveredTarget.isConnected) {
+        hoveredTarget.dispatchEvent(
+          createSyntheticDragEvent("dragleave", {
+            relatedTarget: null,
+            dataTransfer: makeHoverDataTransfer(),
+          }),
+        );
+      }
+      return;
+    }
+
+    const x = typeof payload.x === "number" ? payload.x : 0;
+    const y = typeof payload.y === "number" ? payload.y : 0;
+    let dropTarget = findFileDropTarget(x, y);
+    if (!dropTarget && hoveredTarget && hoveredTarget.isConnected) {
+      dropTarget = hoveredTarget;
+    }
+    if (!dropTarget && x === 0 && y === 0 && typeof document !== "undefined") {
+      dropTarget = document.querySelector('[data-chat-workspace-drop-target="true"]');
+    }
+    if (!dropTarget) {
+      if (hoveredTarget && hoveredTarget.isConnected) {
+        hoveredTarget.dispatchEvent(
+          createSyntheticDragEvent("dragleave", {
+            relatedTarget: null,
+            dataTransfer: makeHoverDataTransfer(),
+          }),
+        );
+      }
+      return;
+    }
+    if (hoveredTarget && hoveredTarget !== dropTarget && hoveredTarget.isConnected) {
+      hoveredTarget.dispatchEvent(
+        createSyntheticDragEvent("dragleave", {
+          relatedTarget: dropTarget,
+          dataTransfer: makeHoverDataTransfer(),
+        }),
+      );
+    }
+
+    const files = [];
+    const items = [];
+    for (const entry of payload.entries) {
+      if (!entry || typeof entry.name !== "string" || typeof entry.path !== "string") continue;
+      let file = null;
+      if (entry.isDirectory) {
+        file = new File([], entry.name, { type: "" });
+      } else if (typeof entry.size === "number" && entry.size > MAX_NATIVE_DROPPED_FILE_BYTES) {
+        file = new File([], entry.name, { type: entry.mimeType || "" });
+        try {
+          Object.defineProperty(file, "size", { value: entry.size, configurable: true });
+        } catch {}
+      } else {
+        try {
+          const bytes = await ipcPostBinary("readDroppedFile", {
+            dropId: payload.dropId,
+            index: entry.index,
+          });
+          file = new File([bytes], entry.name, { type: entry.mimeType || "" });
+        } catch (err) {
+          console.error("[botvis-wails-bridge] failed to read dropped file:", entry.path, err);
+          continue;
+        }
+      }
+      try {
+        Object.defineProperty(file, "path", {
+          value: entry.path,
+          enumerable: true,
+          configurable: true,
+        });
+      } catch {}
+      const capturedFile = file;
+      const isDirectory = Boolean(entry.isDirectory);
+      files.push(capturedFile);
+      items.push({
+        kind: "file",
+        type: capturedFile.type,
+        getAsFile: () => capturedFile,
+        webkitGetAsEntry: () => ({
+          isDirectory,
+          isFile: !isDirectory,
+          name: capturedFile.name,
+          fullPath: `/${capturedFile.name}`,
+        }),
+      });
+    }
+
+    if (files.length === 0) {
+      dropTarget.dispatchEvent(
+        createSyntheticDragEvent("dragleave", {
+          relatedTarget: null,
+          dataTransfer: makeHoverDataTransfer(),
+        }),
+      );
+      return;
+    }
+
+    const dataTransfer = {
+      types: ["Files"],
+      files,
+      items,
+      dropEffect: "copy",
+      effectAllowed: "copy",
+    };
+    dropTarget.dispatchEvent(
+      createSyntheticDragEvent("drop", {
+        clientX: x,
+        clientY: y,
+        dataTransfer,
+      }),
+    );
+  }
+
   // Internal runtime hooks used by Wails native Go menus and window events.
   window.__BOTVIS_WAILS__ = {
+    handleNativeFileDrop: (payload) => {
+      void handleNativeFileDrop(payload);
+    },
     emitMenuAction: (action) => {
       if (typeof action === "string" && action) {
         emit(listeners.menuAction, action);
+      }
+    },
+    emitNotificationClick: (id) => {
+      if (typeof id === "string" && id) {
+        emit(listeners.notificationClick, id);
       }
     },
     openTrayUnreadItem: (item) => {

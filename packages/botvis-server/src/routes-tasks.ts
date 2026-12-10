@@ -132,10 +132,12 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           projectScope?: BotProjectScope;
           skillIds?: string[];
           memoryPolicy?: Partial<BotMemoryPolicy>;
-          defaultProvider?: string;
-          defaultModel?: string;
-          provider?: string;
-          model?: string;
+          defaultInstanceId?: string | null;
+          defaultProvider?: string | null;
+          defaultModel?: string | null;
+          defaultModelOptions?: BotProfile["defaultModelOptions"];
+          provider?: string | null;
+          model?: string | null;
           permissionMode?: PermissionMode;
           toolWhitelist?: string[];
           tags?: string[];
@@ -182,8 +184,14 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               bot: createdBot,
               userContent: createdBot.name,
               executorSpec: {
+                ...(createdBot.defaultInstanceId
+                  ? { instanceId: createdBot.defaultInstanceId }
+                  : {}),
                 provider: createdBot.defaultProvider ?? createdBot.provider,
                 model: createdBot.defaultModel ?? createdBot.model,
+                ...(createdBot.defaultModelOptions && createdBot.defaultModelOptions.length > 0
+                  ? { modelOptions: createdBot.defaultModelOptions }
+                  : {}),
               },
               threadIdOverride: `botvis:onboard:${pending.conversationId}`,
               promptOverride: buildBotOnboardingAiPrompt(createdBot, pending.locale),
@@ -243,7 +251,19 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
 
       const outcome = yield* Effect.gen(function* () {
         const botId = requireParam(params, "botId");
-        const body = parseJsonString<Partial<Omit<BotProfile, "id" | "createdAt">>>(rawBody);
+        const body = parseJsonString<
+          Partial<
+            Omit<
+              BotProfile,
+              "id" | "createdAt" | "defaultProvider" | "defaultModel" | "provider" | "model"
+            >
+          > & {
+            defaultProvider?: string | null;
+            defaultModel?: string | null;
+            provider?: string | null;
+            model?: string | null;
+          }
+        >(rawBody);
         const hostChatAvailable = yield* hasHostChatRuntime;
         const existingBefore = cp.store.getBot(botId);
         const responsibilityChanged = Boolean(

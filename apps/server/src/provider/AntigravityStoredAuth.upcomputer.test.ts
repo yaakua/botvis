@@ -170,6 +170,26 @@ describe("inspectAntigravityStoredAuth", () => {
             allowKeyringState: true,
           }),
         ).toBeUndefined();
+
+        const cliOnlyRoot = yield* fs.makeTempDirectoryScoped({ prefix: "agy-google-accounts-" });
+        yield* fs.writeFileString(
+          path.join(cliOnlyRoot, "google_accounts.json"),
+          JSON.stringify({ active: "terminal@example.com" }),
+        );
+        expect(
+          yield* inspectAntigravityStoredAuth({
+            profileDirectory: cliOnlyRoot,
+            authMethod: "oauth-personal",
+            allowKeyringState: true,
+          }),
+        ).toEqual({ authenticated: true, email: "terminal@example.com" });
+        expect(
+          yield* inspectAntigravityStoredAuth({
+            profileDirectory: cliOnlyRoot,
+            authMethod: "oauth-personal",
+            allowKeyringState: false,
+          }),
+        ).toBeUndefined();
       }),
     );
 

@@ -124,3 +124,18 @@ it.each([1280, 390])("names each group by a heading outside it at %ipx wide", as
   }
   expect(page.getByRole("tree").query()).toBeNull();
 });
+
+it.each(["/settings/worktrees", "/settings/source-control"] as const)(
+  "highlights Projects in the sidebar when viewing %s",
+  async (pathname) => {
+    await using _screen = await render(
+      <SidebarProvider defaultOpen>
+        <SettingsSidebarNav pathname={pathname} />
+      </SidebarProvider>,
+      { router: pathname },
+    );
+
+    const projectsButton = page.getByRole("button", { name: "Projects" });
+    await expect.element(projectsButton).toHaveAttribute("aria-current", "page");
+  },
+);

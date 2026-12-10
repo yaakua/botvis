@@ -11,6 +11,7 @@ import {
   resolveNewThreadModelSelectionWithAutoSwitch,
   selectAutoSwitchSiblingAccount,
   summarizeProviderAccountQuota,
+  summarizeProviderAccountQuotaWindows,
 } from "./providerAccountSwitch.ts";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
@@ -307,5 +308,80 @@ describe("resolveNewThreadModelSelectionWithAutoSwitch", () => {
       instanceId: claude.instanceId,
       model: "claude-opus-4-6",
     });
+  });
+});
+
+describe("summarizeProviderAccountQuotaWindows", () => {
+  it("returns ordered 5h and 7d windows and keeps the most constrained bucket per horizon", () => {
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini · Weekly",
+            usedPercent: 18,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-10T12:00:00.000Z",
+          },
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini · 5-hour",
+            usedPercent: 4,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude & GPT (shared) · 5-hour",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T15:00:00.000Z",
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT (shared) · Weekly",
+            usedPercent: 62,
+            windowDurationMins: 10080,
+            resetsAt: "2026-12-10T12:00:00.000Z",
+          },
+          {
+            id: "expired-5h",
+            kind: "session",
+            label: "Expired · 5-hour",
+            usedPercent: 100,
+            windowDurationMins: 300,
+            resetsAt: "2026-12-04T11:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    expect(summarizeProviderAccountQuotaWindows(antigravity, NOW)).toEqual([
+      {
+        exhausted: true,
+        usedPercent: 100,
+        remainingPercent: 0,
+        windowKind: "session",
+        windowDurationMins: 300,
+        windowLabel: "Claude & GPT (shared) · 5-hour",
+        resetsAt: "2026-12-04T15:00:00.000Z",
+      },
+      {
+        exhausted: false,
+        usedPercent: 62,
+        remainingPercent: 38,
+        windowKind: "weekly",
+        windowDurationMins: 10080,
+        windowLabel: "Claude & GPT (shared) · Weekly",
+        resetsAt: "2026-12-10T12:00:00.000Z",
+      },
+    ]);
   });
 });

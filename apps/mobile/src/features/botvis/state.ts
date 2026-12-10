@@ -1,6 +1,9 @@
-import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
@@ -8,17 +11,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
-import { scopedThreadKey } from "../../lib/scopedEntities";
+import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import {
   useEnvironmentServerConfig,
   useProjects,
   useServerConfigs,
   useThreadShells,
 } from "../../state/entities";
-import {
-  startOpeningEnvironmentThread,
-  steadyNavigationThreadShellsAtom,
-} from "../../state/threads";
+import { startOpeningEnvironmentThread } from "../../state/threads";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
 import { botvisMobileApi } from "./api";
@@ -41,6 +41,7 @@ import {
   isInternalBotvisChatProject,
   normalizeProjectRootPath,
 } from "./projectIdentity";
+import { resolveThreadBotBadge, type ThreadBotBadgeInfo } from "./projectSessions.logic";
 import {
   computeBotsTabStatusCounts,
   computeProjectsTabStatusCounts,
@@ -600,10 +601,12 @@ const EMPTY_SETTLED_STATE: WorkspaceSnapshotSettledState = {
 
 const snapshotCacheByEnv = new Map<EnvironmentId, WorkspaceSnapshotData>();
 const snapshotCacheListeners = new Set<() => void>();
+let snapshotCacheVersion = 0;
 
 function publishWorkspaceSnapshotCache(snapshot: WorkspaceSnapshotData): void {
   if (snapshot.environmentId === null) return;
   snapshotCacheByEnv.set(snapshot.environmentId, snapshot);
+  snapshotCacheVersion += 1;
   for (const listener of snapshotCacheListeners) {
     listener();
   }
@@ -614,6 +617,57 @@ function subscribeWorkspaceSnapshotCache(listener: () => void): () => void {
   return () => {
     snapshotCacheListeners.delete(listener);
   };
+}
+
+function getSnapshotCacheVersion(): number {
+  return snapshotCacheVersion;
+}
+
+export { resolveThreadBotBadge, type ThreadBotBadgeInfo };
+
+export function useBotvisThreadBotMap(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  projectByKey: ReadonlyMap<string, EnvironmentProject>,
+): ReadonlyMap<string, ThreadBotBadgeInfo> {
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  // Ensure the primary environment's bots & conversations are loaded even when the user lands on Sessions first.
+  useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const cacheVersion = useSyncExternalStore(
+    subscribeWorkspaceSnapshotCache,
+    getSnapshotCacheVersion,
+    getSnapshotCacheVersion,
+  );
+
+  return useMemo(() => {
+    const map = new Map<string, ThreadBotBadgeInfo>();
+    const fallbackBadge: ThreadBotBadgeInfo = { id: "bot", name: "Bot", avatar: null };
+    const botBadgeCache = new Map<string, ThreadBotBadgeInfo>();
+
+    for (const thread of threads) {
+      const project =
+        projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null;
+      const snapshot = cacheVersion >= 0 ? snapshotCacheByEnv.get(thread.environmentId) : undefined;
+      const badge = resolveThreadBotBadge({
+        thread,
+        project,
+        bots: snapshot?.bots ?? [],
+        conversations: snapshot?.conversations ?? [],
+      });
+      if (!badge) continue;
+      if (badge.id === "bot" && badge.name === "Bot" && !badge.avatar) {
+        map.set(scopedThreadKey(thread.environmentId, thread.id), fallbackBadge);
+      } else {
+        const cacheKey = `${thread.environmentId}:${badge.id}`;
+        let stable = botBadgeCache.get(cacheKey);
+        if (!stable) {
+          stable = badge;
+          botBadgeCache.set(cacheKey, stable);
+        }
+        map.set(scopedThreadKey(thread.environmentId, thread.id), stable);
+      }
+    }
+    return map;
+  }, [cacheVersion, projectByKey, threads]);
 }
 
 function useCachedBotvisWorkspaceSnapshot(

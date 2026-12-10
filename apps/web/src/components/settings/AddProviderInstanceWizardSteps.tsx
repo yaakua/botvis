@@ -10,9 +10,7 @@ import {
 interface AddProviderInstanceWizardStepsProps {
   readonly currentStep: number;
   readonly summaries: readonly (string | null)[];
-  readonly instanceIdError: string | null;
   readonly steps?: readonly string[];
-  readonly identityStep?: number;
   readonly prerequisite?: {
     readonly step: number;
     readonly error: string | null;
@@ -24,9 +22,7 @@ interface AddProviderInstanceWizardStepsProps {
 export function AddProviderInstanceWizardSteps({
   currentStep,
   summaries,
-  instanceIdError,
   steps = ADD_PROVIDER_WIZARD_STEPS,
-  identityStep,
   prerequisite,
   onNavigation,
   disabled = false,
@@ -40,11 +36,12 @@ export function AddProviderInstanceWizardSteps({
       isStepDisabled={() => disabled}
       onStepChange={(requestedStep) =>
         onNavigation(
-          resolveWizardNavigation(currentStep, requestedStep, steps.length, {
-            instanceIdError,
-            ...(identityStep === undefined ? {} : { identityStep }),
-            ...(prerequisite === undefined ? {} : { prerequisite }),
-          }),
+          resolveWizardNavigation(
+            currentStep,
+            requestedStep,
+            steps.length,
+            prerequisite === undefined ? undefined : { prerequisite },
+          ),
         )
       }
     />

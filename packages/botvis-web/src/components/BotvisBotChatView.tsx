@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SparklesIcon } from "lucide-react";
 import type { BotStarterPrompt, Conversation, ProjectInstance } from "@botvis/contracts";
-import { ThreadId } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  ThreadId,
+  type ModelSelection,
+  type RuntimeMode,
+} from "@t3tools/contracts";
 
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -21,6 +26,8 @@ import {
   filterUnmigratedLegacyMessages,
   summarizeThreadOverlayContext,
 } from "./BotvisThreadIntegration.logic.ts";
+import { useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
+import { findProviderEntryForSelection } from "./scheduleExecutor.logic.ts";
 
 export interface BotvisBotChatViewProps {
   readonly activeBot: BotRosterItem;
@@ -57,6 +64,7 @@ export function BotvisBotChatView({
   const locale = useBotvisLocale();
   const api = useBotvisApi();
   const primaryEnvId = usePrimaryEnvironmentId();
+  const executorCtx = useScheduleExecutorContext();
 
   const [ensuredThreadByConv, setEnsuredThreadByConv] = useState<Readonly<Record<string, string>>>(
     {},
@@ -368,11 +376,48 @@ export function BotvisBotChatView({
     ],
   );
 
+  const botDefaultModelSelection = useMemo<ModelSelection | null>(() => {
+    const instanceId = activeBot.defaultInstanceId?.trim() || undefined;
+    const provider = activeBot.defaultProvider?.trim() || activeBot.provider?.trim() || undefined;
+    const model = activeBot.defaultModel?.trim() || activeBot.model?.trim() || "";
+    if (!instanceId && !provider && !model) return null;
+    const entry = findProviderEntryForSelection(
+      { instanceId, provider, model },
+      executorCtx.entries,
+    );
+    const resolvedInstanceId =
+      entry?.instanceId ?? (instanceId ? ProviderInstanceId.make(instanceId) : null);
+    const resolvedModel = model || entry?.models[0]?.slug || "";
+    if (!resolvedInstanceId || !resolvedModel) return null;
+    const options =
+      activeBot.defaultModelOptions && activeBot.defaultModelOptions.length > 0
+        ? activeBot.defaultModelOptions.map((item) => ({ id: item.id, value: item.value }))
+        : undefined;
+    return {
+      instanceId: resolvedInstanceId,
+      model: resolvedModel,
+      ...(options ? { options } : {}),
+    };
+  }, [
+    activeBot.defaultInstanceId,
+    activeBot.defaultModel,
+    activeBot.defaultModelOptions,
+    activeBot.defaultProvider,
+    activeBot.model,
+    activeBot.provider,
+    executorCtx.entries,
+  ]);
+
+  const botDefaultRuntimeMode: RuntimeMode =
+    activeBot.permissionMode === "approval_required" ? "approval-required" : "full-access";
+
   const botModeConfig = useMemo<ChatViewBotModeConfig>(
     () => ({
       botId: activeBot.id,
       conversationId: effectiveConversationId,
       botName: activeBot.name,
+      defaultModelSelection: botDefaultModelSelection,
+      defaultRuntimeMode: botDefaultRuntimeMode,
       hideHeader: true,
       hideSingleRepoControls: true,
       customEmptyState,
@@ -384,6 +429,8 @@ export function BotvisBotChatView({
     [
       activeBot.id,
       activeBot.name,
+      botDefaultModelSelection,
+      botDefaultRuntimeMode,
       customEmptyState,
       effectiveConversationId,
       handleEnsureBotThreadForFirstSend,

@@ -54,12 +54,14 @@ import {
   ArrowLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   DownloadIcon,
   FolderSearchIcon,
   LogInIcon,
   PlusIcon,
   RefreshCwIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -116,6 +118,7 @@ import {
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   Empty,
   EmptyContent,
@@ -732,6 +735,14 @@ export function EnvironmentProviderSettings({
   >(undefined);
   const [localScanDismissed, setLocalScanDismissed] = useState(false);
   const [localScanSignal, setLocalScanSignal] = useState(0);
+  const [globalAdvancedOpen, setGlobalAdvancedOpen] = useState(false);
+  const searchTargetId = useSettingsSearchTargetId();
+  const isGlobalAdvancedSearchTarget =
+    searchTargetId === searchableSetting("usage-providers").id ||
+    searchTargetId === searchableSetting("text-generators").id ||
+    searchTargetId === searchableSetting("provider-health-check-interval").id ||
+    searchTargetId === "compact-idle-threads";
+  const effectiveGlobalAdvancedOpen = globalAdvancedOpen || isGlobalAdvancedSearchTarget;
   const [localView, setLocalView] = useState<ProviderSettingsView>(() =>
     targetInstanceId ? { kind: "instance", instanceId: targetInstanceId } : { kind: "overview" },
   );
@@ -1713,6 +1724,9 @@ export function EnvironmentProviderSettings({
 
   if (currentView.kind === "instance") {
     const parentDriver = selectedRow?.driver ?? currentView.driver;
+    const parentDriverRowsCount =
+      parentDriver !== undefined ? rows.filter((row) => row.driver === parentDriver).length : 0;
+    const hasMultiAccountCategory = parentDriver !== undefined && parentDriverRowsCount > 1;
     const parentDriverLabel = parentDriver
       ? (providerClients.get(parentDriver)?.label ?? String(parentDriver))
       : null;
@@ -1722,13 +1736,13 @@ export function EnvironmentProviderSettings({
     const backTarget: ProviderSettingsView =
       currentView.section !== undefined && selectedRow !== null
         ? { kind: "instance", instanceId: selectedRow.instanceId, driver: selectedRow.driver }
-        : parentDriver !== undefined
+        : hasMultiAccountCategory && parentDriver !== undefined
           ? { kind: "category", driver: parentDriver }
           : { kind: "overview" };
     const backLabel =
       currentView.section !== undefined && instanceDisplayName !== null
         ? gt("Back to {provider}", { provider: instanceDisplayName })
-        : parentDriverLabel !== null
+        : hasMultiAccountCategory && parentDriverLabel !== null
           ? gt("Back to {provider}", { provider: parentDriverLabel })
           : gt("Back to Providers");
 
@@ -2121,16 +2135,32 @@ export function EnvironmentProviderSettings({
                 ? PROVIDER_STATUS_STYLES.warning.dot
                 : undefined;
               const singleItem = group.items.length === 1 ? group.items[0] : undefined;
+              const singleLiveProvider = singleItem
+                ? liveProviderByInstanceId.get(singleItem.instanceId)
+                : undefined;
               const singleDescriptor = singleItem
                 ? resolveProviderAccountDescriptor({
                     instance: singleItem.explicitInstance ?? { driver: singleItem.driver },
-                    liveProvider: liveProviderByInstanceId.get(singleItem.instanceId),
+                    liveProvider: singleLiveProvider,
                   })
+                : null;
+              const singleQuota = singleItem
+                ? summarizeProviderAccountQuota(singleLiveProvider, quotaNow)
+                : null;
+              const singleQuotaText = singleQuota
+                ? singleQuota.exhausted
+                  ? gt("Limit reached")
+                  : gt("{remaining}% left", { remaining: singleQuota.remainingPercent })
                 : null;
               const summaryLine = gt("{enabled} enabled · {authenticated} signed in", {
                 enabled: enabledCount,
                 authenticated: authenticatedCount,
               });
+              const singleSubtitleParts = [
+                singleDescriptor?.value,
+                summaryLine,
+                singleQuotaText,
+              ].filter((part): part is string => Boolean(part));
               const groupCliAction = !readOnly
                 ? resolveProviderGroupCliAction({
                     driver: group.driver,
@@ -2164,153 +2194,241 @@ export function EnvironmentProviderSettings({
                   isProviderUpdateActive(groupUpdateTarget));
 
               return (
-                <div
-                  key={group.driver}
-                  data-provider-group={group.driver}
-                  data-slot="settings-row"
-                  className="group relative flex min-h-16 items-center gap-3 px-3 py-3 transition-colors hover:bg-muted/25 sm:px-4"
-                >
-                  <button
-                    type="button"
-                    className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    onClick={() => navigateView({ kind: "category", driver: group.driver })}
-                    aria-label={gt("Open {provider}", { provider: groupLabel })}
-                  />
-                  <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3">
-                    <ProviderInstanceIcon
-                      driverKind={group.driver}
-                      displayName={groupLabel}
-                      className="size-6 shrink-0"
-                      iconClassName="size-4.5"
+                <div key={group.driver} data-provider-group={group.driver}>
+                  <div
+                    data-slot="settings-row"
+                    className="group relative flex min-h-16 items-center gap-3 px-3 py-3 transition-colors hover:bg-muted/25 sm:px-4"
+                  >
+                    <button
+                      type="button"
+                      className="absolute inset-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      onClick={() =>
+                        singleItem
+                          ? navigateView({
+                              kind: "instance",
+                              instanceId: singleItem.instanceId,
+                              driver: group.driver,
+                            })
+                          : navigateView({ kind: "category", driver: group.driver })
+                      }
+                      aria-label={gt("Open {provider}", { provider: groupLabel })}
                     />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {groupLabel}
-                        </span>
-                        {defaultAgent.driver === group.driver ? (
-                          <Badge variant="info" size="sm" className="shrink-0">
-                            {gt("Default")}
-                          </Badge>
-                        ) : null}
-                        <Badge variant="secondary" size="sm" className="shrink-0">
-                          {group.items.length}
-                        </Badge>
-                        {attentionDotClass ? (
-                          <span
-                            className={cn("size-1.5 shrink-0 rounded-full", attentionDotClass)}
-                            aria-hidden
-                          />
-                        ) : null}
+                    <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3">
+                      <ProviderInstanceIcon
+                        driverKind={group.driver}
+                        displayName={groupLabel}
+                        className="size-6 shrink-0"
+                        iconClassName="size-4.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {groupLabel}
+                          </span>
+                          {defaultAgent.driver === group.driver ? (
+                            <Badge variant="info" size="sm" className="shrink-0">
+                              {gt("Default")}
+                            </Badge>
+                          ) : null}
+                          {group.items.length > 1 ? (
+                            <Badge variant="secondary" size="sm" className="shrink-0">
+                              {group.items.length}
+                            </Badge>
+                          ) : null}
+                          {attentionDotClass ? (
+                            <span
+                              className={cn("size-1.5 shrink-0 rounded-full", attentionDotClass)}
+                              aria-hidden
+                            />
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {singleItem ? singleSubtitleParts.join(" · ") : summaryLine}
+                        </p>
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {singleDescriptor
-                          ? `${singleDescriptor.value} · ${summaryLine}`
-                          : summaryLine}
-                      </p>
+                    </div>
+                    <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5 *:pointer-events-auto">
+                      {groupCliAction?.action.kind === "install_managed" ? (
+                        <ManagedCliQuickInstallButton
+                          environmentId={environmentId}
+                          instanceId={groupCliAction.targetInstanceId}
+                          providerLabel={groupLabel}
+                          mode="install"
+                          disabled={readOnly}
+                          onSuccess={() => void refreshProviders()}
+                        />
+                      ) : groupCliAction?.action.kind === "update_managed" ? (
+                        <ManagedCliQuickInstallButton
+                          environmentId={environmentId}
+                          instanceId={groupCliAction.targetInstanceId}
+                          providerLabel={groupLabel}
+                          mode="update"
+                          disabled={readOnly}
+                          onSuccess={() => void refreshProviders()}
+                        />
+                      ) : groupCliAction?.action.kind === "install_terminal" ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            navigateView({
+                              kind: "instance",
+                              instanceId: groupCliAction.targetInstanceId,
+                              driver: group.driver,
+                            });
+                          }}
+                        >
+                          <DownloadIcon aria-hidden className="size-3.5" />
+                          <T>Install CLI</T>
+                        </Button>
+                      ) : groupCliAction?.action.kind === "sign_in_oauth" ||
+                        groupCliAction?.action.kind === "sign_in_terminal" ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            navigateView({
+                              kind: "instance",
+                              instanceId: groupCliAction.targetInstanceId,
+                              driver: group.driver,
+                            });
+                          }}
+                        >
+                          <LogInIcon aria-hidden className="size-3.5" />
+                          <T>Sign in</T>
+                        </Button>
+                      ) : groupCliAction?.action.kind === "update_cli" && groupUpdateTarget ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost-muted"
+                          disabled={isGroupUpdating}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!isGroupUpdating) void runProviderUpdate(groupUpdateTarget);
+                          }}
+                        >
+                          <DownloadIcon aria-hidden className="size-3.5" />
+                          {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
+                        </Button>
+                      ) : null}
+                      {canAddProvider ? (
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="icon-micro"
+                                variant="ghost-muted"
+                                aria-label={gt("Add {provider} account", {
+                                  provider: groupLabel,
+                                })}
+                                onClick={() => {
+                                  setAddInstanceInitialDriver(group.driver);
+                                  setIsAddInstanceDialogOpen(true);
+                                }}
+                              >
+                                <PlusIcon />
+                              </Button>
+                            }
+                          />
+                          <TooltipPopup side="top">
+                            {gt("Add {provider} account", { provider: groupLabel })}
+                          </TooltipPopup>
+                        </Tooltip>
+                      ) : null}
+                      <ChevronRightIcon
+                        aria-hidden
+                        className="pointer-events-none size-4 shrink-0 text-muted-foreground"
+                      />
                     </div>
                   </div>
-                  <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5 *:pointer-events-auto">
-                    {groupCliAction?.action.kind === "install_managed" ? (
-                      <ManagedCliQuickInstallButton
-                        environmentId={environmentId}
-                        instanceId={groupCliAction.targetInstanceId}
-                        providerLabel={groupLabel}
-                        mode="install"
-                        disabled={readOnly}
-                        onSuccess={() => void refreshProviders()}
-                      />
-                    ) : groupCliAction?.action.kind === "update_managed" ? (
-                      <ManagedCliQuickInstallButton
-                        environmentId={environmentId}
-                        instanceId={groupCliAction.targetInstanceId}
-                        providerLabel={groupLabel}
-                        mode="update"
-                        disabled={readOnly}
-                        onSuccess={() => void refreshProviders()}
-                      />
-                    ) : groupCliAction?.action.kind === "install_terminal" ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          navigateView({
-                            kind: "instance",
-                            instanceId: groupCliAction.targetInstanceId,
-                            driver: group.driver,
-                            section: "account",
-                          });
-                        }}
-                      >
-                        <DownloadIcon aria-hidden className="size-3.5" />
-                        <T>Install CLI</T>
-                      </Button>
-                    ) : groupCliAction?.action.kind === "sign_in_oauth" ||
-                      groupCliAction?.action.kind === "sign_in_terminal" ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          navigateView({
-                            kind: "instance",
-                            instanceId: groupCliAction.targetInstanceId,
-                            driver: group.driver,
-                            section: "account",
-                          });
-                        }}
-                      >
-                        <LogInIcon aria-hidden className="size-3.5" />
-                        <T>Sign in</T>
-                      </Button>
-                    ) : groupCliAction?.action.kind === "update_cli" && groupUpdateTarget ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost-muted"
-                        disabled={isGroupUpdating}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (!isGroupUpdating) void runProviderUpdate(groupUpdateTarget);
-                        }}
-                      >
-                        <DownloadIcon aria-hidden className="size-3.5" />
-                        {isGroupUpdating ? gt("Updating…") : gt("Update CLI")}
-                      </Button>
-                    ) : null}
-                    {canAddProvider ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="icon-micro"
-                              variant="ghost-muted"
-                              aria-label={gt("Add {provider} account", {
-                                provider: groupLabel,
-                              })}
-                              onClick={() => {
-                                setAddInstanceInitialDriver(group.driver);
-                                setIsAddInstanceDialogOpen(true);
-                              }}
-                            >
-                              <PlusIcon />
-                            </Button>
-                          }
-                        />
-                        <TooltipPopup side="top">
-                          {gt("Add {provider} account", { provider: groupLabel })}
-                        </TooltipPopup>
-                      </Tooltip>
-                    ) : null}
-                    <ChevronRightIcon
-                      aria-hidden
-                      className="pointer-events-none size-4 shrink-0 text-muted-foreground"
-                    />
-                  </div>
+                  {group.items.length > 1 ? (
+                    <div className="divide-y divide-border/40 border-t border-border/40 bg-muted/15">
+                      {group.items.map((item) => {
+                        const instance = item.explicitInstance ?? { driver: item.driver };
+                        const itemEnabled = showProjectOverride
+                          ? resolveProjectProviderInstanceEnabled(
+                              settings,
+                              representativeProjectId,
+                              item.instanceId,
+                            )
+                          : resolveProviderInstanceEnabled(instance);
+                        const itemProvider = liveProviderByInstanceId.get(item.instanceId);
+                        const itemStatusKey = getProviderStatusKey(
+                          itemProvider ? { ...itemProvider, enabled: itemEnabled } : undefined,
+                          itemEnabled,
+                        );
+                        const itemDotClass = PROVIDER_STATUS_STYLES[itemStatusKey].dot;
+                        const itemName = providerInstanceName(instance);
+                        const itemDescriptor = resolveProviderAccountDescriptor({
+                          instance,
+                          liveProvider: itemProvider,
+                        });
+                        const itemQuota = itemEnabled
+                          ? summarizeProviderAccountQuota(itemProvider, quotaNow)
+                          : null;
+                        return (
+                          <button
+                            key={item.instanceId}
+                            type="button"
+                            onClick={() =>
+                              navigateView({
+                                kind: "instance",
+                                instanceId: item.instanceId,
+                                driver: group.driver,
+                              })
+                            }
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 py-2 pr-3 pl-12 text-left text-xs transition-colors outline-none hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:pr-4 sm:pl-13"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                aria-hidden
+                                className={cn("size-1.5 shrink-0 rounded-full", itemDotClass)}
+                              />
+                              <span
+                                className={cn(
+                                  "truncate font-medium",
+                                  itemEnabled ? "text-foreground" : "text-muted-foreground",
+                                )}
+                              >
+                                {itemName}
+                              </span>
+                              {itemDescriptor && itemDescriptor.value !== itemName ? (
+                                <span className="truncate text-muted-foreground">
+                                  {itemDescriptor.value}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted-foreground">
+                              {!itemEnabled ? (
+                                <span>{gt("Disabled", { $context: "provider status" })}</span>
+                              ) : itemQuota ? (
+                                <span
+                                  className={cn(
+                                    itemQuota.exhausted || itemQuota.remainingPercent <= 20
+                                      ? "text-warning"
+                                      : "text-muted-foreground",
+                                  )}
+                                >
+                                  {itemQuota.exhausted
+                                    ? gt("Limit reached")
+                                    : gt("{remaining}% left", {
+                                        remaining: itemQuota.remainingPercent,
+                                      })}
+                                </span>
+                              ) : null}
+                              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -2366,99 +2484,142 @@ export function EnvironmentProviderSettings({
         </SettingsGroup>
       </SettingsSection>
 
-      <UsageProviderSettings
-        key={environmentId}
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        sources={settings.usageLimitSources}
-        readOnly={readOnly}
-      />
-
-      {/* The server drops text generators under a provider allow-list. */}
-      {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
-        <TextGeneratorsSettings
-          key={`text-generators:${environmentId}`}
-          environmentId={environmentId}
-          environmentLabel={environmentLabel}
-          providers={serverProviders}
-          readOnly={readOnly}
-        />
-      ) : null}
-
-      <SettingsSection title={gt("Advanced")}>
-        <SettingsRow
-          id={searchableSetting("provider-health-check-interval").id}
-          title={
-            <span className="inline-flex items-center gap-1.5">
-              {searchableSetting("provider-health-check-interval").title}
-              <PolicyTooltip>
-                {gt(
-                  "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
-                )}
-              </PolicyTooltip>
+      <Collapsible open={effectiveGlobalAdvancedOpen} onOpenChange={setGlobalAdvancedOpen}>
+        <div className="overflow-hidden rounded-xl border border-border/70 bg-card">
+          <CollapsibleTrigger
+            render={
+              <button
+                type="button"
+                className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left transition-colors outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
+              />
+            }
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <SlidersHorizontalIcon
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="truncate text-sm font-medium text-foreground">
+                <T>Global auxiliary models & maintenance</T>
+              </span>
             </span>
-          }
-          description={gt(
-            "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
-          )}
-          resetAction={
-            providerHealthRefreshIntervalSeconds !== defaultProviderHealthRefreshIntervalSeconds ? (
-              <span
-                inert={!canWriteSettings}
-                className={!canWriteSettings ? "opacity-50" : undefined}
-              >
-                <SettingResetButton
-                  ariaLabel={gt("Reset provider health check interval to default")}
-                  onClick={() =>
-                    updateSettings(
-                      backgroundActivityOverrideSettings(
-                        settings.backgroundActivity,
-                        resolvedBackgroundActivity,
-                        { providerHealthRefreshInterval: undefined },
-                      ),
-                    )
+            <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+              <span className="hidden tabular-nums sm:inline">
+                {providerHealthRefreshIntervalSeconds > 0
+                  ? gt("Health check: {seconds}s", {
+                      seconds: providerHealthRefreshIntervalSeconds,
+                    })
+                  : gt("Health check: off")}
+              </span>
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground transition-transform",
+                  effectiveGlobalAdvancedOpen && "rotate-180",
+                )}
+              />
+            </span>
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <div className="space-y-6 border-t border-border/60 bg-muted/10 p-3 sm:p-4">
+              <UsageProviderSettings
+                key={environmentId}
+                environmentId={environmentId}
+                environmentLabel={environmentLabel}
+                sources={settings.usageLimitSources}
+                readOnly={readOnly}
+              />
+
+              {/* The server drops text generators under a provider allow-list. */}
+              {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
+                <TextGeneratorsSettings
+                  key={`text-generators:${environmentId}`}
+                  environmentId={environmentId}
+                  environmentLabel={environmentLabel}
+                  providers={serverProviders}
+                  readOnly={readOnly}
+                />
+              ) : null}
+
+              <SettingsSection title={gt("Advanced")}>
+                <SettingsRow
+                  id={searchableSetting("provider-health-check-interval").id}
+                  title={
+                    <span className="inline-flex items-center gap-1.5">
+                      {searchableSetting("provider-health-check-interval").title}
+                      <PolicyTooltip>
+                        {gt(
+                          "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
+                        )}
+                      </PolicyTooltip>
+                    </span>
+                  }
+                  description={gt(
+                    "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
+                  )}
+                  resetAction={
+                    providerHealthRefreshIntervalSeconds !==
+                    defaultProviderHealthRefreshIntervalSeconds ? (
+                      <span
+                        inert={!canWriteSettings}
+                        className={!canWriteSettings ? "opacity-50" : undefined}
+                      >
+                        <SettingResetButton
+                          ariaLabel={gt("Reset provider health check interval to default")}
+                          onClick={() =>
+                            updateSettings(
+                              backgroundActivityOverrideSettings(
+                                settings.backgroundActivity,
+                                resolvedBackgroundActivity,
+                                { providerHealthRefreshInterval: undefined },
+                              ),
+                            )
+                          }
+                        />
+                      </span>
+                    ) : null
+                  }
+                  control={
+                    <div
+                      inert={!canWriteSettings}
+                      aria-disabled={!canWriteSettings || undefined}
+                      className={cn(
+                        "flex shrink-0 items-center gap-2",
+                        !canWriteSettings && "opacity-50 select-none",
+                      )}
+                    >
+                      <IntervalSecondsField
+                        labels={{
+                          decrease: gt("Decrease provider health check interval"),
+                          input: gt("Provider health check interval in seconds"),
+                          increase: gt("Increase provider health check interval"),
+                        }}
+                        value={providerHealthRefreshIntervalSeconds}
+                        min={0}
+                        step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
+                        onCommit={(seconds, options) =>
+                          updateSettings(
+                            backgroundActivityOverrideSettings(
+                              settings.backgroundActivity,
+                              resolvedBackgroundActivity,
+                              { providerHealthRefreshInterval: Duration.seconds(seconds) },
+                            ),
+                            options,
+                          )
+                        }
+                      />
+                      <span className="text-xs text-muted-foreground">
+                        <T>seconds</T>
+                      </span>
+                    </div>
                   }
                 />
-              </span>
-            ) : null
-          }
-          control={
-            <div
-              inert={!canWriteSettings}
-              aria-disabled={!canWriteSettings || undefined}
-              className={cn(
-                "flex shrink-0 items-center gap-2",
-                !canWriteSettings && "opacity-50 select-none",
-              )}
-            >
-              <IntervalSecondsField
-                labels={{
-                  decrease: gt("Decrease provider health check interval"),
-                  input: gt("Provider health check interval in seconds"),
-                  increase: gt("Increase provider health check interval"),
-                }}
-                value={providerHealthRefreshIntervalSeconds}
-                min={0}
-                step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
-                onCommit={(seconds, options) =>
-                  updateSettings(
-                    backgroundActivityOverrideSettings(
-                      settings.backgroundActivity,
-                      resolvedBackgroundActivity,
-                      { providerHealthRefreshInterval: Duration.seconds(seconds) },
-                    ),
-                    options,
-                  )
-                }
-              />
-              <span className="text-xs text-muted-foreground">
-                <T>seconds</T>
-              </span>
+                <CompactIdleThreadsRow />
+              </SettingsSection>
             </div>
-          }
-        />
-        <CompactIdleThreadsRow />
-      </SettingsSection>
+          </CollapsiblePanel>
+        </div>
+      </Collapsible>
 
       {renderAddInstanceDialog()}
     </>

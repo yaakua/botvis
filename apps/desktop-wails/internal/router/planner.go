@@ -139,7 +139,7 @@ func DeriveDynamicExecutorSpec(bot *domain.BotProfile, text string, project *dom
 		spec.RoleHint = "frontend-worker"
 	}
 	if spec.PermissionMode == "" {
-		spec.PermissionMode = "workspace_write"
+		spec.PermissionMode = "full"
 	}
 	return spec
 }

@@ -83,7 +83,7 @@ export function AnimatedHeight({
   return (
     <div
       data-slot="animated-height"
-      className="transition-[height] duration-200 ease-out motion-reduce:transition-none [overflow-clip-margin:2px]"
+      className="min-w-0 transition-[height] duration-200 ease-out motion-reduce:transition-none [overflow-clip-margin:2px]"
       style={
         heightState.height === null
           ? undefined
@@ -99,7 +99,7 @@ export function AnimatedHeight({
         );
       }}
     >
-      <div ref={contentRef} style={holdHeight ? { height: "100%" } : undefined}>
+      <div ref={contentRef} className="min-w-0" style={holdHeight ? { height: "100%" } : undefined}>
         {children}
       </div>
     </div>

@@ -36,7 +36,12 @@ vi.mock(import("../../state/threads"), async (original) => {
 });
 
 import { render } from "../../../test/render";
-import { deriveEffectiveComposerModelState, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  deriveEffectiveComposerModelState,
+  useComposerDraftStore,
+  type ComposerThreadTarget,
+} from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { useComposerSelection } from "./useComposerSelection";
 
@@ -78,10 +83,13 @@ function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
   model?: string;
+  composerDraftTarget?: ComposerThreadTarget;
+  isLocalDraftThread?: boolean;
 }) {
   const { onProviderModelSelectStable } = useComposerSelection({
     environmentId,
-    composerDraftTarget: scopeThreadRef(environmentId, props.thread.id),
+    composerDraftTarget:
+      props.composerDraftTarget ?? scopeThreadRef(environmentId, props.thread.id),
     draftThread: null,
     activeThread: props.thread,
     activeRuntime: props.runtime,
@@ -92,7 +100,7 @@ function Picker(props: {
     supportsProviderSwitchingViaHandoff: true,
     multipleModelSelections: null,
     runtimeMode: "full-access",
-    isLocalDraftThread: false,
+    isLocalDraftThread: props.isLocalDraftThread ?? false,
     canOverrideServerThreadEnvMode: false,
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
@@ -205,4 +213,27 @@ it("saves a pick of a seeded model the started thread does not show", async () =
       }),
     ),
   );
+});
+
+it("stores model picks under composerDraftTarget for unregistered bot draft IDs", async () => {
+  setup();
+  const botDraftId = DraftId.make("botvis:draft:bot-1");
+  const thread = cursorThread("botvis:draft:bot-1");
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      model="auto-smart"
+      composerDraftTarget={botDraftId}
+      isLocalDraftThread
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  await vi.waitFor(() => {
+    const draft = useComposerDraftStore.getState().getComposerDraft(botDraftId);
+    expect(draft?.modelSelectionExplicit).toBe(true);
+    expect(draft?.activeProvider).toBe(cursor);
+    expect(draft?.modelSelectionByProvider[cursor]?.model).toBe("auto-smart");
+  });
 });

@@ -3,22 +3,19 @@ import { Spinner } from "~/components/ui/spinner";
 import {
   AlertTriangleIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   ArrowUpCircleIcon,
   CopyIcon,
-  CpuIcon,
   DownloadIcon,
   ExternalLinkIcon,
   FolderIcon,
   GlobeIcon,
-  KeyRoundIcon,
   LayersIcon,
   MailIcon,
-  MessageSquareIcon,
   PlusIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
-  UserRoundIcon,
   XIcon,
   LockIcon,
   LockOpenIcon,
@@ -53,6 +50,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
 import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
@@ -818,7 +816,7 @@ export function ProviderInstanceCard({
   selected = false,
   onSelect,
   detailSection,
-  onSelectDetailSection,
+  onSelectDetailSection: _onSelectDetailSection,
   quotaNow,
   onRefresh,
   isRefreshing = false,
@@ -849,6 +847,7 @@ export function ProviderInstanceCard({
 }: ProviderInstanceCardProps) {
   const gt = useGT();
   const m = useMessages();
+  const [advancedExpanded, setAdvancedExpanded] = useState(false);
   const enabled = projectOverride?.effectiveEnabled ?? resolveProviderInstanceEnabled(instance);
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
@@ -1110,19 +1109,24 @@ export function ProviderInstanceCard({
     ) : null;
   const needsAttention = statusKey === "warning" || statusKey === "error";
   const statusDiagnostic = hasCompatibilityWarning && needsAttention ? summary.detail : null;
+  const sanitizedSummaryDetail =
+    summary.detail === "Antigravity is installed. Google account access is not checked yet." ||
+    summary.detail === "Sign in with Google to use Antigravity."
+      ? null
+      : summary.detail;
   // UpComputer: the next step for an old version, and the sign-in hint when it still applies.
   const inlineStatusDetail =
     hasCompatibilityWarning && compatibility
       ? [
           providerCompatibilityRowHint(compatibility, canUpdateAll, m),
           liveProvider?.auth.status === "unauthenticated" &&
-          summary.detail !== compatibility.message
-            ? summary.detail
+          sanitizedSummaryDetail !== compatibility.message
+            ? sanitizedSummaryDetail
             : null,
         ]
           .filter(Boolean)
           .join(" · ")
-      : summary.detail;
+      : sanitizedSummaryDetail;
   const editorStatusNode =
     isAuthenticated && authEmail ? (
       <>
@@ -1604,19 +1608,7 @@ export function ProviderInstanceCard({
     (instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed") ||
     !driverOption ||
     deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
-  const hasAccountSection =
-    Boolean(setup) ||
-    environmentFields.length > 0 ||
-    Boolean(authEmail) ||
-    accountDescriptor !== null ||
-    liveProvider !== undefined;
   const hasSessionsSection = environmentId !== undefined && liveProvider?.driver === "acpRegistry";
-
-  const quotaText = quotaSummary
-    ? quotaSummary.exhausted
-      ? gt("Limit reached")
-      : `${quotaSummary.windowKind === "weekly" ? "7d" : "5h"} ${quotaSummary.usedPercent}%`
-    : null;
 
   const selectedSubscriptionPlan = instance.subscriptionPlan?.trim() || "__auto__";
   const subscriptionPlanOptions =
@@ -1694,144 +1686,6 @@ export function ProviderInstanceCard({
         </div>
       }
     />
-  );
-
-  const overviewStatusContent = (
-    <>
-      <ProviderStatusDiagnostic detail={statusDiagnostic}>
-        <div
-          tabIndex={statusDiagnostic ? 0 : undefined}
-          className="flex min-w-0 flex-wrap items-baseline gap-x-1.5"
-        >
-          {statusDotNode}
-          <span>{summary.headline}</span>
-          {planBadge ? (
-            <Badge variant="secondary" size="sm">
-              {planBadge}
-            </Badge>
-          ) : null}
-          {subscriptionExpiryBadge}
-          {authLabel && authLabel !== planBadge ? <span>· {authLabel}</span> : null}
-          {quotaText ? <span>· {quotaText}</span> : null}
-          {inlineStatusDetail ? (
-            <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
-          ) : null}
-        </div>
-      </ProviderStatusDiagnostic>
-      {restartNotice ? (
-        <p aria-live="polite" className="text-xs leading-snug [overflow-wrap:anywhere]">
-          {restartNotice}
-        </p>
-      ) : null}
-      {urlAuthAction && onAcceptUrlAuth ? (
-        <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
-          <p>{urlAuthAction.message}</p>
-          <code className="break-all text-2xs">{urlAuthAction.url}</code>
-          <Button
-            render={
-              <a
-                href={urlAuthAction.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => onAcceptUrlAuth(urlAuthAction)}
-              />
-            }
-            size="xs"
-            variant="outline"
-            className="w-fit"
-            disabled={readOnly}
-          >
-            <ExternalLinkIcon />
-            <T>Continue authentication</T>
-          </Button>
-        </div>
-      ) : null}
-    </>
-  );
-
-  const renderAccountSubpage = (includeStatusSection = true) => (
-    <>
-      {includeStatusSection ? (
-        <SettingsSection title={gt("Account & authentication")}>
-          <SettingsRow title={gt("Status")} status={statusContent} />
-          {accountDescriptor && accountDescriptor.kind !== "email" ? (
-            <SettingsRow
-              title={
-                accountDescriptor.kind === "endpoint" ? gt("Endpoint") : gt("Account directory")
-              }
-              description={
-                <code className="break-all font-mono text-xs text-foreground">
-                  {accountDescriptor.value}
-                </code>
-              }
-            />
-          ) : null}
-          {enabled && liveProvider?.usageLimits ? (
-            <SettingsRow
-              title={gt("Usage quota")}
-              control={
-                onRefresh ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={isRefreshing}
-                    aria-busy={isRefreshing}
-                    onClick={onRefresh}
-                  >
-                    <RefreshIcon refreshing={isRefreshing} />
-                    {isRefreshing ? gt("Refreshing…") : gt("Refresh quota")}
-                  </Button>
-                ) : null
-              }
-            >
-              <div className="px-3 pb-3 sm:px-4">
-                <ProviderAccountQuotaPanel
-                  driver={instance.driver}
-                  accentColor={accentColor}
-                  usageLimits={liveProvider.usageLimits}
-                  now={effectiveQuotaNow}
-                  showUnsupportedNotice
-                />
-              </div>
-            </SettingsRow>
-          ) : null}
-        </SettingsSection>
-      ) : null}
-
-      {setup || environmentFields.length > 0 ? (
-        <SettingsSection title={gt("Setup")}>
-          {setup}
-          {environmentFields.length > 0 ? (
-            <div
-              inert={readOnly}
-              aria-disabled={readOnly || undefined}
-              className={readOnly ? "opacity-50 select-none" : undefined}
-            >
-              {environmentFields.map((field) => (
-                <ProviderEnvironmentFieldRow
-                  key={field.name}
-                  field={field}
-                  variable={readProviderEnvironmentVariable(instance.environment, field.name)}
-                  idPrefix={`provider-instance-${instanceId}`}
-                  onCommit={updateEnvironmentField}
-                  onSecretChange={updateEnvironmentFieldSecret}
-                  onRemove={removeEnvironmentField}
-                  managedReason={
-                    instanceLocks?.wholeEnvironment ||
-                    instanceLocks?.environmentNames.has(field.name)
-                      ? instanceLocks.reason
-                      : undefined
-                  }
-                  secretSources={secretSources}
-                  environmentId={environmentId}
-                />
-              ))}
-            </div>
-          ) : null}
-        </SettingsSection>
-      ) : null}
-    </>
   );
 
   const renderRuntimeSubpage = () => (
@@ -1913,166 +1767,60 @@ export function ProviderInstanceCard({
       />
     ) : null;
 
-  if (detailSection === "account") return renderAccountSubpage();
-  if (detailSection === "runtime") return renderRuntimeSubpage();
-  if (detailSection === "environment") return renderEnvironmentSubpage();
-  if (detailSection === "models") return renderModelsSubpage();
-  if (detailSection === "sessions") return renderSessionsSubpage();
+  const configuredBinary = readConfigString(instance.config, "binaryPath");
+  const configuredHome =
+    readConfigString(instance.config, "shadowHomePath") ??
+    readConfigString(instance.config, "homePath");
+  const advancedSummary =
+    configuredBinary ??
+    configuredHome ??
+    (genericEnvironment.length > 0
+      ? gt(
+          "{count, plural, one {{count} variable configured} other {{count} variables configured}}",
+          { count: genericEnvironment.length },
+        )
+      : gt("Display alias, runtime paths, and environment variables"));
+  const isAdvancedForcedBySection =
+    detailSection === "runtime" || detailSection === "environment" || detailSection === "sessions";
+  const isAdvancedOpen = advancedExpanded || isAdvancedForcedBySection;
+  const showQuotaSection =
+    enabled && Boolean(liveProvider?.usageLimits) && (hasDetailedQuota || isAuthenticated);
 
-  if (onSelectDetailSection) {
-    const hiddenSet = new Set(hiddenModels);
-    const visibleModelsCount = modelsForDisplay.filter(
-      (model) => !hiddenSet.has(model.slug),
-    ).length;
-    const configuredBinary = readConfigString(instance.config, "binaryPath");
-    const configuredHome =
-      readConfigString(instance.config, "shadowHomePath") ??
-      readConfigString(instance.config, "homePath");
-    const runtimeSummary =
-      configuredBinary ?? configuredHome ?? gt("CLI path, working directories, and runtime flags");
-    const accountSummary = isAuthenticated
-      ? gt("View account email, authentication status, and sign-in setup")
-      : gt("Sign in, configure API credentials, and inspect account details");
-    const environmentSummary =
-      genericEnvironment.length > 0
-        ? gt(
-            "{count, plural, one {{count} variable configured} other {{count} variables configured}}",
-            { count: genericEnvironment.length },
-          )
-        : gt("No custom environment variables");
-    const modelsSummary =
-      modelsForDisplay.length > 0
-        ? customModels.length > 0
-          ? gt("{visible} visible · {favorites} favorites · {custom} custom", {
-              visible: visibleModelsCount,
-              favorites: favoriteModels.length,
-              custom: customModels.length,
-            })
-          : gt("{visible} visible · {favorites} favorites", {
-              visible: visibleModelsCount,
-              favorites: favoriteModels.length,
-            })
-        : gt("Manage model visibility, favorites, and custom models");
-
-    const navRows: Array<{
-      readonly section: ProviderDetailSection;
-      readonly icon: ReactNode;
-      readonly title: string;
-      readonly description: string;
-      readonly badge?: string | null;
-      readonly attention?: boolean;
-    }> = [
-      ...(hasAccountSection
-        ? [
-            {
-              section: "account" as const,
-              icon: <UserRoundIcon className="size-4 text-muted-foreground" />,
-              title: gt("Account & authentication"),
-              description: accountSummary,
-              badge: planBadge ?? quotaText,
-              attention: needsAttention,
-            },
-          ]
-        : []),
-      ...(hasRuntimeSection
-        ? [
-            {
-              section: "runtime" as const,
-              icon: <SlidersHorizontalIcon className="size-4 text-muted-foreground" />,
-              title: gt("Runtime"),
-              description: runtimeSummary,
-            },
-          ]
-        : []),
-      {
-        section: "environment" as const,
-        icon: <KeyRoundIcon className="size-4 text-muted-foreground" />,
-        title: gt("Environment"),
-        description: environmentSummary,
-        badge: genericEnvironment.length > 0 ? String(genericEnvironment.length) : null,
-      },
-      ...(driverOption !== undefined
-        ? [
-            {
-              section: "models" as const,
-              icon: <CpuIcon className="size-4 text-muted-foreground" />,
-              title: gt("Models"),
-              description: modelsSummary,
-              badge: modelsForDisplay.length > 0 ? String(visibleModelsCount) : null,
-            },
-          ]
-        : []),
-      ...(hasSessionsSection
-        ? [
-            {
-              section: "sessions" as const,
-              icon: <MessageSquareIcon className="size-4 text-muted-foreground" />,
-              title: gt("Sessions"),
-              description: gt("Inspect and manage saved ACP sessions"),
-            },
-          ]
-        : []),
-    ];
-
-    return (
-      <>
-        <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
+  return (
+    <>
+      <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
+        <SettingsRow title={gt("Status")} status={statusContent} />
+        {setup}
+        {environmentFields.length > 0 ? (
+          <div
+            inert={readOnly}
+            aria-disabled={readOnly || undefined}
+            className={readOnly ? "opacity-50 select-none" : undefined}
+          >
+            {environmentFields.map((field) => (
+              <ProviderEnvironmentFieldRow
+                key={field.name}
+                field={field}
+                variable={readProviderEnvironmentVariable(instance.environment, field.name)}
+                idPrefix={`provider-instance-${instanceId}`}
+                onCommit={updateEnvironmentField}
+                onSecretChange={updateEnvironmentFieldSecret}
+                onRemove={removeEnvironmentField}
+                managedReason={
+                  instanceLocks?.wholeEnvironment || instanceLocks?.environmentNames.has(field.name)
+                    ? instanceLocks.reason
+                    : undefined
+                }
+                secretSources={secretSources}
+                environmentId={environmentId}
+              />
+            ))}
+          </div>
+        ) : null}
+        {showQuotaSection && liveProvider?.usageLimits ? (
           <SettingsRow
-            title={gt("Status")}
-            status={overviewStatusContent}
-            control={
-              !readOnly &&
-              enabled &&
-              hasAccountSection &&
-              liveProvider &&
-              (!liveProvider.installed || liveProvider.auth.status === "unauthenticated") ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => onSelectDetailSection("account")}
-                >
-                  {!liveProvider.installed ? gt("Install CLI") : gt("Sign in")}
-                </Button>
-              ) : undefined
-            }
-          />
-          <SettingsRow
-            title={gt("Display name")}
-            control={
-              <div
-                inert={readOnly}
-                aria-disabled={readOnly || undefined}
-                className={cn(
-                  "flex w-full min-w-0 items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto",
-                  readOnly && "opacity-50 select-none",
-                )}
-              >
-                <ProviderAccentColorPicker
-                  layout="inline"
-                  displayName={displayName}
-                  value={accentColor}
-                  onCommit={updateAccentColor}
-                />
-                <DraftInput
-                  id={`provider-instance-${instanceId}-display-name`}
-                  size="sm"
-                  className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
-                  value={instance.displayName ?? ""}
-                  onCommit={updateDisplayName}
-                  placeholder={driverOption?.label ?? gt("Instance label")}
-                  spellCheck={false}
-                />
-              </div>
-            }
-          />
-          {membershipRow}
-        </SettingsSection>
-
-        {hasDetailedQuota ? (
-          <SettingsSection
             title={gt("Usage quota")}
-            headerAction={
+            control={
               onRefresh ? (
                 <Button
                   type="button"
@@ -2088,123 +1836,134 @@ export function ProviderInstanceCard({
               ) : null
             }
           >
-            <div className="p-3 sm:p-4">
+            <div className="px-3 pb-3 sm:px-4">
               <ProviderAccountQuotaPanel
                 driver={instance.driver}
                 accentColor={accentColor}
-                usageLimits={liveProvider?.usageLimits}
+                usageLimits={liveProvider.usageLimits}
                 now={effectiveQuotaNow}
+                showUnsupportedNotice={isAuthenticated}
               />
             </div>
-          </SettingsSection>
+          </SettingsRow>
         ) : null}
+      </SettingsSection>
 
-        <SettingsSection title={gt("Details & configuration")}>
-          {navRows.map((item) => (
-            <button
-              key={item.section}
-              type="button"
-              onClick={() => onSelectDetailSection(item.section)}
-              className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left transition-colors outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
-            >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/50">
-                {item.icon}
+      {renderModelsSubpage()}
+
+      <Collapsible open={isAdvancedOpen} onOpenChange={setAdvancedExpanded}>
+        <div className="overflow-hidden rounded-xl border border-border/70 bg-card">
+          <CollapsibleTrigger
+            render={
+              <button
+                type="button"
+                className="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-3 text-left transition-colors outline-none hover:bg-muted/25 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
+              />
+            }
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <SlidersHorizontalIcon
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="truncate text-sm font-medium text-foreground">
+                <T>Advanced & runtime settings</T>
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                  <span className="truncate">{item.title}</span>
-                  {item.attention ? statusDotNode : null}
-                </span>
-                <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                  {item.description}
-                </span>
-              </span>
-              {item.badge ? (
+            </span>
+            <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <span className="hidden max-w-60 truncate sm:inline">{advancedSummary}</span>
+              {genericEnvironment.length > 0 ? (
                 <Badge variant="secondary" size="sm" className="shrink-0">
-                  <span className="tabular-nums">{item.badge}</span>
+                  <span className="tabular-nums">{genericEnvironment.length}</span>
                 </Badge>
               ) : null}
-              <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            </button>
-          ))}
-        </SettingsSection>
-
-        {onDelete && !readOnly ? (
-          <SettingsSection title={gt("Remove provider")}>
-            <SettingsRow
-              title={gt("Delete {provider}", { provider: displayName })}
-              description={gt(
-                "Remove this provider instance and its saved settings from this device.",
-              )}
-              control={
-                <Button type="button" size="sm" variant="destructive-outline" onClick={onDelete}>
-                  <Trash2Icon />
-                  <T>Delete provider</T>
-                </Button>
-              }
-            />
-          </SettingsSection>
-        ) : null}
-      </>
-    );
-  }
-
-  return (
-    <>
-      <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-        <SettingsRow title={gt("Status")} status={statusContent} />
-        <SettingsRow
-          title={gt("Display name")}
-          control={
-            <div
-              inert={readOnly}
-              aria-disabled={readOnly || undefined}
-              className={cn(
-                "flex w-full min-w-0 items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto",
-                readOnly && "opacity-50 select-none",
-              )}
-            >
-              <ProviderAccentColorPicker
-                layout="inline"
-                displayName={displayName}
-                value={accentColor}
-                onCommit={updateAccentColor}
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground transition-transform",
+                  isAdvancedOpen && "rotate-180",
+                )}
               />
-              <DraftInput
-                id={`provider-instance-${instanceId}-display-name`}
-                size="sm"
-                className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
-                value={instance.displayName ?? ""}
-                onCommit={updateDisplayName}
-                placeholder={driverOption?.label ?? gt("Instance label")}
-                spellCheck={false}
-              />
+            </span>
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <div className="space-y-6 border-t border-border/60 bg-muted/10 p-3 sm:p-4">
+              <SettingsSection title={gt("Account display & notes")}>
+                <SettingsRow
+                  title={gt("Display name")}
+                  control={
+                    <div
+                      inert={readOnly}
+                      aria-disabled={readOnly || undefined}
+                      className={cn(
+                        "flex w-full min-w-0 items-center justify-end gap-2 @min-[32rem]/settings-row:w-auto",
+                        readOnly && "opacity-50 select-none",
+                      )}
+                    >
+                      <ProviderAccentColorPicker
+                        layout="inline"
+                        displayName={displayName}
+                        value={accentColor}
+                        onCommit={updateAccentColor}
+                      />
+                      <DraftInput
+                        id={`provider-instance-${instanceId}-display-name`}
+                        size="sm"
+                        className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
+                        value={instance.displayName ?? ""}
+                        onCommit={updateDisplayName}
+                        placeholder={driverOption?.label ?? gt("Instance label")}
+                        spellCheck={false}
+                      />
+                    </div>
+                  }
+                />
+                {accountDescriptor && accountDescriptor.kind !== "email" ? (
+                  <SettingsRow
+                    title={
+                      accountDescriptor.kind === "endpoint"
+                        ? gt("Endpoint")
+                        : gt("Account directory")
+                    }
+                    description={
+                      <code className="break-all font-mono text-xs text-foreground">
+                        {accountDescriptor.value}
+                      </code>
+                    }
+                  />
+                ) : null}
+                {membershipRow}
+              </SettingsSection>
+
+              {hasRuntimeSection ? renderRuntimeSubpage() : null}
+              {renderEnvironmentSubpage()}
+              {renderSessionsSubpage()}
+
+              {onDelete && !readOnly ? (
+                <SettingsSection title={gt("Remove provider")}>
+                  <SettingsRow
+                    title={gt("Delete {provider}", { provider: displayName })}
+                    description={gt(
+                      "Remove this provider instance and its saved settings from this device.",
+                    )}
+                    control={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive-outline"
+                        onClick={onDelete}
+                      >
+                        <Trash2Icon />
+                        <T>Delete provider</T>
+                      </Button>
+                    }
+                  />
+                </SettingsSection>
+              ) : null}
             </div>
-          }
-        />
-        {membershipRow}
-      </SettingsSection>
-      {setup || environmentFields.length > 0 ? renderAccountSubpage(false) : null}
-      {hasRuntimeSection ? renderRuntimeSubpage() : null}
-      {renderEnvironmentSubpage()}
-      {renderSessionsSubpage()}
-      {renderModelsSubpage()}
-      {onDelete && !readOnly ? (
-        <SettingsSection title={gt("Remove provider")}>
-          <SettingsRow
-            title={gt("Delete {provider}", { provider: displayName })}
-            description={gt(
-              "Remove this provider instance and its saved settings from this device.",
-            )}
-            control={
-              <Button type="button" size="sm" variant="destructive-outline" onClick={onDelete}>
-                <Trash2Icon />
-                <T>Delete provider</T>
-              </Button>
-            }
-          />
-        </SettingsSection>
-      ) : null}
+          </CollapsiblePanel>
+        </div>
+      </Collapsible>
     </>
   );
 }

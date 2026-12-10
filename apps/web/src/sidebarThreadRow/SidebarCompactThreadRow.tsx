@@ -17,13 +17,8 @@ import {
 import { makeWorkspaceFileDropHandlers } from "../components/chat/workspaceFileDrop";
 import { useThreadHasUnsentDraft } from "../composerDraftStore";
 import { useNowMinute } from "../hooks/useNowMinute";
-import {
-  hasUnseenCompletion,
-  resolveSidebarRowAccessibility,
-  resolveSidebarThreadStatus,
-  resolveThreadLastVisitedAt,
-} from "../components/Sidebar.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { resolveSidebarRowAccessibility } from "../components/Sidebar.logic";
+import { classifySidebarThreadFilterState } from "../sidebarThreadsFilter/sidebarThreadFilter.logic";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { cn } from "../lib/utils";
 import { ProductThreadRowAccessory } from "../product/ProductSlots";
@@ -51,18 +46,16 @@ import {
   type ThreadStatusLabelEntry,
 } from "./ThreadStatusLabel";
 
-const STATUS_DOT_CLASS: Record<ThreadStatusLabelEntry["kind"], string> = {
-  preparing: "bg-info",
-  working: "bg-info",
-  approval: "bg-warning",
-  input: "bg-indigo-500 dark:bg-indigo-400",
-  request: "bg-guest-foreground",
-  done: "bg-success",
-  failed: "bg-error",
-  limited: "bg-warning",
-  waiting: "bg-muted-foreground/60",
-  draft: "bg-muted-foreground/60",
-};
+function resolveStatusDotClass(input: {
+  readonly statusKind: ThreadStatusLabelEntry["kind"];
+  readonly isRunning: boolean;
+  readonly needsAttention: boolean;
+}): string {
+  if (input.needsAttention) return "bg-warning";
+  if (input.isRunning) return "bg-info";
+  if (input.statusKind === "failed") return "bg-error";
+  return "bg-muted-foreground/60";
+}
 
 type SweepAction = "settle" | "unsettle" | "unsnooze";
 
@@ -168,15 +161,25 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   const threadKey = scopedThreadKey(threadRef);
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
-  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const filterState = classifySidebarThreadFilterState(thread, localLastVisitedAt);
+  const { status: threadStatus, isUnread } = filterState;
   const hasUnsentDraft = useThreadHasUnsentDraft(threadRef) && !props.isRouteThread;
   const statusLabel = resolveThreadStatusLabel({
-    status: resolveSidebarThreadStatus(thread),
+    status: threadStatus,
     isUnread,
     isWoke: false,
     hasUnsentDraft,
   });
+  const isEmphasizedTitle =
+    props.isActive ||
+    isUnread ||
+    threadStatus === "preparing" ||
+    threadStatus === "working" ||
+    threadStatus === "approval" ||
+    threadStatus === "input" ||
+    threadStatus === "request" ||
+    threadStatus === "failed" ||
+    threadStatus === "limited";
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: statusLabel ? m(statusLabel.label) : null,
@@ -207,13 +210,6 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     const rect = event.currentTarget.getBoundingClientRect();
     setMenuOpen(true);
     onContextMenu(threadRef, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
-  };
-
-  const [titleTruncated, setTitleTruncated] = useState(false);
-  const titleRef = useRef<HTMLSpanElement>(null);
-  const measureTitle = () => {
-    const element = titleRef.current;
-    setTitleTruncated(element !== null && element.scrollWidth > element.clientWidth);
   };
 
   const renameCommittedRef = useRef(false);
@@ -279,7 +275,14 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         <i
           aria-hidden
           data-testid="sidebar-row-status-dot"
-          className={cn("block size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASS[statusLabel.kind])}
+          className={cn(
+            "block size-1.5 shrink-0 rounded-full",
+            resolveStatusDotClass({
+              statusKind: statusLabel.kind,
+              isRunning: filterState.isRunning,
+              needsAttention: filterState.needsAttention,
+            }),
+          )}
         />
       ) : null}
       <ThreadStatusLabel status={statusLabel} className="hidden @[230px]:inline" />
@@ -305,12 +308,11 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         />
       ) : (
         <span
-          ref={titleRef}
           aria-hidden
           className={cn(
-            sidebarListRowTitleClassName(props.isActive),
+            sidebarListRowTitleClassName(isEmphasizedTitle),
+            !isEmphasizedTitle && "text-sidebar-muted-foreground/75",
             inFolder && "text-xs",
-            thread.titleRegeneration != null && "opacity-55",
           )}
         >
           {thread.title}
@@ -374,97 +376,86 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         sortable?.isDragging && "relative z-20",
       )}
     >
-      <Tooltip disabled={!titleTruncated || menuOpen || isRenaming || sortable?.isDragging}>
-        <TooltipTrigger
-          render={
-            <div
-              role="button"
-              tabIndex={0}
-              data-sidebar-parent={props.navigationParent}
-              aria-label={accessibility.label}
-              aria-current={accessibility.current}
-              aria-busy={thread.titleRegeneration != null || undefined}
-              data-testid="sidebar-row-compact"
-              className={cn(
-                SIDEBAR_LIST_ROW,
-                "@container",
-                inFolder && "h-7.5 ps-6 pe-2 text-xs",
-                showProjectBadge && "h-auto items-start py-1.5",
-                props.isActive
-                  ? SIDEBAR_LIST_ROW_ACTIVE
-                  : isSelected || props.sweepAction !== null
-                    ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/80"
-                    : menuOpen || isFileDragOver
-                      ? "bg-sidebar-row-hover text-sidebar-foreground"
-                      : SIDEBAR_LIST_ROW_REST,
-                isFileDragOver && "ring-1 ring-inset ring-primary/70",
-                sortable?.isDragging &&
-                  "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active opacity-100 shadow-lg",
-              )}
-              onPointerEnter={measureTitle}
-              onFocus={measureTitle}
-              onClick={(event) => onThreadClick(event, threadRef)}
-              onDoubleClick={(event) => {
-                if (isRenaming || event.metaKey || event.ctrlKey || event.shiftKey) return;
-                if (event.altKey) return;
-                if ((event.target as HTMLElement).closest("button, a, input")) return;
-                event.preventDefault();
-                onStartRename(threadRef, thread.title);
-              }}
-              onKeyDown={(event) => {
-                if (event.target !== event.currentTarget) return;
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                onThreadActivate(threadRef);
-              }}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                onContextMenu(
-                  threadRef,
-                  { x: event.clientX, y: event.clientY },
-                  contextMenuSourceOf(event),
-                );
-              }}
-            />
-          }
-        >
-          {showProjectBadge ? (
-            <>
-              <span className="mt-0.5 flex shrink-0 items-center">
-                <SidebarThreadProjectIcons thread={thread} project={props.project} />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex min-w-0 items-center gap-1.5">{rowMainContent}</span>
-                <span className="flex min-w-0 items-center">
-                  <span
-                    data-testid="sidebar-row-project-badge"
-                    className="inline-flex max-w-full items-center truncate rounded border border-sidebar-border/80 bg-sidebar-row-hover/65 px-1.5 py-px text-3xs leading-tight text-sidebar-muted-foreground"
-                  >
-                    {props.projectDisplayName}
-                  </span>
+      <div
+        role="button"
+        tabIndex={0}
+        data-sidebar-parent={props.navigationParent}
+        aria-label={accessibility.label}
+        aria-current={accessibility.current}
+        aria-busy={thread.titleRegeneration != null || undefined}
+        data-testid="sidebar-row-compact"
+        className={cn(
+          SIDEBAR_LIST_ROW,
+          "@container",
+          inFolder && "h-7.5 ps-6 pe-2 text-xs",
+          showProjectBadge && "h-auto items-start py-1.5",
+          props.isActive
+            ? SIDEBAR_LIST_ROW_ACTIVE
+            : isSelected || props.sweepAction !== null
+              ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/80"
+              : menuOpen || isFileDragOver
+                ? "bg-sidebar-row-hover text-sidebar-foreground"
+                : SIDEBAR_LIST_ROW_REST,
+          isFileDragOver && "ring-1 ring-inset ring-primary/70",
+          sortable?.isDragging &&
+            "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active opacity-100 shadow-lg",
+        )}
+        onClick={(event) => onThreadClick(event, threadRef)}
+        onDoubleClick={(event) => {
+          if (isRenaming || event.metaKey || event.ctrlKey || event.shiftKey) return;
+          if (event.altKey) return;
+          if ((event.target as HTMLElement).closest("button, a, input")) return;
+          event.preventDefault();
+          onStartRename(threadRef, thread.title);
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          onThreadActivate(threadRef);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onContextMenu(
+            threadRef,
+            { x: event.clientX, y: event.clientY },
+            contextMenuSourceOf(event),
+          );
+        }}
+      >
+        {showProjectBadge ? (
+          <>
+            <span className="mt-0.5 flex shrink-0 items-center">
+              <SidebarThreadProjectIcons thread={thread} project={props.project} />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">{rowMainContent}</span>
+              <span className="flex min-w-0 items-center">
+                <span
+                  data-testid="sidebar-row-project-badge"
+                  className="inline-flex max-w-full items-center truncate rounded border border-sidebar-border/80 bg-sidebar-row-hover/65 px-1.5 py-px text-3xs leading-tight text-sidebar-muted-foreground"
+                >
+                  {props.projectDisplayName}
                 </span>
               </span>
-            </>
-          ) : (
-            <>
-              <SidebarThreadProjectIcons
-                thread={thread}
-                project={props.project}
-                iconClassName={inFolder ? "size-3.5" : undefined}
-              />
-              {rowMainContent}
-            </>
-          )}
-          {thread.titleRegeneration != null ? (
-            <span role="status" className="sr-only">
-              <T>Regenerating title</T>
             </span>
-          ) : null}
-        </TooltipTrigger>
-        <TooltipPopup side="top">
-          {statusLabel ? `${m(statusLabel.label)} · ${thread.title}` : thread.title}
-        </TooltipPopup>
-      </Tooltip>
+          </>
+        ) : (
+          <>
+            <SidebarThreadProjectIcons
+              thread={thread}
+              project={props.project}
+              iconClassName={inFolder ? "size-3.5" : undefined}
+            />
+            {rowMainContent}
+          </>
+        )}
+        {thread.titleRegeneration != null ? (
+          <span role="status" className="sr-only">
+            <T>Regenerating title</T>
+          </span>
+        ) : null}
+      </div>
     </li>
   );
 });

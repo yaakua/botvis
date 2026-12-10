@@ -141,7 +141,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 }> = [
   {
     heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/worktrees", "/settings/source-control"],
+    paths: ["/settings/projects"],
   },
   {
     heading: msg("Agents"),

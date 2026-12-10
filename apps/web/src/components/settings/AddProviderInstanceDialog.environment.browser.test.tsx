@@ -1,4 +1,10 @@
-import { EnvironmentId, ProviderDriverKind, type AcpRegistrySearchAgent } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type AcpRegistrySearchAgent,
+  type DiscoveredLocalProviderAccount,
+} from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -9,11 +15,19 @@ const actions = vi.hoisted(() => ({
   onOpenChange: vi.fn(),
   canManageProviders: true,
 }));
-const settingsHooks = vi.hoisted(() => ({
-  read: vi.fn(() => ({ providerInstances: {} })),
-  mutate: vi.fn(),
-  useMutation: vi.fn(),
-}));
+const settingsHooks = vi.hoisted(() => {
+  const state = {
+    read: vi.fn(() => ({ providerInstances: {} })),
+    mutate: vi.fn(),
+    useMutation: vi.fn(),
+    discoveredAccounts: [] as DiscoveredLocalProviderAccount[],
+    discover: vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: { accounts: [] as DiscoveredLocalProviderAccount[] },
+    })),
+  };
+  return state;
+});
 const preparedAgent = vi.hoisted((): AcpRegistrySearchAgent => ({
   id: "kilo",
   name: "Kilo Code",
@@ -37,6 +51,18 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   useEnvironmentSettings: settingsHooks.read as never,
   usePersistEnvironmentProviderInstanceMutation: settingsHooks.useMutation as never,
 }));
+vi.mock(import("../../state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((command: unknown, options: unknown) => {
+      if (settingsHooks.discoveredAccounts.length > 0) {
+        return settingsHooks.discover;
+      }
+      return actual.useAtomCommand(command as never, options as never);
+    }) as typeof actual.useAtomCommand,
+  };
+});
 vi.mock(import("../../state/session"), async (original) => {
   const hasScope = (environmentId: EnvironmentId, scope: string) =>
     environmentId === "remote-device" && scope === "providers:manage" && actions.canManageProviders;
@@ -133,8 +159,6 @@ async function prepareCodexInstance() {
   await using stack = new AsyncDisposableStack();
   const screen = stack.use(await render(dialog()));
   await click("Configure manually");
-  await type("#add-provider-label", "Work");
-  await click("Next");
   stack.move();
   return screen;
 }
@@ -146,6 +170,11 @@ function setup() {
   settingsHooks.read.mockReset().mockReturnValue({ providerInstances: {} });
   settingsHooks.mutate.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   settingsHooks.useMutation.mockReset().mockReturnValue(settingsHooks.mutate);
+  settingsHooks.discoveredAccounts = [];
+  settingsHooks.discover.mockReset().mockImplementation(async () => ({
+    _tag: "Success" as const,
+    value: { accounts: settingsHooks.discoveredAccounts },
+  }));
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
@@ -156,7 +185,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
     });
     await using _screen = await render(dialog());
     await click("Configure manually");
-    await click("Next");
     await click("Add instance");
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
@@ -167,26 +195,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
         displayName: "Codex",
         config: { setupMode: "existing" },
       },
-    });
-  });
-
-  it("includes the explicitly added default accent color when creating a provider", async () => {
-    setup();
-    await using _screen = await render(dialog());
-    await click("Show more");
-    await click("Use Kilo Code");
-    await act(async () =>
-      document
-        .querySelector<HTMLButtonElement>('button[aria-label="Add accent color for Kilo Code"]')!
-        .click(),
-    );
-    await click("Add color");
-    await click("Continue to sign-in");
-
-    expect(settingsHooks.mutate).toHaveBeenCalledWith({
-      operation: "create",
-      instanceId: "acpRegistry_kilo_code",
-      instance: expect.objectContaining({ accentColor: "#2563eb" }),
     });
   });
 
@@ -201,7 +209,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
     button("Use Kilo Code");
     await act(async () => radio("fx")!.click());
     await click("Next");
-    await click("Next");
     await click("Add instance");
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
@@ -210,7 +217,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     });
   });
 
-  it("awaits an atomic create before closing and retains prepared ACP metadata", async () => {
+  it("awaits an atomic create before advancing straight to sign-in for prepared ACP agents", async () => {
     setup();
     const mutation = deferred<{ readonly _tag: "Success"; readonly value: unknown }>();
     settingsHooks.mutate.mockReturnValueOnce(mutation.promise);
@@ -218,8 +225,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
     await click("Show more");
     await click("Use Kilo Code");
 
-    expect(document.body.textContent).toContain("v4.2.0 · binary");
-    await click("Continue to sign-in");
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
       instanceId: "acpRegistry_kilo_code",
@@ -244,12 +249,34 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(actions.onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("guides Antigravity straight into the in-dialog sign-in step instead of closing prematurely", async () => {
+    setup();
+    await using _screen = await render(dialog());
+    await act(async () => radio("Antigravity")!.click());
+    expect(button("Configure manually")).toBeDefined();
+    await click("Continue to sign-in");
+
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "antigravity",
+      instance: {
+        driver: "antigravity",
+        enabled: true,
+        displayName: "Antigravity",
+      },
+    });
+    expect(actions.onOpenChange).not.toHaveBeenCalled();
+    expect(signInStep()?.textContent).toContain("remote-device/antigravity");
+    await click("Finish sign-in");
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it("creates a local command in the selected environment without a sign-in step", async () => {
     setup();
     await using _screen = await render(dialog());
     await click("Show more");
     await click("Use local command");
-    await click("Next");
+    await click("Add instance");
     expect(document.body.textContent).toContain("Executable is required.");
     expect(settingsHooks.mutate).not.toHaveBeenCalled();
 
@@ -269,18 +296,16 @@ describe("AddProviderInstanceDialog environment routing", () => {
         .click(),
     );
     await type('input[aria-label="Environment variable value 1"]', "work");
-    await click("Next");
-    await type("#add-provider-label", "Deepseek Harness");
     await click("Add instance");
 
     expect(settingsHooks.useMutation).toHaveBeenCalledWith(remoteEnvironmentId);
     expect(settingsHooks.mutate).toHaveBeenCalledWith({
       operation: "create",
-      instanceId: "acpRegistry_deepseek_harness",
+      instanceId: "acpRegistry_local_acp",
       instance: {
         driver: "acpRegistry",
         enabled: true,
-        displayName: "Deepseek Harness",
+        displayName: "Local ACP",
         config: { source: "local", commandPath: "dsh", commandArgs },
         environment: [
           expect.objectContaining({ name: "DSH_PROFILE", value: "work", sensitive: false }),
@@ -304,5 +329,79 @@ describe("AddProviderInstanceDialog environment routing", () => {
     expect(actions.onOpenChange).not.toHaveBeenCalled();
     await screen.rerender(dialog());
     expect(button("Add instance").disabled).toBe(true);
+  });
+
+  it("separates local account import from new setup with a single primary footer action", async () => {
+    setup();
+    const codexDriver = ProviderDriverKind.make("codex");
+    settingsHooks.discoveredAccounts = [
+      {
+        driver: codexDriver,
+        homePath: "~/.codex",
+        displayPath: "~/.codex",
+        isDefaultHome: true,
+        suggestedInstanceId: ProviderInstanceId.make("codex"),
+        suggestedLabel: "Codex - primary@example.com",
+        accountEmail: "primary@example.com",
+        alreadyConfigured: true,
+        instanceConfig: { driver: codexDriver, enabled: true },
+      },
+      {
+        driver: codexDriver,
+        homePath: "~/.codex-work",
+        displayPath: "~/.codex-work",
+        isDefaultHome: false,
+        suggestedInstanceId: ProviderInstanceId.make("codex_work"),
+        suggestedLabel: "Codex - work@example.com",
+        accountEmail: "work@example.com",
+        alreadyConfigured: false,
+        instanceConfig: { driver: codexDriver, enabled: true, displayName: "Codex Work" },
+      },
+      {
+        driver: codexDriver,
+        homePath: "~/.codex-api",
+        displayPath: "~/.codex-api",
+        isDefaultHome: false,
+        suggestedInstanceId: ProviderInstanceId.make("codex_api"),
+        suggestedLabel: "Codex API",
+        alreadyConfigured: false,
+        instanceConfig: { driver: codexDriver, enabled: true, displayName: "Codex API" },
+      },
+    ];
+
+    await using screen = await render(dialog());
+    await vi.waitFor(() => {
+      expect(button("Import selected").disabled).toBe(true);
+    });
+    // No competing "Continue with ChatGPT" or "Configure manually" CTA in Import local mode.
+    expect(
+      [...document.querySelectorAll("button")].some(
+        (element) => element.textContent?.trim() === "Configure manually",
+      ),
+    ).toBe(false);
+    // Stepper is hidden during direct local import.
+    expect(document.querySelector('[aria-label="Setup progress"]')).toBeNull();
+
+    // Switching to Set up new restores the wizard steps and manual/ChatGPT actions.
+    await click("Set up new");
+    expect(document.querySelector('[aria-label="Setup progress"]')).not.toBeNull();
+    expect(button("Configure manually")).toBeDefined();
+
+    // Switching back to Import local lets the user check one account and import it via the single footer CTA.
+    const importTab = [...document.querySelectorAll("button")].find((element) =>
+      element.textContent?.includes("Import local"),
+    );
+    expect(importTab).toBeDefined();
+    await act(async () => importTab!.click());
+    await userEvent.click(screen.getByText("Codex - work@example.com"));
+    expect(button("Import selected (1)").disabled).toBe(false);
+
+    await click("Import selected (1)");
+    expect(settingsHooks.mutate).toHaveBeenCalledWith({
+      operation: "create",
+      instanceId: "codex_work",
+      instance: { driver: codexDriver, enabled: true, displayName: "Codex Work" },
+    });
+    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
   });
 });

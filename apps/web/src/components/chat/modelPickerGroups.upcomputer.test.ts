@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  formatAccountSecondaryLabel,
   formatAccountShortLabel,
   groupModelPickerInstances,
   resolveAutoSwitchAccountInstance,
@@ -124,6 +125,42 @@ describe("groupModelPickerInstances", () => {
 
     expect(formatAccountShortLabel(defaultEntry!, "Codex")).toBe("me@example.com");
     expect(formatAccountShortLabel(prefixedEntry!, "Codex")).toBe("work@example.com");
+  });
+
+  it("omits redundant subscription auth labels from account secondary labels", () => {
+    const [plusEntry, customNameEntry, apiKeyEntry] = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex",
+        displayName: "Codex",
+        auth: {
+          status: "authenticated",
+          email: "me@example.com",
+          label: "ChatGPT Plus Subscription",
+        },
+      }),
+      makeSnapshot({
+        instanceId: "codex_work",
+        displayName: "Codex - Work",
+        auth: {
+          status: "authenticated",
+          email: "work@example.com",
+          label: "ChatGPT Plus Subscription",
+        },
+      }),
+      makeSnapshot({
+        instanceId: "codex_api",
+        displayName: "Codex - API",
+        auth: {
+          status: "authenticated",
+          type: "apiKey",
+          label: "OpenAI API",
+        },
+      }),
+    ]);
+
+    expect(formatAccountSecondaryLabel(plusEntry!, "me@example.com")).toBeNull();
+    expect(formatAccountSecondaryLabel(customNameEntry!, "Work")).toBe("work@example.com");
+    expect(formatAccountSecondaryLabel(apiKeyEntry!, "API")).toBe("API key");
   });
 
   it("keeps a healthy current account when selecting auto-switch and moves off an exhausted one", () => {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"net/http"
@@ -1030,4 +1031,203 @@ func TestToggleWindowMaximiseIPC(t *testing.T) {
 	if toggled.Load() != 1 {
 		t.Fatalf("expected ToggleWindowMaximise hook to be called once, got %d", toggled.Load())
 	}
+}
+
+func TestDroppedFilesRegistrationAndIPC(t *testing.T) {
+	dir := t.TempDir()
+	textPath := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(textPath, []byte("# Hello Botvis\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	subDir := filepath.Join(dir, "my-folder")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         t.TempDir(),
+		DesktopStateDir: filepath.Join(t.TempDir(), "desktop-state"),
+		BridgeNonce:     "nonce-drop-files",
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+
+	dropID, entries := h.RegisterDroppedFiles([]string{textPath, subDir, filepath.Join(dir, "missing.txt")})
+	if dropID == "" {
+		t.Fatal("expected non-empty dropID")
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 valid dropped entries, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Name != "notes.md" || entries[0].IsDirectory || entries[0].Size != int64(len("# Hello Botvis\n")) {
+		t.Fatalf("unexpected file entry: %+v", entries[0])
+	}
+	if entries[0].MimeType != "text/markdown" {
+		t.Fatalf("expected text/markdown mime type, got %q", entries[0].MimeType)
+	}
+	if entries[1].Name != "my-folder" || !entries[1].IsDirectory || entries[1].Size != 0 {
+		t.Fatalf("unexpected directory entry: %+v", entries[1])
+	}
+
+	// Valid authenticated read of the dropped file returns its raw bytes.
+	req := httptest.NewRequest(
+		http.MethodPost,
+		IPCPrefix+"readDroppedFile",
+		strings.NewReader(fmt.Sprintf(`{"dropId":%q,"index":0}`, dropID)),
+	)
+	req.Header.Set(BridgeNonceHeader, "nonce-drop-files")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "# Hello Botvis\n" {
+		t.Fatalf("unexpected file contents: %q", rec.Body.String())
+	}
+
+	// Missing nonce is rejected.
+	unauthReq := httptest.NewRequest(
+		http.MethodPost,
+		IPCPrefix+"readDroppedFile",
+		strings.NewReader(fmt.Sprintf(`{"dropId":%q,"index":0}`, dropID)),
+	)
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without nonce, got %d", unauthRec.Code)
+	}
+
+	// Reading a directory entry is rejected with 400.
+	dirReq := httptest.NewRequest(
+		http.MethodPost,
+		IPCPrefix+"readDroppedFile",
+		strings.NewReader(fmt.Sprintf(`{"dropId":%q,"index":1}`, dropID)),
+	)
+	dirReq.Header.Set(BridgeNonceHeader, "nonce-drop-files")
+	dirRec := httptest.NewRecorder()
+	h.ServeHTTP(dirRec, dirReq)
+	if dirRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for directory entry, got %d", dirRec.Code)
+	}
+
+	// Unknown dropId is rejected with 404.
+	missingReq := httptest.NewRequest(
+		http.MethodPost,
+		IPCPrefix+"readDroppedFile",
+		strings.NewReader(`{"dropId":"unknown","index":0}`),
+	)
+	missingReq.Header.Set(BridgeNonceHeader, "nonce-drop-files")
+	missingRec := httptest.NewRecorder()
+	h.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown dropId, got %d", missingRec.Code)
+	}
+}
+
+type fakeMainWindowSurface struct {
+	minimised bool
+	calls     []string
+}
+
+func (f *fakeMainWindowSurface) IsMinimised() bool {
+	return f.minimised
+}
+
+func (f *fakeMainWindowSurface) UnMinimise() {
+	f.minimised = false
+	f.calls = append(f.calls, "unminimise")
+}
+
+func (f *fakeMainWindowSurface) Show() application.Window {
+	f.calls = append(f.calls, "show")
+	return nil
+}
+
+func (f *fakeMainWindowSurface) Focus() {
+	f.calls = append(f.calls, "focus")
+}
+
+func (f *fakeMainWindowSurface) Hide() application.Window {
+	f.calls = append(f.calls, "hide")
+	return nil
+}
+
+func TestHandleMainWindowClosing(t *testing.T) {
+	t.Run("darwin hides window instead of destroying it", func(t *testing.T) {
+		win := &fakeMainWindowSurface{}
+		evt := application.NewWindowEvent()
+
+		intercepted := handleMainWindowClosing("darwin", false, evt, win)
+		if !intercepted {
+			t.Fatal("expected darwin close to be intercepted")
+		}
+		if !evt.IsCancelled() {
+			t.Fatal("expected WindowEvent to be cancelled on darwin")
+		}
+		if strings.Join(win.calls, ",") != "hide" {
+			t.Fatalf("expected hide call, got %v", win.calls)
+		}
+	})
+
+	t.Run("darwin allows close when quitting", func(t *testing.T) {
+		win := &fakeMainWindowSurface{}
+		evt := application.NewWindowEvent()
+
+		intercepted := handleMainWindowClosing("darwin", true, evt, win)
+		if intercepted {
+			t.Fatal("expected close not to be intercepted while quitting")
+		}
+		if evt.IsCancelled() {
+			t.Fatal("expected WindowEvent not to be cancelled while quitting")
+		}
+		if len(win.calls) != 0 {
+			t.Fatalf("expected no window calls while quitting, got %v", win.calls)
+		}
+	})
+
+	t.Run("non-darwin allows normal window close", func(t *testing.T) {
+		for _, goos := range []string{"windows", "linux"} {
+			win := &fakeMainWindowSurface{}
+			evt := application.NewWindowEvent()
+
+			if handleMainWindowClosing(goos, false, evt, win) {
+				t.Fatalf("expected %s close not to be intercepted", goos)
+			}
+			if evt.IsCancelled() || len(win.calls) != 0 {
+				t.Fatalf("unexpected interception on %s: cancelled=%v calls=%v", goos, evt.IsCancelled(), win.calls)
+			}
+		}
+	})
+}
+
+func TestRevealMainWindow(t *testing.T) {
+	t.Run("darwin unhides app, unminimises, shows, and focuses", func(t *testing.T) {
+		win := &fakeMainWindowSurface{minimised: true}
+		var sequence []string
+		revealMainWindow("darwin", func() {
+			sequence = append(sequence, "app.show")
+		}, win)
+		sequence = append(sequence, win.calls...)
+
+		got := strings.Join(sequence, ",")
+		want := "app.show,unminimise,show,focus"
+		if got != want {
+			t.Fatalf("expected call sequence %q, got %q", want, got)
+		}
+	})
+
+	t.Run("skips unminimise when window is not minimised and skips app.show on non-darwin", func(t *testing.T) {
+		win := &fakeMainWindowSurface{minimised: false}
+		appShowCalled := false
+		revealMainWindow("linux", func() {
+			appShowCalled = true
+		}, win)
+		if appShowCalled {
+			t.Fatal("expected app.show not to be called on linux")
+		}
+		if got := strings.Join(win.calls, ","); got != "show,focus" {
+			t.Fatalf("expected show,focus, got %q", got)
+		}
+	})
 }

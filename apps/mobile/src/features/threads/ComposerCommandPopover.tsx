@@ -5,6 +5,7 @@ import {
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
+  ProjectIconOverride,
   PullRequestContextMetadata,
   ScopedThreadRef,
   ServerProviderSkill,
@@ -20,10 +21,12 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
+import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
 import type { MobileComposerRecipientGroup } from "../botvis/composerRecipients.logic";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 export type ComposerCommandItem =
@@ -89,12 +92,18 @@ export type ComposerCommandItem =
       readonly id: string;
       readonly type: "recipient";
       readonly recipientId: string;
+      readonly targetId?: string | undefined;
       readonly name: string;
       readonly group: MobileComposerRecipientGroup;
       readonly label: string;
       readonly description: string;
       readonly disabled?: boolean | undefined;
       readonly disabledReason?: string | undefined;
+      readonly botAvatar?: string | null | undefined;
+      readonly environmentId?: EnvironmentId | null | undefined;
+      readonly projectWorkspaceRoot?: string | null | undefined;
+      readonly projectFaviconPath?: string | null | undefined;
+      readonly projectIcon?: ProjectIconOverride | null | undefined;
     };
 
 interface ComposerCommandPopoverProps {
@@ -234,6 +243,24 @@ const CommandRow = memo(function CommandRow(props: {
           iconUrl={props.item.option.providerIconUrl}
           provider={props.item.option.providerDriver}
           size={16}
+        />
+      ) : props.item.type === "recipient" && props.item.group === "bot" ? (
+        <BotvisMobileBotAvatar
+          botId={props.item.targetId ?? props.item.recipientId}
+          avatar={props.item.botAvatar}
+          size={20}
+          state="idle"
+        />
+      ) : props.item.type === "recipient" &&
+        props.item.group === "project" &&
+        props.item.environmentId ? (
+        <ProjectFavicon
+          environmentId={props.item.environmentId}
+          size={18}
+          projectTitle={props.item.name}
+          workspaceRoot={props.item.projectWorkspaceRoot}
+          faviconPath={props.item.projectFaviconPath}
+          projectIcon={props.item.projectIcon}
         />
       ) : iconName ? (
         <SymbolView

@@ -77,6 +77,79 @@ const WINDOW_KIND_PRIORITY: Record<ServerProviderUsageWindow["kind"], number> = 
   other: 3,
 };
 
+function quotaWindowHorizonKey(window: ServerProviderUsageWindow): string {
+  const mins = window.windowDurationMins;
+  if (mins !== undefined && Number.isFinite(mins) && mins > 0) {
+    if (mins % 1440 === 0) return `${mins / 1440}d`;
+    if (mins % 60 === 0) return `${mins / 60}h`;
+    return `${mins}m`;
+  }
+  switch (window.kind) {
+    case "session":
+      return "5h";
+    case "weekly":
+      return "7d";
+    case "monthly":
+      return "30d";
+    default:
+      return window.label.trim() || window.id;
+  }
+}
+
+function toProviderAccountQuotaSummary(
+  window: ServerProviderUsageWindow,
+): ProviderAccountQuotaSummary {
+  const usedPercent = Math.min(100, Math.max(0, Math.round(window.usedPercent)));
+  return {
+    exhausted: window.usedPercent >= 100,
+    usedPercent,
+    remainingPercent: Math.max(0, 100 - usedPercent),
+    windowKind: window.kind,
+    ...(window.windowDurationMins !== undefined
+      ? { windowDurationMins: window.windowDurationMins }
+      : {}),
+    windowLabel: window.label,
+    ...(window.resetsAt !== undefined ? { resetsAt: window.resetsAt } : {}),
+  };
+}
+
+/**
+ * Summarizes an account's active quota windows grouped by horizon (e.g. `5h`, `7d`),
+ * keeping the most constrained window when a provider reports multiple buckets per horizon
+ * (such as Antigravity's Gemini and Claude/3P pools or Claude's model-scoped weekly pools).
+ */
+export function summarizeProviderAccountQuotaWindows(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string,
+): ReadonlyArray<ProviderAccountQuotaSummary> {
+  const limits = provider?.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) return [];
+
+  const activeWindows = limits.windows.filter((window) =>
+    isWindowActiveForModel(window, now, model),
+  );
+  if (activeWindows.length === 0) return [];
+
+  const byHorizon = new Map<string, ServerProviderUsageWindow>();
+  for (const window of activeWindows) {
+    const key = quotaWindowHorizonKey(window);
+    const existing = byHorizon.get(key);
+    if (!existing || window.usedPercent > existing.usedPercent) {
+      byHorizon.set(key, window);
+    }
+  }
+
+  return [...byHorizon.values()]
+    .sort(
+      (left, right) =>
+        WINDOW_KIND_PRIORITY[left.kind] - WINDOW_KIND_PRIORITY[right.kind] ||
+        (left.windowDurationMins ?? Number.POSITIVE_INFINITY) -
+          (right.windowDurationMins ?? Number.POSITIVE_INFINITY),
+    )
+    .map(toProviderAccountQuotaSummary);
+}
+
 export function summarizeProviderAccountQuota(
   provider: ServerProvider | undefined,
   now: number,

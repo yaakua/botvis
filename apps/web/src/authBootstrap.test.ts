@@ -8,7 +8,7 @@ import {
 import { createBrowserHistory } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { HttpClientError, HttpClientRequest } from "effect/http";
+import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { installEnvironmentHttpTest } from "../test/environmentHttpTest";
@@ -211,6 +211,64 @@ describe("resolveInitialServerAuthGateState", () => {
       expect(resolveInitialServerAuthGateState()).resolves.toEqual({ status: "authenticated" }),
       vi.advanceTimersByTimeAsync(1_000),
     ]);
+    expect(testApi.calls.browserSession).toEqual([{ credential: "desktop-bootstrap-token" }]);
+  });
+
+  it("keeps waiting past 15s on desktop 503 startup responses until the upstream is ready", async () => {
+    const nextSession = sequence(
+      unauthenticatedSession(DESKTOP_AUTH),
+      authenticatedSession(DESKTOP_AUTH),
+    );
+    const testApi = await installAuthApi({
+      session: nextSession,
+      browserSession: () => Effect.succeed(browserSession(["orchestration:read", "access:write"])),
+    });
+    const sessionRequest = HttpClientRequest.get("http://localhost:3773/api/auth/session");
+    const upstreamUnavailable = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.StatusCodeError({
+        request: sessionRequest,
+        response: HttpClientResponse.fromWeb(
+          sessionRequest,
+          new Response(JSON.stringify({ error: { code: "UPSTREAM_UNAVAILABLE" } }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+        description: "undeclared status code",
+      }),
+    });
+
+    // 40 retries at 500ms = 20s (> previous 15s cap, within 45s desktop startup window).
+    let unavailableAttempts = 40;
+    __setPrimaryHttpRunnerForTests((effect) => {
+      if (unavailableAttempts > 0) {
+        unavailableAttempts -= 1;
+        return Promise.reject(upstreamUnavailable);
+      }
+      return testApi.run(effect);
+    });
+
+    const testWindow = installTestBrowser("http://localhost/");
+    testWindow.desktopBridge = {
+      getLocalEnvironmentBootstraps: () => [
+        {
+          id: "primary",
+          label: "Local",
+          httpBaseUrl: "http://localhost:3773",
+          wsBaseUrl: "ws://localhost:3773",
+          bootstrapToken: "desktop-bootstrap-token",
+        },
+      ],
+    } as unknown as DesktopBridge;
+
+    const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+    await Promise.all([
+      expect(resolveInitialServerAuthGateState()).resolves.toEqual({ status: "authenticated" }),
+      vi.advanceTimersByTimeAsync(25_000),
+    ]);
+    expect(unavailableAttempts).toBe(0);
     expect(testApi.calls.browserSession).toEqual([{ credential: "desktop-bootstrap-token" }]);
   });
 

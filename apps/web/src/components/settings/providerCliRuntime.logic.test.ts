@@ -9,6 +9,7 @@ import {
 
 import {
   hasManagedCliUpdate,
+  resolveCategoryCliBarAction,
   resolveProviderCliAction,
   resolveProviderGroupCliAction,
   supportsManagedCliInstall,
@@ -165,6 +166,26 @@ describe("resolveProviderCliAction", () => {
       kind: "sign_in_terminal",
       command: "codex login",
     });
+
+    expect(
+      resolveProviderCliAction({
+        provider: makeProvider(antigravityDriver, "antigravity", {
+          installed: true,
+          version: "1.5.24",
+          status: "warning",
+          auth: { status: "unknown", type: "oauth-personal" },
+          setup: { canAuthenticate: true, canInstall: true },
+        }),
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: antigravityDriver,
+        binaryPath: "",
+        enabled: true,
+        settings: DEFAULT_SERVER_SETTINGS,
+        platformOs: "darwin",
+      }),
+    ).toEqual({
+      kind: "sign_in_oauth",
+    });
   });
 
   it("detects managed CLI updates when a newer version is available", () => {
@@ -181,7 +202,28 @@ describe("resolveProviderCliAction", () => {
       canRemove: true,
       message: null,
     };
+    const { source: _source, ...installStateWithoutSource } = installState;
     expect(hasManagedCliUpdate(installState)).toBe(true);
+    expect(
+      hasManagedCliUpdate({
+        ...installStateWithoutSource,
+        driver: antigravityDriver,
+        installedVersion: "1.5.27",
+        version: "1.5.28",
+      }),
+    ).toBe(true);
+    expect(
+      hasManagedCliUpdate({
+        ...installState,
+        source: "local",
+      }),
+    ).toBe(false);
+    expect(
+      hasManagedCliUpdate({
+        ...installState,
+        version: "0.166.0",
+      }),
+    ).toBe(false);
     expect(
       resolveProviderCliAction({
         provider: makeProvider(codexDriver, "codex_fourth", {
@@ -237,5 +279,97 @@ describe("resolveProviderGroupCliAction", () => {
       platformOs: "darwin",
     });
     expect(signedOutClaude?.action.kind).toBe("sign_in_terminal");
+  });
+});
+
+describe("resolveCategoryCliBarAction", () => {
+  it("hides install prompt once CLI is installed and only surfaces updates when available", () => {
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: true,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: false,
+        hasRunUpdate: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: true,
+        managedUpdateAvailable: true,
+        installActive: false,
+        hasNativeInstallCommand: false,
+        hasRunUpdate: true,
+      }),
+    ).toBe("managed_update");
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: true,
+        managedUpdateAvailable: false,
+        installActive: true,
+        hasNativeInstallCommand: false,
+        hasRunUpdate: false,
+      }),
+    ).toBe("managed_update");
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: true,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: false,
+        hasRunUpdate: true,
+      }),
+    ).toBe("run_update");
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: false,
+        managedSupported: true,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: false,
+        hasRunUpdate: false,
+      }),
+    ).toBe("managed_install");
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: false,
+        managedSupported: false,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: true,
+        hasRunUpdate: false,
+      }),
+    ).toBe("terminal_install");
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: false,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: true,
+        hasRunUpdate: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCategoryCliBarAction({
+        installed: true,
+        managedSupported: false,
+        managedUpdateAvailable: false,
+        installActive: false,
+        hasNativeInstallCommand: true,
+        hasRunUpdate: true,
+      }),
+    ).toBe("run_update");
   });
 });

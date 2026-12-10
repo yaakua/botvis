@@ -13,6 +13,7 @@
         ".coderabbit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
         ".github/scripts/pr-limits.cjs",
+        ".github/scripts/mirror-play-apk.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
@@ -44,6 +45,8 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "verify-windows-desktop-artifact.ts",
+        "resolve-nightly-release.ts",
+        "smoke-cli-archive.ts",
       ],
       "ignoreDependencies": ["esbuild"],
       // The `t3` npm package's files: copied into the package, never imported.
@@ -68,7 +71,14 @@
         "graphql.config.ts",
       ],
       // The generated operations export every selection's class.
-      "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+      // Retained test-only and public helper exports are excluded from unused-export errors.
+      "ignoreIssues": {
+        "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
+        "src/mcp/toolkits/provider/handlers.ts": ["exports", "nsExports"],
+        "src/orchestration-v2/AccountAutoSwitchService.ts": ["exports", "nsExports"],
+        "src/project/ProjectDirectoryScanner.ts": ["exports"],
+        "src/provider/antigravityAuthSupport.ts": ["exports"],
+      },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
       // Native and disk-loaded provider packages stay external to the bundle; the
@@ -119,6 +129,7 @@
       // by path. The browser registers the web push service worker by URL (src/cloud/webPush.ts).
       "entry": [
         "scripts/warm-dep-cache.ts",
+        "scripts/verify-built-boot.ts",
         "test/fixtures/**/*.mjs",
         "src/extensionApi.ts!",
         "public/push-sw.js",
@@ -126,7 +137,22 @@
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.
-      "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
+      "ignoreIssues": {
+        "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"],
+        "src/components/ProjectTags.tsx": ["exports"],
+        "src/components/chat/SwarmStatusBanner.tsx": ["exports"],
+        "src/components/desktop/desktopUpdatePrompt.logic.ts": ["exports"],
+        "src/components/settings/RemoteRelayCard.logic.ts": ["exports"],
+        "src/components/settings/clientRelayNodes.ts": ["exports"],
+        "src/components/settings/providerAccounts.logic.ts": ["exports"],
+        "src/components/settings/scheduledTasksSettings.logic.ts": ["exports"],
+        "src/onboarding/usableAgents.logic.ts": ["exports"],
+        "src/product/ProductSlots.tsx": ["exports"],
+        "src/projectManagement/projectManagement.logic.ts": ["exports"],
+        "src/sidebarThreadsFilter/sidebarThreadFilter.logic.ts": ["exports"],
+        "src/sidebarViewMode/sidebarViewMode.ts": ["exports"],
+        "src/state/activeHost.ts": ["exports"],
+      },
     },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
@@ -143,6 +169,12 @@
         "scripts/generate-device-stream.mts",
         "src/features/devices/device-stream.browser.ts!",
         "src/features/browser/preview-stream.browser.ts!",
+        // Retained standalone mobile screens and branding helpers outside the Botvis tab shell.
+        "src/components/T3Wordmark.tsx",
+        "src/lib/mobileBranding.ts",
+        "src/features/issues/IssuesScreen.tsx",
+        "src/features/pull-requests/PullRequestsScreen.tsx",
+        "src/features/pull-requests/pullRequestSelection.ts",
       ],
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
@@ -187,6 +219,49 @@
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
+    },
+    "packages/botvis-web": {
+      "includeEntryExports": true,
+      "entry": ["src/components/BotChatProcessPanel.tsx"],
+    },
+    "packages/client-runtime": {
+      "includeEntryExports": true,
+      "ignoreIssues": {
+        "src/state/environmentHttpAuth.ts": ["exports"],
+      },
+    },
+    "packages/contracts": {
+      "includeEntryExports": true,
+      // Contracts retained after removing legacy Electron desktop shell.
+      "ignoreIssues": {
+        "src/chatAttachment.ts": ["exports", "nsExports"],
+        "src/editor.ts": ["exports", "nsExports"],
+        "src/errorTelemetry.ts": ["exports", "nsExports"],
+        "src/ipc.ts": ["exports", "nsExports"],
+        "src/settings.ts": ["exports", "nsExports"],
+      },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      "ignoreIssues": {
+        "src/HostProcess.ts": ["exports", "nsExports"],
+        "src/advertisedEndpoint.ts": ["exports"],
+        "src/codexAuthCallback.ts": ["exports"],
+        "src/databaseMigrationLog.ts": ["exports"],
+        "src/shell.ts": ["exports"],
+      },
+    },
+    "packages/ssh": {
+      "includeEntryExports": true,
+      "ignoreIssues": {
+        "src/tunnel.ts": ["exports", "nsExports"],
+      },
+    },
+    "packages/tailscale": {
+      "includeEntryExports": true,
+      "ignoreIssues": {
+        "src/tailscale.ts": ["exports"],
+      },
     },
     "packages/computer-use-web": {
       "includeEntryExports": true,

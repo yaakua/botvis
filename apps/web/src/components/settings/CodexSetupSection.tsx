@@ -557,6 +557,9 @@ function ManagedCodexSetup({
         waitingForCallback = true;
         const callbackUrl = await receive(authorizationUrl);
         if (receivingCallback.current !== authorizationUrl) return;
+        if (!callbackUrl.trim()) {
+          throw new Error("Empty provider sign-in callback URL.");
+        }
         receivingCallback.current = null;
         await run(() =>
           completeAuth({ environmentId, input: { instanceId, flowId, callbackUrl } }),
@@ -802,9 +805,7 @@ function ManagedCodexSetup({
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col gap-3 text-xs leading-relaxed text-muted-foreground">
         <p>
-          <T>
-            If sign-in doesn't return to Botvis, paste the URL from the final localhost page.
-          </T>
+          <T>If sign-in doesn't return to Botvis, paste the URL from the final localhost page.</T>
         </p>
         <form
           className="flex flex-col gap-2 sm:flex-row sm:items-center"

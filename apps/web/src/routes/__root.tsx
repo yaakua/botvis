@@ -333,7 +333,14 @@ function CopyErrorButton({ report }: { report: string }) {
 
 function errorDetails(error: unknown): string {
   if (error instanceof Error) {
-    return error.stack ?? error.message;
+    const header = error.message ? `${error.name}: ${error.message}` : error.name;
+    if (!error.stack) {
+      return header;
+    }
+    // WebKit/WKWebView stacks contain only frames and omit error.name/error.message.
+    return error.message && !error.stack.includes(error.message)
+      ? `${header}\n${error.stack}`
+      : error.stack;
   }
 
   if (typeof error === "string") {

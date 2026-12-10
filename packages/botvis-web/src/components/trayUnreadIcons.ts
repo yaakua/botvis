@@ -10,8 +10,10 @@ import {
   botColors,
   botShapes,
   isBotvisBrandAvatar,
+  isCustomBotAvatar,
   resolveBotAppearance,
 } from "../botAvatar.ts";
+import { hashAvatarKey } from "../customBotAvatar.ts";
 
 const TRAY_ICON_PIXEL_SIZE = 32;
 const iconDataUrlCache = new Map<string, string>();
@@ -212,11 +214,13 @@ async function rasterizeImageUrlToRoundedPng(src: string): Promise<string | null
 export async function resolveBotTrayIconDataUrl(
   bot: Pick<BotRosterItem, "id" | "avatar">,
 ): Promise<string | undefined> {
-  const cacheKey = `bot:${bot.id}:${bot.avatar ?? ""}`;
+  const cacheKey = `bot:${bot.id}:${hashAvatarKey(bot.avatar)}`;
   const cached = iconDataUrlCache.get(cacheKey);
   if (cached) return cached;
 
-  const dataUrl = await rasterizeSvgToPngDataUrl(buildBotAvatarSvg(bot));
+  const dataUrl = isCustomBotAvatar(bot.avatar)
+    ? await rasterizeImageUrlToRoundedPng(bot.avatar)
+    : await rasterizeSvgToPngDataUrl(buildBotAvatarSvg(bot));
   if (dataUrl) {
     iconDataUrlCache.set(cacheKey, dataUrl);
     return dataUrl;
@@ -264,7 +268,11 @@ export async function resolveProjectTrayIconDataUrl(
     }),
   );
 
-  if (faviconUrl && !faviconUrl.includes("fallback=1") && !faviconUrl.startsWith("data:image/svg+xml")) {
+  if (
+    faviconUrl &&
+    !faviconUrl.includes("fallback=1") &&
+    !faviconUrl.startsWith("data:image/svg+xml")
+  ) {
     const key = `proj-img:${faviconUrl}`;
     const cached = iconDataUrlCache.get(key);
     if (cached) return cached;

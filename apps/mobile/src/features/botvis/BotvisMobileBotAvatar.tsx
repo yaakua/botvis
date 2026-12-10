@@ -1,3 +1,4 @@
+import { Image } from "expo-image";
 import { useEffect, useId } from "react";
 import { View } from "react-native";
 import Animated, {
@@ -385,9 +386,15 @@ function useBotCharacterMotion(input: {
           (phaseDelayMs + 500) % 1400,
           withRepeat(
             withSequence(
-              withDelay(1550, withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withDelay(
+                1550,
+                withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) }),
+              ),
               withTiming(1, { duration: 110, easing: Easing.out(Easing.quad) }),
-              withDelay(1850, withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withDelay(
+                1850,
+                withTiming(0.14, { duration: 85, easing: Easing.inOut(Easing.quad) }),
+              ),
               withTiming(1, { duration: 110, easing: Easing.out(Easing.quad) }),
             ),
             -1,
@@ -463,7 +470,10 @@ function useBotCharacterMotion(input: {
           (phaseDelayMs + 1200) % 4200,
           withRepeat(
             withSequence(
-              withDelay(5200, withTiming(0.12, { duration: 85, easing: Easing.inOut(Easing.quad) })),
+              withDelay(
+                5200,
+                withTiming(0.12, { duration: 85, easing: Easing.inOut(Easing.quad) }),
+              ),
               withTiming(1, { duration: 115, easing: Easing.out(Easing.quad) }),
               withDelay(2800, withTiming(1, { duration: 0 })),
             ),
@@ -626,8 +636,7 @@ function BotStatusPropOverlay(props: {
   }
 
   if (state === "attention" || state === "done" || state === "failed") {
-    const signColor =
-      state === "attention" ? "#F59E0B" : state === "done" ? "#1FA463" : "#E5484D";
+    const signColor = state === "attention" ? "#F59E0B" : state === "done" ? "#1FA463" : "#E5484D";
     return (
       <Animated.View
         pointerEvents="none"
@@ -828,7 +837,14 @@ function BotvisMobileBrandCharacter(props: {
             <G translateX={eyesOffsetX} translateY={eyesOffsetY}>
               <G originX={64} originY={71} rotation={-4}>
                 <Circle cx="52" cy="71" r="6.2" fill="#FAF9F5" />
-                <Rect x="70.5" y="60.5" width="11" height="21" rx="5.5" fill={`url(#${id}-signal)`} />
+                <Rect
+                  x="70.5"
+                  y="60.5"
+                  width="11"
+                  height="21"
+                  rx="5.5"
+                  fill={`url(#${id}-signal)`}
+                />
               </G>
             </G>
           </Svg>
@@ -915,23 +931,11 @@ function ConfigurableMobileBotCharacter(props: {
               <G originX={64} originY={73} rotation={shape.face.tilt + stateEyeTilt}>
                 <Rect x="47.5" y="62.5" width="10.5" height="21" rx="5.25" fill={eyeFill} />
                 {pixels >= 40 ? (
-                  <Circle
-                    cx="51.2"
-                    cy="67.8"
-                    r="2.1"
-                    fill={glintFill}
-                    fillOpacity={glintOpacity}
-                  />
+                  <Circle cx="51.2" cy="67.8" r="2.1" fill={glintFill} fillOpacity={glintOpacity} />
                 ) : null}
                 <Rect x="70" y="62" width="10.5" height="22" rx="5.25" fill={eyeFill} />
                 {pixels >= 40 ? (
-                  <Circle
-                    cx="73.7"
-                    cy="67.4"
-                    r="2.1"
-                    fill={glintFill}
-                    fillOpacity={glintOpacity}
-                  />
+                  <Circle cx="73.7" cy="67.4" r="2.1" fill={glintFill} fillOpacity={glintOpacity} />
                 ) : null}
               </G>
             </G>
@@ -950,6 +954,10 @@ function ConfigurableMobileBotCharacter(props: {
   );
 }
 
+export function isCustomBotAvatar(avatar: string | null | undefined): avatar is string {
+  return typeof avatar === "string" && /^data:image\/[a-z0-9.+-]+;base64,/i.test(avatar.trim());
+}
+
 /**
  * PC-matching Botvis character avatar rendered natively via react-native-svg
  * with Reanimated UI-thread live motion and state props (laptop/clock/sign).
@@ -962,6 +970,32 @@ export function BotvisMobileBotAvatar({
   active = false,
   accessibilityLabel,
 }: BotvisMobileBotAvatarProps) {
+  if (isCustomBotAvatar(avatar)) {
+    const pixels = Number.isFinite(size) ? Math.max(18, size) : 44;
+    return (
+      <View
+        style={{
+          width: pixels,
+          height: pixels,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+        accessible={Boolean(accessibilityLabel)}
+        accessibilityLabel={accessibilityLabel}
+      >
+        <Image
+          source={{ uri: avatar }}
+          style={{
+            width: pixels,
+            height: pixels,
+            borderRadius: Math.round(pixels * 0.22),
+          }}
+          contentFit="contain"
+        />
+      </View>
+    );
+  }
+
   if (isBotvisBrandAvatar(avatar, botId)) {
     return (
       <BotvisMobileBrandCharacter

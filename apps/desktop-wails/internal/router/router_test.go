@@ -2,9 +2,11 @@ package router
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -821,5 +823,39 @@ func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T
 	}
 	if found.LastMessageAt == nil || *found.LastMessageAt != msgTime {
 		t.Fatalf("expected LastMessageAt=%q, got %v", msgTime, found.LastMessageAt)
+	}
+}
+
+func TestValidateBotAvatar(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	safeSVG := base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><circle cx="64" cy="64" r="32"/></svg>`))
+	scriptSVG := base64.StdEncoding.EncodeToString([]byte(`<svg><script>alert(1)</script></svg>`))
+	externalSVG := base64.StdEncoding.EncodeToString([]byte(`<svg><image href="https://example.com/a.png"/></svg>`))
+
+	validCases := []*string{
+		nil,
+		strPtr(""),
+		strPtr("star:orange"),
+		strPtr("brand:botvis"),
+		strPtr("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+		strPtr("data:image/svg+xml;base64," + safeSVG),
+	}
+	for _, tc := range validCases {
+		if err := validateBotAvatar(tc); err != nil {
+			t.Fatalf("expected valid avatar %v, got error: %v", tc, err)
+		}
+	}
+
+	invalidCases := []*string{
+		strPtr("data:text/html;base64,PGh0bWw+PC9odG1sPg=="),
+		strPtr("data:image/svg+xml;base64," + scriptSVG),
+		strPtr("data:image/svg+xml;base64," + externalSVG),
+		strPtr("data:image/png;base64," + strings.Repeat("A", maxCustomBotAvatarURLLength+1)),
+	}
+	for _, tc := range invalidCases {
+		if err := validateBotAvatar(tc); err == nil {
+			t.Fatalf("expected invalid avatar to fail validation: %q", (*tc)[:min(len(*tc), 64)])
+		}
 	}
 }

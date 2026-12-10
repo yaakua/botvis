@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +32,70 @@ var validScopeModes = map[string]struct{}{
 	"explicit": {},
 }
 
+const (
+	maxCustomBotAvatarURLLength = 2_400_000
+	maxCustomBotAvatarSVGBytes  = 256 * 1024
+	maxBuiltinBotAvatarLength   = 256
+)
+
+var (
+	customBotAvatarDataURLRe = regexp.MustCompile(`^data:image/(png|webp|gif|jpeg|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$`)
+	svgEnvelopeRe            = regexp.MustCompile(`(?is)<svg\b.*</svg>\s*$`)
+	unsafeBotAvatarSVGRe     = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)<script\b`),
+		regexp.MustCompile(`(?i)<foreignObject\b`),
+		regexp.MustCompile(`(?i)<iframe\b`),
+		regexp.MustCompile(`(?i)<object\b`),
+		regexp.MustCompile(`(?i)<embed\b`),
+		regexp.MustCompile(`(?i)\bon[a-z]+\s*=`),
+		regexp.MustCompile(`(?i)(?:javascript|vbscript)\s*:`),
+		regexp.MustCompile(`(?i)(?:xlink:href|href|src)\s*=\s*["']\s*(?:https?:|//)`),
+		regexp.MustCompile(`(?i)url\(\s*["']?\s*(?:https?:|//)`),
+		regexp.MustCompile(`(?i)@import\b`),
+	}
+)
+
+func validateBotAvatar(avatar *string) error {
+	if avatar == nil || *avatar == "" {
+		return nil
+	}
+	val := *avatar
+	if !strings.HasPrefix(strings.ToLower(val), "data:") {
+		if len(val) > maxBuiltinBotAvatarLength {
+			return domain.NewValidationError("Field 'avatar' exceeds maximum identifier length")
+		}
+		return nil
+	}
+	if len(val) > maxCustomBotAvatarURLLength {
+		return domain.NewValidationError("Custom avatar image exceeds maximum allowed size")
+	}
+	matches := customBotAvatarDataURLRe.FindStringSubmatch(val)
+	if len(matches) != 3 {
+		return domain.NewValidationError("Custom avatar must be a base64 PNG, WebP, GIF, JPEG, or SVG data URL")
+	}
+	if matches[1] == "svg+xml" {
+		decoded, err := base64.StdEncoding.DecodeString(matches[2])
+		if err != nil {
+			return domain.NewValidationError("Custom SVG avatar has invalid base64 encoding")
+		}
+		if len(decoded) > maxCustomBotAvatarSVGBytes {
+			return domain.NewValidationError("Custom SVG avatar exceeds 256 KB limit")
+		}
+		markup := strings.TrimSpace(string(decoded))
+		if !svgEnvelopeRe.MatchString(markup) {
+			return domain.NewValidationError("Custom SVG avatar must be a complete <svg> document")
+		}
+		for _, re := range unsafeBotAvatarSVGRe {
+			if re.MatchString(markup) {
+				return domain.NewValidationError("Custom SVG avatar contains disallowed script, event handler, or external URL")
+			}
+		}
+	}
+	return nil
+}
+
 const botSelectCols = `id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
-	project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
+	project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json,
 	policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
 	tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at`
 
@@ -124,12 +187,18 @@ func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (d
 
 	permMode := strings.TrimSpace(input.PermissionMode)
 	if permMode == "" {
-		permMode = "workspace_write"
+		permMode = "full"
 	}
 	if _, ok := validPermissionModes[permMode]; !ok {
 		return domain.BotProfile{}, domain.NewValidationError("invalid permissionMode %q", permMode)
 	}
 
+	var defaultInstanceID *string
+	if input.DefaultInstanceID != nil {
+		if trimmed := strings.TrimSpace(*input.DefaultInstanceID); trimmed != "" {
+			defaultInstanceID = &trimmed
+		}
+	}
 	provider := firstNonEmptyStr(input.DefaultProvider, input.Provider)
 	model := firstNonEmptyStr(input.DefaultModel, input.Model)
 
@@ -147,8 +216,10 @@ func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (d
 		ProjectScope:        &scope,
 		SkillIDs:            nonNilSlice(input.SkillIDs),
 		MemoryPolicy:        &memPolicy,
+		DefaultInstanceID:   defaultInstanceID,
 		DefaultProvider:     provider,
 		DefaultModel:        model,
+		DefaultModelOptions: input.DefaultModelOptions,
 		Provider:            provider,
 		Model:               model,
 		PermissionMode:      permMode,
@@ -230,6 +301,14 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 		mp := *input.MemoryPolicy
 		updated.MemoryPolicy = &mp
 	}
+	if input.DefaultInstanceID != nil {
+		trimmed := strings.TrimSpace(*input.DefaultInstanceID)
+		if trimmed == "" {
+			updated.DefaultInstanceID = nil
+		} else {
+			updated.DefaultInstanceID = &trimmed
+		}
+	}
 	if input.DefaultProvider != nil {
 		updated.DefaultProvider = strings.TrimSpace(*input.DefaultProvider)
 		updated.Provider = updated.DefaultProvider
@@ -243,6 +322,9 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 	} else if input.Model != nil {
 		updated.Model = strings.TrimSpace(*input.Model)
 		updated.DefaultModel = updated.Model
+	}
+	if input.DefaultModelOptions != nil {
+		updated.DefaultModelOptions = input.DefaultModelOptions
 	}
 	if input.PermissionMode != nil {
 		pm := strings.TrimSpace(*input.PermissionMode)
@@ -383,6 +465,9 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 	if strings.TrimSpace(bot.Name) == "" {
 		return domain.BotProfile{}, domain.NewValidationError("bot name is required")
 	}
+	if err := validateBotAvatar(bot.Avatar); err != nil {
+		return domain.BotProfile{}, err
+	}
 
 	if bot.ProjectScope == nil || strings.TrimSpace(bot.ProjectScope.Mode) == "" {
 		sc := domain.DefaultBotProjectScope()
@@ -404,7 +489,7 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 	bot.Model = model
 
 	if bot.PermissionMode == "" {
-		bot.PermissionMode = "workspace_write"
+		bot.PermissionMode = "full"
 	}
 
 	now := nowISO()
@@ -418,15 +503,21 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 	starterPrompts := normalizeStarterPrompts(bot.StarterPrompts)
 	bot.StarterPrompts = starterPrompts
 	starterPromptsJSON, _ := json.Marshal(starterPrompts)
+	modelOptionsJSON := "[]"
+	if len(bot.DefaultModelOptions) > 0 {
+		if encoded, marshalErr := json.Marshal(bot.DefaultModelOptions); marshalErr == nil {
+			modelOptionsJSON = string(encoded)
+		}
+	}
 
 	_, err := s.st.DB().ExecContext(
 		ctx,
 		`INSERT INTO bots (
 			id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
-			project_scope_json, skill_ids, memory_policy_json, default_provider, default_model,
+			project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json,
 			policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
 			tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -440,8 +531,10 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 			project_scope_json = excluded.project_scope_json,
 			skill_ids = excluded.skill_ids,
 			memory_policy_json = excluded.memory_policy_json,
+			default_instance_id = excluded.default_instance_id,
 			default_provider = excluded.default_provider,
 			default_model = excluded.default_model,
+			default_model_options_json = excluded.default_model_options_json,
 			policy_ref = excluded.policy_ref,
 			tags = excluded.tags,
 			capabilities = excluded.capabilities,
@@ -468,8 +561,10 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 		string(scopeJSON),
 		mustMarshalStrings(bot.SkillIDs),
 		string(policyJSON),
+		nullPtrArg(bot.DefaultInstanceID),
 		nullStringArg(bot.DefaultProvider),
 		nullStringArg(bot.DefaultModel),
+		modelOptionsJSON,
 		nullPtrArg(bot.PolicyRef),
 		mustMarshalStrings(bot.Tags),
 		mustMarshalStrings(bot.Capabilities),
@@ -2174,11 +2269,11 @@ func normalizeStarterPrompts(in []domain.BotStarterPrompt) []domain.BotStarterPr
 func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	var b domain.BotProfile
 	var enabledInt int
-	var avatar, desc, instructions, chatIntro, customRole, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
-	var starterPromptsRaw, scopeRaw, skillIDsRaw, memPolicyRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
+	var avatar, desc, instructions, chatIntro, customRole, defInstanceID, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
+	var starterPromptsRaw, scopeRaw, skillIDsRaw, memPolicyRaw, defModelOptsRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
 	if err := row.Scan(
 		&b.ID, &b.Name, &b.Role, &enabledInt, &avatar, &desc, &instructions, &chatIntro, &starterPromptsRaw, &customRole,
-		&scopeRaw, &skillIDsRaw, &memPolicyRaw, &defProvider, &defModel,
+		&scopeRaw, &skillIDsRaw, &memPolicyRaw, &defInstanceID, &defProvider, &defModel, &defModelOptsRaw,
 		&policyRef, &tagsRaw, &capsRaw,
 		&provider, &model, &allowedGroupsRaw, &allowedTagsRaw, &whitelistRaw, &skillsRaw,
 		&permMode, &triggerRaw, &fallback, &b.CreatedAt, &b.UpdatedAt,
@@ -2220,12 +2315,19 @@ func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	b.PolicyRef = nullStrPtr(policyRef)
 	b.Tags = parseStrings(tagsRaw)
 	b.Capabilities = parseStrings(capsRaw)
+	b.DefaultInstanceID = nullStrPtr(defInstanceID)
 	pVal := firstNonEmptyStr(defProvider.String, provider.String)
 	mVal := firstNonEmptyStr(defModel.String, model.String)
 	b.DefaultProvider = pVal
 	b.Provider = pVal
 	b.DefaultModel = mVal
 	b.Model = mVal
+	if strings.TrimSpace(defModelOptsRaw) != "" {
+		var opts []domain.BotModelOption
+		if jsonErr := json.Unmarshal([]byte(defModelOptsRaw), &opts); jsonErr == nil && len(opts) > 0 {
+			b.DefaultModelOptions = opts
+		}
+	}
 	b.AllowedRootGroupIDs = parseStrings(allowedGroupsRaw)
 	b.AllowedTags = parseStrings(allowedTagsRaw)
 	b.ToolWhitelist = parseStrings(whitelistRaw)

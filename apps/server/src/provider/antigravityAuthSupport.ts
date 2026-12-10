@@ -718,7 +718,9 @@ export function extractAntigravityLogEmail(logText: string | undefined): string 
 }
 
 export const readAntigravityLogEmail = Effect.fn("antigravityAuthSupport.readAntigravityLogEmail")(
-  function* (geminiHome: string): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+  function* (
+    geminiHome: string,
+  ): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cliLog = yield* fs
@@ -731,7 +733,9 @@ export const readAntigravityLogEmail = Effect.fn("antigravityAuthSupport.readAnt
       path.join(geminiHome, "antigravity-acp", "log"),
       path.join(geminiHome, "antigravity-cli", "log"),
     ]) {
-      const entries = yield* fs.readDirectory(logDir).pipe(Effect.orElseSucceed(() => [] as string[]));
+      const entries = yield* fs
+        .readDirectory(logDir)
+        .pipe(Effect.orElseSucceed(() => [] as string[]));
       const latestLog = [...entries]
         .filter((name) => name.endsWith(".log"))
         .sort()
@@ -808,9 +812,16 @@ export const inspectAntigravityStoredAuth = Effect.fn("inspectAntigravityStoredA
 
     if (input.allowKeyringState) {
       const authState = yield* readJsonRecord(path.join(cliDir, "cache", "acp-auth-state.json"));
-      if (nonEmptyJsonString(authState?.methodId) === input.authMethod) {
-        const googleAccounts = yield* readJsonRecord(path.join(geminiHome, "google_accounts.json"));
-        let email = nonEmptyJsonString(googleAccounts?.active);
+      const authStateMethod = nonEmptyJsonString(authState?.methodId);
+      const googleAccounts = yield* readJsonRecord(path.join(geminiHome, "google_accounts.json"));
+      const activeGoogleEmail = nonEmptyJsonString(googleAccounts?.active);
+      if (
+        authStateMethod === input.authMethod ||
+        (authStateMethod === undefined &&
+          input.authMethod === "oauth-personal" &&
+          activeGoogleEmail !== undefined)
+      ) {
+        let email = activeGoogleEmail;
         if (!email && input.readKeyringSecret) {
           const keyringRaw = yield* input.readKeyringSecret.pipe(
             Effect.orElseSucceed(() => undefined),

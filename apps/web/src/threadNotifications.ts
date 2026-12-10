@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { DesktopNotificationPermission, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 
@@ -19,6 +19,130 @@ export function hasNotificationSound(mode: NotificationMode) {
 
 export function hasDesktopNotifications(mode: NotificationMode) {
   return mode === "notifications" || mode === "notifications-and-sound";
+}
+
+export interface DesktopNotificationHandle {
+  readonly close: () => void;
+}
+
+export interface DesktopNotificationPresentationOptions {
+  readonly tag: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly subtitle?: string;
+  readonly silent?: boolean;
+  readonly requireInteraction?: boolean;
+  readonly onClick?: () => void;
+}
+
+export async function requestDesktopNotificationPermission(): Promise<DesktopNotificationPermission> {
+  const bridge = window.desktopBridge;
+  if (bridge?.requestNotificationPermission) {
+    try {
+      const permission = await bridge.requestNotificationPermission();
+      if (permission !== "unsupported") {
+        return permission;
+      }
+    } catch {
+      // Fall through to Web Notification API when native bridge request fails.
+    }
+  }
+  if (typeof Notification === "undefined" || !window.isSecureContext) {
+    return "unsupported";
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return "unsupported";
+  }
+}
+
+function showWebNotification(
+  options: DesktopNotificationPresentationOptions,
+): DesktopNotificationHandle | null {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return null;
+  }
+  try {
+    const notification = new Notification(options.title, {
+      tag: options.tag,
+      ...(options.body !== undefined ? { body: options.body } : {}),
+      ...(options.silent !== undefined ? { silent: options.silent } : {}),
+      ...(options.requireInteraction !== undefined
+        ? { requireInteraction: options.requireInteraction }
+        : {}),
+    });
+    if (options.onClick) {
+      const onClick = options.onClick;
+      notification.addEventListener("click", () => {
+        notification.close();
+        window.focus();
+        void window.desktopBridge?.revealWindow().catch(() => undefined);
+        onClick();
+      });
+    }
+    return {
+      close: () => notification.close(),
+    };
+  } catch {
+    // Some browsers expose Notification but reject desktop presentation.
+    return null;
+  }
+}
+
+/**
+ * Presents a desktop notification via the native desktop bridge when available,
+ * falling back to the Web Notification API in browsers or unbundled dev runs.
+ */
+export function showDesktopNotification(
+  options: DesktopNotificationPresentationOptions,
+): DesktopNotificationHandle | null {
+  const bridge = window.desktopBridge;
+  if (bridge?.showNotification) {
+    let closed = false;
+    let fallbackHandle: DesktopNotificationHandle | null = null;
+    const unsubscribeClick = bridge.onNotificationClick?.((clickedId) => {
+      if (closed || clickedId !== options.tag) return;
+      closed = true;
+      unsubscribeClick?.();
+      void bridge.closeNotification?.(options.tag).catch(() => undefined);
+      window.focus();
+      void bridge.revealWindow().catch(() => undefined);
+      options.onClick?.();
+    });
+
+    void bridge
+      .showNotification({
+        id: options.tag,
+        title: options.title,
+        ...(options.body !== undefined ? { body: options.body } : {}),
+        ...(options.subtitle !== undefined ? { subtitle: options.subtitle } : {}),
+        silent: options.silent ?? true,
+      })
+      .then((shown) => {
+        if (closed || shown) return;
+        unsubscribeClick?.();
+        fallbackHandle = showWebNotification(options);
+      })
+      .catch(() => {
+        if (closed) return;
+        unsubscribeClick?.();
+        fallbackHandle = showWebNotification(options);
+      });
+
+    return {
+      close: () => {
+        if (closed) return;
+        closed = true;
+        unsubscribeClick?.();
+        fallbackHandle?.close();
+        fallbackHandle = null;
+        void bridge.closeNotification?.(options.tag).catch(() => undefined);
+      },
+    };
+  }
+
+  return showWebNotification(options);
 }
 
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;

@@ -107,6 +107,7 @@ import {
   readBotSidebarPreferences,
   seedBotReadWatermarkBaselineIfNeeded,
   updateBotReadWatermark,
+  validateBotAvatarValue,
   writeBotSidebarPreferences,
 } from "./runtime-helpers.ts";
 import {
@@ -599,10 +600,12 @@ export class BotvisControlPlane {
     projectScope?: BotProjectScope | undefined;
     skillIds?: string[] | undefined;
     memoryPolicy?: Partial<BotMemoryPolicy> | undefined;
-    defaultProvider?: string | undefined;
-    defaultModel?: string | undefined;
-    provider?: string | undefined;
-    model?: string | undefined;
+    defaultInstanceId?: string | null | undefined;
+    defaultProvider?: string | null | undefined;
+    defaultModel?: string | null | undefined;
+    defaultModelOptions?: BotProfile["defaultModelOptions"];
+    provider?: string | null | undefined;
+    model?: string | null | undefined;
     permissionMode?: PermissionMode | undefined;
     toolWhitelist?: string[] | undefined;
     tags?: string[] | undefined;
@@ -612,9 +615,16 @@ export class BotvisControlPlane {
     locale?: "zh" | "en" | undefined;
   }): BotProfile {
     if (!input.name?.trim()) throw new ValidationError("Field 'name' is required");
+    const avatarError = validateBotAvatarValue(input.avatar);
+    if (avatarError) throw new ValidationError(avatarError);
     const botId = input.id?.trim() || id("bot");
-    const provider = input.defaultProvider ?? input.provider ?? "claude";
-    const model = input.defaultModel ?? input.model ?? "claude-sonnet-4-5";
+    const defaultInstanceId = input.defaultInstanceId?.trim() || null;
+    const provider = input.defaultProvider?.trim() || input.provider?.trim() || undefined;
+    const model = input.defaultModel?.trim() || input.model?.trim() || undefined;
+    const defaultModelOptions =
+      input.defaultModelOptions && input.defaultModelOptions.length > 0
+        ? input.defaultModelOptions.map((item) => ({ id: item.id, value: item.value }))
+        : undefined;
     const saved = this.store.saveBot({
       id: botId,
       name: input.name.trim(),
@@ -636,11 +646,13 @@ export class BotvisControlPlane {
         inheritGlobalMemory: input.memoryPolicy?.inheritGlobalMemory ?? true,
         shareProjectMemory: input.memoryPolicy?.shareProjectMemory ?? true,
       },
+      defaultInstanceId,
       defaultProvider: provider,
       defaultModel: model,
+      ...(defaultModelOptions ? { defaultModelOptions } : {}),
       provider,
       model,
-      permissionMode: input.permissionMode ?? "workspace_write",
+      permissionMode: input.permissionMode ?? "full",
       toolWhitelist: input.toolWhitelist ?? [],
       tags: input.tags ?? [],
       capabilities: input.capabilities ?? [],
@@ -721,9 +733,26 @@ export class BotvisControlPlane {
     return null;
   }
 
-  updateBot(botId: string, patch: Partial<Omit<BotProfile, "id" | "createdAt">>): BotProfile {
+  updateBot(
+    botId: string,
+    patch: Partial<
+      Omit<
+        BotProfile,
+        "id" | "createdAt" | "defaultProvider" | "defaultModel" | "provider" | "model"
+      >
+    > & {
+      defaultProvider?: string | null | undefined;
+      defaultModel?: string | null | undefined;
+      provider?: string | null | undefined;
+      model?: string | null | undefined;
+    },
+  ): BotProfile {
     const existing = this.store.getBot(botId);
     if (!existing) throw new NotFoundError(`Bot "${botId}" not found`);
+    if (patch.avatar !== undefined) {
+      const avatarError = validateBotAvatarValue(patch.avatar);
+      if (avatarError) throw new ValidationError(avatarError);
+    }
     const shouldResetChatProfile =
       patch.chatIntro === undefined &&
       patch.starterPrompts === undefined &&
