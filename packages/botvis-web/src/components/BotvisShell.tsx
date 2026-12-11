@@ -11,6 +11,7 @@ import { openBotvisAttentionDrawer, useBotvisLiveSync } from "../context/BotvisC
 import { useBotvisText } from "../i18n.ts";
 import { BotvisAttentionDrawer } from "./BotvisAttentionDrawer.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
+import { BotvisDocsHelpLink } from "./BotvisDocsHelpLink.tsx";
 
 export type BotvisSectionId =
   | "hub"
@@ -113,6 +114,7 @@ export function BotvisShell({
 
             <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
               {actions}
+              <BotvisDocsHelpLink topic={section} />
               {section !== "ontology" && section !== "hub" ? (
                 <Button
                   size="xs"

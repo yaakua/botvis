@@ -1,0 +1,259 @@
+---
+import Layout from "../layouts/Layout.astro";
+import {
+  DOC_UI,
+  docPath,
+  docsIndexPath,
+  getDocsByLocale,
+  getIndexAlternates,
+  groupDocsBySection,
+  otherLocale,
+  type DocLocale,
+} from "../lib/docs";
+
+interface Props {
+  locale: DocLocale;
+}
+
+const { locale } = Astro.props;
+const ui = DOC_UI[locale];
+const docs = await getDocsByLocale(locale);
+const groups = groupDocsBySection(locale, docs);
+const switchTarget = docsIndexPath(otherLocale(locale));
+const alternates = getIndexAlternates();
+---
+
+<Layout
+  backdrop="raised"
+  lang={locale}
+  canonicalPath={docsIndexPath(locale)}
+  title={ui.indexTitle}
+  description={ui.indexDescription}
+  alternates={alternates}
+>
+  <section class="docs-index" data-docs-search-scope>
+    <header class="docs-hero">
+      <div class="docs-hero-top">
+        <span class="eyebrow">{ui.eyebrow}</span>
+        <a class="lang-switch" href={switchTarget}>{ui.switchLangLabel}</a>
+      </div>
+      <h1 class="display">{ui.siteTitle}</h1>
+      <p class="docs-lead">{ui.heroLead}</p>
+
+      <div class="docs-search-wrap">
+        <input
+          type="search"
+          class="docs-search-input"
+          placeholder={ui.searchPlaceholder}
+          aria-label={ui.searchPlaceholder}
+          data-docs-search
+        />
+      </div>
+    </header>
+
+    <div class="docs-sections">
+      {groups.map((group) => (
+        <section class="docs-group" data-doc-group>
+          <div class="docs-group-head">
+            <h2>{group.title}</h2>
+            <p>{group.blurb}</p>
+          </div>
+          <div class="docs-grid">
+            {group.docs.map((doc) => {
+              const searchText = [
+                doc.entry.data.title,
+                doc.entry.data.description,
+                ...doc.entry.data.tags,
+                group.title,
+              ].join(" ");
+              return (
+                <a
+                  class="docs-card tile"
+                  href={docPath(locale, doc.slug)}
+                  data-doc-item
+                  data-doc-search={searchText}
+                >
+                  <h3>{doc.entry.data.title}</h3>
+                  <p>{doc.entry.data.description}</p>
+                  {doc.entry.data.tags.length > 0 && (
+                    <div class="docs-tags">
+                      {doc.entry.data.tags.slice(0, 3).map((tag) => (
+                        <span class="docs-tag">{tag}</span>
+                      ))}
+                    </div>
+                  )}
+                </a>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+
+    <p class="docs-empty" data-docs-search-empty hidden>{ui.searchEmpty}</p>
+  </section>
+
+  <script src="../scripts/docs-search.ts"></script>
+</Layout>
+
+<style>
+  .docs-index {
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 196px 32px 96px;
+  }
+
+  .docs-hero {
+    max-width: 720px;
+    margin-bottom: 56px;
+  }
+
+  .docs-hero-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 14px;
+  }
+
+  .lang-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--fg-muted);
+    background: rgba(255, 255, 255, 0.02);
+    transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease;
+  }
+
+  .lang-switch:hover {
+    color: var(--fg);
+    border-color: var(--border-strong);
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  .docs-hero h1 {
+    font-size: clamp(2.2rem, 5vw, 3.25rem);
+    margin-bottom: 14px;
+  }
+
+  .docs-lead {
+    color: var(--fg-muted);
+    font-size: 1.05rem;
+    line-height: 1.65;
+    margin-bottom: 24px;
+  }
+
+  .docs-search-wrap {
+    max-width: 460px;
+  }
+
+  .docs-search-input {
+    width: 100%;
+    padding: 11px 15px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: rgba(17, 17, 19, 0.85);
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+
+  .docs-search-input::placeholder {
+    color: var(--fg-dim);
+  }
+
+  .docs-search-input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-dim);
+  }
+
+  .docs-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 48px;
+  }
+
+  .docs-group-head {
+    margin-bottom: 18px;
+  }
+
+  .docs-group-head h2 {
+    font-size: 1.25rem;
+    font-weight: 500;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+
+  .docs-group-head p {
+    color: var(--fg-dim);
+    font-size: 0.92rem;
+  }
+
+  .docs-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 16px;
+  }
+
+  .docs-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 22px;
+    transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;
+  }
+
+  .docs-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+    background: rgba(255, 255, 255, 0.03);
+  }
+
+  .docs-card h3 {
+    font-size: 1.02rem;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--fg);
+  }
+
+  .docs-card p {
+    font-size: 0.9rem;
+    line-height: 1.55;
+    color: var(--fg-muted);
+    flex: 1;
+  }
+
+  .docs-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+  }
+
+  .docs-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--fg-dim);
+  }
+
+  .docs-empty {
+    margin-top: 24px;
+    color: var(--fg-dim);
+    font-size: 0.95rem;
+  }
+
+  @media (max-width: 820px) {
+    .docs-index {
+      padding: 156px 20px 72px;
+    }
+  }
+</style>

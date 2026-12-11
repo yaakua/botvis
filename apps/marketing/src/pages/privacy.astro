@@ -4,16 +4,18 @@ import Layout from "../layouts/Layout.astro";
 import { GITHUB_REPOSITORY_URL } from "../lib/site";
 ---
 
-<Layout title="Privacy Policy · Up.computer" description="What the Up.computer app and website collect.">
+<Layout title="Privacy Policy · Botvis" description="What the Botvis app and website collect.">
   <LegalPage
     title="Privacy Policy"
-    description="What the Up.computer app and this website collect, and what they don’t."
-    effectiveDate="November 25, 2026"
+    description="What the Botvis app and this website collect, and what they don’t."
+    effectiveDate="December 11, 2026"
   >
-    <h2>Who operates Up.computer</h2>
+    <h2>Who operates Botvis</h2>
     <p>
-      Up.computer is operated by Kirill Gurianov. Privacy and data requests can be sent to{" "}
-      <a href="mailto:support@up.computer">support@up.computer</a>.
+      Botvis is an open-source project maintained by the Botvis Team. Privacy and data requests can
+      be submitted via{" "}
+      <a href={`${GITHUB_REPOSITORY_URL}/issues`} target="_blank" rel="noopener noreferrer">GitHub Issues</a>{" "}
+      or in-app feedback.
     </p>
 
     <h2>Your data stays on your computer</h2>
@@ -36,14 +38,14 @@ import { GITHUB_REPOSITORY_URL } from "../lib/site";
       screen. Events never include prompts, responses, file contents, file paths, credentials, or the
       names of your chats, tasks, projects, or agents. They are tied to a pseudonymous install ID: a
       SHA-256 hash of a random ID the app creates. To count one person across several installs, the
-      app also sends SHA-256 hashes of your UpComputer Connect account and the devices you connect.
+      app also sends SHA-256 hashes of your Botvis Relay pairing and the devices you connect.
       Usage data never includes identifiers from your provider accounts, such as your OpenAI or
       Claude account, and the app never reads them for it. Raw IDs and tokens never leave your
       computer.
     </p>
     <p>
       To turn telemetry off, turn off <strong>Share anonymous usage data</strong> in Settings, under
-      About. You can also set <code>UPCOMPUTER_TELEMETRY_ENABLED=false</code> (or{" "}
+      About. You can also set <code>BOTVIS_TELEMETRY_ENABLED=false</code> (or{" "}
       <code>T3CODE_TELEMETRY_ENABLED=false</code>) before starting the app, and an organization can
       turn it off with a managed policy. The code is{" "}
       <a href={`${GITHUB_REPOSITORY_URL}/tree/main/apps/server/src/telemetry`} target="_blank" rel="noopener noreferrer">open source</a>.
@@ -51,7 +53,7 @@ import { GITHUB_REPOSITORY_URL } from "../lib/site";
 
     <h2>Connection diagnostics</h2>
     <p>
-      When you use UpComputer Connect, the app sends traces of relay connections, with timing and
+      When you use Botvis Relay, the app sends traces of relay connections, with timing and
       errors but not your content, to Axiom so we can fix connection problems. Turning telemetry off
       stops them too, as does <code>OTEL_SDK_DISABLED=true</code>.
     </p>

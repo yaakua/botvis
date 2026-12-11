@@ -20,4 +20,32 @@ const blog = defineCollection({
   }),
 });
 
-export const collections = { blog };
+const docs = defineCollection({
+  loader: glob({ pattern: "{en,zh-CN}/*.md", base: "../../docs/user" }),
+  schema: z.object({
+    title: z.string(),
+    description: z.string(),
+    category: z.enum(["guide", "design", "blog"]).default("guide"),
+    section: z
+      .enum([
+        "getting-started",
+        "core-concepts",
+        "workflows",
+        "mobile-remote",
+        "security",
+        "reference",
+      ])
+      .default("getting-started"),
+    tags: z.array(z.string()).default([]),
+    publishedAt: z.coerce.date(),
+    updatedAt: z.coerce.date().optional(),
+    author: z.string().default("Botvis Team"),
+    cover: z.string().optional(),
+    coverAlt: z.string().optional(),
+    draft: z.boolean().default(false),
+    featured: z.boolean().default(false),
+    order: z.number().default(100),
+  }),
+});
+
+export const collections = { blog, docs };

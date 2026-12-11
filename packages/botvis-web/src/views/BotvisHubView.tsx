@@ -46,6 +46,7 @@ import { BotTasksTab } from "../components/BotTasksTab.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import { BotvisDocsHelpLink } from "../components/BotvisDocsHelpLink.tsx";
 import {
   ScheduleExecutorBadge,
   useScheduleExecutorContext,
@@ -773,6 +774,7 @@ function BotvisHubViewContent() {
               <NetworkIcon className="size-3.5" />
               <span>{gt("Ontology & Memory")}</span>
             </Button>
+            <BotvisDocsHelpLink topic="hub" />
             <Button
               size="icon-xs"
               variant="ghost"
@@ -958,6 +960,7 @@ function BotvisHubViewContent() {
                 {gt("Inspect changed files in this conversation")}
               </TooltipPopup>
             </Tooltip>
+            <BotvisDocsHelpLink topic="hub" />
             <Button
               size="xs"
               variant="ghost"

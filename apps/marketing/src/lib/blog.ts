@@ -2,7 +2,7 @@ import { getCollection, type CollectionEntry } from "astro:content";
 
 export type BlogPost = CollectionEntry<"blog">;
 
-export const SITE_URL = "https://up.computer";
+export const SITE_URL = "https://botvis.dev";
 
 export function blogPostPath(post: BlogPost): string {
   return `/blog/${post.id}/`;

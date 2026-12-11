@@ -1,11 +1,11 @@
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useLocale } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Linking, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -42,6 +42,12 @@ export function SettingsAboutRouteScreen() {
 
 function AppSettingsSection() {
   const gt = useGT();
+  const locale = useLocale();
+  const isSimplifiedChinese =
+    typeof locale === "string" &&
+    /^zh(?:[-_]|$)/i.test(locale) &&
+    !/^zh[-_](hant|tw|hk|mo)\b/i.test(locale);
+  const docsUrl = isSimplifiedChinese ? "https://botvis.dev/zh-CN/docs" : "https://botvis.dev/docs";
   const [checkState, setCheckState] = useState<{
     readonly state: AppUpdateCheckState;
     // "Up to date" is a confirmation that fades back to idle.
@@ -129,6 +135,14 @@ function AppSettingsSection() {
 
   return (
     <SettingsSection title={gt("App", { $context: "settings section about this mobile app" })}>
+      <SettingsRow
+        icon="doc.text"
+        label={gt("Documentation")}
+        value="botvis.dev/docs"
+        onPress={() => {
+          void Linking.openURL(docsUrl).catch(() => undefined);
+        }}
+      />
       <SettingsRow
         icon="internaldrive"
         label={gt("Client Storage")}

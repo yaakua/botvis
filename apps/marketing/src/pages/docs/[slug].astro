@@ -1,0 +1,21 @@
+---
+import type { GetStaticPaths } from "astro";
+import DocsArticleView from "../../components/DocsArticleView.astro";
+import { getDocsByLocale, type ParsedDoc } from "../../lib/docs";
+
+export const getStaticPaths = (async () => {
+  const docs = await getDocsByLocale("en");
+  return docs.map((doc) => ({
+    params: { slug: doc.slug },
+    props: { doc },
+  }));
+}) satisfies GetStaticPaths;
+
+interface Props {
+  doc: ParsedDoc;
+}
+
+const { doc } = Astro.props;
+---
+
+<DocsArticleView doc={doc} />
