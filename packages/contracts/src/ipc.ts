@@ -1152,6 +1152,69 @@ export interface DesktopTrayUnreadState {
   readonly labels?: DesktopTrayUnreadLabels;
 }
 
+export type DesktopApplicationMenuUpdateAction =
+  | "check"
+  | "checking"
+  | "download"
+  | "downloading"
+  | "install"
+  | "disabled";
+
+export interface DesktopApplicationMenuLabels {
+  readonly appMenu?: string;
+  readonly about?: string;
+  readonly aboutTitle?: string;
+  readonly aboutMessage?: string;
+  readonly version?: string;
+  readonly updateAction?: string;
+  readonly settings?: string;
+  readonly services?: string;
+  readonly hide?: string;
+  readonly hideOthers?: string;
+  readonly showAll?: string;
+  readonly quit?: string;
+  readonly file?: string;
+  readonly closeWindow?: string;
+  readonly quitShort?: string;
+  readonly edit?: string;
+  readonly undo?: string;
+  readonly redo?: string;
+  readonly cut?: string;
+  readonly copy?: string;
+  readonly paste?: string;
+  readonly pasteAsText?: string;
+  readonly delete?: string;
+  readonly selectAll?: string;
+  readonly view?: string;
+  readonly toggleSidebar?: string;
+  readonly reload?: string;
+  readonly forceReload?: string;
+  readonly toggleDeveloperTools?: string;
+  readonly actualSize?: string;
+  readonly zoomIn?: string;
+  readonly zoomOut?: string;
+  readonly toggleFullScreen?: string;
+  readonly navigate?: string;
+  readonly navBots?: string;
+  readonly navInbox?: string;
+  readonly navProjects?: string;
+  readonly navSchedules?: string;
+  readonly navAccounts?: string;
+  readonly navApprovals?: string;
+  readonly navSettings?: string;
+  readonly window?: string;
+  readonly minimize?: string;
+  readonly zoom?: string;
+  readonly bringAllToFront?: string;
+  readonly help?: string;
+}
+
+export interface DesktopApplicationMenuState {
+  readonly version?: string;
+  readonly updateAction?: DesktopApplicationMenuUpdateAction;
+  readonly labels?: DesktopApplicationMenuLabels;
+}
+
 export interface DesktopRunningTaskItem {
   readonly environmentId: string;
   readonly threadId: string;
@@ -1207,6 +1270,7 @@ export interface DesktopBridge {
   onNotificationBadgeClear: (listener: () => void) => () => void;
   setTrayUnreadState?: (state: DesktopTrayUnreadState) => Promise<void>;
   onTrayUnreadItemClick?: (listener: (item: DesktopTrayUnreadItem) => void) => () => void;
+  setApplicationMenuState?: (state: DesktopApplicationMenuState) => Promise<void>;
   setRunningTasksState?: (state: DesktopRunningTasksState) => Promise<void>;
   getInterruptedTasks?: () => Promise<DesktopInterruptedTasksSnapshot | null>;
   clearInterruptedTasks?: () => Promise<void>;

@@ -106,6 +106,7 @@ type NativeShellHooks struct {
 	CloseNotification             func(id string)
 	SetNotificationBadge          func(count int, image string)
 	SetTrayUnreadState    func(state TrayUnreadState)
+	SetApplicationMenuState func(state ApplicationMenuState)
 	SetRunningTasksState  func(state RunningTasksState)
 	PasteAsText           func()
 	OpenExternal          func(url string) error
@@ -174,6 +175,63 @@ type TrayUnreadState struct {
 	RunningItems     []TrayUnreadItem  `json:"runningItems,omitempty"`
 	RecentItems      []TrayUnreadItem  `json:"recentItems,omitempty"`
 	Labels           *TrayUnreadLabels `json:"labels,omitempty"`
+}
+
+// ApplicationMenuLabels holds optional localized UI strings for the native OS application menu bar and tray update section.
+type ApplicationMenuLabels struct {
+	AppMenu              string `json:"appMenu,omitempty"`
+	About                string `json:"about,omitempty"`
+	AboutTitle           string `json:"aboutTitle,omitempty"`
+	AboutMessage         string `json:"aboutMessage,omitempty"`
+	Version              string `json:"version,omitempty"`
+	UpdateAction         string `json:"updateAction,omitempty"`
+	Settings             string `json:"settings,omitempty"`
+	Services             string `json:"services,omitempty"`
+	Hide                 string `json:"hide,omitempty"`
+	HideOthers           string `json:"hideOthers,omitempty"`
+	ShowAll              string `json:"showAll,omitempty"`
+	Quit                 string `json:"quit,omitempty"`
+	File                 string `json:"file,omitempty"`
+	CloseWindow          string `json:"closeWindow,omitempty"`
+	QuitShort            string `json:"quitShort,omitempty"`
+	Edit                 string `json:"edit,omitempty"`
+	Undo                 string `json:"undo,omitempty"`
+	Redo                 string `json:"redo,omitempty"`
+	Cut                  string `json:"cut,omitempty"`
+	Copy                 string `json:"copy,omitempty"`
+	Paste                string `json:"paste,omitempty"`
+	PasteAsText          string `json:"pasteAsText,omitempty"`
+	Delete               string `json:"delete,omitempty"`
+	SelectAll            string `json:"selectAll,omitempty"`
+	View                 string `json:"view,omitempty"`
+	ToggleSidebar        string `json:"toggleSidebar,omitempty"`
+	Reload               string `json:"reload,omitempty"`
+	ForceReload          string `json:"forceReload,omitempty"`
+	ToggleDeveloperTools string `json:"toggleDeveloperTools,omitempty"`
+	ActualSize           string `json:"actualSize,omitempty"`
+	ZoomIn               string `json:"zoomIn,omitempty"`
+	ZoomOut              string `json:"zoomOut,omitempty"`
+	ToggleFullScreen     string `json:"toggleFullScreen,omitempty"`
+	Navigate             string `json:"navigate,omitempty"`
+	NavBots              string `json:"navBots,omitempty"`
+	NavInbox             string `json:"navInbox,omitempty"`
+	NavProjects          string `json:"navProjects,omitempty"`
+	NavSchedules         string `json:"navSchedules,omitempty"`
+	NavAccounts          string `json:"navAccounts,omitempty"`
+	NavApprovals         string `json:"navApprovals,omitempty"`
+	NavSettings          string `json:"navSettings,omitempty"`
+	Window               string `json:"window,omitempty"`
+	Minimize             string `json:"minimize,omitempty"`
+	Zoom                 string `json:"zoom,omitempty"`
+	BringAllToFront      string `json:"bringAllToFront,omitempty"`
+	Help                 string `json:"help,omitempty"`
+}
+
+// ApplicationMenuState carries the current version, update action state, and localized menu bar labels.
+type ApplicationMenuState struct {
+	Version      string                 `json:"version,omitempty"`
+	UpdateAction string                 `json:"updateAction,omitempty"`
+	Labels       *ApplicationMenuLabels `json:"labels,omitempty"`
 }
 
 // RunningTaskItem describes an active thread or bot run synced from the UI for quit confirmation
@@ -571,6 +629,22 @@ func (h *AssetHandler) SetNativeHooks(hooks NativeShellHooks) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.nativeUI = hooks
+}
+
+// AppVersion returns the desktop application semantic version string.
+func (h *AssetHandler) AppVersion() string {
+	if h == nil || strings.TrimSpace(h.appVersion) == "" {
+		return defaultAppVersion
+	}
+	return h.appVersion
+}
+
+// Updater returns the desktop auto-update manager, if configured.
+func (h *AssetHandler) Updater() *updater.Manager {
+	if h == nil {
+		return nil
+	}
+	return h.updater
 }
 
 // SetGatewayEndpoints updates runtime gateway URLs after ephemeral port binding.
@@ -1127,6 +1201,14 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		_ = decodeOptionalJSON(body, &req)
 		if hooks.SetTrayUnreadState != nil {
 			hooks.SetTrayUnreadState(req)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
+	case "setApplicationMenuState":
+		var req ApplicationMenuState
+		_ = decodeOptionalJSON(body, &req)
+		if hooks.SetApplicationMenuState != nil {
+			hooks.SetApplicationMenuState(req)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 

@@ -458,6 +458,8 @@
         () => undefined,
       ),
     onTrayUnreadItemClick: (listener) => subscribe(listeners.trayUnreadItemClick, listener),
+    setApplicationMenuState: (state) =>
+      ipcPost("setApplicationMenuState", state || {}).then(() => undefined),
     setRunningTasksState: (state) =>
       ipcPost(
         "setRunningTasksState",

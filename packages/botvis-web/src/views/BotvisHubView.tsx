@@ -27,6 +27,7 @@ import type {
   ProjectRootGroup,
 } from "@botvis/contracts";
 
+import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { Button } from "~/components/ui/button";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -1285,84 +1286,90 @@ function BotvisHubViewContent() {
             </div>
 
             <div className="overflow-hidden rounded-xl border border-border bg-background">
-              {settingsSection === "tasks" ? (
-                <BotTasksTab
-                  bot={activeBot}
-                  tasks={tasks}
-                  conversations={conversations}
-                  projects={projects}
-                  onOpenConversation={(convId) => {
-                    reopenConversationTab(convId);
-                    setBotvisDraftConversation(activeBot.id, false);
-                    selectBotvisConversation(activeBot.id, convId);
-                    setBotvisSettingsOpen(false);
-                  }}
-                />
-              ) : null}
+              <SessionErrorBoundary resetKeys={[activeBot.id, settingsSection]}>
+                {settingsSection === "tasks" ? (
+                  <BotTasksTab
+                    bot={activeBot}
+                    tasks={tasks}
+                    conversations={conversations}
+                    projects={projects}
+                    onOpenConversation={(convId) => {
+                      reopenConversationTab(convId);
+                      setBotvisDraftConversation(activeBot.id, false);
+                      selectBotvisConversation(activeBot.id, convId);
+                      setBotvisSettingsOpen(false);
+                    }}
+                  />
+                ) : null}
 
-              {settingsSection === "projects" ? (
-                <BotProjectsTab
-                  bot={activeBot}
-                  onEditScope={() => setBotvisSettingsSection("defaults")}
-                  onChatAboutProject={handleChatAboutProject}
-                />
-              ) : null}
+                {settingsSection === "projects" ? (
+                  <BotProjectsTab
+                    bot={activeBot}
+                    onEditScope={() => setBotvisSettingsSection("defaults")}
+                    onChatAboutProject={handleChatAboutProject}
+                  />
+                ) : null}
 
-              {settingsSection === "memories" ? (
-                <BotMemoriesTab botId={activeBot.id} bots={bots} projects={projects} />
-              ) : null}
+                {settingsSection === "memories" ? (
+                  <BotMemoriesTab botId={activeBot.id} bots={bots} projects={projects} />
+                ) : null}
 
-              {settingsSection === "skills" ? <BotSkillsTab botId={activeBot.id} /> : null}
+                {settingsSection === "skills" ? <BotSkillsTab botId={activeBot.id} /> : null}
 
-              {settingsSection === "schedules" ? (
-                <BotSchedulesTab
-                  botId={activeBot.id}
-                  botName={activeBot.name}
-                  projects={projects}
-                  defaultConversationId={selectedConversationId}
-                />
-              ) : null}
+                {settingsSection === "schedules" ? (
+                  <BotSchedulesTab
+                    botId={activeBot.id}
+                    botName={activeBot.name}
+                    projects={projects}
+                    defaultConversationId={selectedConversationId}
+                  />
+                ) : null}
 
-              {settingsSection === "defaults" ? (
-                <div className="p-5">
-                  {(() => {
-                    const editorSyncKey = buildBotEditorSyncKey(activeBot, settingsRefreshNonce);
-                    return (
-                      <BotEditorForm
-                        key={editorSyncKey}
-                        inline
-                        initialSavedNotice={lastInlineSavedKey === editorSyncKey}
-                        bot={activeBot}
-                        templates={templates}
-                        projects={projects}
-                        rootGroups={rootGroups}
-                        onSaved={(saved) => handleBotSaved(saved, true)}
-                        onDeleted={handleBotDeleted}
-                      />
-                    );
-                  })()}
-                </div>
-              ) : null}
+                {settingsSection === "defaults" ? (
+                  <div className="p-5">
+                    {(() => {
+                      const editorSyncKey = buildBotEditorSyncKey(activeBot, settingsRefreshNonce);
+                      return (
+                        <BotEditorForm
+                          key={editorSyncKey}
+                          inline
+                          initialSavedNotice={lastInlineSavedKey === editorSyncKey}
+                          bot={activeBot}
+                          templates={templates}
+                          projects={projects}
+                          rootGroups={rootGroups}
+                          onSaved={(saved) => handleBotSaved(saved, true)}
+                          onDeleted={handleBotDeleted}
+                        />
+                      );
+                    })()}
+                  </div>
+                ) : null}
+              </SessionErrorBoundary>
             </div>
           </div>
         </div>
       ) : (
-        <BotvisBotChatView
-          activeBot={activeBot}
-          bots={bots}
-          projects={projects}
-          conversations={conversations}
-          selectedConversationId={selectedConversationId}
-          isDraftConversation={isDraftConversation}
-          onSelectConversation={handleSelectConversation}
-          onConversationCreated={handleConversationCreated}
-          composerText={composerText}
-          onComposerTextChange={setComposerText}
-          onRefreshHub={loadHub}
-          changedFilesOpen={changedFilesOpen}
-          onChangedFilesOpenChange={setChangedFilesOpen}
-          onConversationInteract={markActiveBotReadOnInteraction}
-        />
+        <SessionErrorBoundary
+          resetKeys={[activeBot.id, selectedConversationId, isDraftConversation]}
+        >
+          <BotvisBotChatView
+            activeBot={activeBot}
+            bots={bots}
+            projects={projects}
+            conversations={conversations}
+            selectedConversationId={selectedConversationId}
+            isDraftConversation={isDraftConversation}
+            onSelectConversation={handleSelectConversation}
+            onConversationCreated={handleConversationCreated}
+            composerText={composerText}
+            onComposerTextChange={setComposerText}
+            onRefreshHub={loadHub}
+            changedFilesOpen={changedFilesOpen}
+            onChangedFilesOpenChange={setChangedFilesOpen}
+            onConversationInteract={markActiveBotReadOnInteraction}
+          />
+        </SessionErrorBoundary>
       )}
 
       <BotEditorDialog

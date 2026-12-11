@@ -14,7 +14,11 @@ import { T, useGT, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME } from "../branding";
-import { CopyErrorButton, formatErrorReport } from "../components/SessionErrorBoundary";
+import {
+  CopyErrorButton,
+  formatErrorReport,
+  SessionErrorBoundary,
+} from "../components/SessionErrorBoundary";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
@@ -231,7 +235,9 @@ function RootRouteBranch() {
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
       <AppSidebarLayout showSidebar={!isWelcome}>
-        <Outlet />
+        <SessionErrorBoundary resetKeys={[pathname]}>
+          <Outlet />
+        </SessionErrorBoundary>
       </AppSidebarLayout>
     </CommandPalette>
   );

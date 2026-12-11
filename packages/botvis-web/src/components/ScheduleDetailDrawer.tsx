@@ -25,6 +25,7 @@ import type {
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
+import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import {
@@ -808,414 +809,428 @@ export function ScheduleDetailDrawer() {
           ) : null}
         </SheetHeader>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4 text-sm">
-          {error || hostTasksQuery.error ? (
-            <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
-              {error ?? hostTasksQuery.error}
-            </div>
-          ) : null}
+        <SessionErrorBoundary
+          resetKeys={[
+            activeScheduleTarget?.kind ?? null,
+            botvisScheduleId ?? hostTarget?.taskId ?? null,
+          ]}
+          compact
+        >
+          <div className="flex-1 overflow-y-auto px-6 py-4 text-sm">
+            {error || hostTasksQuery.error ? (
+              <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive-foreground">
+                {error ?? hostTasksQuery.error}
+              </div>
+            ) : null}
 
-          {isLoading ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
-              {t("Loading schedule details...", "正在加载定时任务详情...")}
-            </div>
-          ) : null}
+            {isLoading ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                {t("Loading schedule details...", "正在加载定时任务详情...")}
+              </div>
+            ) : null}
 
-          {!isLoading && !hasRecord ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
-              {t("Schedule not found or has been deleted.", "未找到该定时任务，可能已被删除。")}
-            </div>
-          ) : null}
+            {!isLoading && !hasRecord ? (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                {t("Schedule not found or has been deleted.", "未找到该定时任务，可能已被删除。")}
+              </div>
+            ) : null}
 
-          {isHost && hostTask ? (
-            <div className="divide-y divide-border">
-              <section className="space-y-2 py-4 first:pt-1">
-                <h3 className="text-xs font-semibold text-foreground">
-                  {t("Prompt", "定时指令内容")}
-                </h3>
-                <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
-                  {hostTask.prompt}
-                </p>
-              </section>
-
-              <section className="space-y-2.5 py-4">
-                <h3 className="text-xs font-semibold text-foreground">
-                  {t("Schedule Configuration", "调度配置")}
-                </h3>
-
-                <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Schedule", "触发频率")}
-                    </div>
-                    <div className="font-mono text-foreground">
-                      {formatHostScheduleSummary(hostTask.schedule, locale)}
-                    </div>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Next Run", "下次执行")}
-                    </div>
-                    <div className="font-mono tabular-nums text-foreground">
-                      {hostTask.nextRunAt
-                        ? `${formatShortTimestamp(hostTask.nextRunAt)} (${formatRelativeTime(hostTask.nextRunAt)})`
-                        : "-"}
-                    </div>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Last Run", "上次执行")}
-                    </div>
-                    <div className="font-mono tabular-nums text-foreground">
-                      {hostTask.lastRunAt
-                        ? `${formatShortTimestamp(hostTask.lastRunAt)} (${formatRelativeTime(hostTask.lastRunAt)})`
-                        : t("Never", "尚未执行")}
-                    </div>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Run Count", "累计执行次数")}
-                    </div>
-                    <div className="font-mono tabular-nums text-foreground">
-                      {hostTask.runCount}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 sm:col-span-2">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Agent & Model", "智能体与模型")}
-                    </div>
-                    <div>
-                      <ScheduleExecutorBadge
-                        selection={hostModelSelectionToSelection(hostTask.modelSelection)}
-                        entries={executorCtx.entries}
-                        systemDefaultSelection={executorCtx.systemDefaultSelection}
-                        fallbackEntry={executorCtx.fallbackEntry}
-                        fallbackModel={executorCtx.fallbackModel}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              <section className="space-y-2.5 py-4">
-                <div className="flex items-center justify-between gap-2">
+            {isHost && hostTask ? (
+              <div className="divide-y divide-border">
+                <section className="space-y-2 py-4 first:pt-1">
                   <h3 className="text-xs font-semibold text-foreground">
-                    {t("Latest Execution", "最近执行记录")}
+                    {t("Prompt", "定时指令内容")}
                   </h3>
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {hostTask.runCount}
-                  </span>
-                </div>
+                  <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
+                    {hostTask.prompt}
+                  </p>
+                </section>
 
-                {hostTask.lastRunStatus === "never" && !hostTask.lastRunAt ? (
-                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
-                    {t(
-                      "No execution records yet. Click Run Now to trigger immediately.",
-                      "暂无执行记录。点击「立即触发」可手动执行一次。",
-                    )}
-                  </div>
-                ) : (
-                  <div className="rounded-lg border border-border bg-card px-3.5 py-3 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <OccurrenceStatusBadge
-                          status={mapHostRunStatusToOccurrenceStatus(hostTask.lastRunStatus)}
-                        />
-                        {hostTask.lastRunAt ? (
-                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                            {formatShortTimestamp(hostTask.lastRunAt)}
-                          </span>
-                        ) : null}
+                <section className="space-y-2.5 py-4">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("Schedule Configuration", "调度配置")}
+                  </h3>
+
+                  <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Schedule", "触发频率")}
                       </div>
-                      {hostTask.threadId && hostTarget ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          onClick={() => {
-                            closeBotvisScheduleDrawer();
-                            void navigate({
-                              to: "/$environmentId/$threadId",
-                              params: {
-                                environmentId: hostTarget.environmentId as never,
-                                threadId: hostTask.threadId as never,
-                              },
-                            });
-                          }}
-                        >
-                          <ExternalLinkIcon className="size-3" />
-                          {t("Open Thread", "进入会话")}
-                        </Button>
-                      ) : null}
+                      <div className="font-mono text-foreground">
+                        {formatHostScheduleSummary(hostTask.schedule, locale)}
+                      </div>
                     </div>
 
-                    {hostTask.lastRunError ? (
-                      <p className="mt-2 text-[11px] leading-relaxed text-destructive-foreground">
-                        {hostTask.lastRunError}
-                      </p>
-                    ) : null}
-                  </div>
-                )}
-              </section>
-            </div>
-          ) : null}
-
-          {!isHost && schedule && editing ? (
-            <BotvisScheduleEditForm
-              key={`${schedule.id}:${schedule.updatedAt}`}
-              schedule={schedule}
-              projects={projects}
-              busy={busyAction !== null}
-              onCancel={handleCancelEdit}
-              onSave={handleSaveEdit}
-              onValidationError={setError}
-            />
-          ) : null}
-
-          {!isHost && schedule && !editing ? (
-            <div className="divide-y divide-border">
-              {/* Prompt Template */}
-              <section className="space-y-2 py-4 first:pt-1">
-                <h3 className="text-xs font-semibold text-foreground">
-                  {t("Prompt Template", "定时指令模板")}
-                </h3>
-                <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
-                  {schedule.promptTemplate}
-                </p>
-              </section>
-
-              {/* Schedule Policy & Scope */}
-              <section className="space-y-2.5 py-4">
-                <h3 className="text-xs font-semibold text-foreground">
-                  {t("Schedule Configuration", "调度配置")}
-                </h3>
-
-                <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Next Run", "下次执行")}
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Next Run", "下次执行")}
+                      </div>
+                      <div className="font-mono tabular-nums text-foreground">
+                        {hostTask.nextRunAt
+                          ? `${formatShortTimestamp(hostTask.nextRunAt)} (${formatRelativeTime(hostTask.nextRunAt)})`
+                          : "-"}
+                      </div>
                     </div>
-                    <div className="font-mono tabular-nums text-foreground">
-                      {schedule.nextRunAt
-                        ? `${formatShortTimestamp(schedule.nextRunAt)} (${formatRelativeTime(schedule.nextRunAt)})`
-                        : "-"}
+
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Last Run", "上次执行")}
+                      </div>
+                      <div className="font-mono tabular-nums text-foreground">
+                        {hostTask.lastRunAt
+                          ? `${formatShortTimestamp(hostTask.lastRunAt)} (${formatRelativeTime(hostTask.lastRunAt)})`
+                          : t("Never", "尚未执行")}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Run Count", "累计执行次数")}
+                      </div>
+                      <div className="font-mono tabular-nums text-foreground">
+                        {hostTask.runCount}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Agent & Model", "智能体与模型")}
+                      </div>
+                      <div>
+                        <ScheduleExecutorBadge
+                          selection={hostModelSelectionToSelection(hostTask.modelSelection)}
+                          entries={executorCtx.entries}
+                          systemDefaultSelection={executorCtx.systemDefaultSelection}
+                          fallbackEntry={executorCtx.fallbackEntry}
+                          fallbackModel={executorCtx.fallbackModel}
+                        />
+                      </div>
                     </div>
                   </div>
+                </section>
 
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Last Run", "上次执行")}
-                    </div>
-                    <div className="font-mono tabular-nums text-foreground">
-                      {schedule.lastRunAt
-                        ? `${formatShortTimestamp(schedule.lastRunAt)} (${formatRelativeTime(schedule.lastRunAt)})`
-                        : t("Never", "尚未执行")}
-                    </div>
+                <section className="space-y-2.5 py-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      {t("Latest Execution", "最近执行记录")}
+                    </h3>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {hostTask.runCount}
+                    </span>
                   </div>
 
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Project Scope", "项目范围")}
+                  {hostTask.lastRunStatus === "never" && !hostTask.lastRunAt ? (
+                    <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                      {t(
+                        "No execution records yet. Click Run Now to trigger immediately.",
+                        "暂无执行记录。点击「立即触发」可手动执行一次。",
+                      )}
                     </div>
-                    <div className="font-mono text-foreground">{scopeMode}</div>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Concurrency / Misfire", "并发 / 错峰策略")}
-                    </div>
-                    <div className="font-mono text-foreground">
-                      {schedule.concurrencyPolicy} / {schedule.misfirePolicy}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1 sm:col-span-2">
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("Agent & Model", "智能体与模型")}
-                    </div>
-                    <div>
-                      <ScheduleExecutorBadge
-                        selection={executorSpecToSelection(schedule.executorOverride)}
-                        entries={executorCtx.entries}
-                        systemDefaultSelection={executorCtx.systemDefaultSelection}
-                        fallbackEntry={executorCtx.fallbackEntry}
-                        fallbackModel={executorCtx.fallbackModel}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge
-                    size="sm"
-                    variant={
-                      executorSpecToSchedulePermission(schedule.executorOverride) === "full-access"
-                        ? "success"
-                        : "warning"
-                    }
-                  >
-                    {t("Permission:", "权限:")}{" "}
-                    {formatSchedulePermissionLabel(
-                      executorSpecToSchedulePermission(schedule.executorOverride),
-                      t,
-                    )}
-                  </Badge>
-                  <Badge
-                    size="sm"
-                    variant={schedule.inheritBotMemory !== false ? "success" : "outline"}
-                  >
-                    {schedule.inheritBotMemory !== false
-                      ? t("Memory: Inherited", "记忆: 动态继承")
-                      : t("Memory: Off", "记忆: 关闭")}
-                  </Badge>
-                  <Badge
-                    size="sm"
-                    variant={schedule.inheritBotSkills !== false ? "success" : "outline"}
-                  >
-                    {schedule.inheritBotSkills !== false
-                      ? t("Skills: Inherited", "技能: 动态继承")
-                      : t("Skills: Off", "技能: 关闭")}
-                  </Badge>
-                  {schedule.filterTags && schedule.filterTags.length > 0 ? (
-                    <Badge size="sm" variant="secondary">
-                      {t("Tags:", "标签:")} {schedule.filterTags.join(", ")}
-                    </Badge>
-                  ) : null}
-                  {schedule.targetProjectIds.length > 0 ? (
-                    <Badge size="sm" variant="secondary">
-                      {t("Projects:", "指定项目:")}{" "}
-                      {schedule.targetProjectIds
-                        .map((id) => projectsById.get(id)?.name ?? id)
-                        .join(", ")}
-                    </Badge>
-                  ) : null}
-                </div>
-              </section>
-
-              {/* Recent Execution Records */}
-              <section className="space-y-2.5 py-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {t("Execution History", "执行记录")}
-                  </h3>
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {occurrences.length}
-                  </span>
-                </div>
-
-                {occurrences.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
-                    {t(
-                      "No execution records yet. Click Run Now to trigger immediately.",
-                      "暂无执行记录。点击「立即触发」可手动执行一次。",
-                    )}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-                    {occurrences.map((occ) => (
-                      <div
-                        key={occ.id}
-                        className="flex flex-wrap items-start justify-between gap-2.5 px-3.5 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <OccurrenceStatusBadge status={occ.status} />
+                  ) : (
+                    <div className="rounded-lg border border-border bg-card px-3.5 py-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <OccurrenceStatusBadge
+                            status={mapHostRunStatusToOccurrenceStatus(hostTask.lastRunStatus)}
+                          />
+                          {hostTask.lastRunAt ? (
                             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                              {formatShortTimestamp(occ.scheduledAt)}
+                              {formatShortTimestamp(hostTask.lastRunAt)}
                             </span>
-                            {occ.completedAt ? (
-                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                                → {formatShortTimestamp(occ.completedAt)}
-                              </span>
-                            ) : null}
-                            {occ.resolvedProjectIds && occ.resolvedProjectIds.length > 0 ? (
-                              <Badge size="sm" variant="secondary">
-                                {t(
-                                  `${occ.resolvedProjectIds.length} projects`,
-                                  `${occ.resolvedProjectIds.length} 个项目`,
-                                )}
-                              </Badge>
-                            ) : null}
-                          </div>
-
-                          {occ.contextSummary ? (
-                            <p className="text-[11px] leading-relaxed text-muted-foreground">
-                              {occ.contextSummary}
-                            </p>
-                          ) : null}
-
-                          {occ.error ? (
-                            <p className="text-[11px] leading-relaxed text-destructive-foreground">
-                              {localizeBotvisError(occ.error, locale)}
-                            </p>
                           ) : null}
                         </div>
-
-                        <div className="flex shrink-0 items-center gap-1">
+                        {hostTask.threadId && hostTarget ? (
                           <Button
                             size="xs"
                             variant="outline"
                             onClick={() => {
-                              void (async () => {
-                                const existingConvId = occ.rootTaskId
-                                  ? buildScheduleChildConversationId(occ.rootTaskId)
-                                  : null;
-                                if (
-                                  existingConvId &&
-                                  schedule?.botId &&
-                                  conversations.some((c) => c.id === existingConvId)
-                                ) {
-                                  setBotvisSettingsOpen(false);
-                                  setBotvisWorkspaceMode("bot");
-                                  setBotvisDraftConversation(schedule.botId, false);
-                                  selectBotvisBot(schedule.botId);
-                                  selectBotvisConversation(schedule.botId, existingConvId);
-                                  closeBotvisScheduleDrawer();
-                                  void navigate({ to: "/$", params: { _splat: "botvis" } });
-                                  return;
-                                }
-                                try {
-                                  const ensured = await api.ensureScheduleOccurrenceSession(occ.id);
-                                  upsertBotvisConversation(ensured.conversation);
-                                  bumpBotvisEventVersion();
-                                  setBotvisSettingsOpen(false);
-                                  setBotvisWorkspaceMode("bot");
-                                  setBotvisDraftConversation(ensured.botId, false);
-                                  selectBotvisBot(ensured.botId);
-                                  selectBotvisConversation(ensured.botId, ensured.conversation.id);
-                                  closeBotvisScheduleDrawer();
-                                  void navigate({ to: "/$", params: { _splat: "botvis" } });
-                                } catch {
-                                  if (occ.rootTaskId) openBotvisTaskDrawer(occ.rootTaskId);
-                                }
-                              })();
+                              closeBotvisScheduleDrawer();
+                              void navigate({
+                                to: "/$environmentId/$threadId",
+                                params: {
+                                  environmentId: hostTarget.environmentId as never,
+                                  threadId: hostTask.threadId as never,
+                                },
+                              });
                             }}
                           >
-                            <MessageSquareIcon className="size-3" />
-                            {t("Session", "查看会话")}
+                            <ExternalLinkIcon className="size-3" />
+                            {t("Open Thread", "进入会话")}
                           </Button>
-                          {occ.rootTaskId ? (
+                        ) : null}
+                      </div>
+
+                      {hostTask.lastRunError ? (
+                        <p className="mt-2 text-[11px] leading-relaxed text-destructive-foreground">
+                          {hostTask.lastRunError}
+                        </p>
+                      ) : null}
+                    </div>
+                  )}
+                </section>
+              </div>
+            ) : null}
+
+            {!isHost && schedule && editing ? (
+              <BotvisScheduleEditForm
+                key={`${schedule.id}:${schedule.updatedAt}`}
+                schedule={schedule}
+                projects={projects}
+                busy={busyAction !== null}
+                onCancel={handleCancelEdit}
+                onSave={handleSaveEdit}
+                onValidationError={setError}
+              />
+            ) : null}
+
+            {!isHost && schedule && !editing ? (
+              <div className="divide-y divide-border">
+                {/* Prompt Template */}
+                <section className="space-y-2 py-4 first:pt-1">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("Prompt Template", "定时指令模板")}
+                  </h3>
+                  <p className="whitespace-pre-wrap rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed text-foreground">
+                    {schedule.promptTemplate}
+                  </p>
+                </section>
+
+                {/* Schedule Policy & Scope */}
+                <section className="space-y-2.5 py-4">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("Schedule Configuration", "调度配置")}
+                  </h3>
+
+                  <div className="grid gap-2 rounded-lg border border-border bg-card p-3 text-xs sm:grid-cols-2">
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Next Run", "下次执行")}
+                      </div>
+                      <div className="font-mono tabular-nums text-foreground">
+                        {schedule.nextRunAt
+                          ? `${formatShortTimestamp(schedule.nextRunAt)} (${formatRelativeTime(schedule.nextRunAt)})`
+                          : "-"}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Last Run", "上次执行")}
+                      </div>
+                      <div className="font-mono tabular-nums text-foreground">
+                        {schedule.lastRunAt
+                          ? `${formatShortTimestamp(schedule.lastRunAt)} (${formatRelativeTime(schedule.lastRunAt)})`
+                          : t("Never", "尚未执行")}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Project Scope", "项目范围")}
+                      </div>
+                      <div className="font-mono text-foreground">{scopeMode}</div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Concurrency / Misfire", "并发 / 错峰策略")}
+                      </div>
+                      <div className="font-mono text-foreground">
+                        {schedule.concurrencyPolicy} / {schedule.misfirePolicy}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("Agent & Model", "智能体与模型")}
+                      </div>
+                      <div>
+                        <ScheduleExecutorBadge
+                          selection={executorSpecToSelection(schedule.executorOverride)}
+                          entries={executorCtx.entries}
+                          systemDefaultSelection={executorCtx.systemDefaultSelection}
+                          fallbackEntry={executorCtx.fallbackEntry}
+                          fallbackModel={executorCtx.fallbackModel}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      size="sm"
+                      variant={
+                        executorSpecToSchedulePermission(schedule.executorOverride) ===
+                        "full-access"
+                          ? "success"
+                          : "warning"
+                      }
+                    >
+                      {t("Permission:", "权限:")}{" "}
+                      {formatSchedulePermissionLabel(
+                        executorSpecToSchedulePermission(schedule.executorOverride),
+                        t,
+                      )}
+                    </Badge>
+                    <Badge
+                      size="sm"
+                      variant={schedule.inheritBotMemory !== false ? "success" : "outline"}
+                    >
+                      {schedule.inheritBotMemory !== false
+                        ? t("Memory: Inherited", "记忆: 动态继承")
+                        : t("Memory: Off", "记忆: 关闭")}
+                    </Badge>
+                    <Badge
+                      size="sm"
+                      variant={schedule.inheritBotSkills !== false ? "success" : "outline"}
+                    >
+                      {schedule.inheritBotSkills !== false
+                        ? t("Skills: Inherited", "技能: 动态继承")
+                        : t("Skills: Off", "技能: 关闭")}
+                    </Badge>
+                    {schedule.filterTags && schedule.filterTags.length > 0 ? (
+                      <Badge size="sm" variant="secondary">
+                        {t("Tags:", "标签:")} {schedule.filterTags.join(", ")}
+                      </Badge>
+                    ) : null}
+                    {schedule.targetProjectIds.length > 0 ? (
+                      <Badge size="sm" variant="secondary">
+                        {t("Projects:", "指定项目:")}{" "}
+                        {schedule.targetProjectIds
+                          .map((id) => projectsById.get(id)?.name ?? id)
+                          .join(", ")}
+                      </Badge>
+                    ) : null}
+                  </div>
+                </section>
+
+                {/* Recent Execution Records */}
+                <section className="space-y-2.5 py-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      {t("Execution History", "执行记录")}
+                    </h3>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {occurrences.length}
+                    </span>
+                  </div>
+
+                  {occurrences.length === 0 ? (
+                    <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                      {t(
+                        "No execution records yet. Click Run Now to trigger immediately.",
+                        "暂无执行记录。点击「立即触发」可手动执行一次。",
+                      )}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
+                      {occurrences.map((occ) => (
+                        <div
+                          key={occ.id}
+                          className="flex flex-wrap items-start justify-between gap-2.5 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <OccurrenceStatusBadge status={occ.status} />
+                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {formatShortTimestamp(occ.scheduledAt)}
+                              </span>
+                              {occ.completedAt ? (
+                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                  → {formatShortTimestamp(occ.completedAt)}
+                                </span>
+                              ) : null}
+                              {occ.resolvedProjectIds && occ.resolvedProjectIds.length > 0 ? (
+                                <Badge size="sm" variant="secondary">
+                                  {t(
+                                    `${occ.resolvedProjectIds.length} projects`,
+                                    `${occ.resolvedProjectIds.length} 个项目`,
+                                  )}
+                                </Badge>
+                              ) : null}
+                            </div>
+
+                            {occ.contextSummary ? (
+                              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                                {occ.contextSummary}
+                              </p>
+                            ) : null}
+
+                            {occ.error ? (
+                              <p className="text-[11px] leading-relaxed text-destructive-foreground">
+                                {localizeBotvisError(occ.error, locale)}
+                              </p>
+                            ) : null}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
                             <Button
                               size="xs"
                               variant="outline"
-                              onClick={() => openBotvisTaskDrawer(occ.rootTaskId)}
+                              onClick={() => {
+                                void (async () => {
+                                  const existingConvId = occ.rootTaskId
+                                    ? buildScheduleChildConversationId(occ.rootTaskId)
+                                    : null;
+                                  if (
+                                    existingConvId &&
+                                    schedule?.botId &&
+                                    conversations.some((c) => c.id === existingConvId)
+                                  ) {
+                                    setBotvisSettingsOpen(false);
+                                    setBotvisWorkspaceMode("bot");
+                                    setBotvisDraftConversation(schedule.botId, false);
+                                    selectBotvisBot(schedule.botId);
+                                    selectBotvisConversation(schedule.botId, existingConvId);
+                                    closeBotvisScheduleDrawer();
+                                    void navigate({ to: "/$", params: { _splat: "botvis" } });
+                                    return;
+                                  }
+                                  try {
+                                    const ensured = await api.ensureScheduleOccurrenceSession(
+                                      occ.id,
+                                    );
+                                    upsertBotvisConversation(ensured.conversation);
+                                    bumpBotvisEventVersion();
+                                    setBotvisSettingsOpen(false);
+                                    setBotvisWorkspaceMode("bot");
+                                    setBotvisDraftConversation(ensured.botId, false);
+                                    selectBotvisBot(ensured.botId);
+                                    selectBotvisConversation(
+                                      ensured.botId,
+                                      ensured.conversation.id,
+                                    );
+                                    closeBotvisScheduleDrawer();
+                                    void navigate({ to: "/$", params: { _splat: "botvis" } });
+                                  } catch {
+                                    if (occ.rootTaskId) openBotvisTaskDrawer(occ.rootTaskId);
+                                  }
+                                })();
+                              }}
                             >
-                              <ExternalLinkIcon className="size-3" />
-                              {t("View Task", "查看任务")}
+                              <MessageSquareIcon className="size-3" />
+                              {t("Session", "查看会话")}
                             </Button>
-                          ) : null}
+                            {occ.rootTaskId ? (
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => openBotvisTaskDrawer(occ.rootTaskId)}
+                              >
+                                <ExternalLinkIcon className="size-3" />
+                                {t("View Task", "查看任务")}
+                              </Button>
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
-          ) : null}
-        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            ) : null}
+          </div>
+        </SessionErrorBoundary>
       </SheetPopup>
     </Sheet>
   );

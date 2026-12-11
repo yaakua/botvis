@@ -151,6 +151,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	if opts.Cfg.DevURL != "" {
 		stageLabel = "Dev"
 	}
+	appVersion := opts.AssetHandler.AppVersion()
 	appTitle := fmt.Sprintf("Botvis (%s)", stageLabel)
 
 	var mainWin *application.WebviewWindow
@@ -158,6 +159,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	var trayMu sync.Mutex
 	trayUnreadManaged := false
 	lastTrayStatus := trayStatusIdle
+	var currentTrayState TrayUnreadState
+	currentMenuState := ApplicationMenuState{
+		Version:      appVersion,
+		UpdateAction: menuUpdateActionCheck,
+	}
 
 	var runningTasksMu sync.RWMutex
 	var runningTasksState RunningTasksState
@@ -177,7 +183,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	var app *application.App
 	app = application.New(application.Options{
 		Name:        "Botvis",
-		Description: "Bot-first multi-agent project management console",
+		Description: fmt.Sprintf("Version %s (%s)\nBot-first multi-agent project management console", appVersion, stageLabel),
 		Icon:        assets.AppIcon,
 		Logger:      logger,
 		Mac: application.MacOptions{
@@ -295,6 +301,57 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.navigate(%s);", string(encoded)))
 	}
 
+	showAboutDialog := func(title string, message string) {
+		go func() {
+			dlg := app.Dialog.Info().
+				SetTitle(title).
+				SetMessage(message)
+			if mainWin != nil && mainWin.IsVisible() {
+				dlg.AttachToWindow(mainWin)
+			}
+			dlg.Show()
+		}()
+	}
+
+	triggerUpdateAction := func(actionKind string) {
+		eventName := menuUpdateActionEventName(actionKind)
+		if eventName == "" {
+			return
+		}
+		if mainWin != nil {
+			showMainWindow()
+			emitMenuAction(eventName)
+			return
+		}
+		if mgr := opts.AssetHandler.Updater(); mgr != nil {
+			go func() {
+				switch actionKind {
+				case menuUpdateActionDownload:
+					_ = mgr.DownloadUpdate(ctx)
+				case menuUpdateActionInstall:
+					_ = mgr.InstallUpdate(ctx, "")
+				case menuUpdateActionCheck:
+					_ = mgr.CheckForUpdate(ctx)
+				}
+			}()
+		}
+	}
+
+	menuCallbacks := applicationMenuCallbacks{
+		EmitMenuAction: emitMenuAction,
+		NavigateRoute:  navigateRoute,
+		ShowAbout:      showAboutDialog,
+		TriggerUpdate:  triggerUpdateAction,
+	}
+
+	openAboutSettings := func() {
+		navigateRoute("/settings/about")
+	}
+
+	currentTrayUpdateSection := func(menuState ApplicationMenuState) *trayUpdateMenuSection {
+		return buildTrayUpdateMenuSection(menuState, appVersion, stageLabel, openAboutSettings, triggerUpdateAction)
+	}
+
 	opts.AssetHandler.SetNativeHooks(NativeShellHooks{
 		PickFolder: func(_ context.Context, initialPath string) (string, error) {
 			dlg := app.Dialog.OpenFile().
@@ -399,15 +456,28 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		SetTrayUnreadState: func(state TrayUnreadState) {
 			trayMu.Lock()
 			trayUnreadManaged = true
+			currentTrayState = state
 			currentTray := tray
 			prevStatus := lastTrayStatus
+			menuState := currentMenuState
 			trayMu.Unlock()
-			nextStatus := applyTrayUnreadState(app, currentTray, state, showMainWindow, openTrayUnreadItem, app.Quit)
+			nextStatus := applyTrayUnreadState(app, currentTray, state, currentTrayUpdateSection(menuState), showMainWindow, openTrayUnreadItem, app.Quit)
 			if currentTray != nil && nextStatus != prevStatus {
 				trayMu.Lock()
 				lastTrayStatus = nextStatus
 				trayMu.Unlock()
 				applyTrayIconForStatus(currentTray, nextStatus, runtime.GOOS, app.Env.IsDarkMode())
+			}
+		},
+		SetApplicationMenuState: func(state ApplicationMenuState) {
+			trayMu.Lock()
+			currentMenuState = state
+			currentTray := tray
+			trayState := currentTrayState
+			trayMu.Unlock()
+			app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, state, appVersion, stageLabel, menuCallbacks))
+			if currentTray != nil {
+				currentTray.SetMenu(buildTrayMenu(app, trayState, currentTrayUpdateSection(state), showMainWindow, openTrayUnreadItem, app.Quit))
 			}
 		},
 		SetRunningTasksState: func(state RunningTasksState) {
@@ -541,8 +611,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 	})
 
-	tray = setupSystemTray(app, showMainWindow, openTrayUnreadItem)
-	app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, emitMenuAction, navigateRoute))
+	tray = setupSystemTray(app, currentTrayUpdateSection(currentMenuState), showMainWindow, openTrayUnreadItem)
+	app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, currentMenuState, appVersion, stageLabel, menuCallbacks))
 
 	go func() {
 		<-ctx.Done()
@@ -612,13 +682,14 @@ func configureSystemTrayIcon(tray systemTrayIconSetter, goos string, isDarkMode 
 
 func setupSystemTray(
 	app *application.App,
+	updates *trayUpdateMenuSection,
 	onShow func(),
 	onOpenItem func(TrayUnreadItem),
 ) *application.SystemTray {
 	tray := app.SystemTray.New()
 	configureSystemTrayIcon(tray, runtime.GOOS, app.Env.IsDarkMode())
 	tray.SetTooltip("Botvis")
-	tray.SetMenu(buildTrayMenu(app, TrayUnreadState{}, onShow, onOpenItem, app.Quit))
+	tray.SetMenu(buildTrayMenu(app, TrayUnreadState{}, updates, onShow, onOpenItem, app.Quit))
 	// On macOS, leave clickHandler nil so left-clicking the menu bar icon opens the native
 	// dropdown menu (Wails' systrayPreClick only opens the menu on left-click when clickHandler == nil).
 	if runtime.GOOS != "darwin" {
@@ -629,143 +700,6 @@ func setupSystemTray(
 		})
 	}
 	return tray
-}
-
-func buildApplicationMenu(
-	app *application.App,
-	win *application.WebviewWindow,
-	emitMenuAction func(string),
-	navigateRoute func(string),
-) *application.Menu {
-	root := app.Menu.New()
-
-	if runtime.GOOS == "darwin" {
-		appMenu := root.AddSubmenu("Botvis")
-		appMenu.AddRole(application.About)
-		appMenu.AddSeparator()
-		appMenu.Add("Settings...").
-			SetAccelerator("CmdOrCtrl+,").
-			OnClick(func(_ *application.Context) {
-				emitMenuAction("open-settings")
-				navigateRoute("/settings")
-			})
-		appMenu.AddSeparator()
-		appMenu.AddRole(application.ServicesMenu)
-		appMenu.AddSeparator()
-		appMenu.AddRole(application.Hide)
-		appMenu.AddRole(application.HideOthers)
-		appMenu.AddRole(application.UnHide)
-		appMenu.AddSeparator()
-		appMenu.AddRole(application.Quit)
-	}
-
-	fileMenu := root.AddSubmenu("File")
-	if runtime.GOOS != "darwin" {
-		fileMenu.Add("Settings...").
-			SetAccelerator("CmdOrCtrl+,").
-			OnClick(func(_ *application.Context) {
-				emitMenuAction("open-settings")
-				navigateRoute("/settings")
-			})
-		fileMenu.AddSeparator()
-	}
-	fileMenu.Add("Close Window").OnClick(func(_ *application.Context) {
-		if win != nil {
-			win.Close()
-		}
-	})
-	if runtime.GOOS != "darwin" {
-		fileMenu.AddRole(application.Quit)
-	}
-
-	editMenu := root.AddSubmenu("Edit")
-	editMenu.AddRole(application.Undo)
-	editMenu.AddRole(application.Redo)
-	editMenu.AddSeparator()
-	editMenu.AddRole(application.Cut)
-	editMenu.AddRole(application.Copy)
-	editMenu.AddRole(application.Paste)
-	editMenu.Add("Paste as Text").
-		SetAccelerator("CmdOrCtrl+Shift+V").
-		OnClick(func(_ *application.Context) {
-			emitMenuAction("paste-as-text")
-		})
-	editMenu.AddRole(application.Delete)
-	editMenu.AddSeparator()
-	editMenu.AddRole(application.SelectAll)
-
-	viewMenu := root.AddSubmenu("View")
-	viewMenu.Add("Toggle Sidebar").
-		SetAccelerator("CmdOrCtrl+b").
-		OnClick(func(_ *application.Context) {
-			emitMenuAction("sidebar.toggle")
-		})
-	viewMenu.AddSeparator()
-	viewMenu.Add("Reload").
-		SetAccelerator("CmdOrCtrl+r").
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.Reload()
-			}
-		})
-	viewMenu.Add("Force Reload").
-		SetAccelerator("CmdOrCtrl+Shift+r").
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.ForceReload()
-			}
-		})
-	devToolsAccel := "Ctrl+Shift+I"
-	if runtime.GOOS == "darwin" {
-		devToolsAccel = "Alt+Command+I"
-	}
-	viewMenu.Add("Toggle Developer Tools").
-		SetAccelerator(devToolsAccel).
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.OpenDevTools()
-			}
-		})
-	viewMenu.AddSeparator()
-	viewMenu.Add("Actual Size").
-		SetAccelerator("CmdOrCtrl+0").
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.ZoomReset()
-			}
-		})
-	viewMenu.Add("Zoom In").
-		SetAccelerator("CmdOrCtrl+plus").
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.ZoomIn()
-			}
-		})
-	viewMenu.Add("Zoom Out").
-		SetAccelerator("CmdOrCtrl+-").
-		OnClick(func(_ *application.Context) {
-			if win != nil {
-				win.ZoomOut()
-			}
-		})
-	viewMenu.AddSeparator()
-	viewMenu.AddRole(application.ToggleFullscreen)
-
-	navMenu := root.AddSubmenu("Navigate")
-	navMenu.Add("Bots").SetAccelerator("CmdOrCtrl+1").OnClick(func(_ *application.Context) { navigateRoute("/botvis") })
-	navMenu.Add("Inbox").SetAccelerator("CmdOrCtrl+2").OnClick(func(_ *application.Context) { navigateRoute("/inbox") })
-	navMenu.Add("Projects").SetAccelerator("CmdOrCtrl+3").OnClick(func(_ *application.Context) { navigateRoute("/portfolio") })
-	navMenu.Add("Schedules").SetAccelerator("CmdOrCtrl+4").OnClick(func(_ *application.Context) { navigateRoute("/schedules") })
-	navMenu.Add("Accounts").SetAccelerator("CmdOrCtrl+5").OnClick(func(_ *application.Context) { navigateRoute("/accounts") })
-	navMenu.Add("Approvals").SetAccelerator("CmdOrCtrl+6").OnClick(func(_ *application.Context) { navigateRoute("/approvals") })
-	navMenu.AddSeparator()
-	navMenu.Add("Settings").OnClick(func(_ *application.Context) { navigateRoute("/settings") })
-
-	// Use the built-in WindowMenu role so Wails registers [NSApp setWindowsMenu:]
-	// on macOS, enabling native tiling, Move to Display, and window list items.
-	root.AddRole(application.WindowMenu)
-
-	return root
 }
 
 type quitPromptDialogConfig struct {

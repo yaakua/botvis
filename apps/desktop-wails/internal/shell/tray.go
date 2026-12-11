@@ -561,9 +561,28 @@ func appendTrayItemsSection(
 	}
 }
 
+type trayUpdateMenuSection struct {
+	VersionLabel  string
+	OnVersion     func()
+	UpdateLabel   string
+	UpdateEnabled bool
+	OnUpdate      func()
+}
+
 func populateTrayMenu(
 	builder trayMenuBuilder,
 	state TrayUnreadState,
+	onShow func(),
+	onOpenItem func(TrayUnreadItem),
+	onQuit func(),
+) {
+	populateTrayMenuWithUpdates(builder, state, nil, onShow, onOpenItem, onQuit)
+}
+
+func populateTrayMenuWithUpdates(
+	builder trayMenuBuilder,
+	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
 	onShow func(),
 	onOpenItem func(TrayUnreadItem),
 	onQuit func(),
@@ -618,6 +637,16 @@ func populateTrayMenu(
 		}
 	}
 
+	if updates != nil && (strings.TrimSpace(updates.VersionLabel) != "" || strings.TrimSpace(updates.UpdateLabel) != "") {
+		builder.AddSeparator()
+		if v := strings.TrimSpace(updates.VersionLabel); v != "" {
+			builder.AddItem(v, "", nil, updates.OnVersion != nil, updates.OnVersion)
+		}
+		if u := strings.TrimSpace(updates.UpdateLabel); u != "" {
+			builder.AddItem(u, "", nil, updates.UpdateEnabled, updates.OnUpdate)
+		}
+	}
+
 	builder.AddSeparator()
 	builder.AddItem(labels.QuitApp, "", nil, true, onQuit)
 }
@@ -625,12 +654,13 @@ func populateTrayMenu(
 func buildTrayMenu(
 	app *application.App,
 	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
 	onShow func(),
 	onOpenItem func(TrayUnreadItem),
 	onQuit func(),
 ) *application.Menu {
 	menu := app.Menu.New()
-	populateTrayMenu(&wailsTrayMenuBuilder{menu: menu}, state, onShow, onOpenItem, onQuit)
+	populateTrayMenuWithUpdates(&wailsTrayMenuBuilder{menu: menu}, state, updates, onShow, onOpenItem, onQuit)
 	return menu
 }
 
@@ -638,6 +668,7 @@ func applyTrayUnreadState(
 	app *application.App,
 	tray *application.SystemTray,
 	state TrayUnreadState,
+	updates *trayUpdateMenuSection,
 	onShow func(),
 	onOpenItem func(TrayUnreadItem),
 	onQuit func(),
@@ -660,6 +691,6 @@ func applyTrayUnreadState(
 	labels := resolveTrayLabels(state, totalCount, overflowCount, runningCount, runningOverflowCount)
 	tray.SetLabel(resolveTrayBadgeLabel(labels, totalCount, runningCount, failedCount))
 	tray.SetTooltip(labels.Tooltip)
-	tray.SetMenu(buildTrayMenu(app, state, onShow, onOpenItem, onQuit))
+	tray.SetMenu(buildTrayMenu(app, state, updates, onShow, onOpenItem, onQuit))
 	return status
 }
