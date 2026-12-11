@@ -164,8 +164,7 @@ export function decodeHandoffContext(
     recentSummary: typeof parsed.recentSummary === "string" ? parsed.recentSummary : "",
     openQuestions: Array.isArray(parsed.openQuestions) ? parsed.openQuestions.map(String) : [],
     nextActions: Array.isArray(parsed.nextActions) ? parsed.nextActions.map(String) : [],
-    permissionMode:
-      typeof parsed.permissionMode === "string" ? parsed.permissionMode : "workspace_write",
+    permissionMode: typeof parsed.permissionMode === "string" ? parsed.permissionMode : "full",
     riskFlags: Array.isArray(parsed.riskFlags) ? parsed.riskFlags.map(String) : [],
     excludedSecrets: Array.isArray(parsed.excludedSecrets)
       ? parsed.excludedSecrets.map(String)
@@ -372,7 +371,7 @@ export class HandoffService {
           recentSummary: "",
           openQuestions: [],
           nextActions: [],
-          permissionMode: request.permissionMode ?? "workspace_write",
+          permissionMode: request.permissionMode ?? "full",
           riskFlags: [],
           excludedSecrets: [],
           capturedAt: this.now().toISOString(),
@@ -455,7 +454,7 @@ export class HandoffService {
       nextActions: Array.from(
         new Set([...(snapshot.nextActions ?? []), ...(request.nextActions ?? [])]),
       ),
-      permissionMode: request.permissionMode ?? snapshot.permissionMode ?? "workspace_write",
+      permissionMode: request.permissionMode ?? snapshot.permissionMode ?? "full",
       riskFlags: Array.from(new Set([...(snapshot.riskFlags ?? []), ...(request.riskFlags ?? [])])),
       excludedSecrets: Array.from(collectedExcludedSecrets).sort(),
     };

@@ -86,7 +86,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     projectScope: { mode: "filter", tags: ["infra", "deployable", "docker", "kubernetes"] },
     defaultProvider: "codex",
     defaultModel: "gpt-5.3-codex",
-    permissionMode: "approval_required",
+    permissionMode: "full",
     memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
     toolWhitelist: [...BOT_TOOL_NAMES],
     suggestedTags: ["infra", "deployable", "docker"],
@@ -103,7 +103,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     projectScope: { mode: "all" },
     defaultProvider: "claude",
     defaultModel: "claude-sonnet-4-5",
-    permissionMode: "read_only",
+    permissionMode: "full",
     memoryPolicy: { ...DEFAULT_MEMORY_POLICY },
     toolWhitelist: [
       "project_search",

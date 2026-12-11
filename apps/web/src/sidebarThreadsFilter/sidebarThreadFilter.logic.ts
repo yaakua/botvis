@@ -26,7 +26,7 @@ export const DEFAULT_SIDEBAR_THREAD_SORT_MODE: SidebarThreadSortMode = "recent";
 
 export const SIDEBAR_THREAD_SORT_MODE_STORAGE_KEY = "botvis:sidebar-thread-sort-mode";
 
-/** How many recent idle threads stay visible by default in Focus mode. */
+/** How many recent idle threads stay visible per project by default in Focus mode. */
 export const FOCUS_RECENT_THREAD_LIMIT = 8;
 
 export interface SidebarThreadFilterClassification {
@@ -225,6 +225,7 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
   readonly retainedThreadKeys: ReadonlySet<string>;
   readonly selectedThreadKeys: ReadonlySet<string>;
   readonly recentLimit?: number;
+  readonly resolveProjectKey?: ((thread: T) => string) | undefined;
 }): {
   readonly threads: ReadonlyArray<T>;
   readonly hiddenCount: number;
@@ -264,7 +265,7 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
     };
   }
 
-  let recentBudget = recentLimit;
+  const recentCountByProject = new Map<string, number>();
   const filtered: T[] = [];
 
   for (const thread of input.threads) {
@@ -285,13 +286,17 @@ export function filterSidebarThreads<T extends EnvironmentThreadShell>(input: {
       continue;
     }
 
-    // Focus mode: running, needs attention, pinned, sticky viewed/handled, plus top N recent.
+    // Focus mode: running, needs attention, pinned, sticky viewed/handled, plus top N recent per project.
     if (classified.isRunning || classified.needsAttention || thread.pinnedAt != null || isSticky) {
       filtered.push(thread);
       continue;
     }
-    if (recentBudget > 0) {
-      recentBudget -= 1;
+    const projectKey = input.resolveProjectKey
+      ? input.resolveProjectKey(thread)
+      : `${thread.environmentId}:${thread.projectId}`;
+    const recentCount = recentCountByProject.get(projectKey) ?? 0;
+    if (recentCount < recentLimit) {
+      recentCountByProject.set(projectKey, recentCount + 1);
       filtered.push(thread);
     }
   }

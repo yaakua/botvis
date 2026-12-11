@@ -610,6 +610,16 @@ function useSidebarThreads(input: {
     snoozedThreads,
     settledThreads,
   } = partition;
+  const projectKeyByMemberRef =
+    folderGroups === null
+      ? null
+      : new Map(
+          folderGroups.flatMap((group) =>
+            group.memberProjectRefs.map(
+              (ref) => [`${ref.environmentId}:${ref.projectId}`, group.projectKey] as const,
+            ),
+          ),
+        );
   const activeFilterResult =
     threadFilter !== null
       ? filterSidebarThreads({
@@ -620,6 +630,12 @@ function useSidebarThreads(input: {
           routeRowThreadKey,
           retainedThreadKeys: threadFilter.retainedThreadKeys,
           selectedThreadKeys,
+          resolveProjectKey:
+            projectKeyByMemberRef !== null
+              ? (thread) =>
+                  projectKeyByMemberRef.get(`${thread.environmentId}:${thread.projectId}`) ??
+                  `${thread.environmentId}:${thread.projectId}`
+              : undefined,
         })
       : {
           threads: unfilteredActiveThreads,

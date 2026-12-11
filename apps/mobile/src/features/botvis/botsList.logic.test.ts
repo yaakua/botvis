@@ -12,6 +12,7 @@ import {
   deleteBotGroup,
   extractLatestThreadMessagePreview,
   extractLiveTurnProgressPreview,
+  findCachedHostThreadForConversation,
   formatBotPreviewText,
   isBotCompletionUnread,
   mergeBotsWithLiveThreads,
@@ -22,6 +23,7 @@ import {
   resolveBotRowPreview,
   resolveBotRowStatus,
   resolveMarkReadTimestamp,
+  selectPreferredBotConversation,
   toggleBotGroupCollapsed,
 } from "./botsList.logic";
 import type { BotRosterItem } from "./types";
@@ -610,5 +612,110 @@ describe("live Bot preview resolution", () => {
     expect(normalized.groups.map((g) => g.id)).toEqual(["l1", "l2"]);
     expect(normalized.botGroupById).toEqual({ b1: "l2" });
     expect(normalized.botOrder).toEqual(["b1", "b2"]);
+  });
+});
+
+describe("selectPreferredBotConversation & findCachedHostThreadForConversation", () => {
+  const envId = "env-1" as EnvironmentId;
+
+  it("prefers a conversation whose live host thread has pending approvals or user input over a newer idle conversation", () => {
+    const convNew = {
+      id: "conv-new",
+      updatedAt: "2026-12-10T12:00:00.000Z",
+      createdAt: "2026-12-10T11:00:00.000Z",
+    };
+    const convPending = {
+      id: "conv-pending",
+      updatedAt: "2026-12-10T10:00:00.000Z",
+      createdAt: "2026-12-10T09:00:00.000Z",
+    };
+
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-new",
+        title: "New",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-pending",
+        title: "Pending",
+        updatedAt: "2026-12-10T10:00:00.000Z",
+        hasPendingUserInput: true,
+      }),
+    ];
+
+    const selected = selectPreferredBotConversation({
+      environmentId: envId,
+      conversations: [convNew, convPending],
+      threads,
+    });
+
+    expect(selected?.conversation.id).toBe("conv-pending");
+    expect(selected?.cachedThread?.id).toBe("botvis:conv:conv-pending");
+  });
+
+  it("prefers a running conversation over a newer idle conversation when none need attention", () => {
+    const convIdle = {
+      id: "conv-idle",
+      updatedAt: "2026-12-10T12:00:00.000Z",
+      createdAt: "2026-12-10T11:00:00.000Z",
+    };
+    const convRunning = {
+      id: "conv-running",
+      updatedAt: "2026-12-10T11:00:00.000Z",
+      createdAt: "2026-12-10T10:00:00.000Z",
+    };
+
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-idle",
+        title: "Idle",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-running",
+        title: "Running",
+        updatedAt: "2026-12-10T11:00:00.000Z",
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+    ];
+
+    const selected = selectPreferredBotConversation({
+      environmentId: envId,
+      conversations: [convIdle, convRunning],
+      threads,
+    });
+
+    expect(selected?.conversation.id).toBe("conv-running");
+    expect(selected?.cachedThread?.id).toBe("botvis:conv:conv-running");
+  });
+
+  it("matches reset-suffixed host threads and ignores archived or other-environment threads", () => {
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-1",
+        title: "Conv 1",
+        updatedAt: "2026-12-10T09:00:00.000Z",
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-1:r2",
+        title: "Conv 1 r2",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      }),
+      makeBotThread({
+        environmentId: "env-2" as EnvironmentId,
+        id: "botvis:conv:conv-1:r3",
+        title: "Conv 1 r3",
+        updatedAt: "2026-12-10T13:00:00.000Z",
+        hasPendingApprovals: true,
+      }),
+    ];
+
+    const matched = findCachedHostThreadForConversation({
+      environmentId: envId,
+      conversationId: "conv-1",
+      threads,
+    });
+    expect(matched?.id).toBe("botvis:conv:conv-1:r2");
   });
 });

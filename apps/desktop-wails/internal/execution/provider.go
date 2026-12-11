@@ -491,7 +491,7 @@ func (p *LocalCLIProvider) executeLocalRun(ctx context.Context, req ProviderRunR
 		permMode = sanitizedHandoff.PermissionMode
 	}
 	if permMode == "" {
-		permMode = "workspace_write"
+		permMode = "full"
 	}
 
 	st := &internalRunState{
@@ -813,7 +813,7 @@ func (p *LocalCLIProvider) SnapshotContext(ctx context.Context, runID string) Co
 			RecentSummary:      fmt.Sprintf("No in-memory provider state for run %s", runID),
 			OpenQuestions:      []string{},
 			NextActions:        []string{},
-			PermissionMode:     "workspace_write",
+			PermissionMode:     "full",
 			RiskFlags:          []string{},
 			ExcludedSecrets:    []string{},
 			CapturedAt:         nowISO,

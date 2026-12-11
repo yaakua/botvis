@@ -244,3 +244,31 @@ export interface ScheduleOccurrence {
   status: ScheduleOccurrenceStatus;
   error?: string | null | undefined;
 }
+
+export interface BotInboxTask {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string | null | undefined;
+  readonly status: TaskStatus;
+  readonly needsAction: boolean;
+  readonly assignedBotId: string | null;
+  readonly primaryProjectId: string | null;
+  readonly scope?: string | undefined;
+  readonly priority?: string | undefined;
+  readonly updatedAt: string;
+  readonly createdAt?: string | undefined;
+  readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+}
+
+export type BotBatchTaskAction = "mark_read" | "retry" | "cancel" | "dismiss_attention";
+
+export interface BotApprovalRequest {
+  readonly id: string;
+  readonly taskId: string;
+  readonly botId?: string | null | undefined;
+  readonly action: string;
+  readonly summary: string;
+  readonly status: "pending" | "approved" | "rejected";
+  readonly riskLevel?: string | undefined;
+  readonly createdAt: string;
+}

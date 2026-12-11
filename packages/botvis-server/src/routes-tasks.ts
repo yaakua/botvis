@@ -43,6 +43,7 @@ import {
   reconcileBotvisTasksForConversation,
   retryBotvisChatMessage,
   retryBotvisTaskSession,
+  syncBotReadWatermarkToHostThreads,
 } from "./chatBridge.ts";
 import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import {
@@ -325,19 +326,52 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     });
   }),
 
-  defineBotvisRoute("bots.read", "POST", BOTVIS_HTTP_ROUTES.botRead, async (ctx) => {
-    const botId = requireParam(ctx.params, "botId");
-    const body = ctx.readBody<{ readAt?: unknown; unread?: unknown }>();
-    const readAt = typeof body.readAt === "string" ? body.readAt : undefined;
-    if (readAt !== undefined && Number.isNaN(Date.parse(readAt))) {
-      throw new ValidationError("Field 'readAt' must be a valid ISO timestamp");
-    }
-    const unread = body.unread === true;
-    const res = ctx.cp.markBotRead(botId, {
-      ...(readAt !== undefined ? { readAt } : {}),
-      unread,
-    });
-    return jsonResponse(res, 200);
+  defineHttpRouteContribution({
+    id: "bots.read",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.botRead,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+      const rawText = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+      const outcome = yield* Effect.gen(function* () {
+        const botId = requireParam(params, "botId");
+        const body = (rawText.trim() ? parseJsonString(rawText) : {}) as {
+          readAt?: unknown;
+          unread?: unknown;
+        };
+        const readAt = typeof body.readAt === "string" ? body.readAt : undefined;
+        if (readAt !== undefined && Number.isNaN(Date.parse(readAt))) {
+          return yield* Effect.fail(
+            new ValidationError("Field 'readAt' must be a valid ISO timestamp"),
+          );
+        }
+        const unread = body.unread === true;
+        const res = cp.markBotRead(botId, {
+          ...(readAt !== undefined ? { readAt } : {}),
+          unread,
+        });
+        yield* syncBotReadWatermarkToHostThreads(cp, botId, {
+          readAt: res.lastReadAt ?? readAt,
+          unread,
+        });
+        return jsonResponse(res, 200);
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
   }),
 
   defineBotvisRoute("bots.activity", "GET", BOTVIS_HTTP_ROUTES.botActivity, ({ cp, params }) =>

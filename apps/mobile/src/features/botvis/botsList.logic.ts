@@ -1120,3 +1120,106 @@ export function partitionBotsForSidebar<
     ungroupedEntries,
   };
 }
+
+function compareThreadsForConversation(
+  a: EnvironmentThreadShell,
+  b: EnvironmentThreadShell,
+): number {
+  const aAttention = a.hasPendingApprovals || a.hasPendingUserInput ? 1 : 0;
+  const bAttention = b.hasPendingApprovals || b.hasPendingUserInput ? 1 : 0;
+  if (aAttention !== bAttention) return bAttention - aAttention;
+  const aRunning = isThreadStatusRunning(a.runtime?.status) ? 1 : 0;
+  const bRunning = isThreadStatusRunning(b.runtime?.status) ? 1 : 0;
+  if (aRunning !== bRunning) return bRunning - aRunning;
+  const aMs = parseTimestampMs(a.updatedAt);
+  const bMs = parseTimestampMs(b.updatedAt);
+  const safeA = Number.isNaN(aMs) ? 0 : aMs;
+  const safeB = Number.isNaN(bMs) ? 0 : bMs;
+  if (safeA !== safeB) return safeB - safeA;
+  return String(b.id).localeCompare(String(a.id));
+}
+
+/**
+ * Finds the best live host thread in `threads` for a given Bot conversation.
+ * Prefers threads with pending approvals/user input, then running threads, then newest updatedAt.
+ */
+export function findCachedHostThreadForConversation(input: {
+  readonly environmentId: EnvironmentId;
+  readonly conversationId: string;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+}): EnvironmentThreadShell | null {
+  let best: EnvironmentThreadShell | null = null;
+  for (const thread of input.threads) {
+    if (thread.environmentId !== input.environmentId) continue;
+    if (!isListedBotHostThread(thread)) continue;
+    if (extractBotConversationIdFromThreadId(thread.id) !== input.conversationId) continue;
+    if (best === null || compareThreadsForConversation(thread, best) < 0) {
+      best = thread;
+    }
+  }
+  return best;
+}
+
+export interface PreferredBotConversationSelection<TConv extends Pick<Conversation, "id">> {
+  readonly conversation: TConv;
+  readonly cachedThread: EnvironmentThreadShell | null;
+}
+
+/**
+ * Selects which conversation to open when tapping a Bot:
+ * 1. Any conversation whose live host thread has pending approvals or user input.
+ * 2. Any conversation whose live host thread is currently running.
+ * 3. Otherwise the newest conversation in `conversations`.
+ */
+export function selectPreferredBotConversation<
+  TConv extends Pick<Conversation, "id" | "updatedAt" | "createdAt">,
+>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly conversations: ReadonlyArray<TConv>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+}): PreferredBotConversationSelection<TConv> | null {
+  if (input.conversations.length === 0) {
+    return null;
+  }
+
+  const threadByConvId = new Map<string, EnvironmentThreadShell>();
+  for (const thread of input.threads) {
+    if (thread.environmentId !== input.environmentId) continue;
+    if (!isListedBotHostThread(thread)) continue;
+    const convId = extractBotConversationIdFromThreadId(thread.id);
+    if (!convId) continue;
+    const existing = threadByConvId.get(convId);
+    if (!existing || compareThreadsForConversation(thread, existing) < 0) {
+      threadByConvId.set(convId, thread);
+    }
+  }
+
+  const sorted = [...input.conversations].sort((a, b) => {
+    const aMs = parseTimestampMs(a.updatedAt || a.createdAt);
+    const bMs = parseTimestampMs(b.updatedAt || b.createdAt);
+    const safeA = Number.isNaN(aMs) ? 0 : aMs;
+    const safeB = Number.isNaN(bMs) ? 0 : bMs;
+    if (safeA !== safeB) return safeB - safeA;
+    return a.id.localeCompare(b.id);
+  });
+
+  for (const conversation of sorted) {
+    const thread = threadByConvId.get(conversation.id) ?? null;
+    if (thread && (thread.hasPendingApprovals || thread.hasPendingUserInput)) {
+      return { conversation, cachedThread: thread };
+    }
+  }
+
+  for (const conversation of sorted) {
+    const thread = threadByConvId.get(conversation.id) ?? null;
+    if (thread && isThreadStatusRunning(thread.runtime?.status)) {
+      return { conversation, cachedThread: thread };
+    }
+  }
+
+  const newest = sorted[0]!;
+  return {
+    conversation: newest,
+    cachedThread: threadByConvId.get(newest.id) ?? null,
+  };
+}

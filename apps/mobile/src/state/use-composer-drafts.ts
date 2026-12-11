@@ -1727,6 +1727,7 @@ export function clearComposerDraftContentState(
   draftKey: string,
   options?: {
     readonly clearModelSelection?: boolean;
+    readonly clearRuntimeMode?: boolean;
     readonly clearWorkspaceSelection?: boolean;
   },
 ): Record<string, ComposerDraft> {
@@ -1738,6 +1739,7 @@ export function clearComposerDraftContentState(
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
+    runtimeMode,
     workspaceSelection,
     project: _project,
     ...retained
@@ -1745,6 +1747,7 @@ export function clearComposerDraftContentState(
   const draft = {
     ...retained,
     ...(options?.clearModelSelection || modelSelection === undefined ? {} : { modelSelection }),
+    ...(options?.clearRuntimeMode || runtimeMode === undefined ? {} : { runtimeMode }),
     ...(options?.clearWorkspaceSelection || workspaceSelection === undefined
       ? {}
       : { workspaceSelection }),
@@ -1990,6 +1993,7 @@ export function clearComposerDraftContent(
   draftKey: string,
   options?: {
     readonly clearModelSelection?: boolean;
+    readonly clearRuntimeMode?: boolean;
     readonly clearWorkspaceSelection?: boolean;
     // Defer sweeping during enqueue; rollback can briefly remove ownership before restoring attachments.
     readonly deferAttachmentCleanup?: boolean;

@@ -28,6 +28,9 @@ import {
   updateDemoSchedule,
 } from "./demoWorkspace";
 import type {
+  BotApprovalRequest,
+  BotBatchTaskAction,
+  BotInboxTask,
   BotMemoryPolicy,
   BotProfile,
   BotProjectsResponse,
@@ -41,6 +44,7 @@ import type {
   ProjectInstance,
   Schedule,
   ScheduleOccurrence,
+  TaskStatus,
 } from "./types";
 
 const BOTVIS_HTTP_BASE_PATH = "/api/extensions/botvis.core";
@@ -697,5 +701,129 @@ export const botvisMobileApi = {
         typeof raw.awaitingConfirmation === "boolean" ? raw.awaitingConfirmation : undefined,
       taskId: typeof raw.taskId === "string" ? raw.taskId : undefined,
     };
+  },
+
+  async listInboxTasks(
+    environmentId: EnvironmentId,
+    filter?: {
+      readonly botId?: string | undefined;
+      readonly needsActionOnly?: boolean | undefined;
+    },
+  ): Promise<BotInboxTask[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return [];
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/tasks/inbox`, {
+        botId: filter?.botId,
+        needsActionOnly: filter?.needsActionOnly ? "true" : undefined,
+      }),
+      method: "GET",
+    });
+    return unwrapArray<Record<string, unknown>>(raw, "tasks", "inbox").map((item) => {
+      const status = (typeof item.status === "string" ? item.status : "queued") as TaskStatus;
+      const needsAction =
+        typeof item.needsAction === "boolean"
+          ? item.needsAction
+          : status === "needs_user" ||
+            status === "approval" ||
+            status === "blocked" ||
+            status === "failed";
+      const metadata =
+        item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+          ? (item.metadata as Readonly<Record<string, unknown>>)
+          : undefined;
+      return {
+        id: String(item.id ?? ""),
+        title: String(item.title ?? ""),
+        description: typeof item.description === "string" ? item.description : null,
+        status,
+        needsAction,
+        assignedBotId: typeof item.assignedBotId === "string" ? item.assignedBotId : null,
+        primaryProjectId: typeof item.primaryProjectId === "string" ? item.primaryProjectId : null,
+        scope:
+          item.scope === "bot" || item.scope === "project" || item.scope === "cross_project"
+            ? item.scope
+            : undefined,
+        priority: typeof item.priority === "string" ? item.priority : undefined,
+        updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+        metadata,
+      };
+    });
+  },
+
+  async batchTaskAction(
+    environmentId: EnvironmentId,
+    action: BotBatchTaskAction,
+    taskIds: ReadonlyArray<string>,
+    reason?: string,
+  ): Promise<{ readonly succeeded: number; readonly failed: number }> {
+    if (isBotvisDemoEnvironmentId(environmentId) || taskIds.length === 0) {
+      return { succeeded: taskIds.length, failed: 0 };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/tasks/batch`,
+        method: "POST",
+        body: {
+          action,
+          taskIds: [...taskIds],
+          ...(reason ? { reason } : {}),
+        },
+      }),
+    );
+    return {
+      succeeded: Number(raw.succeeded ?? 0),
+      failed: Number(raw.failed ?? 0),
+    };
+  },
+
+  async listApprovals(
+    environmentId: EnvironmentId,
+    filter?: {
+      readonly status?: "pending" | "approved" | "rejected" | undefined;
+      readonly taskId?: string | undefined;
+    },
+  ): Promise<BotApprovalRequest[]> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return [];
+    }
+    const raw = await requestEnvironmentJson<unknown>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/approvals`, {
+        status: filter?.status,
+        taskId: filter?.taskId,
+      }),
+      method: "GET",
+    });
+    return unwrapArray<Record<string, unknown>>(raw, "approvals").map((item) => ({
+      id: String(item.id ?? ""),
+      taskId: String(item.taskId ?? ""),
+      botId: typeof item.botId === "string" ? item.botId : null,
+      action: String(item.action ?? ""),
+      summary: String(item.summary ?? ""),
+      status: item.status === "approved" || item.status === "rejected" ? item.status : "pending",
+      riskLevel: typeof item.riskLevel === "string" ? item.riskLevel : undefined,
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+    }));
+  },
+
+  async decideApproval(
+    environmentId: EnvironmentId,
+    approvalId: string,
+    decision: "approved" | "rejected",
+    note?: string,
+  ): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/approvals/${encodeURIComponent(approvalId)}/decide`,
+      method: "POST",
+      body: {
+        decision,
+        ...(note ? { note } : {}),
+      },
+    });
   },
 };

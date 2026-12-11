@@ -31,9 +31,11 @@ import {
 import {
   type BotLocalReadOverride,
   DEFAULT_BOT_SIDEBAR_PREFERENCES,
+  findCachedHostThreadForConversation,
   isThreadStatusRunning,
   normalizeBotSidebarPreferences,
   resolveMarkReadTimestamp,
+  selectPreferredBotConversation,
 } from "./botsList.logic";
 import { useBotvisMobileLocale, type BotvisMobileLocale } from "./i18n";
 import {
@@ -579,24 +581,12 @@ interface WorkspaceSnapshotData {
   readonly schedules: Schedule[];
 }
 
-interface WorkspaceSnapshotSettledState {
-  readonly environmentId: EnvironmentId | null;
-  readonly version: number;
-  readonly error: string | null;
-}
-
 const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
   environmentId: null,
   bots: [],
   conversations: [],
   projects: [],
   schedules: [],
-};
-
-const EMPTY_SETTLED_STATE: WorkspaceSnapshotSettledState = {
-  environmentId: null,
-  version: -1,
-  error: null,
 };
 
 const snapshotCacheByEnv = new Map<EnvironmentId, WorkspaceSnapshotData>();
@@ -728,6 +718,163 @@ const BOTVIS_SILENT_POLL_INTERVAL_MS = 15_000;
 const BOTVIS_RUNNING_POLL_INTERVAL_MS = 3_000;
 const BOTVIS_SHELL_SYNC_THROTTLE_MS = 350;
 
+interface SharedEnvSnapshotEntry {
+  data: WorkspaceSnapshotData;
+  settledVersion: number;
+  error: string | null;
+  isManualRefreshing: boolean;
+  inFlight: Promise<void> | null;
+  pendingSilentRefresh: boolean;
+  requestSeq: number;
+  attemptedSyncPaths: Map<string, Set<string>>;
+  candidates: ReadonlyArray<WorkspaceProjectSyncCandidate>;
+  subscriberCount: number;
+  pollTimer: ReturnType<typeof setInterval> | null;
+  pollIntervalMs: number | null;
+  unsubscribeAppActive: (() => void) | null;
+  shellSyncTimer: ReturnType<typeof setTimeout> | null;
+  lastShellSignature: string | null;
+  snapshotObj: {
+    readonly data: WorkspaceSnapshotData;
+    readonly settledVersion: number;
+    readonly error: string | null;
+    readonly isManualRefreshing: boolean;
+  };
+}
+
+const EMPTY_SHARED_ENV_SNAPSHOT_VIEW = {
+  data: EMPTY_SNAPSHOT_DATA,
+  settledVersion: -1,
+  error: null as string | null,
+  isManualRefreshing: false,
+};
+
+const sharedEnvSnapshots = new Map<EnvironmentId, SharedEnvSnapshotEntry>();
+const sharedEnvSnapshotListeners = new Set<() => void>();
+
+function notifySharedEnvSnapshotListeners(): void {
+  for (const listener of sharedEnvSnapshotListeners) {
+    listener();
+  }
+}
+
+function subscribeSharedEnvSnapshots(listener: () => void): () => void {
+  sharedEnvSnapshotListeners.add(listener);
+  return () => {
+    sharedEnvSnapshotListeners.delete(listener);
+  };
+}
+
+function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): SharedEnvSnapshotEntry {
+  let entry = sharedEnvSnapshots.get(environmentId);
+  if (!entry) {
+    const cached = snapshotCacheByEnv.get(environmentId) ?? EMPTY_SNAPSHOT_DATA;
+    entry = {
+      data: cached,
+      settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
+      error: null,
+      isManualRefreshing: false,
+      inFlight: null,
+      pendingSilentRefresh: false,
+      requestSeq: 0,
+      attemptedSyncPaths: new Map(),
+      candidates: [],
+      subscriberCount: 0,
+      pollTimer: null,
+      pollIntervalMs: null,
+      unsubscribeAppActive: null,
+      shellSyncTimer: null,
+      lastShellSignature: null,
+      snapshotObj: {
+        data: cached,
+        settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
+        error: null,
+        isManualRefreshing: false,
+      },
+    };
+    sharedEnvSnapshots.set(environmentId, entry);
+  }
+  return entry;
+}
+
+function commitSharedEnvSnapshotEntry(entry: SharedEnvSnapshotEntry): void {
+  entry.snapshotObj = {
+    data: entry.data,
+    settledVersion: entry.settledVersion,
+    error: entry.error,
+    isManualRefreshing: entry.isManualRefreshing,
+  };
+  notifySharedEnvSnapshotListeners();
+}
+
+function runSharedEnvSnapshotFetch(
+  environmentId: EnvironmentId,
+  options: { readonly manual: boolean; readonly targetVersion: number },
+): Promise<void> {
+  const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+  if (entry.inFlight) {
+    if (!options.manual) {
+      entry.pendingSilentRefresh = true;
+    }
+    return entry.inFlight;
+  }
+
+  if (options.manual) {
+    entry.isManualRefreshing = true;
+    commitSharedEnvSnapshotEntry(entry);
+  }
+
+  const promise = (async () => {
+    let manual = options.manual;
+    let targetVersion = options.targetVersion;
+    try {
+      do {
+        entry.pendingSilentRefresh = false;
+        const seq = ++entry.requestSeq;
+        const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
+        const result = await fetchWorkspaceSnapshotResult(
+          environmentId,
+          entry.candidates,
+          entry.attemptedSyncPaths,
+        );
+        if (seq === entry.requestSeq) {
+          if (result.ok) {
+            applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
+            const nextSnapshot: WorkspaceSnapshotData = {
+              environmentId,
+              bots: result.bots,
+              conversations: result.conversations,
+              projects: result.projects,
+              schedules: result.schedules,
+            };
+            entry.data = nextSnapshot;
+            entry.settledVersion = targetVersion;
+            entry.error = null;
+            publishWorkspaceSnapshotCache(nextSnapshot);
+            commitSharedEnvSnapshotEntry(entry);
+          } else if (manual || entry.settledVersion < 0) {
+            entry.settledVersion = targetVersion;
+            entry.error = result.error;
+            commitSharedEnvSnapshotEntry(entry);
+          }
+        }
+        manual = false;
+        targetVersion = refreshVersion;
+      } while (entry.pendingSilentRefresh && entry.subscriberCount > 0);
+    } finally {
+      entry.inFlight = null;
+      entry.pendingSilentRefresh = false;
+      if (entry.isManualRefreshing) {
+        entry.isManualRefreshing = false;
+        commitSharedEnvSnapshotEntry(entry);
+      }
+    }
+  })();
+
+  entry.inFlight = promise;
+  return promise;
+}
+
 export function useBotvisWorkspaceSnapshot(
   environmentId: EnvironmentId | null,
 ): BotvisWorkspaceSnapshot {
@@ -770,16 +917,18 @@ export function useBotvisWorkspaceSnapshot(
       }));
   }, [environmentId, serverConfig?.scratchWorkspaceRoot, workspaceProjects]);
 
-  const candidatesRef = useRef<ReadonlyArray<WorkspaceProjectSyncCandidate>>([]);
-  const versionRef = useRef(version);
-  const attemptedSyncPathsRef = useRef<Map<string, Set<string>>>(new Map());
-  const requestSeqRef = useRef(0);
-  const silentRefreshInFlightRef = useRef(false);
-  const silentRefreshPendingRef = useRef(false);
-  const isMountedRef = useRef(true);
-  const activeEnvironmentIdRef = useRef<EnvironmentId | null>(environmentId);
-  const shellSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastShellSignatureRef = useRef<string | null>(null);
+  const getSharedView = useCallback(
+    () =>
+      environmentId !== null
+        ? getOrCreateSharedEnvSnapshotEntry(environmentId).snapshotObj
+        : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
+    [environmentId],
+  );
+  const sharedView = useSyncExternalStore(
+    subscribeSharedEnvSnapshots,
+    getSharedView,
+    getSharedView,
+  );
 
   const liveBotThreadSignature = useMemo(() => {
     if (environmentId === null) {
@@ -797,81 +946,22 @@ export function useBotvisWorkspaceSnapshot(
     return parts.join("|");
   }, [environmentId, liveThreadShells]);
 
-  const [data, setData] = useState<WorkspaceSnapshotData>(EMPTY_SNAPSHOT_DATA);
-  const [settled, setSettled] = useState<WorkspaceSnapshotSettledState>(EMPTY_SETTLED_STATE);
-  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest workspace project candidates accessible to async snapshot fetch without extra refetches
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest workspace project candidates accessible to shared async snapshot fetch
   useEffect(() => {
-    candidatesRef.current = candidateWorkspaceProjects;
-  }, [candidateWorkspaceProjects]);
+    if (environmentId === null) return;
+    getOrCreateSharedEnvSnapshotEntry(environmentId).candidates = candidateWorkspaceProjects;
+  }, [candidateWorkspaceProjects, environmentId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active refresh version available to stable refresh callback
-  useEffect(() => {
-    versionRef.current = version;
-  }, [version]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot from HTTP API on connect, environment change, or refresh bump
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot once per environment per refresh version
   useEffect(() => {
     if (environmentId === null || !isEnvConnected) {
       return;
     }
-    let cancelled = false;
-    const seq = ++requestSeqRef.current;
-    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
-    void Promise.all([
-      botvisMobileApi.listBots(environmentId),
-      botvisMobileApi.listConversations(environmentId),
-      botvisMobileApi.listProjects(environmentId),
-      botvisMobileApi.listSchedules(environmentId),
-      botvisMobileApi.getBotSidebarPreferences(environmentId),
-    ])
-      .then(async ([bots, conversations, rawProjects, schedules, sidebarPrefs]) => {
-        if (cancelled || seq !== requestSeqRef.current) {
-          return;
-        }
-        applyServerSidebarPreferences(environmentId, sidebarPrefs, prefRev);
-        const syncedProjects = await syncMissingWorkspaceProjectsOnce(
-          environmentId,
-          rawProjects,
-          candidatesRef.current,
-          attemptedSyncPathsRef.current,
-        );
-        if (cancelled || seq !== requestSeqRef.current) {
-          return;
-        }
-        const nextProjects = (syncedProjects ?? rawProjects).filter(
-          (proj) => !isInternalBotvisChatProject(proj),
-        );
-        const nextSnapshot: WorkspaceSnapshotData = {
-          environmentId,
-          bots,
-          conversations: sortConversationsNewestFirst(conversations),
-          projects: nextProjects,
-          schedules,
-        };
-        publishWorkspaceSnapshotCache(nextSnapshot);
-        setData(nextSnapshot);
-        setSettled({
-          environmentId,
-          version,
-          error: null,
-        });
-      })
-      .catch((err) => {
-        if (cancelled || seq !== requestSeqRef.current) {
-          return;
-        }
-        setSettled({
-          environmentId,
-          version,
-          error: formatBotvisError(err),
-        });
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+    if (entry.settledVersion === version && entry.data.environmentId === environmentId) {
+      return;
+    }
+    void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
   }, [environmentId, isEnvConnected, version]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync late-arriving workspace projects once after snapshot loads
@@ -879,144 +969,61 @@ export function useBotvisWorkspaceSnapshot(
     if (
       environmentId === null ||
       !isEnvConnected ||
-      data.environmentId !== environmentId ||
+      sharedView.data.environmentId !== environmentId ||
       candidateWorkspaceProjects.length === 0
     ) {
       return;
     }
+    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
     let cancelled = false;
-    const seq = requestSeqRef.current;
+    const seq = entry.requestSeq;
     void syncMissingWorkspaceProjectsOnce(
       environmentId,
-      data.projects,
+      entry.data.projects,
       candidateWorkspaceProjects,
-      attemptedSyncPathsRef.current,
+      entry.attemptedSyncPaths,
     ).then((synced) => {
-      if (cancelled || !synced || seq !== requestSeqRef.current) {
+      if (cancelled || !synced || seq !== entry.requestSeq) {
         return;
       }
       const nextProjects = synced.filter((proj) => !isInternalBotvisChatProject(proj));
-      setData((prev) =>
-        prev.environmentId === environmentId ? { ...prev, projects: nextProjects } : prev,
-      );
+      if (entry.data.environmentId === environmentId) {
+        entry.data = { ...entry.data, projects: nextProjects };
+        publishWorkspaceSnapshotCache(entry.data);
+        commitSharedEnvSnapshotEntry(entry);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [
-    candidateWorkspaceProjects,
-    data.environmentId,
-    data.projects,
-    environmentId,
-    isEnvConnected,
-  ]);
+  }, [candidateWorkspaceProjects, environmentId, isEnvConnected, sharedView.data.environmentId]);
 
   const refresh = useCallback(async () => {
     if (environmentId === null) {
       return;
     }
-    const targetVersion = versionRef.current;
-    const seq = ++requestSeqRef.current;
-    const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
-    setIsManualRefreshing(true);
-    const result = await fetchWorkspaceSnapshotResult(
-      environmentId,
-      candidatesRef.current,
-      attemptedSyncPathsRef.current,
-    );
-    if (seq === requestSeqRef.current) {
-      if (result.ok) {
-        applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
-        const nextSnapshot: WorkspaceSnapshotData = {
-          environmentId,
-          bots: result.bots,
-          conversations: result.conversations,
-          projects: result.projects,
-          schedules: result.schedules,
-        };
-        publishWorkspaceSnapshotCache(nextSnapshot);
-        setData(nextSnapshot);
-        setSettled({
-          environmentId,
-          version: targetVersion,
-          error: null,
-        });
-      } else {
-        setSettled({
-          environmentId,
-          version: targetVersion,
-          error: result.error,
-        });
-      }
-    }
-    setIsManualRefreshing(false);
-  }, [environmentId]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- track mount lifecycle and active environment so trailing silent refreshes never run after unmount or env switch
-  useEffect(() => {
-    isMountedRef.current = true;
-    activeEnvironmentIdRef.current = environmentId;
-    silentRefreshPendingRef.current = false;
-    return () => {
-      isMountedRef.current = false;
-      if (shellSyncTimerRef.current !== null) {
-        clearTimeout(shellSyncTimerRef.current);
-        shellSyncTimerRef.current = null;
-      }
-    };
+    await runSharedEnvSnapshotFetch(environmentId, {
+      manual: true,
+      targetVersion: refreshVersion,
+    });
   }, [environmentId]);
 
   const silentRefresh = useCallback(async () => {
     if (environmentId === null || !isEnvConnected) {
       return;
     }
-    if (silentRefreshInFlightRef.current) {
-      silentRefreshPendingRef.current = true;
-      return;
-    }
-    silentRefreshInFlightRef.current = true;
-    try {
-      do {
-        silentRefreshPendingRef.current = false;
-        const targetVersion = versionRef.current;
-        const seq = ++requestSeqRef.current;
-        const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
-        const result = await fetchWorkspaceSnapshotResult(
-          environmentId,
-          candidatesRef.current,
-          attemptedSyncPathsRef.current,
-        );
-        if (seq === requestSeqRef.current && result.ok) {
-          applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
-          const nextSnapshot: WorkspaceSnapshotData = {
-            environmentId,
-            bots: result.bots,
-            conversations: result.conversations,
-            projects: result.projects,
-            schedules: result.schedules,
-          };
-          publishWorkspaceSnapshotCache(nextSnapshot);
-          setData(nextSnapshot);
-          setSettled({
-            environmentId,
-            version: targetVersion,
-            error: null,
-          });
-        }
-      } while (
-        silentRefreshPendingRef.current &&
-        isMountedRef.current &&
-        activeEnvironmentIdRef.current === environmentId
-      );
-    } finally {
-      silentRefreshInFlightRef.current = false;
-      silentRefreshPendingRef.current = false;
-    }
+    await runSharedEnvSnapshotFetch(environmentId, {
+      manual: false,
+      targetVersion: refreshVersion,
+    });
   }, [environmentId, isEnvConnected]);
 
   const hasActiveRunningBot = useMemo(() => {
     if (environmentId === null) return false;
-    if (data.environmentId === environmentId && data.bots.some((bot) => bot.running > 0)) {
+    if (
+      sharedView.data.environmentId === environmentId &&
+      sharedView.data.bots.some((bot) => bot.running > 0)
+    ) {
       return true;
     }
     return liveThreadShells.some(
@@ -1027,64 +1034,99 @@ export function useBotvisWorkspaceSnapshot(
         isBotConversationThreadId(thread.id) &&
         isThreadStatusRunning(thread.runtime?.status),
     );
-  }, [data.bots, data.environmentId, environmentId, liveThreadShells]);
+  }, [environmentId, liveThreadShells, sharedView.data.bots, sharedView.data.environmentId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently sync PC read/completion state when app returns to foreground or on periodic active poll
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- share a single foreground & periodic poll timer per environment across all mounted subscribers
   useEffect(() => {
     if (environmentId === null || !isEnvConnected) {
       return;
     }
-    const unsubscribeActive = subscribeAppActive(() => {
-      void silentRefresh();
-    });
+    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+    entry.subscriberCount += 1;
     const pollIntervalMs = hasActiveRunningBot
       ? BOTVIS_RUNNING_POLL_INTERVAL_MS
       : BOTVIS_SILENT_POLL_INTERVAL_MS;
-    const intervalId = setInterval(() => {
-      if (isAppActive()) {
-        void silentRefresh();
-      }
-    }, pollIntervalMs);
-    return () => {
-      unsubscribeActive();
-      clearInterval(intervalId);
-    };
-  }, [environmentId, hasActiveRunningBot, isEnvConnected, silentRefresh]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- silently refresh bot roster when live bot thread shells update (throttled so streaming never starves updates)
+    if (!entry.unsubscribeAppActive) {
+      entry.unsubscribeAppActive = subscribeAppActive(() => {
+        void runSharedEnvSnapshotFetch(environmentId, {
+          manual: false,
+          targetVersion: refreshVersion,
+        });
+      });
+    }
+    if (entry.pollTimer === null || entry.pollIntervalMs !== pollIntervalMs) {
+      if (entry.pollTimer !== null) {
+        clearInterval(entry.pollTimer);
+      }
+      entry.pollIntervalMs = pollIntervalMs;
+      entry.pollTimer = setInterval(() => {
+        if (isAppActive()) {
+          void runSharedEnvSnapshotFetch(environmentId, {
+            manual: false,
+            targetVersion: refreshVersion,
+          });
+        }
+      }, pollIntervalMs);
+    }
+
+    return () => {
+      entry.subscriberCount = Math.max(0, entry.subscriberCount - 1);
+      if (entry.subscriberCount === 0) {
+        if (entry.unsubscribeAppActive) {
+          entry.unsubscribeAppActive();
+          entry.unsubscribeAppActive = null;
+        }
+        if (entry.pollTimer !== null) {
+          clearInterval(entry.pollTimer);
+          entry.pollTimer = null;
+          entry.pollIntervalMs = null;
+        }
+        if (entry.shellSyncTimer !== null) {
+          clearTimeout(entry.shellSyncTimer);
+          entry.shellSyncTimer = null;
+        }
+      }
+    };
+  }, [environmentId, hasActiveRunningBot, isEnvConnected]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- share a single throttled shell-change refresh per environment
   useEffect(() => {
     if (environmentId === null || !isEnvConnected) {
-      lastShellSignatureRef.current = null;
-      if (shellSyncTimerRef.current !== null) {
-        clearTimeout(shellSyncTimerRef.current);
-        shellSyncTimerRef.current = null;
-      }
       return;
     }
+    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
     const scopedSignature = `${environmentId}::${liveBotThreadSignature}`;
-    if (lastShellSignatureRef.current === null) {
-      lastShellSignatureRef.current = scopedSignature;
+    if (entry.lastShellSignature === null) {
+      entry.lastShellSignature = scopedSignature;
       return;
     }
-    if (lastShellSignatureRef.current === scopedSignature) {
+    if (entry.lastShellSignature === scopedSignature) {
       return;
     }
-    lastShellSignatureRef.current = scopedSignature;
-    if (shellSyncTimerRef.current === null) {
-      shellSyncTimerRef.current = setTimeout(() => {
-        shellSyncTimerRef.current = null;
-        void silentRefresh();
+    entry.lastShellSignature = scopedSignature;
+    if (entry.shellSyncTimer === null) {
+      entry.shellSyncTimer = setTimeout(() => {
+        entry.shellSyncTimer = null;
+        void runSharedEnvSnapshotFetch(environmentId, {
+          manual: false,
+          targetVersion: refreshVersion,
+        });
       }, BOTVIS_SHELL_SYNC_THROTTLE_MS);
     }
-  }, [environmentId, isEnvConnected, liveBotThreadSignature, silentRefresh]);
+  }, [environmentId, isEnvConnected, liveBotThreadSignature]);
 
-  const activeData = data.environmentId === environmentId ? data : EMPTY_SNAPSHOT_DATA;
-  const hasSettledForEnv = settled.environmentId === environmentId;
+  const activeData =
+    sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
+  const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
   const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
   const isRefreshing =
-    isManualRefreshing ||
-    (environmentId !== null && isEnvConnected && hasSettledForEnv && settled.version !== version);
-  const error = hasSettledForEnv ? settled.error : null;
+    sharedView.isManualRefreshing ||
+    (environmentId !== null &&
+      isEnvConnected &&
+      hasSettledForEnv &&
+      sharedView.settledVersion !== version);
+  const error = hasSettledForEnv ? sharedView.error : null;
 
   return {
     bots: activeData.bots,
@@ -1153,6 +1195,26 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
   ]);
 }
 
+const managedProjectsCache = new Map<
+  string,
+  { readonly version: number; readonly projects: ProjectInstance[] | null }
+>();
+const managedProjectsInFlight = new Map<string, Promise<ProjectInstance[] | null>>();
+const managedProjectsListeners = new Set<() => void>();
+
+function notifyManagedProjectsListeners(): void {
+  for (const listener of managedProjectsListeners) {
+    listener();
+  }
+}
+
+function subscribeManagedProjects(listener: () => void): () => void {
+  managedProjectsListeners.add(listener);
+  return () => {
+    managedProjectsListeners.delete(listener);
+  };
+}
+
 export function useBotManagedProjects(
   environmentId: EnvironmentId | null,
   bot: BotRosterItem | null,
@@ -1162,40 +1224,38 @@ export function useBotManagedProjects(
   const botId = bot?.id ?? null;
   const targetKey = environmentId !== null && botId !== null ? `${environmentId}:${botId}` : null;
 
-  const [loadedState, setLoadedState] = useState<{
-    readonly key: string;
-    readonly version: number;
-    readonly projects: ProjectInstance[] | null;
-  } | null>(null);
+  const getCached = useCallback(
+    () => (targetKey !== null ? (managedProjectsCache.get(targetKey) ?? null) : null),
+    [targetKey],
+  );
+  const loadedState = useSyncExternalStore(subscribeManagedProjects, getCached, getCached);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load bot-scoped projects from HTTP endpoint when bot or refresh version changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deduplicate bot-scoped project fetches across mounted composer hooks
   useEffect(() => {
     if (environmentId === null || botId === null || targetKey === null) {
       return;
     }
-    let cancelled = false;
-    void botvisMobileApi
+    const existing = managedProjectsCache.get(targetKey);
+    if (existing && existing.version === version) {
+      return;
+    }
+    const flightKey = `${targetKey}:${version}`;
+    if (managedProjectsInFlight.has(flightKey)) {
+      return;
+    }
+    const promise = botvisMobileApi
       .listBotProjects(environmentId, botId)
-      .then((res) => {
-        if (cancelled) return;
-        setLoadedState({
-          key: targetKey,
-          version,
-          projects: res.projects.filter((proj) => !isInternalBotvisChatProject(proj)),
-        });
+      .then((res) => res.projects.filter((proj) => !isInternalBotvisChatProject(proj)))
+      .catch(() => null)
+      .then((projects) => {
+        managedProjectsCache.set(targetKey, { version, projects });
+        notifyManagedProjectsListeners();
+        return projects;
       })
-      .catch(() => {
-        if (cancelled) return;
-        setLoadedState({
-          key: targetKey,
-          version,
-          projects: null,
-        });
+      .finally(() => {
+        managedProjectsInFlight.delete(flightKey);
       });
-
-    return () => {
-      cancelled = true;
-    };
+    managedProjectsInFlight.set(flightKey, promise);
   }, [botId, environmentId, targetKey, version]);
 
   const fallback = useMemo(() => {
@@ -1205,12 +1265,9 @@ export function useBotManagedProjects(
     return fallbackProjects.filter((project) => matchesBotProjectScopeFallback(project, bot));
   }, [bot, fallbackProjects]);
 
-  const isLoading = targetKey !== null && loadedState?.key !== targetKey;
+  const isLoading = targetKey !== null && loadedState === null;
   const projects =
-    targetKey !== null &&
-    loadedState !== null &&
-    loadedState.key === targetKey &&
-    loadedState.projects !== null
+    targetKey !== null && loadedState !== null && loadedState.projects !== null
       ? loadedState.projects
       : fallback;
 
@@ -1446,20 +1503,61 @@ async function performOpenLatestOrCreateBotConversation(
   environmentId: EnvironmentId,
   bot: BotRosterItem,
   locale: BotvisMobileLocale,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
   opts?: OpenBotConversationOptions,
 ): Promise<OpenBotConversationResult> {
-  const existing = sortConversationsNewestFirst(
-    await botvisMobileApi.listConversations(environmentId, { botId: bot.id, limit: 20 }),
-  );
-  const conversation =
-    existing[0] ??
-    (await botvisMobileApi.createConversation(environmentId, {
-      botId: bot.id,
-      title: bot.name,
-      scope: "bot",
-    }));
-  const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
-  const threadId = decodeThreadId(ensured.threadId);
+  const cachedSnapshot = snapshotCacheByEnv.get(environmentId);
+  const cachedBotConversations = cachedSnapshot
+    ? cachedSnapshot.conversations.filter((conv) => conv.botId === bot.id)
+    : [];
+  const cachedSelection = selectPreferredBotConversation({
+    environmentId,
+    conversations: cachedBotConversations,
+    threads,
+  });
+
+  let conversation: Conversation;
+  let threadId: ThreadId;
+  let createdNewConversation = false;
+
+  if (cachedSelection && cachedSelection.cachedThread !== null) {
+    conversation = cachedSelection.conversation;
+    threadId = cachedSelection.cachedThread.id;
+  } else {
+    const existing = sortConversationsNewestFirst(
+      await botvisMobileApi.listConversations(environmentId, { botId: bot.id, limit: 20 }),
+    );
+    const preferred = selectPreferredBotConversation({
+      environmentId,
+      conversations: existing,
+      threads,
+    });
+    if (preferred) {
+      conversation = preferred.conversation;
+      if (preferred.cachedThread !== null) {
+        threadId = preferred.cachedThread.id;
+      } else {
+        const ensured = await botvisMobileApi.ensureConversationThread(
+          environmentId,
+          conversation.id,
+        );
+        threadId = decodeThreadId(ensured.threadId);
+      }
+    } else {
+      conversation = await botvisMobileApi.createConversation(environmentId, {
+        botId: bot.id,
+        title: bot.name,
+        scope: "bot",
+      });
+      createdNewConversation = true;
+      const ensured = await botvisMobileApi.ensureConversationThread(
+        environmentId,
+        conversation.id,
+      );
+      threadId = decodeThreadId(ensured.threadId);
+    }
+  }
+
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
@@ -1470,23 +1568,34 @@ async function performOpenLatestOrCreateBotConversation(
       .then(() => bumpBotvisMobileRefresh())
       .catch(() => undefined);
   }
-  bumpBotvisMobileRefresh();
+  if (createdNewConversation) {
+    bumpBotvisMobileRefresh();
+  }
   return { environmentId, threadId, conversation };
 }
 
 async function performOpenExistingConversation(
   environmentId: EnvironmentId,
   conversation: Conversation,
+  threads: ReadonlyArray<EnvironmentThreadShell>,
 ): Promise<OpenExistingConversationResult> {
-  const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
-  const threadId = decodeThreadId(ensured.threadId);
+  const cachedThread = findCachedHostThreadForConversation({
+    environmentId,
+    conversationId: conversation.id,
+    threads,
+  });
+  const threadId =
+    cachedThread !== null
+      ? cachedThread.id
+      : decodeThreadId(
+          (await botvisMobileApi.ensureConversationThread(environmentId, conversation.id)).threadId,
+        );
   startOpeningEnvironmentThread(environmentId, threadId);
   if (conversation.botId) {
     const readAt = markBotvisMobileBotReadOptimistic(environmentId, conversation.botId);
     void botvisMobileApi
       .markBotRead(environmentId, conversation.botId, { readAt })
       .catch(() => undefined);
-    bumpBotvisMobileRefresh();
   }
   return { environmentId, threadId };
 }
@@ -1505,13 +1614,20 @@ function seedInitialDraftPrompt(
 export function useOpenBotConversation(): OpenBotConversationController {
   const { environmentId } = usePrimaryBotvisEnvironment();
   const locale = useBotvisMobileLocale();
+  const threadShells = useThreadShells();
   const localeRef = useRef<BotvisMobileLocale>("en");
+  const threadShellsRef = useRef<ReadonlyArray<EnvironmentThreadShell>>(threadShells);
   const [openingBotId, setOpeningBotId] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep active locale available inside async navigation callbacks
   useEffect(() => {
     localeRef.current = locale;
   }, [locale]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep latest thread shells available for fast-path cached conversation opening
+  useEffect(() => {
+    threadShellsRef.current = threadShells;
+  }, [threadShells]);
 
   const startNewBotConversation = useCallback(
     async (
@@ -1544,6 +1660,7 @@ export function useOpenBotConversation(): OpenBotConversationController {
         environmentId,
         bot,
         localeRef.current,
+        threadShellsRef.current,
         opts,
       ).finally(() => {
         setOpeningBotId((current) => (current === bot.id ? null : current));
@@ -1559,7 +1676,11 @@ export function useOpenBotConversation(): OpenBotConversationController {
       }
       const busyKey = conversation.botId ?? conversation.id;
       setOpeningBotId(busyKey);
-      return performOpenExistingConversation(environmentId, conversation).finally(() => {
+      return performOpenExistingConversation(
+        environmentId,
+        conversation,
+        threadShellsRef.current,
+      ).finally(() => {
         setOpeningBotId((current) => (current === busyKey ? null : current));
       });
     },

@@ -99,7 +99,41 @@ function resolveLastVisitedAt(
   return serverLastVisitedAt ?? undefined;
 }
 
-function hasUnreadThreadCompletion(
+function threadNeedsUserAttention(
+  thread: EnvironmentThreadShell,
+  lastVisitedAt: string | undefined,
+): boolean {
+  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
+    return true;
+  }
+  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+    return true;
+  }
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
+    return true;
+  }
+  if (thread.runtime?.status === "failed") {
+    if (thread.runtime.lastErrorClass === "usage_limit") {
+      return true;
+    }
+    if (thread.latestRun?.status !== "failed") {
+      return true;
+    }
+    if (!lastVisitedAt) return true;
+    const failedAtMs = Date.parse(
+      thread.latestRun.completedAt ??
+        thread.latestRun.startedAt ??
+        thread.latestRun.requestedAt ??
+        "",
+    );
+    const visitedAtMs = Date.parse(lastVisitedAt);
+    if (Number.isNaN(failedAtMs) || Number.isNaN(visitedAtMs)) return true;
+    return failedAtMs > visitedAtMs;
+  }
+  return false;
+}
+
+function threadHasUnreadCompletion(
   thread: EnvironmentThreadShell,
   lastVisitedAt: string | undefined,
 ): boolean {
@@ -114,6 +148,20 @@ function hasUnreadThreadCompletion(
   const visitedAt = Date.parse(lastVisitedAt);
   if (Number.isNaN(visitedAt)) return true;
   return completedAt > visitedAt;
+}
+
+function threadHasUnreadWake(
+  thread: EnvironmentThreadShell,
+  options: { readonly nowMs: number; readonly lastVisitedAt: string | undefined },
+): boolean {
+  if (thread.lastVisitedAt === undefined || thread.settledOverride === "settled") return false;
+  if (!thread.snoozedUntil) return false;
+  const wokeAtMs = Date.parse(thread.snoozedUntil);
+  if (!Number.isFinite(wokeAtMs) || wokeAtMs > options.nowMs) return false;
+  const seenAt = [options.lastVisitedAt, thread.latestRun?.completedAt]
+    .map((value) => (value ? Date.parse(value) : NaN))
+    .filter((ms) => !Number.isNaN(ms));
+  return seenAt.every((ms) => ms < wokeAtMs);
 }
 
 function buildProjectLookup(
@@ -270,8 +318,10 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
 
     const title = formatThreadTitle(thread, project, untitledThread);
     const latestText = formatSidebarPreviewText(thread.source.latestVisibleMessage?.text);
+    const lastVisitedAt = resolveLastVisitedAt(thread.lastVisitedAt, threadLastVisitedAtById[key]);
+    const needsAttention = threadNeedsUserAttention(thread, lastVisitedAt);
 
-    if (isThreadActiveRuntime(thread)) {
+    if (!needsAttention && isThreadActiveRuntime(thread)) {
       const liveStep = formatSidebarPreviewText(livePreviewByThreadKey?.[key]);
       const startingLabel = formatSidebarPreviewText(thread.latestRun?.providerStartingLabel);
       runningEntries.push({
@@ -318,21 +368,20 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       });
     }
 
-    if (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs)) {
+    if (
+      !needsAttention &&
+      (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs))
+    ) {
       continue;
     }
 
-    const lastVisitedAt = resolveLastVisitedAt(
-      thread.lastVisitedAt,
-      threadLastVisitedAtById[key],
-    );
-    if (!hasUnreadThreadCompletion(thread, lastVisitedAt)) continue;
+    const isUnread =
+      threadHasUnreadCompletion(thread, lastVisitedAt) ||
+      threadHasUnreadWake(thread, { nowMs, lastVisitedAt });
+    if (!needsAttention && !isUnread) continue;
 
     const sortTimeMs = parseSortTimeMs(thread.latestRun?.completedAt ?? thread.updatedAt);
-    if (
-      isFailedRunStatus(thread.latestRun?.status) ||
-      isFailedRunStatus(thread.runtime?.status)
-    ) {
+    if (isFailedRunStatus(thread.latestRun?.status) || isFailedRunStatus(thread.runtime?.status)) {
       failedCount += 1;
     }
     unreadEntries.push({
@@ -458,10 +507,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       unreadHeader: t(`Unread (${totalUnreadCount})`, `未读消息 (${totalUnreadCount})`),
       noUnread: t("No unread messages", "暂无未读消息"),
       moreUnread: t(`More unread (${unreadOverflow})`, `其余 ${unreadOverflow} 条未读`),
-      recentHeader: t(
-        `Recent Replies (${recentItems.length})`,
-        `最近回复 (${recentItems.length})`,
-      ),
+      recentHeader: t(`Recent Replies (${recentItems.length})`, `最近回复 (${recentItems.length})`),
       tooltip,
     },
   };

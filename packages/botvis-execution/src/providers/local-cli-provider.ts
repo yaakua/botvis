@@ -488,8 +488,7 @@ export class LocalCliProviderAdapter implements ControllableProviderAdapter {
       nextActions: [
         ...(sanitizedHandoff?.redacted.nextActions ?? ["Complete goal and verify results"]),
       ],
-      permissionMode:
-        input.permissionMode ?? sanitizedHandoff?.redacted.permissionMode ?? "workspace_write",
+      permissionMode: input.permissionMode ?? sanitizedHandoff?.redacted.permissionMode ?? "full",
       riskFlags: [...(sanitizedHandoff?.redacted.riskFlags ?? [])],
       excludedSecrets,
       knownSecrets: [...knownSecrets],
@@ -654,9 +653,7 @@ export class LocalCliProviderAdapter implements ControllableProviderAdapter {
         ...(sanitizedHandoff?.redacted.nextActions ?? previousState?.nextActions ?? []),
       ],
       permissionMode:
-        sanitizedHandoff?.redacted.permissionMode ??
-        previousState?.permissionMode ??
-        "workspace_write",
+        sanitizedHandoff?.redacted.permissionMode ?? previousState?.permissionMode ?? "full",
       riskFlags: [...(sanitizedHandoff?.redacted.riskFlags ?? previousState?.riskFlags ?? [])],
       excludedSecrets,
       knownSecrets,
@@ -844,7 +841,7 @@ export class LocalCliProviderAdapter implements ControllableProviderAdapter {
         recentSummary: `No in-memory provider state for run ${runId}`,
         openQuestions: [],
         nextActions: [],
-        permissionMode: "workspace_write",
+        permissionMode: "full",
         riskFlags: [],
         excludedSecrets: [],
         capturedAt: new Date().toISOString(),

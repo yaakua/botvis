@@ -209,7 +209,7 @@ func (h *HandoffService) ExecuteHandoff(
 		snapshot = ContextSnapshot{
 			RunID:          sourceRun.ID,
 			Provider:       sourceRun.Provider,
-			PermissionMode: "workspace_write",
+			PermissionMode: "full",
 		}
 	}
 
@@ -286,7 +286,7 @@ func (h *HandoffService) ExecuteHandoff(
 		permMode = snapshot.PermissionMode
 	}
 	if permMode == "" {
-		permMode = "workspace_write"
+		permMode = "full"
 	}
 	recentSummary := snapshot.RecentSummary
 	if recentSummary == "" {

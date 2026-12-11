@@ -20,7 +20,7 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { productSurface } from "../../product/productFlags";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { useIssuesShown } from "../../issuesSetting/issuesShown";
@@ -84,6 +84,8 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     showBrand && environmentIdentificationMode === "pill"
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
+  const hasMacTrafficLights =
+    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
   const showVersionBadge = !hideVersionBadge;
   const isEmptyOnDesktop =
     !isElectron && !showBrand && !pillLabel && !showVersionBadge && backdropVariant === null;
@@ -109,7 +111,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       <div
         className={cn(
           "relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-center items-center gap-x-2 overflow-hidden py-0.5",
-          !showBrand && (isElectron ? "md:pl-21.5" : "md:pl-3"),
+          !showBrand && (hasMacTrafficLights ? "md:pl-21.5" : "md:pl-3"),
         )}
       >
         {/* UpComputer: the sidebarHeader surface shows no brand; the history buttons sit with it. */}
@@ -138,7 +140,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <div
             className={cn(
               "flex min-w-0 items-center",
-              isElectron && !showBrand && "md:translate-y-0.5",
+              hasMacTrafficLights && !showBrand && "md:translate-y-0.5",
             )}
           >
             <SidebarVersionBadge onBackdrop={backdropVariant !== null} />

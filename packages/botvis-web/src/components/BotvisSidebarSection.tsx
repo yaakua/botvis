@@ -50,6 +50,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui
 import { SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
+import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 
 import type { BotRosterItem } from "../api.ts";
@@ -1385,23 +1386,26 @@ export function BotvisSidebarSection() {
     );
   };
 
+  const hasMacTrafficLights =
+    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
       data-botvis-sidebar-bots=""
       onContextMenu={(event) => void handleSidebarPanelContextMenu(event)}
     >
-      {/* Fixed header: titlebar action row (aligned after traffic lights) + pinned bots grid */}
+      {/* Fixed header: titlebar action row (aligned after macOS traffic lights when present) + pinned bots grid */}
       <div className="flex shrink-0 flex-col" data-botvis-sidebar-fixed="">
-        {/* Top action bar: sits in the titlebar row right after macOS traffic lights */}
+        {/* Top action bar: sits in the titlebar row, offset on macOS to clear traffic lights */}
         <div
           className={`relative z-20 flex h-11 shrink-0 items-center gap-2 pr-3 md:h-[var(--workspace-topbar-height)] ${
-            isElectron ? "drag-region pl-3 md:pl-21.5" : "pl-3"
-          }`}
+            isElectron ? "drag-region" : ""
+          } ${hasMacTrafficLights ? "pl-3 md:pl-21.5" : "pl-3"}`}
           data-botvis-sidebar-header=""
         >
           <div
-            className={`mr-auto flex min-w-0 items-center ${isElectron ? "md:translate-y-0.5" : ""}`}
+            className={`mr-auto flex min-w-0 items-center ${hasMacTrafficLights ? "md:translate-y-0.5" : ""}`}
           >
             <SidebarVersionBadge />
           </div>

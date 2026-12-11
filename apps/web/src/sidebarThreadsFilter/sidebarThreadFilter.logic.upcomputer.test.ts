@@ -188,6 +188,56 @@ describe("sidebarThreadFilter.logic", () => {
     });
   });
 
+  it("focus mode budgets recent idle threads per project independently", () => {
+    const projectA = ProjectId.make("project-a");
+    const projectB = ProjectId.make("project-b");
+    const projectBLinked = ProjectId.make("project-b-linked");
+    const threads = [
+      makeThread("a-1", { projectId: projectA }),
+      makeThread("a-2", { projectId: projectA }),
+      makeThread("a-3", { projectId: projectA }),
+      makeThread("b-1", { projectId: projectB }),
+      makeThread("b-2", { projectId: projectB }),
+      makeThread("b-3", { projectId: projectBLinked }),
+    ];
+
+    const perPhysicalProject = filterSidebarThreads({
+      threads,
+      mode: "focus",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+      recentLimit: 2,
+    });
+
+    expect(perPhysicalProject.threads.map((t) => t.id)).toEqual([
+      "a-1",
+      "a-2",
+      "b-1",
+      "b-2",
+      "b-3",
+    ]);
+    expect(perPhysicalProject.hiddenCount).toBe(1);
+
+    const perLogicalProject = filterSidebarThreads({
+      threads,
+      mode: "focus",
+      localLastVisitedAtById: {},
+      routeRowThreadKey: null,
+      retainedThreadKeys: new Set(),
+      selectedThreadKeys: new Set(),
+      recentLimit: 2,
+      resolveProjectKey: (thread) =>
+        thread.projectId === projectBLinked
+          ? `${thread.environmentId}:${projectB}`
+          : `${thread.environmentId}:${thread.projectId}`,
+    });
+
+    expect(perLogicalProject.threads.map((t) => t.id)).toEqual(["a-1", "a-2", "b-1", "b-2"]);
+    expect(perLogicalProject.hiddenCount).toBe(2);
+  });
+
   it("keeps threads viewed or handled during the current filter session visible instead of vanishing", () => {
     const handledThread = makeThread("handled-1");
     const otherIdle = makeThread("idle-2");

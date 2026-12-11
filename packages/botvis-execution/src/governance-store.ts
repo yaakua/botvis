@@ -71,9 +71,7 @@ export function evaluateApprovalPolicy(input: {
   }
 
   const untrusted = Boolean(input.untrustedInput);
-  const mode =
-    input.bot?.permissionMode ??
-    (input.bot?.role === "observer" ? "read_only" : "approval_required");
+  const mode = input.bot?.permissionMode ?? (input.bot?.role === "observer" ? "read_only" : "full");
 
   if (untrusted) {
     if (input.action === "policy_change") {

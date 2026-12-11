@@ -310,6 +310,7 @@ export interface ThreadDetailScreenProps {
   readonly offersSideChat: boolean;
   readonly botPreselectProjects?: string | undefined;
   readonly botMentionPicker?: string | undefined;
+  readonly botPendingActions?: React.ReactNode;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -1802,6 +1803,7 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
+                    {props.botPendingActions}
                     {props.activePendingApproval || props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"

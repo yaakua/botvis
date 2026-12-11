@@ -76,11 +76,11 @@ export function classifyProjectSession(
   thread: EnvironmentThreadShell,
   options?: { readonly now?: string },
 ): ProjectSessionCategory {
-  if (isProjectThreadActive(thread)) {
-    return "running";
-  }
   if (isProjectThreadAbnormal(thread)) {
     return "abnormal";
+  }
+  if (isProjectThreadActive(thread)) {
+    return "running";
   }
   if (isProjectThreadUnread(thread, options)) {
     return "unread";

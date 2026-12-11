@@ -2230,6 +2230,7 @@ describe("mobile composer drafts", () => {
         model: "gpt-5.4",
         options: [{ id: "reasoningEffort", value: "xhigh" }],
       },
+      runtimeMode: "auto-accept-edits",
       workspaceSelection: {
         mode: "worktree",
         branch: "main",
@@ -2240,11 +2241,19 @@ describe("mobile composer drafts", () => {
     expect(clearComposerDraftContentState({ [draftKey]: draft }, draftKey)).toEqual({
       [draftKey]: {
         modelSelection: draft.modelSelection,
+        runtimeMode: "auto-accept-edits",
         workspaceSelection: draft.workspaceSelection,
         text: "",
         attachments: [],
       },
     });
+    expect(
+      clearComposerDraftContentState({ [draftKey]: draft }, draftKey, {
+        clearModelSelection: true,
+        clearRuntimeMode: true,
+        clearWorkspaceSelection: true,
+      }),
+    ).toEqual({});
   });
 
   it("drops another environment's upload stamp when a draft moves across machines", () => {

@@ -126,7 +126,10 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import { botvisMobileApi } from "../botvis/api";
 import { BotConversationsSheet } from "../botvis/BotConversationsSheet";
+import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
+import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
 import {
   extractBotConversationIdFromThreadId,
@@ -460,6 +463,32 @@ function ThreadRouteContent(
     const opened = await openBotConversation.startNewBotConversation(activeBot);
     if (opened) {
       handleOpenBotThreadById(opened.threadId);
+    }
+  };
+  const handleOpenPendingTaskSession = async (target: BotPendingTaskSessionTarget) => {
+    if (!selectedThread) return;
+    if (target.kind === "thread") {
+      handleOpenBotThreadById(ThreadId.make(target.threadId));
+      return;
+    }
+    const existingConv = botWorkspace.conversations.find(
+      (item) => item.id === target.conversationId,
+    );
+    if (existingConv) {
+      const opened = await openBotConversation.openExistingConversation(existingConv);
+      if (opened) {
+        handleOpenBotThreadById(opened.threadId);
+      }
+      return;
+    }
+    try {
+      const ensured = await botvisMobileApi.ensureConversationThread(
+        selectedThread.environmentId,
+        target.conversationId,
+      );
+      handleOpenBotThreadById(ThreadId.make(ensured.threadId));
+    } catch {
+      // Ignore transient lookup failures; the user stays on the current conversation.
     }
   };
   const canOperateThread = useEnvironmentScope(
@@ -1231,6 +1260,24 @@ function ThreadRouteContent(
           offersSideChat={composer.sideChatUnavailableReason === null}
           botPreselectProjects={firstRouteParam(props.route.params?.preselectProjects) ?? undefined}
           botMentionPicker={firstRouteParam(props.route.params?.mentionPicker) ?? undefined}
+          botPendingActions={
+            isBotThread && activeBot && (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
+              <BotPendingActionsBanner
+                environmentId={selectedThread.environmentId}
+                botId={activeBot.id}
+                currentConversationId={botConversationId}
+                expectedNeedsActionCount={activeBot.needsAction}
+                expectedApprovalsCount={activeBot.approvals}
+                canOperateThread={canOperateThread}
+                onOpenSession={(target) => {
+                  void handleOpenPendingTaskSession(target);
+                }}
+                onMutated={() => {
+                  void botWorkspace.silentRefresh();
+                }}
+              />
+            ) : null
+          }
           onSendCommand={composer.onSendCommand}
           onReconnectEnvironment={handleReconnectEnvironment}
           canSwitchThreadProvider={composer.canSwitchThreadProvider}

@@ -81,7 +81,7 @@ func EvaluateApprovalPolicy(
 		return domain.ApprovalPolicyDecision{}, &InvalidRiskActionError{Action: action}
 	}
 
-	mode := "approval_required"
+	mode := "full"
 	if bot != nil {
 		if bot.PermissionMode != "" {
 			mode = bot.PermissionMode

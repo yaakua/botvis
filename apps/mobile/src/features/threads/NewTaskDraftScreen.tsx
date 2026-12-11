@@ -712,6 +712,7 @@ export function NewTaskDraftScreen(props: {
     // until the write confirms it.
     clearComposerDraftContent(draftKey, {
       clearModelSelection: true,
+      clearRuntimeMode: true,
       clearWorkspaceSelection: true,
       deferAttachmentCleanup: true,
     });

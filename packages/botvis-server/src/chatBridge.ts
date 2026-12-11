@@ -31,6 +31,7 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -3890,6 +3891,57 @@ function ensureWatchedHostRun(
   return runState;
 }
 
+export const BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX = "botvis:bot-read-sync:";
+const syncingBotReadThreadIds = new Set<string>();
+
+/**
+ * Mirrors a Bot-level read/unread action (`markBotRead`) onto the Bot's mirrored
+ * `botvis:conv:*` host threads so all connected web, desktop, and mobile clients
+ * receive updated `lastVisitedAt` watermarks over the shared orchestration stream.
+ */
+export const syncBotReadWatermarkToHostThreads = Effect.fn(
+  "BotvisChatBridge.syncBotReadWatermarkToHostThreads",
+)(function* (
+  cp: BotvisControlPlane,
+  botId: string,
+  options: { readonly readAt?: string | null | undefined; readonly unread?: boolean | undefined },
+) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return;
+  const threads = threadsOpt.value;
+  const botConversations = cp.store.inbox
+    .listConversations()
+    .filter((conv) => conv.botId === botId);
+  if (botConversations.length === 0) return;
+
+  const nonce = Date.now().toString(36);
+  const visitedAt = options.readAt ?? new Date().toISOString();
+  for (const conv of botConversations) {
+    const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+    const threadIdKey = String(threadId);
+    const commandId = CommandId.make(
+      `${BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX}${options.unread ? "unread" : "visit"}:${conv.id}:${nonce}`,
+    );
+    syncingBotReadThreadIds.add(threadIdKey);
+    const dispatchEffect = options.unread
+      ? threads.dispatch({
+          type: "thread.mark-unread",
+          commandId,
+          threadId,
+        })
+      : threads.dispatch({
+          type: "thread.visit",
+          commandId,
+          threadId,
+          visitedAt,
+        });
+    yield* dispatchEffect.pipe(
+      Effect.ignore,
+      Effect.ensuring(Effect.sync(() => void syncingBotReadThreadIds.delete(threadIdKey))),
+    );
+  }
+});
+
 const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatchedHostEvent")(
   function* (
     cp: BotvisControlPlane,
@@ -3904,6 +3956,26 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
     const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
     const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
     if (!conv) return;
+
+    if (
+      event.type === "thread.visited" ||
+      event.type === "thread.visit-recorded" ||
+      event.type === "thread.marked-unread"
+    ) {
+      if (syncingBotReadThreadIds.has(threadIdStr)) {
+        return;
+      }
+      if (!conv.botId) return;
+      if (event.type === "thread.marked-unread") {
+        cp.markBotRead(conv.botId, { unread: true });
+        return;
+      }
+      const lastVisitedAt = event.payload.lastVisitedAt;
+      if (lastVisitedAt !== null) {
+        cp.markBotRead(conv.botId, { readAt: DateTime.formatIso(lastVisitedAt) });
+      }
+      return;
+    }
 
     const eventRunId =
       event.type === "run.created" || event.type === "run.updated"
