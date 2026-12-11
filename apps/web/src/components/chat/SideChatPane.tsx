@@ -27,6 +27,7 @@ import { useEnvironmentShellHasSnapshot } from "../../state/shell";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatView from "../ChatView";
+import { SessionErrorBoundary } from "../SessionErrorBoundary";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -150,16 +151,18 @@ export default function SideChatPane(props: {
           </p>
         ) : null
       ) : (
-        <BackgroundThreadContext value>
-          <ComposerHandleContext value={null}>
-            <ChatView
-              environmentId={parentRef.environmentId}
-              threadId={threadId}
-              routeKind="server"
-              embedded={props.parentPanel}
-            />
-          </ComposerHandleContext>
-        </BackgroundThreadContext>
+        <SessionErrorBoundary resetKeys={[parentRef.environmentId, threadId]} compact>
+          <BackgroundThreadContext value>
+            <ComposerHandleContext value={null}>
+              <ChatView
+                environmentId={parentRef.environmentId}
+                threadId={threadId}
+                routeKind="server"
+                embedded={props.parentPanel}
+              />
+            </ComposerHandleContext>
+          </BackgroundThreadContext>
+        </SessionErrorBoundary>
       )}
     </div>
   );

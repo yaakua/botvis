@@ -15,13 +15,19 @@ import {
   INITIAL_IN_PROGRESS_TASKS_LIMIT,
   IN_PROGRESS_TASKS_STEP,
   buildCollapsedRailTabItems,
+  collectBotScheduleAlertKeys,
+  dismissScheduleAlertKeys,
   extractTaskSessionTarget,
   getBotTaskStatusBarTabs,
+  getDismissedScheduleAlertKeysSnapshot,
+  getUnreadBotScheduleAlertKeys,
   hasBotScheduleAlert,
   isActivityRailTargetActive,
   paginateTasks,
   partitionBotTasksForStatusBar,
+  resetDismissedScheduleAlertKeysCache,
   resolveActivityRailAction,
+  subscribeDismissedScheduleAlertKeys,
   summarizeBotQuickCommandsStatus,
   summarizeBotSchedulesForStatusBar,
 } from "./BotTaskStatusBar.logic.ts";
@@ -621,6 +627,59 @@ describe("BotTaskStatusBar logic", () => {
       badgePosition: "top-right",
       active: false,
     });
+
+    // Dismissing current failure keys clears the unread alert and returns the rail badge to muted.
+    const failedHostTask = {
+      id: "host-1",
+      title: "Host nightly",
+      prompt: "Run",
+      enabled: true,
+      schedule: { type: "interval" as const, everyMs: 60_000 },
+      projectId: "proj-1",
+      threadId: null,
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-06T02:00:00Z",
+      nextRunAt: null,
+      lastRunAt: "2026-12-06T02:00:00Z",
+      lastRunStatus: "failed" as const,
+      lastRunError: "boom",
+      runCount: 2,
+    };
+
+    const allAlertKeys = collectBotScheduleAlertKeys([failedScheduleItem], [failedHostTask]);
+    expect(allAlertKeys).toEqual(["botvis:sch-1:occ-fail", "host:host-1:2026-12-06T02:00:00Z"]);
+
+    resetDismissedScheduleAlertKeysCache();
+    let notifications = 0;
+    const unsubscribe = subscribeDismissedScheduleAlertKeys(() => {
+      notifications += 1;
+    });
+    dismissScheduleAlertKeys(allAlertKeys);
+    unsubscribe();
+    expect(notifications).toBe(1);
+
+    const dismissed = getDismissedScheduleAlertKeysSnapshot();
+    expect(
+      getUnreadBotScheduleAlertKeys([failedScheduleItem], [failedHostTask], dismissed),
+    ).toEqual([]);
+    expect(hasBotScheduleAlert([failedScheduleItem], [failedHostTask], dismissed)).toBe(false);
+
+    // A subsequent new failed occurrence automatically resurfaces as unread.
+    const nextFailedItem = {
+      ...failedScheduleItem,
+      recentOccurrences: [
+        {
+          ...failedScheduleItem.recentOccurrences[0]!,
+          id: "occ-fail-2",
+          scheduledAt: "2026-12-07T02:00:00Z",
+        },
+      ],
+    };
+    expect(getUnreadBotScheduleAlertKeys([nextFailedItem], [failedHostTask], dismissed)).toEqual([
+      "botvis:sch-1:occ-fail-2",
+    ]);
+    expect(hasBotScheduleAlert([nextFailedItem], [failedHostTask], dismissed)).toBe(true);
+    resetDismissedScheduleAlertKeysCache();
   });
 
   it("isolates Bot right panel bridge state by threadKey and owner symbol", () => {

@@ -3,12 +3,29 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 const DEFAULT_BASE_URL = "https://api.gettoken.dev";
 const DEFAULT_MODEL = "deepseek-v4.1-flash";
 const DEFAULT_FALLBACK_MODEL = "gpt-6.2-sol";
 const DEFAULT_MAX_ENTRIES = 50;
 const REQUEST_TIMEOUT_MS = 45_000;
+const DEFAULT_MAX_DIFF_STAT_CHARS = 3_000;
+const DEFAULT_MAX_DIFF_EXCERPT_CHARS = 12_000;
+const DEFAULT_MAX_DIFF_FILES = 20;
+
+const IGNORED_DIFF_FILE_PATTERNS = [
+  /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|Podfile\.lock)$/i,
+  /\.lock$/i,
+  /(?:^|\/)__snapshots__\//,
+  /(?:^|\/)fixtures\//,
+  /(?:\.test|\.spec)\.[cm]?[jt]sx?$/i,
+  /_test\.go$/i,
+  /\.(?:png|jpe?g|gif|webp|ico|svg|icns|ttf|otf|woff2?|mp4|mov|pdf|zip|dmg|exe|apk)$/i,
+  /(?:^|\/)i18n\/translations\/[^/]+\.json$/i,
+  /^(?:apps\/server|apps\/web|packages\/contracts)\/package\.json$/,
+  /^apps\/mobile\/app\.config\.ts$/,
+];
 
 function printUsage() {
   console.log(`Usage: node scripts/generate-bilingual-release-notes.mjs [options]
@@ -106,15 +123,85 @@ function parseArgs(argv) {
   return args;
 }
 
-function runGit(gitArgs) {
+function runGit(gitArgs, { maxBuffer = 8 * 1024 * 1024 } = {}) {
   try {
     return NodeChildProcess.execFileSync("git", gitArgs, {
       encoding: "utf8",
+      maxBuffer,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch {
     return "";
   }
+}
+
+export function isReleaseChoreCommit(commitLine) {
+  const subject = commitLine.replace(/^[0-9a-f]{6,12}\s+/iu, "").trim();
+  return /^(?:chore(?:\(release\))?:|release:)\s*(?:(?:prepare|release|bump)\s+)?(?:botvis\s+)?v?\d+\.\d+\.\d+/iu.test(
+    subject,
+  );
+}
+
+export function shouldIgnoreDiffFile(filePath) {
+  const normalized = filePath.replace(/\\/gu, "/").trim();
+  if (!normalized) return true;
+  return IGNORED_DIFF_FILE_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function parseNumstatSortedFiles(numstatOutput) {
+  if (!numstatOutput) return [];
+  const entries = [];
+  for (const rawLine of numstatOutput.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split("\t");
+    if (parts.length < 3) continue;
+    const added = Number.parseInt(parts[0], 10);
+    const deleted = Number.parseInt(parts[1], 10);
+    const filePath = parts.slice(2).join("\t").trim();
+    if (!filePath || shouldIgnoreDiffFile(filePath)) continue;
+    const churn = (Number.isFinite(added) ? added : 0) + (Number.isFinite(deleted) ? deleted : 0);
+    entries.push({ filePath, churn });
+  }
+  entries.sort((a, b) => b.churn - a.churn || a.filePath.localeCompare(b.filePath));
+  return entries.map((entry) => entry.filePath);
+}
+
+function truncateText(text, maxChars) {
+  if (!text || text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  const lastNewline = slice.lastIndexOf("\n");
+  const cleanCut = lastNewline > maxChars * 0.7 ? slice.slice(0, lastNewline) : slice;
+  return `${cleanCut}\n... (truncated)`;
+}
+
+function collectDiffContext(
+  prevTag,
+  {
+    maxStatChars = DEFAULT_MAX_DIFF_STAT_CHARS,
+    maxDiffChars = DEFAULT_MAX_DIFF_EXCERPT_CHARS,
+    maxFiles = DEFAULT_MAX_DIFF_FILES,
+  } = {},
+) {
+  const range = prevTag ? `${prevTag}..HEAD` : "HEAD~1..HEAD";
+  const rawStat = runGit(["diff", "--stat=120", range]);
+  const diffStat = truncateText(rawStat, maxStatChars);
+
+  const rawNumstat = runGit(["diff", "--numstat", range]);
+  const rankedFiles = parseNumstatSortedFiles(rawNumstat);
+  const selectedFiles = rankedFiles.slice(0, maxFiles);
+
+  let diffExcerpt = "";
+  if (selectedFiles.length > 0) {
+    const rawDiff = runGit(["diff", "-U1", "--no-color", range, "--", ...selectedFiles]);
+    diffExcerpt = truncateText(rawDiff, maxDiffChars);
+  }
+
+  return {
+    diffStat,
+    diffExcerpt,
+    changedFiles: rankedFiles,
+  };
 }
 
 function detectPrevTag(currentTag) {
@@ -178,25 +265,72 @@ function sanitizeLocaleBlock(raw, fallbackSummary, fallbackItems) {
   };
 }
 
-async function callModel({ url, apiKey, model, version, channel, releaseType, commits }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-
+export function buildReleaseNotesPrompt({
+  version,
+  channel,
+  releaseType,
+  commits,
+  diffStat = "",
+  diffExcerpt = "",
+}) {
+  const meaningfulCommits = commits.filter((line) => !isReleaseChoreCommit(line));
   const systemPrompt = [
     "You are a release-notes editor for Botvis, a local-first multi-agent desktop & web workspace.",
-    "Given a list of git commits, write concise, user-facing bilingual release notes in both Simplified Chinese (zh) and English (en).",
-    "Group related commits, drop noise like merge/format/chore-only commits unless user-visible, and keep each bullet clear and concrete (3 to 8 bullets).",
+    "Write concise, concrete, user-facing bilingual release notes in both Simplified Chinese (zh) and English (en).",
+    "Use both the git commits AND the actual changed files / code diff excerpt to understand what really changed in the product.",
+    "If the commit list only contains generic release-prep commits (e.g. `chore(release): prepare Botvis vX.Y.Z`), ignore the release-prep wording and derive the real user-facing features, UI updates, and bug fixes directly from the changed files and code diff.",
+    "Group related changes, drop pure build/format/test/version-bump noise, and output 2 to 6 concrete bullets (do NOT pad with filler to hit a target count).",
+    "STRICTLY FORBIDDEN filler bullets (never output these or variations of them): version number bumped / in-app version synced, release channel config updated, routine maintenance / no breaking changes / smooth upgrade.",
     "Return ONLY valid JSON matching this exact schema (no markdown fences, no commentary):",
-    '{"zh":{"summary":"一句中文总结","items":["更新点1","更新点2"]},"en":{"summary":"One-sentence English summary","items":["Change 1","Change 2"]}}',
+    '{"zh":{"summary":"一句中文总结","items":["具体更新点1","具体更新点2"]},"en":{"summary":"One-sentence English summary","items":["Concrete change 1","Concrete change 2"]}}',
   ].join("\n");
 
-  const userPrompt = [
-    `Version: v${version}`,
-    `Channel: ${channel}`,
-    `Release type: ${releaseType}`,
-    "Commits:",
-    ...commits.map((line) => `- ${line}`),
-  ].join("\n");
+  const userLines = [`Version: v${version}`, `Channel: ${channel}`, `Release type: ${releaseType}`];
+
+  if (meaningfulCommits.length > 0) {
+    userLines.push("Commits:", ...meaningfulCommits.map((line) => `- ${line}`));
+  } else if (commits.length > 0) {
+    userLines.push(
+      "Commits (release-prep only; inspect changed files and code diff below for real changes):",
+      ...commits.map((line) => `- ${line}`),
+    );
+  }
+
+  if (diffStat) {
+    userLines.push("", "Changed files (git diff --stat):", diffStat);
+  }
+
+  if (diffExcerpt) {
+    userLines.push("", "Code diff excerpt:", diffExcerpt);
+  }
+
+  return {
+    systemPrompt,
+    userPrompt: userLines.join("\n"),
+  };
+}
+
+async function callModel({
+  url,
+  apiKey,
+  model,
+  version,
+  channel,
+  releaseType,
+  commits,
+  diffStat,
+  diffExcerpt,
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const { systemPrompt, userPrompt } = buildReleaseNotesPrompt({
+    version,
+    channel,
+    releaseType,
+    commits,
+    diffStat,
+    diffExcerpt,
+  });
 
   try {
     const response = await fetch(url, {
@@ -238,14 +372,45 @@ async function callModel({ url, apiKey, model, version, channel, releaseType, co
   }
 }
 
-function buildFallbackNotes(version, commits) {
+export function buildFallbackNotes(version, commits, changedFiles = []) {
   const cleaned = commits
+    .filter((line) => !isReleaseChoreCommit(line))
     .map((line) => line.replace(/^[0-9a-f]{6,12}\s+/iu, "").trim())
     .filter(Boolean)
     .slice(0, 12);
+
+  if (cleaned.length > 0) {
+    return {
+      zh: {
+        summary: `Botvis v${version} 更新`,
+        items: cleaned,
+      },
+      en: {
+        summary: `Botvis v${version} release`,
+        items: cleaned,
+      },
+    };
+  }
+
+  const topAreas = [
+    ...new Set(
+      changedFiles
+        .map((file) => {
+          const parts = file.split("/");
+          return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : file;
+        })
+        .filter(Boolean),
+    ),
+  ].slice(0, 6);
+
   const enItems =
-    cleaned.length > 0 ? cleaned : [`Routine improvements and stability updates for v${version}.`];
-  const zhItems = cleaned.length > 0 ? cleaned : [`v${version} 常规功能优化与稳定性修复。`];
+    topAreas.length > 0
+      ? [`Updated ${topAreas.join(", ")}.`]
+      : [`Bug fixes and stability improvements for v${version}.`];
+  const zhItems =
+    topAreas.length > 0
+      ? [`更新模块：${topAreas.join("、")}。`]
+      : [`v${version} 功能优化与稳定性修复。`];
   return {
     zh: {
       summary: `Botvis v${version} 更新`,
@@ -310,12 +475,13 @@ async function main() {
 
   const prevTag = args.prevTag || detectPrevTag(args.currentTag);
   const commits = collectCommits(prevTag);
-  const fallback = buildFallbackNotes(version, commits);
+  const diffContext = collectDiffContext(prevTag);
+  const fallback = buildFallbackNotes(version, commits, diffContext.changedFiles);
 
   let generated = null;
   let usedModel = "fallback-git-log";
 
-  if (args.apiKey && commits.length > 0) {
+  if (args.apiKey && (commits.length > 0 || diffContext.diffStat.length > 0)) {
     const url = buildChatCompletionsUrl(args.baseUrl);
     const modelsToTry = [args.model, args.fallbackModel].filter(
       (model, index, list) => model && list.indexOf(model) === index,
@@ -332,6 +498,8 @@ async function main() {
           channel: args.channel,
           releaseType: args.releaseType,
           commits,
+          diffStat: diffContext.diffStat,
+          diffExcerpt: diffContext.diffExcerpt,
         });
         usedModel = model;
         console.error(`[release-notes] Generated bilingual notes via ${model}`);
@@ -383,7 +551,12 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`[release-notes] Fatal error: ${error.message}`);
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] && NodePath.resolve(process.argv[1]) === NodeURL.fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  main().catch((error) => {
+    console.error(`[release-notes] Fatal error: ${error.message}`);
+    process.exit(1);
+  });
+}

@@ -8,11 +8,24 @@ export interface SidebarProjectLocateRequest {
   readonly nonce: number;
 }
 
+export interface SidebarViewUnreadCounts {
+  readonly bots: number;
+  readonly projects: number;
+  readonly tasks: number;
+}
+
+export const EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS: SidebarViewUnreadCounts = {
+  bots: 0,
+  projects: 0,
+  tasks: 0,
+};
+
 export const SIDEBAR_VIEW_MODE_STORAGE_KEY = "botvis:sidebar-view-mode";
 export const DEFAULT_SIDEBAR_VIEW_MODE: SidebarViewMode = "bots";
 
 const listeners = new Set<() => void>();
 const locateListeners = new Set<() => void>();
+const unreadListeners = new Set<() => void>();
 
 function readStoredMode(): SidebarViewMode {
   if (typeof window === "undefined") return DEFAULT_SIDEBAR_VIEW_MODE;
@@ -28,6 +41,7 @@ function readStoredMode(): SidebarViewMode {
 let currentMode: SidebarViewMode = readStoredMode();
 let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
 let nextProjectLocateNonce = 0;
+let unreadCounts: SidebarViewUnreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
 
 function emit() {
   for (const listener of listeners) {
@@ -39,6 +53,42 @@ function emitLocate() {
   for (const listener of locateListeners) {
     listener();
   }
+}
+
+function emitUnread() {
+  for (const listener of unreadListeners) {
+    listener();
+  }
+}
+
+function normalizeUnreadCount(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
+export function formatSidebarUnreadCount(count: number): string | null {
+  const normalized = normalizeUnreadCount(count);
+  if (normalized <= 0) return null;
+  return normalized > 99 ? "99+" : String(normalized);
+}
+
+export function getSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
+  return unreadCounts;
+}
+
+export function setSidebarViewUnreadCounts(next: SidebarViewUnreadCounts): void {
+  const bots = normalizeUnreadCount(next.bots);
+  const projects = normalizeUnreadCount(next.projects);
+  const tasks = normalizeUnreadCount(next.tasks);
+  if (
+    unreadCounts.bots === bots &&
+    unreadCounts.projects === projects &&
+    unreadCounts.tasks === tasks
+  ) {
+    return;
+  }
+  unreadCounts = { bots, projects, tasks };
+  emitUnread();
 }
 
 export function getSidebarViewMode(): SidebarViewMode {
@@ -94,6 +144,7 @@ export function resetSidebarViewModeForTest(
 ): void {
   currentMode = mode;
   pendingProjectLocate = null;
+  unreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(SIDEBAR_VIEW_MODE_STORAGE_KEY, mode);
@@ -103,6 +154,7 @@ export function resetSidebarViewModeForTest(
   }
   emit();
   emitLocate();
+  emitUnread();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -119,6 +171,13 @@ function subscribeLocate(listener: () => void): () => void {
   };
 }
 
+function subscribeUnread(listener: () => void): () => void {
+  unreadListeners.add(listener);
+  return () => {
+    unreadListeners.delete(listener);
+  };
+}
+
 export function useSidebarViewMode(): readonly [SidebarViewMode, (mode: SidebarViewMode) => void] {
   const mode = useSyncExternalStore(subscribe, getSidebarViewMode, () => DEFAULT_SIDEBAR_VIEW_MODE);
   return [mode, setSidebarViewMode] as const;
@@ -126,4 +185,12 @@ export function useSidebarViewMode(): readonly [SidebarViewMode, (mode: SidebarV
 
 export function usePendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {
   return useSyncExternalStore(subscribeLocate, getPendingSidebarProjectLocate, () => null);
+}
+
+export function useSidebarViewUnreadCounts(): SidebarViewUnreadCounts {
+  return useSyncExternalStore(
+    subscribeUnread,
+    getSidebarViewUnreadCounts,
+    () => EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS,
+  );
 }

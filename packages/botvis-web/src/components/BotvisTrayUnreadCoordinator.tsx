@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
 import type { DesktopTrayUnreadItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import {
   requestSidebarProjectLocate,
   setSidebarViewMode,
+  setSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
 import { useProjects } from "~/state/entities";
+import { useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
 import { useUiStateStore } from "~/uiStateStore";
 
 import {
@@ -16,34 +20,61 @@ import {
   selectBotvisConversation,
   setBotvisDraftConversation,
   useBotvisApi,
+  useBotvisEnvironmentId,
+  useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { useBotvisText } from "../i18n.ts";
-import {
-  isBotCompletionUnread,
-  resolveMarkReadTimestamp,
-} from "./BotvisSidebarSection.logic.ts";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { isBotCompletionUnread, resolveMarkReadTimestamp } from "./BotvisSidebarSection.logic.ts";
+import { buildSidebarTasksModel, countUnreadTaskRuns } from "./BotvisTasksSidebarSection.logic.ts";
 import {
   buildTrayUnreadState,
+  countTrayUnreadByCategory,
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 import {
-  resolveBotTrayIconDataUrl,
-  resolveProjectTrayIconDataUrl,
-} from "./trayUnreadIcons.ts";
+  setBotvisSchedulesSnapshot,
+  useBotvisSchedulesSnapshot,
+  useTaskRunReadState,
+} from "./taskRunReadStateStore.ts";
+import { resolveBotTrayIconDataUrl, resolveProjectTrayIconDataUrl } from "./trayUnreadIcons.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 function BotvisTrayUnreadCoordinatorActive() {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const locale = useBotvisLocale();
   const t = useBotvisText();
+  const activeEnvironmentId = useBotvisEnvironmentId();
 
   const { localBotReadState } = useBotvisStore();
   const { bots, conversations, threads, livePreviewByThreadKey } = useLiveBotRoster();
   const projects = useProjects();
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const localRunReadState = useTaskRunReadState();
+  const { schedules, occurrences } = useBotvisSchedulesSnapshot();
+
+  const hostTasksQuery = useEnvironmentQuery(
+    activeEnvironmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: activeEnvironmentId, input: {} })
+      : null,
+  );
+
+  useBotvisRefreshEffect(async () => {
+    const scheduleList = await api.listSchedules().catch(() => [] as Schedule[]);
+    const occList = await api
+      .listAllScheduleOccurrences({
+        limit: 400,
+        fallbackSchedules: scheduleList,
+      })
+      .catch(() => [] as ScheduleOccurrence[]);
+    setBotvisSchedulesSnapshot({
+      schedules: scheduleList,
+      occurrences: occList,
+    });
+  });
 
   const trayState = useMemo(
     () =>
@@ -70,6 +101,44 @@ function BotvisTrayUnreadCoordinatorActive() {
       t,
     ],
   );
+
+  const taskUnreadCount = useMemo(() => {
+    const { allRuns } = buildSidebarTasksModel({
+      schedules,
+      occurrences,
+      bots,
+      conversations,
+      threads,
+      hostTasks: hostTasksQuery.data?.tasks,
+      environmentId: activeEnvironmentId,
+      locale,
+    });
+    return countUnreadTaskRuns(allRuns, {
+      localRunReadState,
+      threadLastVisitedAtById,
+    });
+  }, [
+    activeEnvironmentId,
+    bots,
+    conversations,
+    hostTasksQuery.data?.tasks,
+    localRunReadState,
+    locale,
+    occurrences,
+    schedules,
+    threadLastVisitedAtById,
+    threads,
+  ]);
+
+  const sidebarUnreadCounts = useMemo(
+    () => countTrayUnreadByCategory(trayState, taskUnreadCount),
+    [taskUnreadCount, trayState],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes categorized unread counts to the sidebar bottom mode tabs
+  useEffect(() => {
+    setSidebarViewUnreadCounts(sidebarUnreadCounts);
+  }, [sidebarUnreadCounts]);
 
   const lastSentRef = useRef<string | null>(null);
 
@@ -179,7 +248,7 @@ function BotvisTrayUnreadCoordinatorActive() {
 }
 
 export function BotvisTrayUnreadCoordinator() {
-  if (typeof window === "undefined" || !window.desktopBridge?.setTrayUnreadState) {
+  if (typeof window === "undefined") {
     return null;
   }
   return <BotvisTrayUnreadCoordinatorActive />;

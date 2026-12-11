@@ -10,11 +10,11 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { msg, T, useGT, Var } from "gt-react";
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { T, useGT, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
+import { APP_DISPLAY_NAME } from "../branding";
+import { CopyErrorButton, formatErrorReport } from "../components/SessionErrorBoundary";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { CustomSnoozeDialogHost } from "../components/CustomSnoozeDialog";
@@ -44,7 +44,6 @@ import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcome
 import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
 import { appErrorReporter } from "../errorTelemetry";
 import { useAppErrorTelemetrySender } from "../hooks/useAppErrorTelemetrySender";
-import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useShownPathname } from "../hooks/useShownPathname";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
@@ -275,7 +274,7 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
   }, [error]);
   // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
   const pathname = useLocation({ select: (location) => location.pathname });
-  const report = errorReport(error, pathname);
+  const report = formatErrorReport(error, pathname);
 
   return (
     <StandalonePage>
@@ -311,67 +310,6 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
       </details>
     </StandalonePage>
   );
-}
-
-function CopyErrorButton({ report }: { report: string }) {
-  const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: {
-      target: "error-report",
-      unavailableMessage: msg("Clipboard API is unavailable while copying error-report."),
-      failureMessage: msg("Failed to copy error-report to the clipboard."),
-    },
-  });
-  const gt = useGT();
-
-  return (
-    <Button size="sm" variant="outline" onClick={() => copyToClipboard(report)}>
-      {isCopied ? <CheckIcon className="text-success" /> : <CopyIcon />}
-      {isCopied ? gt("Copied") : gt("Copy error")}
-    </Button>
-  );
-}
-
-function errorDetails(error: unknown): string {
-  if (error instanceof Error) {
-    const header = error.message ? `${error.name}: ${error.message}` : error.name;
-    if (!error.stack) {
-      return header;
-    }
-    // WebKit/WKWebView stacks contain only frames and omit error.name/error.message.
-    return error.message && !error.stack.includes(error.message)
-      ? `${header}\n${error.stack}`
-      : error.stack;
-  }
-
-  if (typeof error === "string") {
-    return error;
-  }
-
-  try {
-    return JSON.stringify(error, null, 2);
-  } catch {
-    // oxlint-disable-next-line t3code/no-untranslated-copy -- error report pasted into bug reports
-    return "No additional error details are available.";
-  }
-}
-
-const MAX_ERROR_CAUSE_DEPTH = 5;
-
-// Use only pathname to keep query tokens off the clipboard.
-function errorReport(error: unknown, pathname: string): string {
-  const lines = [
-    `${APP_DISPLAY_NAME} ${APP_VERSION}`,
-    `Path: ${pathname}`,
-    `Time: ${new Date().toISOString()}`,
-    "",
-    errorDetails(error),
-  ];
-  let cause = error instanceof Error ? error.cause : undefined;
-  for (let depth = 0; cause !== undefined && depth < MAX_ERROR_CAUSE_DEPTH; depth += 1) {
-    lines.push("", "Caused by:", errorDetails(cause));
-    cause = cause instanceof Error ? cause.cause : undefined;
-  }
-  return lines.join("\n");
 }
 
 function EventRouter({

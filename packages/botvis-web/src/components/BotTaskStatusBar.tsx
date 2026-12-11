@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import {
   ArrowUpRightIcon,
@@ -88,15 +88,21 @@ import {
   RECENT_FINISHED_TASKS_LIMIT,
   RECENT_SCHEDULE_OCCURRENCES_LIMIT,
   buildCollapsedRailTabItems,
+  dismissScheduleAlertKeys,
   extractTaskConversationId,
   extractTaskSessionTarget,
   extractTaskThreadId,
   getBotTaskStatusBarTabs,
+  getBotvisScheduleAlertKey,
+  getDismissedScheduleAlertKeysSnapshot,
+  getHostScheduleAlertKey,
+  getUnreadBotScheduleAlertKeys,
   hasBotScheduleAlert,
   isActivityRailTargetActive,
   paginateTasks,
   partitionBotTasksForStatusBar,
   resolveActivityRailAction,
+  subscribeDismissedScheduleAlertKeys,
   summarizeBotQuickCommandsStatus,
   summarizeBotSchedulesForStatusBar,
   type ActivityRailSurfaceLike,
@@ -121,15 +127,21 @@ export {
   RECENT_FINISHED_TASKS_LIMIT,
   RECENT_SCHEDULE_OCCURRENCES_LIMIT,
   buildCollapsedRailTabItems,
+  dismissScheduleAlertKeys,
   extractTaskConversationId,
   extractTaskSessionTarget,
   extractTaskThreadId,
   getBotTaskStatusBarTabs,
+  getBotvisScheduleAlertKey,
+  getDismissedScheduleAlertKeysSnapshot,
+  getHostScheduleAlertKey,
+  getUnreadBotScheduleAlertKeys,
   hasBotScheduleAlert,
   isActivityRailTargetActive,
   paginateTasks,
   partitionBotTasksForStatusBar,
   resolveActivityRailAction,
+  subscribeDismissedScheduleAlertKeys,
   summarizeBotQuickCommandsStatus,
   summarizeBotSchedulesForStatusBar,
   type ActivityRailSurfaceLike,
@@ -147,6 +159,15 @@ export {
 
 const EMPTY_SCHEDULES: ReadonlyArray<Schedule> = [];
 const EMPTY_OCCURRENCES_MAP: ReadonlyMap<string, ReadonlyArray<ScheduleOccurrence>> = new Map();
+const EMPTY_DISMISSED_ALERT_KEYS: ReadonlySet<string> = new Set();
+
+function useDismissedScheduleAlertKeys(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribeDismissedScheduleAlertKeys,
+    getDismissedScheduleAlertKeysSnapshot,
+    () => EMPTY_DISMISSED_ALERT_KEYS,
+  );
+}
 const EMPTY_HOST_TASKS: ReadonlyArray<HostScheduledTaskLike> = [];
 const EMPTY_QUICK_COMMANDS: ReadonlyArray<QuickCommand> = [];
 const EMPTY_QUICK_COMMAND_RUNS: ReadonlyArray<QuickCommandRun> = [];
@@ -583,6 +604,9 @@ export function BotSchedulesPanelContent({
   const { conversations } = useBotvisStore();
 
   const handleOpenOccurrence = async (schedule: Schedule, occ: ScheduleOccurrence) => {
+    if (occ.status === "failed") {
+      dismissScheduleAlertKeys([getBotvisScheduleAlertKey(schedule.id, occ.id)]);
+    }
     closeBotvisTaskDrawer();
     closeBotvisScheduleDrawer();
     const rootTaskId = occ.rootTaskId?.trim();
@@ -624,6 +648,11 @@ export function BotSchedulesPanelContent({
   );
 
   const totalScheduleCount = scheduleItems.length + sortedHostTasks.length;
+  const dismissedScheduleAlertKeys = useDismissedScheduleAlertKeys();
+  const unreadAlertKeys = useMemo(
+    () => getUnreadBotScheduleAlertKeys(scheduleItems, sortedHostTasks, dismissedScheduleAlertKeys),
+    [dismissedScheduleAlertKeys, scheduleItems, sortedHostTasks],
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-botvis-bot-schedules="">
@@ -661,16 +690,28 @@ export function BotSchedulesPanelContent({
                 : t("Scheduled Tasks", "关联定时任务")}
             </span>
           </span>
-          {onOpenBotSchedules ? (
-            <button
-              type="button"
-              aria-label={gt("View all scheduled tasks managed by this Bot")}
-              onClick={onOpenBotSchedules}
-              className="shrink-0 cursor-pointer text-[11px] text-primary hover:underline"
-            >
-              {gt("Bot's All")}
-            </button>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-2">
+            {unreadAlertKeys.length > 0 ? (
+              <button
+                type="button"
+                data-botvis-clear-schedule-alerts=""
+                onClick={() => dismissScheduleAlertKeys(unreadAlertKeys)}
+                className="shrink-0 cursor-pointer text-[11px] font-medium text-destructive-foreground hover:underline"
+              >
+                {t("Clear unread", "清空未读")}
+              </button>
+            ) : null}
+            {onOpenBotSchedules ? (
+              <button
+                type="button"
+                aria-label={gt("View all scheduled tasks managed by this Bot")}
+                onClick={onOpenBotSchedules}
+                className="shrink-0 cursor-pointer text-[11px] text-primary hover:underline"
+              >
+                {gt("Bot's All")}
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {totalScheduleCount === 0 ? (
@@ -763,7 +804,15 @@ export function BotSchedulesPanelContent({
                     type="button"
                     size="xs"
                     variant="outline"
-                    onClick={() => onOpenScheduleDetail?.(schedule.id)}
+                    onClick={() => {
+                      const latest = recentOccurrences[0];
+                      if (latest?.status === "failed") {
+                        dismissScheduleAlertKeys([
+                          getBotvisScheduleAlertKey(schedule.id, latest.id),
+                        ]);
+                      }
+                      onOpenScheduleDetail?.(schedule.id);
+                    }}
                   >
                     {t("View", "查看")}
                   </Button>
@@ -865,7 +914,12 @@ export function BotSchedulesPanelContent({
                     type="button"
                     size="xs"
                     variant="outline"
-                    onClick={() => onOpenHostScheduleDetail?.(task.id)}
+                    onClick={() => {
+                      if (task.lastRunStatus === "failed") {
+                        dismissScheduleAlertKeys([getHostScheduleAlertKey(task)]);
+                      }
+                      onOpenHostScheduleDetail?.(task.id);
+                    }}
                   >
                     {t("View", "查看")}
                   </Button>
@@ -1047,9 +1101,10 @@ export function BotTaskStatusBar({
   );
 
   const totalScheduleCount = scheduleItems.length + sortedHostTasks.length;
+  const dismissedScheduleAlertKeys = useDismissedScheduleAlertKeys();
   const scheduleHasAlert = useMemo(
-    () => hasBotScheduleAlert(scheduleItems, sortedHostTasks),
-    [scheduleItems, sortedHostTasks],
+    () => hasBotScheduleAlert(scheduleItems, sortedHostTasks, dismissedScheduleAlertKeys),
+    [dismissedScheduleAlertKeys, scheduleItems, sortedHostTasks],
   );
 
   const expandToTab = (tab: BotTaskStatusBarTab) => {
@@ -1238,11 +1293,11 @@ export function BotTaskStatusBar({
                   : gt("Quick Commands ({shortcut})", { shortcut: "Q" });
           const badgeClass =
             item.badgeTone === "destructive"
-              ? "bg-destructive text-destructive-foreground"
+              ? "bg-destructive text-white"
               : item.badgeTone === "running"
                 ? "bg-sky-600 text-white dark:bg-sky-500"
                 : item.badgeTone === "warning"
-                  ? "bg-amber-500 text-white dark:bg-amber-500"
+                  ? "bg-amber-600 text-white dark:bg-amber-500"
                   : "border border-border/70 bg-muted text-muted-foreground";
           const badgePositionClass =
             item.badgePosition === "bottom-right" ? "-bottom-1 -right-1" : "-top-1 -right-1";
@@ -1335,7 +1390,7 @@ export function BotTaskStatusBar({
                   <span
                     className={`rounded px-1 font-mono text-[10px] tabular-nums ${
                       item.badgeTone === "destructive"
-                        ? "bg-destructive/15 text-destructive"
+                        ? "bg-destructive/15 text-destructive-foreground"
                         : item.badgeTone === "running"
                           ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                           : item.badgeTone === "warning"
@@ -1513,9 +1568,11 @@ export function BotTaskStatusBar({
             <span className="truncate">{gt("Schedules")}</span>
             <span
               className={`shrink-0 rounded px-1 font-mono text-[10px] tabular-nums ${
-                totalScheduleCount > 0
-                  ? "bg-primary/12 text-primary"
-                  : "bg-muted text-muted-foreground"
+                scheduleHasAlert && totalScheduleCount > 0
+                  ? "bg-destructive/15 text-destructive-foreground"
+                  : totalScheduleCount > 0
+                    ? "bg-primary/12 text-primary"
+                    : "bg-muted text-muted-foreground"
               }`}
             >
               <AnimatedNumber value={totalScheduleCount} />

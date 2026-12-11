@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 
 import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
+import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useQuietThreadProjection } from "~/state/entities";
 
@@ -483,22 +484,30 @@ export function BotvisBotChatView({
             botName={activeBot.name}
           />
         ) : null}
-        {isDraft ? (
-          <ChatView
-            environmentId={primaryEnvId}
-            threadId={draftThreadId}
-            draftId={draftId}
-            routeKind="draft"
-            botMode={botModeConfig}
-          />
-        ) : (
-          <ChatView
-            environmentId={primaryEnvId}
-            threadId={activeThreadId}
-            routeKind="server"
-            botMode={botModeConfig}
-          />
-        )}
+        <SessionErrorBoundary
+          resetKeys={[
+            activeBot.id,
+            effectiveConversationId,
+            isDraft ? `draft:${draftId}` : `server:${activeThreadId}`,
+          ]}
+        >
+          {isDraft ? (
+            <ChatView
+              environmentId={primaryEnvId}
+              threadId={draftThreadId}
+              draftId={draftId}
+              routeKind="draft"
+              botMode={botModeConfig}
+            />
+          ) : (
+            <ChatView
+              environmentId={primaryEnvId}
+              threadId={activeThreadId}
+              routeKind="server"
+              botMode={botModeConfig}
+            />
+          )}
+        </SessionErrorBoundary>
       </div>
 
       <BotModeSidebarStatusPanel

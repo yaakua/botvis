@@ -535,3 +535,29 @@ export function resolveTrayThreadProjectRef(
     projectId: project.id,
   };
 }
+
+export interface SidebarUnreadCategoryCounts {
+  readonly bots: number;
+  readonly projects: number;
+  readonly tasks: number;
+}
+
+export function countTrayUnreadByCategory(
+  trayState: Pick<DesktopTrayUnreadState, "items">,
+  taskUnreadCount = 0,
+): SidebarUnreadCategoryCounts {
+  let bots = 0;
+  let projects = 0;
+  for (const item of trayState.items) {
+    if (item.kind === "bot") {
+      bots += 1;
+    } else if (item.kind === "thread") {
+      projects += 1;
+    }
+  }
+  return {
+    bots,
+    projects,
+    tasks: Math.max(0, Math.floor(taskUnreadCount)),
+  };
+}

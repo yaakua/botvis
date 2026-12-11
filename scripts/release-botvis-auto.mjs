@@ -28,6 +28,7 @@ function parseArgs(argv) {
     forceMode: "", // "ota" | "shell" | "auto"
     forceIos: null, // true | false | null (auto)
     skipPush: false,
+    allowDirty: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -37,6 +38,7 @@ function parseArgs(argv) {
     else if (arg === "--ios") opts.forceIos = true;
     else if (arg === "--no-ios") opts.forceIos = false;
     else if (arg === "--skip-push") opts.skipPush = true;
+    else if (arg === "--allow-dirty") opts.allowDirty = true;
   }
   return opts;
 }
@@ -105,6 +107,7 @@ function bumpVersionFiles(nextVersion, nextIosBuild, includeMobile) {
     "apps/web/package.json",
     "packages/contracts/package.json",
   ];
+  const touchedFiles = [...jsonFiles];
   for (const rel of jsonFiles) {
     const abs = NodePath.join(REPO_ROOT, rel);
     const raw = NodeFS.readFileSync(abs, "utf8");
@@ -120,7 +123,9 @@ function bumpVersionFiles(nextVersion, nextIosBuild, includeMobile) {
     );
     content = content.replace(/buildNumber:\s*"\d+"/, `buildNumber: "${nextIosBuild}"`);
     NodeFS.writeFileSync(configPath, content, "utf8");
+    touchedFiles.push("apps/mobile/app.config.ts");
   }
+  return touchedFiles;
 }
 
 function buildUploadAndSubmitIos(version, buildNumber) {
@@ -385,12 +390,26 @@ function main() {
     return;
   }
 
-  bumpVersionFiles(nextVersion, nextIosBuild, needsIosSubmit);
+  const preBumpDirty = capture("git", ["status", "--porcelain"]);
+  if (preBumpDirty.length > 0 && !opts.allowDirty) {
+    throw new Error(
+      [
+        "Working tree has uncommitted changes. Commit your feature/fix changes with descriptive commit messages first so git history and release notes capture what actually changed.",
+        "If you intentionally want to bundle uncommitted edits into the release-prep commit, re-run with --allow-dirty.",
+      ].join("\n"),
+    );
+  }
+
+  const bumpedFiles = bumpVersionFiles(nextVersion, nextIosBuild, needsIosSubmit);
 
   const dirty = capture("git", ["status", "--porcelain"]);
   if (dirty.length > 0) {
-    console.log(`\n==> Committing changes for Botvis v${nextVersion}...`);
-    run("git", ["add", "-A"]);
+    console.log(`\n==> Committing version bump for Botvis v${nextVersion}...`);
+    if (opts.allowDirty) {
+      run("git", ["add", "-A"]);
+    } else {
+      run("git", ["add", "--", ...bumpedFiles]);
+    }
     run("git", [
       "commit",
       "-m",

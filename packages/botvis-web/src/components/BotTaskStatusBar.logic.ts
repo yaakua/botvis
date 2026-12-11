@@ -243,17 +243,139 @@ export function summarizeBotSchedulesForStatusBar(
   });
 }
 
+export const SCHEDULE_ALERT_DISMISSED_STORAGE_KEY = "botvis.schedule-alerts.dismissed.v1";
+const MAX_DISMISSED_SCHEDULE_ALERTS = 500;
+
+export function getBotvisScheduleAlertKey(scheduleId: string, occurrenceId: string): string {
+  return `botvis:${scheduleId}:${occurrenceId}`;
+}
+
+export function getHostScheduleAlertKey(
+  task: Pick<HostScheduledTaskLike, "id" | "lastRunAt" | "runCount">,
+): string {
+  return `host:${task.id}:${task.lastRunAt ?? String(task.runCount)}`;
+}
+
+export function collectBotScheduleAlertKeys(
+  scheduleItems: ReadonlyArray<BotScheduleStatusItem>,
+  hostTasks: ReadonlyArray<HostScheduledTaskLike>,
+): ReadonlyArray<string> {
+  const keys: string[] = [];
+  for (const item of scheduleItems) {
+    const latest = item.recentOccurrences[0];
+    if (latest?.status === "failed") {
+      keys.push(getBotvisScheduleAlertKey(item.schedule.id, latest.id));
+    }
+  }
+  for (const task of hostTasks) {
+    if (task.lastRunStatus === "failed") {
+      keys.push(getHostScheduleAlertKey(task));
+    }
+  }
+  return keys;
+}
+
+export function getUnreadBotScheduleAlertKeys(
+  scheduleItems: ReadonlyArray<BotScheduleStatusItem>,
+  hostTasks: ReadonlyArray<HostScheduledTaskLike>,
+  dismissedKeys?: ReadonlySet<string> | undefined,
+): ReadonlyArray<string> {
+  const keys = collectBotScheduleAlertKeys(scheduleItems, hostTasks);
+  if (!dismissedKeys || dismissedKeys.size === 0) {
+    return keys;
+  }
+  return keys.filter((key) => !dismissedKeys.has(key));
+}
+
 export function hasBotScheduleAlert(
   scheduleItems: ReadonlyArray<BotScheduleStatusItem>,
   hostTasks: ReadonlyArray<HostScheduledTaskLike>,
+  dismissedKeys?: ReadonlySet<string> | undefined,
 ): boolean {
-  for (const item of scheduleItems) {
-    if (item.recentOccurrences[0]?.status === "failed") return true;
+  return getUnreadBotScheduleAlertKeys(scheduleItems, hostTasks, dismissedKeys).length > 0;
+}
+
+let cachedDismissedScheduleAlertKeys: ReadonlySet<string> | null = null;
+const dismissedScheduleAlertListeners = new Set<() => void>();
+
+function readStoredDismissedScheduleAlertKeys(): ReadonlySet<string> {
+  if (typeof globalThis.localStorage === "undefined") {
+    return new Set<string>();
   }
-  for (const task of hostTasks) {
-    if (task.lastRunStatus === "failed") return true;
+  try {
+    const raw = globalThis.localStorage.getItem(SCHEDULE_ALERT_DISMISSED_STORAGE_KEY);
+    if (!raw) return new Set<string>();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set<string>();
+    const next = new Set<string>();
+    for (const entry of parsed) {
+      if (typeof entry === "string" && entry.length > 0) {
+        next.add(entry);
+      }
+    }
+    return next;
+  } catch {
+    return new Set<string>();
   }
-  return false;
+}
+
+function writeStoredDismissedScheduleAlertKeys(keys: ReadonlySet<string>): void {
+  if (typeof globalThis.localStorage === "undefined") return;
+  try {
+    const entries = [...keys];
+    const trimmed =
+      entries.length > MAX_DISMISSED_SCHEDULE_ALERTS
+        ? entries.slice(-MAX_DISMISSED_SCHEDULE_ALERTS)
+        : entries;
+    globalThis.localStorage.setItem(SCHEDULE_ALERT_DISMISSED_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage write failures.
+  }
+}
+
+export function getDismissedScheduleAlertKeysSnapshot(): ReadonlySet<string> {
+  if (cachedDismissedScheduleAlertKeys === null) {
+    cachedDismissedScheduleAlertKeys = readStoredDismissedScheduleAlertKeys();
+  }
+  return cachedDismissedScheduleAlertKeys;
+}
+
+export function dismissScheduleAlertKeys(keys: ReadonlyArray<string>): void {
+  if (keys.length === 0) return;
+  const current = getDismissedScheduleAlertKeysSnapshot();
+  let changed = false;
+  const next = new Set(current);
+  for (const key of keys) {
+    if (key.length > 0 && !next.has(key)) {
+      next.add(key);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  if (next.size > MAX_DISMISSED_SCHEDULE_ALERTS) {
+    const trimmed = [...next].slice(-MAX_DISMISSED_SCHEDULE_ALERTS);
+    cachedDismissedScheduleAlertKeys = new Set(trimmed);
+  } else {
+    cachedDismissedScheduleAlertKeys = next;
+  }
+  writeStoredDismissedScheduleAlertKeys(cachedDismissedScheduleAlertKeys);
+  for (const listener of dismissedScheduleAlertListeners) {
+    listener();
+  }
+}
+
+export function subscribeDismissedScheduleAlertKeys(listener: () => void): () => void {
+  dismissedScheduleAlertListeners.add(listener);
+  return () => {
+    dismissedScheduleAlertListeners.delete(listener);
+  };
+}
+
+export function resetDismissedScheduleAlertKeysCache(): void {
+  cachedDismissedScheduleAlertKeys = null;
+  for (const listener of dismissedScheduleAlertListeners) {
+    listener();
+  }
 }
 
 export interface BotQuickCommandsStatusSummary {

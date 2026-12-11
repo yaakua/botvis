@@ -3,11 +3,15 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   clearSidebarProjectLocate,
   DEFAULT_SIDEBAR_VIEW_MODE,
+  EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS,
+  formatSidebarUnreadCount,
   getPendingSidebarProjectLocate,
   getSidebarViewMode,
+  getSidebarViewUnreadCounts,
   requestSidebarProjectLocate,
   resetSidebarViewModeForTest,
   setSidebarViewMode,
+  setSidebarViewUnreadCounts,
   toggleSidebarViewMode,
 } from "./sidebarViewMode";
 
@@ -60,5 +64,26 @@ describe("sidebarViewMode", () => {
     expect(getPendingSidebarProjectLocate()).toBeNull();
 
     resetSidebarViewModeForTest();
+  });
+
+  it("tracks categorized unread counts and formats badge labels cleanly", () => {
+    resetSidebarViewModeForTest();
+    expect(getSidebarViewUnreadCounts()).toEqual(EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS);
+
+    setSidebarViewUnreadCounts({ bots: 2, projects: 5, tasks: 120 });
+    expect(getSidebarViewUnreadCounts()).toEqual({ bots: 2, projects: 5, tasks: 120 });
+
+    // Clamps invalid / negative numbers to 0.
+    setSidebarViewUnreadCounts({ bots: -3, projects: Number.NaN, tasks: 1.9 });
+    expect(getSidebarViewUnreadCounts()).toEqual({ bots: 0, projects: 0, tasks: 1 });
+
+    expect(formatSidebarUnreadCount(0)).toBeNull();
+    expect(formatSidebarUnreadCount(-1)).toBeNull();
+    expect(formatSidebarUnreadCount(7)).toBe("7");
+    expect(formatSidebarUnreadCount(99)).toBe("99");
+    expect(formatSidebarUnreadCount(100)).toBe("99+");
+
+    resetSidebarViewModeForTest();
+    expect(getSidebarViewUnreadCounts()).toEqual(EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS);
   });
 });

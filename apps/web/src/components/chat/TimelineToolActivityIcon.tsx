@@ -1,5 +1,5 @@
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
-import { type ToolActivityIcon } from "@t3tools/contracts";
+import { type EnvironmentId, type ToolActivityIcon } from "@t3tools/contracts";
 import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
 import { getProjectFaviconCacheKey } from "@t3tools/shared/projectFavicon";
 import { use, useState } from "react";
@@ -24,8 +24,9 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { useAssetUrlState } from "../../assets/assetUrls";
+import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "~/lib/utils";
-import { TimelineRowCtx } from "./timelineRowContext";
+import { TimelineRowCtx, type TimelineRowSharedState } from "./timelineRowContext";
 
 export const failedToolIconClassName = "text-tool-error-icon/40";
 
@@ -76,19 +77,16 @@ function BrowserAppIcon({ className }: { className: string }) {
   );
 }
 
-export function ToolActivityIconView(props: {
-  icon: ToolActivityIcon | undefined;
+function ThemedToolActivityIcon(props: {
+  icon: Extract<ToolActivityIcon, { readonly _tag: "website" | "themed-logo" }>;
+  resolvedTheme: "light" | "dark";
   fallbackName: WorkEntryIconName;
   className: string;
+  fallbackClassName: string;
   muted: boolean;
 }) {
-  const { resolvedTheme } = use(TimelineRowCtx);
-  const fallbackClassName = cn(props.className, props.muted && "opacity-70 light:brightness-60");
-  if (!props.icon) {
-    return <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />;
-  }
   if (props.icon._tag === "website") {
-    const src = toolActivityFaviconUrl(props.icon, resolvedTheme, 32);
+    const src = toolActivityFaviconUrl(props.icon, props.resolvedTheme, 32);
     return src ? (
       <ToolActivityImageIcon
         key={src}
@@ -99,27 +97,76 @@ export function ToolActivityIconView(props: {
         muted={props.muted}
       />
     ) : (
-      <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />
+      <WorkEntryIcon name={props.fallbackName} className={props.fallbackClassName} />
     );
   }
-  if (props.icon._tag === "themed-logo") {
-    const src =
-      resolvedTheme === "dark"
-        ? (props.icon.logoUrlDark ?? props.icon.logoUrl)
-        : props.icon.logoUrl;
+  const src =
+    props.resolvedTheme === "dark"
+      ? (props.icon.logoUrlDark ?? props.icon.logoUrl)
+      : props.icon.logoUrl;
+  return (
+    <ToolActivityImageIcon
+      key={src}
+      cacheKey={src}
+      src={src}
+      fallbackName={props.fallbackName}
+      className={props.className}
+      muted={props.muted}
+    />
+  );
+}
+
+function StandaloneThemedToolActivityIcon(props: {
+  icon: Extract<ToolActivityIcon, { readonly _tag: "website" | "themed-logo" }>;
+  fallbackName: WorkEntryIconName;
+  className: string;
+  fallbackClassName: string;
+  muted: boolean;
+}) {
+  const resolvedTheme = useRenderedAppearance();
+  return <ThemedToolActivityIcon {...props} resolvedTheme={resolvedTheme} />;
+}
+
+export function ToolActivityIconView(props: {
+  icon: ToolActivityIcon | undefined;
+  fallbackName: WorkEntryIconName;
+  className: string;
+  muted: boolean;
+}) {
+  const rowCtx = use(TimelineRowCtx) as TimelineRowSharedState | null;
+  const fallbackClassName = cn(props.className, props.muted && "opacity-70 light:brightness-60");
+  if (!props.icon) {
+    return <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />;
+  }
+  if (props.icon._tag === "website" || props.icon._tag === "themed-logo") {
+    if (rowCtx === null) {
+      return (
+        <StandaloneThemedToolActivityIcon
+          icon={props.icon}
+          fallbackName={props.fallbackName}
+          className={props.className}
+          fallbackClassName={fallbackClassName}
+          muted={props.muted}
+        />
+      );
+    }
     return (
-      <ToolActivityImageIcon
-        key={src}
-        cacheKey={src}
-        src={src}
+      <ThemedToolActivityIcon
+        icon={props.icon}
+        resolvedTheme={rowCtx.resolvedTheme}
         fallbackName={props.fallbackName}
         className={props.className}
+        fallbackClassName={fallbackClassName}
         muted={props.muted}
       />
     );
   }
+  if (rowCtx === null) {
+    return <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />;
+  }
   return (
     <NativeAppToolActivityIcon
+      activeThreadEnvironmentId={rowCtx.activeThreadEnvironmentId}
       app={props.icon.app}
       fallbackName={props.fallbackName}
       className={cn(props.className, "size-5")}
@@ -129,13 +176,13 @@ export function ToolActivityIconView(props: {
 }
 
 function NativeAppToolActivityIcon(props: {
+  activeThreadEnvironmentId: EnvironmentId;
   app: Extract<ToolActivityIcon, { readonly _tag: "native-app" }>["app"];
   fallbackName: WorkEntryIconName;
   className: string;
   muted: boolean;
 }) {
-  const { activeThreadEnvironmentId } = use(TimelineRowCtx);
-  const asset = useAssetUrlState(activeThreadEnvironmentId, {
+  const asset = useAssetUrlState(props.activeThreadEnvironmentId, {
     _tag: "native-app-icon",
     app: props.app,
   });
@@ -148,7 +195,7 @@ function NativeAppToolActivityIcon(props: {
     );
   }
   const cacheKey = getProjectFaviconCacheKey(
-    activeThreadEnvironmentId,
+    props.activeThreadEnvironmentId,
     JSON.stringify(props.app),
     asset.url,
   );

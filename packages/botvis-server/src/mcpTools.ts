@@ -1075,6 +1075,7 @@ export const listBotvisQuickCommands = Effect.fn("BotvisMcpTools.listQuickComman
     workspaceRoot = safeNormalizePath(matched.workspaceRoot || matched.realPath);
   }
 
+  const targetBotId = args.botId?.trim() || caller.botId || undefined;
   const res = projectId
     ? cp.listQuickCommands({
         projectId,
@@ -1085,7 +1086,7 @@ export const listBotvisQuickCommands = Effect.fn("BotvisMcpTools.listQuickComman
         runningOnly: args.runningOnly,
       })
     : cp.listQuickCommands({
-        botId: args.botId?.trim() || caller.botId || undefined,
+        botId: targetBotId,
         scope: args.scope,
         query: args.query,
         category: args.category,
@@ -1093,7 +1094,7 @@ export const listBotvisQuickCommands = Effect.fn("BotvisMcpTools.listQuickComman
       });
 
   return {
-    scope: args.scope ?? (projectId ? "project" : "all"),
+    scope: args.scope ?? (projectId ? "project" : targetBotId ? "bot" : "all"),
     total: res.commands.length,
     commands: res.commands,
     activeRuns: res.activeRuns,

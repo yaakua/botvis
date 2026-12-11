@@ -1414,13 +1414,8 @@ export class BotvisControlPlane {
         runningOnly: filter.runningOnly,
       });
     } else if (rawBotId) {
-      const bot = this.store.getBot(rawBotId);
-      const managedProjects = bot
-        ? this.store.resolveBotManagedProjects(bot)
-        : this.store.listProjects().filter((p) => p.status === "active");
       commands = this.store.quickCommands.listCommands({
         botId: rawBotId,
-        managedProjectIds: managedProjects.map((p) => p.id),
         scope: filter.scope,
         query: filter.query,
         category: filter.category,
@@ -1954,22 +1949,13 @@ export class BotvisControlPlane {
     }
 
     if (rawBotId) {
-      const bot = this.store.getBot(rawBotId);
-      const managedProjects = bot
-        ? this.store.resolveBotManagedProjects(bot)
-        : this.store.listProjects().filter((p) => p.status === "active");
-      const managedProjectIds = new Set(managedProjects.map((p) => p.id));
       return this.quickCommandRunner
         .listActiveBackgroundRuns({
           scope: filter.scope,
           conversationId,
           threadId,
         })
-        .filter(
-          (run) =>
-            run.botId === rawBotId ||
-            (run.projectId !== null && managedProjectIds.has(run.projectId)),
-        );
+        .filter((run) => run.botId === rawBotId);
     }
 
     return this.quickCommandRunner.listActiveBackgroundRuns({

@@ -1,5 +1,12 @@
-import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+import {
+  Outlet,
+  createFileRoute,
+  redirect,
+  useRouter,
+  type ErrorComponentProps,
+} from "@tanstack/react-router";
 
+import { SessionErrorFallback } from "../components/SessionErrorBoundary";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
@@ -30,6 +37,22 @@ function ChatRouteLayout() {
   );
 }
 
+function ChatRouteErrorView({ error, reset }: ErrorComponentProps) {
+  const router = useRouter();
+  return (
+    <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh">
+      <SessionErrorFallback
+        error={error}
+        reportToTelemetry
+        onRetry={() => {
+          reset();
+          void router.invalidate();
+        }}
+      />
+    </SidebarInset>
+  );
+}
+
 export const Route = createFileRoute("/_chat")({
   beforeLoad: async ({ context, location }) => {
     if (
@@ -41,6 +64,7 @@ export const Route = createFileRoute("/_chat")({
     return { appModalPage: isAppModalPage(location.pathname) };
   },
   component: ChatRouteLayout,
+  errorComponent: ChatRouteErrorView,
   // Every match carries the whole location's params, so this layout sees the thread route's too.
   onEnter: ({ context, params }) => retainThreadFindForRouteMatch(context.appModalPage, params),
   onStay: ({ context, params }) => retainThreadFindForRouteMatch(context.appModalPage, params),

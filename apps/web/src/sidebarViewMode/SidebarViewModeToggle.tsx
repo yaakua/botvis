@@ -6,7 +6,41 @@ import { SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar";
 import { SlidingTabIndicator } from "../components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { type SidebarViewMode, useSidebarViewMode } from "./sidebarViewMode";
+import {
+  formatSidebarUnreadCount,
+  type SidebarViewMode,
+  useSidebarViewMode,
+  useSidebarViewUnreadCounts,
+} from "./sidebarViewMode";
+
+const TAB_BADGE_TONE_CLASS: Record<SidebarViewMode, string> = {
+  bots: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
+  projects: "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
+  tasks: "bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
+};
+
+function TabUnreadBadge({
+  category,
+  count,
+}: {
+  readonly category: SidebarViewMode;
+  readonly count: number;
+}) {
+  const label = formatSidebarUnreadCount(count);
+  if (!label) return null;
+  return (
+    <span
+      data-testid={`sidebar-view-mode-${category}-badge`}
+      data-unread-category={category}
+      className={cn(
+        "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-full px-1 font-mono text-3xs leading-none font-semibold tabular-nums",
+        TAB_BADGE_TONE_CLASS[category],
+      )}
+    >
+      {label}
+    </span>
+  );
+}
 
 /**
  * Compact Bot / Projects / Tasks view switch in the sidebar footer.
@@ -16,10 +50,14 @@ import { type SidebarViewMode, useSidebarViewMode } from "./sidebarViewMode";
 export function SidebarViewModeToggle() {
   const gt = useGT();
   const [mode, setMode] = useSidebarViewMode();
+  const unreadCounts = useSidebarViewUnreadCounts();
   const tooltipSide = useSidebarFooterTooltipSide();
   const isBots = mode === "bots";
   const isProjects = mode === "projects";
   const isTasks = mode === "tasks";
+  const compactTotalBadge = formatSidebarUnreadCount(
+    unreadCounts.bots + unreadCounts.projects + unreadCounts.tasks,
+  );
 
   const nextMode: SidebarViewMode = isBots ? "projects" : isProjects ? "tasks" : "bots";
   const compactSwitchLabel = isBots
@@ -54,6 +92,7 @@ export function SidebarViewModeToggle() {
         >
           <BotIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Bot", { $context: "sidebar view mode toggle" })}</span>
+          <TabUnreadBadge category="bots" count={unreadCounts.bots} />
         </button>
         <button
           type="button"
@@ -71,6 +110,7 @@ export function SidebarViewModeToggle() {
         >
           <FolderIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Projects")}</span>
+          <TabUnreadBadge category="projects" count={unreadCounts.projects} />
         </button>
         <button
           type="button"
@@ -88,6 +128,7 @@ export function SidebarViewModeToggle() {
         >
           <CalendarClockIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">{gt("Tasks", { $context: "sidebar view mode toggle" })}</span>
+          <TabUnreadBadge category="tasks" count={unreadCounts.tasks} />
         </button>
       </div>
 
@@ -100,9 +141,18 @@ export function SidebarViewModeToggle() {
                 aria-label={compactSwitchLabel}
                 data-track="sidebar.view_mode.toggle"
                 size="icon"
+                className="relative"
                 onClick={() => setMode(nextMode)}
               >
                 {isProjects ? <FolderIcon /> : isTasks ? <CalendarClockIcon /> : <BotIcon />}
+                {compactTotalBadge ? (
+                  <span
+                    data-testid="sidebar-view-mode-compact-badge"
+                    className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 font-mono text-4xs leading-none font-semibold text-primary-foreground tabular-nums"
+                  >
+                    {compactTotalBadge}
+                  </span>
+                ) : null}
               </SidebarMenuButton>
             }
           />

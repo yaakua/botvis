@@ -7,6 +7,7 @@ import {
   buildSidebarTasksModel,
   buildTaskRunContextMenuItems,
   computeTaskRunCounts,
+  countUnreadTaskRuns,
   extractRootTaskIdFromScheduleConversationId,
   filterScheduleGroups,
   filterTaskRuns,
@@ -14,6 +15,7 @@ import {
   getTaskRunActivityAt,
   groupTaskRunsByDate,
   isTaskRunUnread,
+  resolveTaskRunRowStyle,
 } from "./BotvisTasksSidebarSection.logic.ts";
 
 function makeBot(id: string, name: string): BotRosterItem {
@@ -316,7 +318,92 @@ describe("BotvisTasksSidebarSection.logic", () => {
         localThreadLastVisitedAt: "2026-12-11T08:05:00.000Z",
       }),
     ).toBe(true);
+    expect(
+      isTaskRunUnread(run, {
+        localOverride: {
+          mode: "unread",
+          targetActivityAt: "2026-12-11T08:01:00.000Z",
+          markedAt: "2026-12-11T08:03:00.000Z",
+        },
+        localThreadLastVisitedAt: "2026-12-11T08:05:00.000Z",
+      }),
+    ).toBe(false);
     expect(isTaskRunUnread({ ...run, status: "running" })).toBe(false);
+
+    // Row styles match sidebar session list: unread/attention keep vivid indicators & contrast,
+    // read settled runs clear the indicator and dim title/status/error text unless active.
+    expect(
+      resolveTaskRunRowStyle({ status: "completed", isUnread: true, isActive: false }),
+    ).toMatchObject({
+      indicatorKind: "completed",
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+      statusColorClassName: "text-success-foreground",
+    });
+    expect(
+      resolveTaskRunRowStyle({ status: "completed", isUnread: false, isActive: false }),
+    ).toMatchObject({
+      indicatorKind: null,
+      titleFontWeightClassName: "font-normal",
+      statusColorClassName: "text-sidebar-muted-foreground/75",
+    });
+    expect(
+      resolveTaskRunRowStyle({ status: "completed", isUnread: false, isActive: true }),
+    ).toMatchObject({
+      indicatorKind: null,
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+    });
+    expect(
+      resolveTaskRunRowStyle({ status: "failed", isUnread: true, isActive: false }),
+    ).toMatchObject({
+      indicatorKind: "failed",
+      titleColorClassName: "text-error-foreground",
+      statusColorClassName: "text-error-foreground",
+      errorColorClassName: "text-error-foreground",
+    });
+    expect(
+      resolveTaskRunRowStyle({ status: "failed", isUnread: false, isActive: false }),
+    ).toMatchObject({
+      indicatorKind: null,
+      titleFontWeightClassName: "font-normal",
+      statusColorClassName: "text-sidebar-muted-foreground/75",
+      errorColorClassName: "text-sidebar-muted-foreground/75",
+    });
+    expect(
+      resolveTaskRunRowStyle({
+        status: "running",
+        needsApproval: true,
+        isUnread: false,
+        isActive: false,
+      }),
+    ).toMatchObject({
+      indicatorKind: "approval",
+      titleColorClassName: "text-warning-foreground",
+    });
+    expect(
+      resolveTaskRunRowStyle({ status: "running", isUnread: false, isActive: false }),
+    ).toMatchObject({
+      indicatorKind: "running",
+      titleColorClassName: "text-foreground",
+      titlePulse: true,
+    });
+
+    expect(
+      countUnreadTaskRuns(
+        [
+          { ...run, key: "occ:1", environmentId: "env-1" },
+          { ...run, key: "occ:2", environmentId: "env-1", threadId: "t-2" },
+          { ...run, key: "occ:3", environmentId: "env-1", status: "running" },
+        ],
+        {
+          localRunReadState: {
+            "occ:1": { mode: "read", readAt: "2026-12-11T08:02:00.000Z" },
+          },
+          threadLastVisitedAtById: {},
+        },
+      ),
+    ).toBe(1);
 
     const t = (en: string) => en;
     const unreadItems = buildTaskRunContextMenuItems({ run, isUnread: true, t });

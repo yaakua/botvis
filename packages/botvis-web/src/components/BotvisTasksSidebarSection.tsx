@@ -73,14 +73,22 @@ import {
   getTaskRunActivityAt,
   groupTaskRunsByDate,
   isTaskRunUnread,
+  resolveTaskRunRowStyle,
   TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY,
-  TASKS_SIDEBAR_READ_STATE_STORAGE_KEY,
   type SidebarScheduleGroup,
   type SidebarTaskRunItem,
-  type TaskRunLocalReadOverride,
+  type TaskRunIndicatorKind,
   type TasksSidebarListMode,
   type TasksSidebarStatusFilter,
 } from "./BotvisTasksSidebarSection.logic.ts";
+import {
+  deleteTaskRunReadOverride,
+  removeBotvisScheduleOccurrence,
+  setBotvisSchedulesSnapshot,
+  setTaskRunReadOverride,
+  useBotvisSchedulesSnapshot,
+  useTaskRunReadState,
+} from "./taskRunReadStateStore.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const INITIAL_CHILD_RUNS_PER_SCHEDULE = 5;
@@ -105,85 +113,73 @@ function writeStoredTasksListMode(mode: TasksSidebarListMode): void {
   }
 }
 
-function readStoredRunReadState(): Record<string, TaskRunLocalReadOverride> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(TASKS_SIDEBAR_READ_STATE_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") return {};
-    const next: Record<string, TaskRunLocalReadOverride> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (!value || typeof value !== "object") continue;
-      const record = value as Record<string, unknown>;
-      if (record.mode === "read" && typeof record.readAt === "string") {
-        next[key] = { mode: "read", readAt: record.readAt };
-      } else if (record.mode === "unread" && typeof record.targetActivityAt === "string") {
-        next[key] = { mode: "unread", targetActivityAt: record.targetActivityAt };
-      }
-    }
-    return next;
-  } catch {
-    return {};
-  }
-}
-
-function writeStoredRunReadState(state: Readonly<Record<string, TaskRunLocalReadOverride>>): void {
-  if (typeof window === "undefined") return;
-  try {
-    // Keep storage bounded to the most recent 500 entries.
-    const entries = Object.entries(state);
-    const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : state;
-    window.localStorage.setItem(TASKS_SIDEBAR_READ_STATE_STORAGE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage write failures.
-  }
-}
-
 function RunStatusDot({
-  status,
-  needsApproval = false,
-  needsInput = false,
+  indicatorKind,
   className = "",
 }: {
-  readonly status: ScheduleOccurrenceStatus;
-  readonly needsApproval?: boolean;
-  readonly needsInput?: boolean;
+  readonly indicatorKind: TaskRunIndicatorKind;
   readonly className?: string;
 }) {
-  if (needsApproval || needsInput) {
+  if (indicatorKind === null) {
     return (
       <span
         aria-hidden="true"
+        data-indicator="none"
+        className={cn("inline-flex size-3 shrink-0 items-center justify-center", className)}
+      />
+    );
+  }
+  if (indicatorKind === "approval") {
+    return (
+      <span
+        aria-hidden="true"
+        data-indicator="approval"
         className={cn(
           "relative inline-flex size-3 shrink-0 items-center justify-center",
           className,
         )}
       >
-        <span className="absolute inline-flex size-2.5 rounded-full bg-amber-400/75 opacity-75 motion-safe:animate-ping" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-amber-500" />
+        <span className="absolute inline-flex size-2.5 rounded-full bg-warning/75 opacity-75 motion-safe:animate-ping" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-warning" />
       </span>
     );
   }
-  if (status === "running") {
+  if (indicatorKind === "input") {
+    return (
+      <span
+        aria-hidden="true"
+        data-indicator="input"
+        className={cn(
+          "relative inline-flex size-3 shrink-0 items-center justify-center",
+          className,
+        )}
+      >
+        <span className="absolute inline-flex size-2.5 rounded-full bg-indigo-400/75 opacity-75 motion-safe:animate-ping" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400" />
+      </span>
+    );
+  }
+  if (indicatorKind === "running") {
     return (
       <Loader2Icon
         aria-hidden="true"
-        className={cn("size-3 shrink-0 motion-safe:animate-spin text-sky-500", className)}
+        data-indicator="running"
+        className={cn("size-3 shrink-0 motion-safe:animate-spin text-info-foreground", className)}
       />
     );
   }
   const colorClass =
-    status === "failed"
-      ? "bg-[#E54826] dark:bg-[#FF5A36]"
-      : status === "completed"
-        ? "bg-emerald-500"
-        : status === "pending"
-          ? "bg-amber-500"
-          : "bg-muted-foreground/50";
+    indicatorKind === "failed"
+      ? "bg-error"
+      : indicatorKind === "completed"
+        ? "bg-success"
+        : indicatorKind === "pending"
+          ? "bg-warning"
+          : "bg-muted-foreground/60";
   return (
     <span
       aria-hidden="true"
+      data-indicator={indicatorKind}
       className={cn("inline-flex size-3 shrink-0 items-center justify-center", className)}
     >
       <span className={cn("size-1.5 rounded-full", colorClass)} />
@@ -247,27 +243,6 @@ function getRunStatusLabel(
   }
 }
 
-function getRunStatusTextClass(
-  status: ScheduleOccurrenceStatus,
-  options?: { readonly needsApproval?: boolean; readonly needsInput?: boolean },
-): string {
-  if (options?.needsApproval || options?.needsInput) {
-    return "text-amber-600 dark:text-amber-400";
-  }
-  switch (status) {
-    case "running":
-      return "text-sky-600 dark:text-sky-400";
-    case "failed":
-      return "text-[#D9381E] dark:text-[#FF785A]";
-    case "completed":
-      return "text-emerald-600 dark:text-emerald-400";
-    case "pending":
-      return "text-amber-600 dark:text-amber-400";
-    case "skipped":
-      return "text-muted-foreground";
-  }
-}
-
 export function BotvisTasksSidebarSection() {
   const api = useBotvisApi();
   const navigate = useNavigate();
@@ -299,18 +274,15 @@ export function BotvisTasksSidebarSection() {
   });
 
   const [listMode, setListMode] = useState<TasksSidebarListMode>(() => readStoredTasksListMode());
-  const [localRunReadState, setLocalRunReadState] = useState<
-    Readonly<Record<string, TaskRunLocalReadOverride>>
-  >(() => readStoredRunReadState());
+  const localRunReadState = useTaskRunReadState();
+  const { schedules, occurrences, loaded: schedulesLoaded } = useBotvisSchedulesSnapshot();
   const [statusFilter, setStatusFilter] = useState<TasksSidebarStatusFilter>("all");
   const [botIdFilter, setBotIdFilter] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [occurrences, setOccurrences] = useState<ScheduleOccurrence[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !schedulesLoaded);
   const [refreshing, setRefreshing] = useState(false);
   const [triggeringKey, setTriggeringKey] = useState<string | null>(null);
   const [openingRunKey, setOpeningRunKey] = useState<string | null>(null);
@@ -335,8 +307,10 @@ export function BotvisTasksSidebarSection() {
           fallbackSchedules: scheduleList,
         })
         .catch(() => [] as ScheduleOccurrence[]);
-      setSchedules(scheduleList);
-      setOccurrences(occList);
+      setBotvisSchedulesSnapshot({
+        schedules: scheduleList,
+        occurrences: occList,
+      });
     } finally {
       setLoading(false);
     }
@@ -465,24 +439,22 @@ export function BotvisTasksSidebarSection() {
 
   const markRunRead = useCallback(
     (run: SidebarTaskRunItem) => {
-      const nowIso = new Date().toISOString();
-      setLocalRunReadState((prev) => {
-        const next: Record<string, TaskRunLocalReadOverride> = {
-          ...prev,
-          [run.key]: { mode: "read", readAt: nowIso },
-        };
-        writeStoredRunReadState(next);
-        return next;
-      });
+      const activityAt = getTaskRunActivityAt(run);
+      const activityMs = Date.parse(activityAt);
+      const nowMs = Date.now();
+      const readAtIso = new Date(
+        !Number.isNaN(activityMs) ? Math.max(nowMs, activityMs) : nowMs,
+      ).toISOString();
+      setTaskRunReadOverride(run.key, { mode: "read", readAt: readAtIso });
       if (run.threadId && run.environmentId) {
         useUiStateStore
           .getState()
-          .markThreadVisited(`${run.environmentId}:${run.threadId}`, nowIso);
+          .markThreadVisited(`${run.environmentId}:${run.threadId}`, readAtIso);
         void visitThreadMutation({
           environmentId: run.environmentId as EnvironmentId,
           input: {
             threadId: ThreadId.make(run.threadId),
-            visitedAt: nowIso,
+            visitedAt: readAtIso,
           },
         });
       }
@@ -493,14 +465,8 @@ export function BotvisTasksSidebarSection() {
   const markRunUnread = useCallback(
     (run: SidebarTaskRunItem) => {
       const activityAt = getTaskRunActivityAt(run);
-      setLocalRunReadState((prev) => {
-        const next: Record<string, TaskRunLocalReadOverride> = {
-          ...prev,
-          [run.key]: { mode: "unread", targetActivityAt: activityAt },
-        };
-        writeStoredRunReadState(next);
-        return next;
-      });
+      const markedAt = new Date().toISOString();
+      setTaskRunReadOverride(run.key, { mode: "unread", targetActivityAt: activityAt, markedAt });
       if (run.threadId && run.environmentId) {
         useUiStateStore
           .getState()
@@ -567,14 +533,8 @@ export function BotvisTasksSidebarSection() {
       try {
         if (run.source === "botvis" && run.occurrenceId) {
           await api.deleteScheduleOccurrence(run.occurrenceId);
-          setOccurrences((prev) => prev.filter((occ) => occ.id !== run.occurrenceId));
-          setLocalRunReadState((prev) => {
-            if (!(run.key in prev)) return prev;
-            const next = { ...prev };
-            delete next[run.key];
-            writeStoredRunReadState(next);
-            return next;
-          });
+          removeBotvisScheduleOccurrence(run.occurrenceId);
+          deleteTaskRunReadOverride(run.key);
           bumpBotvisEventVersion();
           toastManager.add({
             type: "success",
@@ -587,13 +547,7 @@ export function BotvisTasksSidebarSection() {
             environmentId: run.environmentId as EnvironmentId,
             input: { threadId: ThreadId.make(run.threadId) },
           });
-          setLocalRunReadState((prev) => {
-            if (!(run.key in prev)) return prev;
-            const next = { ...prev };
-            delete next[run.key];
-            writeStoredRunReadState(next);
-            return next;
-          });
+          deleteTaskRunReadOverride(run.key);
           toastManager.add({
             type: "success",
             title: t("Execution record deleted", "已删除执行记录"),
@@ -1426,6 +1380,13 @@ export function BotvisTasksSidebarSection() {
                         const active = isRunActive(run);
                         const unread = isRunUnread(run);
                         const duration = formatRunDuration(run.startedAt, run.completedAt);
+                        const rowStyle = resolveTaskRunRowStyle({
+                          status: run.status,
+                          needsApproval: run.needsApproval,
+                          needsInput: run.needsInput,
+                          isUnread: unread,
+                          isActive: active,
+                        });
                         return (
                           <div
                             key={run.key}
@@ -1445,9 +1406,7 @@ export function BotvisTasksSidebarSection() {
                               )}
                             >
                               <RunStatusDot
-                                status={run.status}
-                                needsApproval={run.needsApproval}
-                                needsInput={run.needsInput}
+                                indicatorKind={rowStyle.indicatorKind}
                                 className="mt-0.5"
                               />
                               <div className="min-w-0 flex-1 space-y-0.5">
@@ -1455,18 +1414,15 @@ export function BotvisTasksSidebarSection() {
                                   <span
                                     className={cn(
                                       "truncate text-[12.5px] leading-snug",
-                                      active || unread ? "font-semibold" : "font-medium",
+                                      rowStyle.titleFontWeightClassName,
+                                      rowStyle.titleColorClassName,
+                                      rowStyle.titlePulse &&
+                                        "animate-pulse motion-reduce:animate-none",
                                     )}
                                   >
                                     {run.scheduleName}
                                   </span>
                                   <span className="flex shrink-0 items-center gap-1 transition-opacity group-hover/run-row:opacity-0">
-                                    {unread && !active ? (
-                                      <span
-                                        aria-label={t("Unread", "未读")}
-                                        className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                                      />
-                                    ) : null}
                                     <span className="font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
                                       {formatRunTimeOnly(run.scheduledAt)}
                                     </span>
@@ -1493,11 +1449,9 @@ export function BotvisTasksSidebarSection() {
                                   ) : null}
                                   <span
                                     className={cn(
-                                      "shrink-0 font-medium",
-                                      getRunStatusTextClass(run.status, {
-                                        needsApproval: run.needsApproval,
-                                        needsInput: run.needsInput,
-                                      }),
+                                      "shrink-0",
+                                      rowStyle.statusFontWeightClassName,
+                                      rowStyle.statusColorClassName,
                                     )}
                                   >
                                     {getRunStatusLabel(run.status, t, {
@@ -1513,11 +1467,21 @@ export function BotvisTasksSidebarSection() {
                                 </div>
 
                                 {run.error ? (
-                                  <p className="truncate text-[11px] leading-snug text-[#D9381E] dark:text-[#FF785A]">
+                                  <p
+                                    className={cn(
+                                      "truncate text-[11px] leading-snug",
+                                      rowStyle.errorColorClassName,
+                                    )}
+                                  >
                                     {localizeBotvisError(run.error, locale)}
                                   </p>
                                 ) : run.summary ? (
-                                  <p className="truncate text-[11px] leading-snug text-sidebar-muted-foreground/85">
+                                  <p
+                                    className={cn(
+                                      "truncate text-[11px] leading-snug",
+                                      rowStyle.summaryColorClassName,
+                                    )}
+                                  >
                                     {run.summary}
                                   </p>
                                 ) : null}
@@ -1778,6 +1742,13 @@ export function BotvisTasksSidebarSection() {
                               const active = isRunActive(run);
                               const unread = isRunUnread(run);
                               const duration = formatRunDuration(run.startedAt, run.completedAt);
+                              const rowStyle = resolveTaskRunRowStyle({
+                                status: run.status,
+                                needsApproval: run.needsApproval,
+                                needsInput: run.needsInput,
+                                isUnread: unread,
+                                isActive: active,
+                              });
                               return (
                                 <button
                                   key={run.key}
@@ -1787,27 +1758,27 @@ export function BotvisTasksSidebarSection() {
                                   onClick={() => void openRunSession(run)}
                                   onContextMenu={(event) => void handleRunContextMenu(event, run)}
                                   className={cn(
-                                    "flex w-full cursor-pointer items-start gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                    "group/run-row flex w-full cursor-pointer items-start gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     active
                                       ? "bg-foreground/[0.09] text-sidebar-foreground dark:bg-white/[0.11]"
                                       : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
                                   )}
                                 >
                                   <RunStatusDot
-                                    status={run.status}
-                                    needsApproval={run.needsApproval}
-                                    needsInput={run.needsInput}
+                                    indicatorKind={rowStyle.indicatorKind}
                                     className="mt-0.5"
                                   />
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
                                       <span
                                         className={cn(
-                                          unread ? "font-semibold" : "font-medium",
-                                          getRunStatusTextClass(run.status, {
-                                            needsApproval: run.needsApproval,
-                                            needsInput: run.needsInput,
-                                          }),
+                                          rowStyle.statusFontWeightClassName,
+                                          rowStyle.statusColorClassName,
+                                          rowStyle.titlePulse &&
+                                            "animate-pulse motion-reduce:animate-none",
+                                          !unread &&
+                                            !active &&
+                                            "group-hover/run-row:text-foreground",
                                         )}
                                       >
                                         {getRunStatusLabel(run.status, t, {
@@ -1816,12 +1787,6 @@ export function BotvisTasksSidebarSection() {
                                         })}
                                       </span>
                                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
-                                        {unread && !active ? (
-                                          <span
-                                            aria-label={t("Unread", "未读")}
-                                            className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                                          />
-                                        ) : null}
                                         <span>
                                           {formatShortTimestamp(run.scheduledAt)}
                                           {duration ? ` · ${duration}` : ""}
@@ -1829,11 +1794,21 @@ export function BotvisTasksSidebarSection() {
                                       </span>
                                     </div>
                                     {run.error ? (
-                                      <p className="truncate text-[10.5px] leading-snug text-[#D9381E] dark:text-[#FF785A]">
+                                      <p
+                                        className={cn(
+                                          "truncate text-[10.5px] leading-snug",
+                                          rowStyle.errorColorClassName,
+                                        )}
+                                      >
                                         {localizeBotvisError(run.error, locale)}
                                       </p>
                                     ) : run.summary ? (
-                                      <p className="truncate text-[10.5px] leading-snug text-sidebar-muted-foreground">
+                                      <p
+                                        className={cn(
+                                          "truncate text-[10.5px] leading-snug",
+                                          rowStyle.summaryColorClassName,
+                                        )}
+                                      >
                                         {run.summary}
                                       </p>
                                     ) : null}

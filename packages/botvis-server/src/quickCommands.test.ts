@@ -215,9 +215,10 @@ describe("botvis-server Quick Commands runtime, HTTP API, SSE & fallback parser"
       expect(projAOnly.commands.map((c) => c.id)).toEqual([cmdRisky.id]);
       expect(cp.listQuickCommands({ projectId: projA.id, scope: "bot" }).commands).toEqual([]);
 
-      // Bot mode returns bot-global + managed projects (projA), excluding projB
+      // Bot mode returns only bot-scoped commands for that bot, decoupled from project commands
       const botList = cp.listQuickCommands({ botId: bot.id });
-      expect(botList.commands.map((c) => c.id).sort()).toEqual([cmdBot.id, cmdRisky.id].sort());
+      expect(botList.commands.map((c) => c.id)).toEqual([cmdBot.id]);
+      expect(cp.listQuickCommands({ botId: bot.id, scope: "project" }).commands).toEqual([]);
 
       // Update & delete
       const updated = cp.updateQuickCommand(cmdBot.id, { pinned: true, name: "Bot Health Pinned" });
@@ -784,12 +785,10 @@ describe("botvis-server Quick Commands runtime, HTTP API, SSE & fallback parser"
     }
     expect(projAccum).toContain("PROJ_BG_READY");
 
-    // 2. Filtering checks
+    // 2. Filtering checks (Bot mode returns only its own bot-scoped runs, decoupled from projects)
     const listBotRes = await api(`${BOTVIS_HTTP_ROUTES.backgroundRuns}?botId=bot-default`);
     expect(listBotRes.status).toBe(200);
-    expect((listBotRes.json.runs as Array<{ id: string }>).map((r) => r.id).sort()).toEqual(
-      [botRun.id, projRun.id].sort(),
-    );
+    expect((listBotRes.json.runs as Array<{ id: string }>).map((r) => r.id)).toEqual([botRun.id]);
 
     const listProjBRes = await api(
       `${BOTVIS_HTTP_ROUTES.backgroundRuns}?scope=project&projectId=${projB.id}`,

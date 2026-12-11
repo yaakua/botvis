@@ -28,7 +28,34 @@ export const DEFAULT_TASKS_SIDEBAR_LIST_MODE: TasksSidebarListMode = "runs";
 
 export type TaskRunLocalReadOverride =
   | { readonly mode: "read"; readonly readAt: string }
-  | { readonly mode: "unread"; readonly targetActivityAt: string };
+  | {
+      readonly mode: "unread";
+      readonly targetActivityAt: string;
+      readonly markedAt?: string | undefined;
+    };
+
+export type TaskRunIndicatorKind =
+  | "approval"
+  | "input"
+  | "running"
+  | "pending"
+  | "failed"
+  | "completed"
+  | "skipped"
+  | null;
+
+export interface TaskRunRowStyle {
+  /** Left indicator kind; `null` when settled & read (matches sidebar session list). */
+  readonly indicatorKind: TaskRunIndicatorKind;
+  readonly titleColorClassName: string;
+  readonly titleFontWeightClassName: string;
+  /** Subtle pulse for actively running tasks (matches `resolveSidebarThreadTitleStyle`). */
+  readonly titlePulse: boolean;
+  readonly statusColorClassName: string;
+  readonly statusFontWeightClassName: string;
+  readonly errorColorClassName: string;
+  readonly summaryColorClassName: string;
+}
 
 export interface SidebarHostThreadLike {
   readonly id: string;
@@ -783,19 +810,6 @@ export function isTaskRunUnread(
   if (Number.isNaN(activityMs)) {
     return false;
   }
-  const localOverride = options?.localOverride ?? null;
-  if (localOverride) {
-    if (localOverride.mode === "unread") {
-      if (localOverride.targetActivityAt === activityAt) {
-        return true;
-      }
-    } else {
-      const overrideMs = Date.parse(localOverride.readAt);
-      if (!Number.isNaN(overrideMs) && overrideMs >= activityMs) {
-        return false;
-      }
-    }
-  }
   const candidates = [run.threadLastVisitedAt, options?.localThreadLastVisitedAt];
   let latestVisitedMs = -Infinity;
   for (const candidate of candidates) {
@@ -805,10 +819,176 @@ export function isTaskRunUnread(
       latestVisitedMs = ms;
     }
   }
+  const localOverride = options?.localOverride ?? null;
+  if (localOverride) {
+    if (localOverride.mode === "unread") {
+      if (localOverride.targetActivityAt === activityAt) {
+        if (localOverride.markedAt) {
+          const markedMs = Date.parse(localOverride.markedAt);
+          if (!Number.isNaN(markedMs) && latestVisitedMs > markedMs) {
+            return false;
+          }
+        }
+        return true;
+      }
+    } else {
+      const overrideMs = Date.parse(localOverride.readAt);
+      if (!Number.isNaN(overrideMs) && overrideMs >= activityMs) {
+        return false;
+      }
+    }
+  }
   if (latestVisitedMs !== -Infinity) {
     return activityMs > latestVisitedMs;
   }
   return true;
+}
+
+/**
+ * Resolves the indicator and text styling for a task execution record row so
+ * unread/read visual states match the session list (`resolveSidebarThreadTitleStyle`
+ * and `resolveSidebarRowStatus` / `resolveSidebarV2TopStatus`).
+ */
+export function resolveTaskRunRowStyle(input: {
+  readonly status: ScheduleOccurrenceStatus;
+  readonly needsApproval?: boolean | undefined;
+  readonly needsInput?: boolean | undefined;
+  readonly isUnread: boolean;
+  readonly isActive: boolean;
+}): TaskRunRowStyle {
+  if (input.needsApproval) {
+    return {
+      indicatorKind: "approval",
+      titleColorClassName: "text-warning-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName: "text-warning-foreground",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.needsInput) {
+    return {
+      indicatorKind: "input",
+      titleColorClassName: "text-indigo-600 dark:text-indigo-300",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName: "text-indigo-600 dark:text-indigo-300",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.status === "running") {
+    return {
+      indicatorKind: "running",
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: true,
+      statusColorClassName: "text-info-foreground",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.status === "pending") {
+    return {
+      indicatorKind: "pending",
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName: "text-warning-foreground",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.status === "failed" && input.isUnread) {
+    return {
+      indicatorKind: "failed",
+      titleColorClassName: "text-error-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName: "text-error-foreground",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.isUnread) {
+    return {
+      indicatorKind: input.status === "completed" ? "completed" : "skipped",
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName:
+        input.status === "completed" ? "text-success-foreground" : "text-sidebar-muted-foreground",
+      statusFontWeightClassName: "font-medium",
+      errorColorClassName: "text-error-foreground",
+      summaryColorClassName: "text-sidebar-muted-foreground/85",
+    };
+  }
+  if (input.isActive) {
+    return {
+      indicatorKind: null,
+      titleColorClassName: "text-foreground",
+      titleFontWeightClassName: "font-medium",
+      titlePulse: false,
+      statusColorClassName: "text-sidebar-muted-foreground/85",
+      statusFontWeightClassName: "font-normal",
+      errorColorClassName: "text-sidebar-muted-foreground/85",
+      summaryColorClassName: "text-sidebar-muted-foreground/75",
+    };
+  }
+  return {
+    indicatorKind: null,
+    titleColorClassName:
+      "text-sidebar-muted-foreground/75 group-hover/run-row:text-foreground group-focus-visible/run-row:text-foreground group-focus-within/run-row:text-foreground",
+    titleFontWeightClassName: "font-normal",
+    titlePulse: false,
+    statusColorClassName: "text-sidebar-muted-foreground/75",
+    statusFontWeightClassName: "font-normal",
+    errorColorClassName: "text-sidebar-muted-foreground/75",
+    summaryColorClassName: "text-sidebar-muted-foreground/65",
+  };
+}
+
+export function countUnreadTaskRuns(
+  runs: ReadonlyArray<
+    Pick<
+      SidebarTaskRunItem,
+      | "key"
+      | "status"
+      | "completedAt"
+      | "startedAt"
+      | "scheduledAt"
+      | "threadId"
+      | "environmentId"
+      | "threadLastVisitedAt"
+    >
+  >,
+  options: {
+    readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>>;
+    readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
+  },
+): number {
+  let count = 0;
+  for (const run of runs) {
+    const localThreadLastVisitedAt =
+      run.threadId && run.environmentId
+        ? options.threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
+        : undefined;
+    if (
+      isTaskRunUnread(run, {
+        localOverride: options.localRunReadState[run.key],
+        localThreadLastVisitedAt,
+      })
+    ) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export type TaskRunContextMenuActionId =

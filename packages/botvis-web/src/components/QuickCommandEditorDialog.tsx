@@ -112,7 +112,7 @@ function QuickCommandEditorForm({
   const initialScope: QuickCommandScope = command
     ? command.scope
     : !allowScopeSelection
-      ? "project"
+      ? defaultScope
       : (initialDraft?.scope ?? defaultScope);
 
   const [scope, setScope] = useState<QuickCommandScope>(initialScope);

@@ -3,7 +3,6 @@ import {
   AlertTriangleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  GlobeIcon,
   Loader2Icon,
   PencilIcon,
   PinIcon,
@@ -39,8 +38,6 @@ import { Input } from "~/components/ui/input";
 import type { ResolveQuickCommandProposalInput } from "../api.ts";
 import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
-import { BotvisProjectIdentity } from "./BotvisProjectIdentity.tsx";
-import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
 import {
   QuickCommandEditorDialog,
   type QuickCommandEditorDraft,
@@ -50,7 +47,6 @@ import { SessionBackgroundTasksSection } from "./SessionBackgroundTasksSection.t
 import {
   filterQuickCommands,
   getAvailableQuickCommandCategories,
-  groupQuickCommandsByScope,
   isClientHighRiskCommand,
 } from "./quickCommands.logic.ts";
 import {
@@ -130,8 +126,6 @@ export function BotQuickCommandsPane({
   const t = useBotvisText();
 
   const [query, setQuery] = useState("");
-  const [scopeMode, setScopeMode] = useState<"all" | "bot">("all");
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<QuickCommandCategory | "all">("all");
   const [runningOnly, setRunningOnly] = useState(false);
 
@@ -144,7 +138,6 @@ export function BotQuickCommandsPane({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const effectiveExpanded = hideHeader ? true : expanded;
-  const effectiveScopeFilter = selectedProjectIds.length > 0 ? "all" : scopeMode;
   const effectiveEditorOpen =
     editingCommand !== null || saveDraft !== null
       ? localEditorOpen
@@ -158,6 +151,8 @@ export function BotQuickCommandsPane({
       onCreateDialogOpenChange?.(false);
     }
   };
+
+  const botCommands = useMemo(() => commands.filter((cmd) => cmd.scope === "bot"), [commands]);
 
   const activeRunsByCommandId = useMemo(() => {
     const map = new Map<string, QuickCommandRun>();
@@ -174,59 +169,35 @@ export function BotQuickCommandsPane({
     [activeRunsByCommandId],
   );
 
-  const commandsById = useMemo(() => new Map(commands.map((cmd) => [cmd.id, cmd])), [commands]);
+  const commandsById = useMemo(
+    () => new Map(botCommands.map((cmd) => [cmd.id, cmd])),
+    [botCommands],
+  );
 
   const savedRunningCount = useMemo(
     () =>
-      commands.filter((cmd) => activeRunCommandIds.has(cmd.id) || cmd.lastRunStatus === "running")
-        .length,
-    [activeRunCommandIds, commands],
+      botCommands.filter(
+        (cmd) => activeRunCommandIds.has(cmd.id) || cmd.lastRunStatus === "running",
+      ).length,
+    [activeRunCommandIds, botCommands],
   );
   const runningCount = savedRunningCount + sessionBackgroundTasks.length;
 
   const filteredBackgroundTasks = useMemo(
-    () =>
-      filterSessionBackgroundTasks(sessionBackgroundTasks, {
-        query,
-        scopeMode: effectiveScopeFilter,
-        selectedProjectIds,
-      }),
-    [effectiveScopeFilter, query, selectedProjectIds, sessionBackgroundTasks],
+    () => filterSessionBackgroundTasks(sessionBackgroundTasks, { query }),
+    [query, sessionBackgroundTasks],
   );
 
-  const scopeProjects = useMemo(() => {
-    const map = new Map<string, ProjectInstance>();
-    for (const proj of managedProjects) {
-      if (proj.status === "active") map.set(proj.id, proj);
-    }
-    for (const cmd of commands) {
-      if (cmd.projectId && !map.has(cmd.projectId)) {
-        const matched = projectsById.get(cmd.projectId);
-        if (matched) map.set(matched.id, matched);
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [commands, managedProjects, projectsById]);
-
-  const editorProjects = useMemo(
-    () =>
-      scopeProjects.length > 0 ? scopeProjects : allProjects.filter((p) => p.status === "active"),
-    [allProjects, scopeProjects],
-  );
-
-  const scopeFilteredForCategories = useMemo(
-    () =>
-      filterQuickCommands(commands, {
-        scopeFilter: effectiveScopeFilter,
-        projectIds: selectedProjectIds,
-        projectsById,
-      }),
-    [commands, effectiveScopeFilter, projectsById, selectedProjectIds],
-  );
+  const proposalProjects = useMemo(() => {
+    const activeManaged = managedProjects.filter((p) => p.status === "active");
+    return activeManaged.length > 0
+      ? activeManaged
+      : allProjects.filter((p) => p.status === "active");
+  }, [allProjects, managedProjects]);
 
   const availableCategories = useMemo(
-    () => getAvailableQuickCommandCategories(scopeFilteredForCategories),
-    [scopeFilteredForCategories],
+    () => getAvailableQuickCommandCategories(botCommands),
+    [botCommands],
   );
 
   const effectiveCategoryFilter =
@@ -236,30 +207,15 @@ export function BotQuickCommandsPane({
 
   const filteredCommands = useMemo(
     () =>
-      filterQuickCommands(commands, {
+      filterQuickCommands(botCommands, {
         query,
-        scopeFilter: effectiveScopeFilter,
-        projectIds: selectedProjectIds,
+        scopeFilter: "bot",
         categoryFilter: effectiveCategoryFilter,
         runningOnly,
         activeRunCommandIds,
         projectsById,
       }),
-    [
-      activeRunCommandIds,
-      commands,
-      effectiveCategoryFilter,
-      effectiveScopeFilter,
-      projectsById,
-      query,
-      runningOnly,
-      selectedProjectIds,
-    ],
-  );
-
-  const groupedCommands = useMemo(
-    () => groupQuickCommandsByScope(filteredCommands, projectsById),
-    [filteredCommands, projectsById],
+    [activeRunCommandIds, botCommands, effectiveCategoryFilter, projectsById, query, runningOnly],
   );
 
   const executeRun = async (command: QuickCommand) => {
@@ -375,7 +331,7 @@ export function BotQuickCommandsPane({
             <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{t("Quick Commands", "快捷命令")}</span>
             <span className="rounded bg-muted px-1 font-mono text-[10px] tabular-nums text-muted-foreground">
-              {commands.length}
+              {botCommands.length}
             </span>
             {runningCount > 0 ? (
               <Badge variant="info" size="sm">
@@ -408,7 +364,7 @@ export function BotQuickCommandsPane({
 
       {effectiveExpanded ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          {/* Search & Scope Filter */}
+          {/* Search & Filter */}
           <div className="shrink-0 space-y-2 border-b border-border/60 p-2.5">
             <Input
               size="compact"
@@ -418,98 +374,58 @@ export function BotQuickCommandsPane({
               placeholder={t("Search commands...", "搜索命令...")}
             />
 
-            {scopeProjects.length > 0 ? (
-              <BotvisProjectPicker
-                projects={scopeProjects}
-                mode="multiple"
-                compact
-                suggestionsPlacement="popover"
-                selectedIds={selectedProjectIds}
-                onChange={(ids) => {
-                  setSelectedProjectIds(ids);
-                  if (ids.length > 0) {
-                    setScopeMode("all");
-                  }
-                }}
-                ariaLabel={t("Filter by project", "按项目筛选")}
-                placeholder={t("Filter by project keyword...", "输入项目关键词筛选（可多选）...")}
-              />
+            {botCommands.length > 0 || sessionBackgroundTasks.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryFilter("all");
+                    setRunningOnly(false);
+                  }}
+                  className={`rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                    effectiveCategoryFilter === "all" && !runningOnly
+                      ? "border-primary/45 bg-primary/10 font-medium text-foreground"
+                      : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("All", "全部")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRunningOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                    runningOnly
+                      ? "border-primary/45 bg-primary/10 font-medium text-foreground"
+                      : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {runningCount > 0 ? (
+                    <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+                  ) : null}
+                  <span>{t("Running", "运行中")}</span>
+                  {runningCount > 0 ? (
+                    <span className="font-mono text-[10px] tabular-nums">{runningCount}</span>
+                  ) : null}
+                </button>
+                {availableCategories.map((cat) => {
+                  const active = effectiveCategoryFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter((prev) => (prev === cat ? "all" : cat))}
+                      className={`rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                        active
+                          ? "border-primary/45 bg-primary/10 font-medium text-foreground"
+                          : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t(CATEGORY_LABELS[cat][0], CATEGORY_LABELS[cat][1])}
+                    </button>
+                  );
+                })}
+              </div>
             ) : null}
-
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setScopeMode("all");
-                  setSelectedProjectIds([]);
-                  setCategoryFilter("all");
-                  setRunningOnly(false);
-                }}
-                className={`rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                  scopeMode === "all" &&
-                  selectedProjectIds.length === 0 &&
-                  effectiveCategoryFilter === "all" &&
-                  !runningOnly
-                    ? "border-primary/45 bg-primary/10 font-medium text-foreground"
-                    : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {t("All", "全部")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedProjectIds([]);
-                  setScopeMode((prev) => (prev === "bot" ? "all" : "bot"));
-                }}
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                  scopeMode === "bot" && selectedProjectIds.length === 0
-                    ? "border-primary/45 bg-primary/10 font-medium text-foreground"
-                    : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <GlobeIcon className="size-2.5" />
-                <span>{t("Bot Global", "Bot 全局")}</span>
-              </button>
-              {commands.length > 0 || sessionBackgroundTasks.length > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setRunningOnly((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                      runningOnly
-                        ? "border-primary/45 bg-primary/10 font-medium text-foreground"
-                        : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {runningCount > 0 ? (
-                      <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
-                    ) : null}
-                    <span>{t("Running", "运行中")}</span>
-                    {runningCount > 0 ? (
-                      <span className="font-mono text-[10px] tabular-nums">{runningCount}</span>
-                    ) : null}
-                  </button>
-                  {availableCategories.map((cat) => {
-                    const active = effectiveCategoryFilter === cat;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setCategoryFilter((prev) => (prev === cat ? "all" : cat))}
-                        className={`rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                          active
-                            ? "border-primary/45 bg-primary/10 font-medium text-foreground"
-                            : "border-border/70 bg-background/60 text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {t(CATEGORY_LABELS[cat][0], CATEGORY_LABELS[cat][1])}
-                      </button>
-                    );
-                  })}
-                </>
-              ) : null}
-            </div>
           </div>
 
           {/* Scrollable Proposals & Command List */}
@@ -552,7 +468,7 @@ export function BotQuickCommandsPane({
                   <QuickCommandProposalCard
                     key={proposal.id}
                     proposal={proposal}
-                    projects={editorProjects}
+                    projects={proposalProjects}
                     projectsById={projectsById}
                     commandsById={commandsById}
                     allowProjectSwitch
@@ -569,30 +485,24 @@ export function BotQuickCommandsPane({
               </div>
             ) : null}
 
-            {groupedCommands.length === 0 && filteredBackgroundTasks.length === 0 ? (
+            {filteredCommands.length === 0 && filteredBackgroundTasks.length === 0 ? (
               <div className="space-y-2 rounded-lg border border-dashed border-border/80 px-3 py-5 text-center text-xs text-muted-foreground">
                 <div>
-                  {commands.length === 0
+                  {botCommands.length === 0
                     ? t(
-                        "No quick commands yet. Add one manually or ask the Bot to propose commands.",
-                        "暂无快捷命令。可点击右上角 + 手动创建，或在对话中让 Bot 生成建议。",
+                        "No quick commands for this Bot yet. Add one manually or ask the Bot to propose commands.",
+                        "当前 Bot 暂无快捷命令。可点击右上角 + 手动创建，或在对话中让 Bot 生成建议。",
                       )
                     : t("No quick commands match this filter.", "当前筛选条件下没有匹配的命令。")}
                 </div>
-                {commands.length > 0 &&
-                (query ||
-                  scopeMode !== "all" ||
-                  selectedProjectIds.length > 0 ||
-                  effectiveCategoryFilter !== "all" ||
-                  runningOnly) ? (
+                {botCommands.length > 0 &&
+                (query || effectiveCategoryFilter !== "all" || runningOnly) ? (
                   <Button
                     type="button"
                     size="xs"
                     variant="outline"
                     onClick={() => {
                       setQuery("");
-                      setScopeMode("all");
-                      setSelectedProjectIds([]);
                       setCategoryFilter("all");
                       setRunningOnly(false);
                     }}
@@ -602,167 +512,134 @@ export function BotQuickCommandsPane({
                 ) : null}
               </div>
             ) : (
-              groupedCommands.map((group) => (
-                <div key={group.key} className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-1.5 text-[10.5px] font-medium text-muted-foreground">
-                    {group.scope === "bot" ? (
-                      <span className="inline-flex items-center gap-1">
-                        <GlobeIcon className="size-3 shrink-0" />
-                        <span>{t("Bot Global", "Bot 全局")}</span>
-                      </span>
-                    ) : group.project ? (
-                      <BotvisProjectIdentity
-                        project={group.project}
-                        maxTags={1}
-                        iconClassName="size-3 shrink-0"
-                        nameClassName="text-[10.5px] text-muted-foreground"
-                      />
-                    ) : (
-                      <span className="truncate">{group.label}</span>
-                    )}
-                    <span className="font-mono text-[10px] tabular-nums">
-                      {group.commands.length}
-                    </span>
-                  </div>
+              <div className="space-y-1.5">
+                {filteredCommands.map((cmd) => {
+                  const activeRun = activeRunsByCommandId.get(cmd.id) ?? null;
+                  const displayStatus: QuickCommandRunStatus | null = activeRun
+                    ? activeRun.status
+                    : cmd.lastRunStatus;
+                  const isHighRisk = cmd.confirmBeforeRun || isClientHighRiskCommand(cmd.command);
+                  const isBusy =
+                    busyKey === `run:${cmd.id}` ||
+                    busyKey === `stop:${cmd.id}` ||
+                    busyKey === `delete:${cmd.id}`;
 
-                  <div className="space-y-1.5">
-                    {group.commands.map((cmd) => {
-                      const activeRun = activeRunsByCommandId.get(cmd.id) ?? null;
-                      const displayStatus: QuickCommandRunStatus | null = activeRun
-                        ? activeRun.status
-                        : cmd.lastRunStatus;
-                      const isHighRisk =
-                        cmd.confirmBeforeRun || isClientHighRiskCommand(cmd.command);
-                      const isBusy =
-                        busyKey === `run:${cmd.id}` ||
-                        busyKey === `stop:${cmd.id}` ||
-                        busyKey === `delete:${cmd.id}`;
-
-                      return (
-                        <div
-                          key={cmd.id}
-                          className="space-y-1.5 rounded-lg border border-border/75 bg-background/80 p-2 text-xs"
-                          data-botvis-quick-command-id={cmd.id}
-                        >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                              <span
-                                className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
-                                aria-hidden="true"
-                              />
-                              {cmd.pinned ? (
-                                <PinIcon className="size-3 shrink-0 text-primary" />
-                              ) : null}
-                              <span className="truncate font-medium text-foreground">
-                                {cmd.name}
-                              </span>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-1">
-                              {isHighRisk ? (
-                                <AlertTriangleIcon
-                                  className="size-3 text-warning-foreground"
-                                  aria-label={t("Confirmation required", "运行前需确认")}
-                                />
-                              ) : null}
-                              <Badge variant="outline" size="sm">
-                                {t(
-                                  CATEGORY_LABELS[cmd.category][0],
-                                  CATEGORY_LABELS[cmd.category][1],
-                                )}
-                              </Badge>
-                            </div>
-                          </div>
-
-                          <code className="block truncate rounded bg-muted/55 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                            {cmd.command}
-                          </code>
-
-                          {cmd.cwd && cmd.cwd !== "." ? (
-                            <div className="truncate font-mono text-[10px] text-muted-foreground">
-                              cwd: {cmd.cwd}
-                            </div>
-                          ) : null}
-
-                          <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
-                            <div className="flex items-center gap-1">
-                              {activeRun ? (
-                                <Button
-                                  type="button"
-                                  size="micro"
-                                  variant="destructive-outline"
-                                  disabled={isBusy}
-                                  onClick={() => void handleStopClick(cmd, activeRun)}
-                                >
-                                  <SquareIcon className="size-2.5" />
-                                  {t("Stop", "停止")}
-                                </Button>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  size="micro"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={() => handleRunClick(cmd)}
-                                >
-                                  <PlayIcon className="size-2.5" />
-                                  {t("Run", "运行")}
-                                </Button>
-                              )}
-                              <Button
-                                type="button"
-                                size="micro"
-                                variant="ghost"
-                                onClick={() =>
-                                  onOpenLogs(cmd.id, activeRun?.id ?? cmd.lastRunId ?? null)
-                                }
-                              >
-                                <ScrollTextIcon className="size-2.5" />
-                                {t("Logs", "日志")}
-                              </Button>
-                            </div>
-
-                            <div className="flex items-center gap-0.5">
-                              <Button
-                                type="button"
-                                size="icon-micro"
-                                variant={cmd.pinned ? "secondary" : "ghost"}
-                                disabled={busyKey === `pin:${cmd.id}`}
-                                aria-label={cmd.pinned ? t("Unpin", "取消置顶") : t("Pin", "置顶")}
-                                onClick={() => void handleTogglePin(cmd)}
-                              >
-                                <PinIcon className="size-2.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="icon-micro"
-                                variant="ghost"
-                                aria-label={t("Edit command", "编辑命令")}
-                                onClick={() => {
-                                  setEditingCommand(cmd);
-                                  setLocalEditorOpen(true);
-                                }}
-                              >
-                                <PencilIcon className="size-2.5" />
-                              </Button>
-                              <Button
-                                type="button"
-                                size="icon-micro"
-                                variant="ghost-destructive"
-                                disabled={isBusy}
-                                aria-label={t("Delete command", "删除命令")}
-                                onClick={() => setConfirmDeleteCommand(cmd)}
-                              >
-                                <Trash2Icon className="size-2.5" />
-                              </Button>
-                            </div>
-                          </div>
+                  return (
+                    <div
+                      key={cmd.id}
+                      className="space-y-1.5 rounded-lg border border-border/75 bg-background/80 p-2 text-xs"
+                      data-botvis-quick-command-id={cmd.id}
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span
+                            className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
+                            aria-hidden="true"
+                          />
+                          {cmd.pinned ? <PinIcon className="size-3 shrink-0 text-primary" /> : null}
+                          <span className="truncate font-medium text-foreground">{cmd.name}</span>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isHighRisk ? (
+                            <AlertTriangleIcon
+                              className="size-3 text-warning-foreground"
+                              aria-label={t("Confirmation required", "运行前需确认")}
+                            />
+                          ) : null}
+                          <Badge variant="outline" size="sm">
+                            {t(CATEGORY_LABELS[cmd.category][0], CATEGORY_LABELS[cmd.category][1])}
+                          </Badge>
+                        </div>
+                      </div>
+
+                      <code className="block truncate rounded bg-muted/55 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                        {cmd.command}
+                      </code>
+
+                      {cmd.cwd && cmd.cwd !== "." ? (
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                          cwd: {cmd.cwd}
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                        <div className="flex items-center gap-1">
+                          {activeRun ? (
+                            <Button
+                              type="button"
+                              size="micro"
+                              variant="destructive-outline"
+                              disabled={isBusy}
+                              onClick={() => void handleStopClick(cmd, activeRun)}
+                            >
+                              <SquareIcon className="size-2.5" />
+                              {t("Stop", "停止")}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="micro"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => handleRunClick(cmd)}
+                            >
+                              <PlayIcon className="size-2.5" />
+                              {t("Run", "运行")}
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="micro"
+                            variant="ghost"
+                            onClick={() =>
+                              onOpenLogs(cmd.id, activeRun?.id ?? cmd.lastRunId ?? null)
+                            }
+                          >
+                            <ScrollTextIcon className="size-2.5" />
+                            {t("Logs", "日志")}
+                          </Button>
+                        </div>
+
+                        <div className="flex items-center gap-0.5">
+                          <Button
+                            type="button"
+                            size="icon-micro"
+                            variant={cmd.pinned ? "secondary" : "ghost"}
+                            disabled={busyKey === `pin:${cmd.id}`}
+                            aria-label={cmd.pinned ? t("Unpin", "取消置顶") : t("Pin", "置顶")}
+                            onClick={() => void handleTogglePin(cmd)}
+                          >
+                            <PinIcon className="size-2.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-micro"
+                            variant="ghost"
+                            aria-label={t("Edit command", "编辑命令")}
+                            onClick={() => {
+                              setEditingCommand(cmd);
+                              setLocalEditorOpen(true);
+                            }}
+                          >
+                            <PencilIcon className="size-2.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-micro"
+                            variant="ghost-destructive"
+                            disabled={isBusy}
+                            aria-label={t("Delete command", "删除命令")}
+                            onClick={() => setConfirmDeleteCommand(cmd)}
+                          >
+                            <Trash2Icon className="size-2.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
@@ -773,11 +650,9 @@ export function BotQuickCommandsPane({
         onOpenChange={handleEditorOpenChange}
         command={editingCommand}
         initialDraft={saveDraft}
-        allowScopeSelection
-        defaultScope={saveDraft?.scope ?? (selectedProjectIds.length > 0 ? "project" : "bot")}
-        defaultProjectIds={saveDraft?.projectId ? [saveDraft.projectId] : selectedProjectIds}
+        allowScopeSelection={false}
+        defaultScope="bot"
         botId={botId}
-        projects={editorProjects}
         onSaved={() => {
           void onCommandsChanged();
         }}

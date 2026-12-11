@@ -8,6 +8,7 @@ import { Navigate, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
+import { SessionErrorBoundary } from "./SessionErrorBoundary";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -240,13 +241,20 @@ export function ThreadRouteView({
     );
   }
 
+  const sessionResetKey =
+    target.kind === "draft"
+      ? `draft:${target.draftId}`
+      : `server:${scopedThreadKey(target.threadRef)}`;
+
   return (
     <SidebarInset
       className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh"
       inert={background}
     >
       <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+        <HiddenThreadContext value={background}>
+          <SessionErrorBoundary resetKeys={[sessionResetKey]}>{view}</SessionErrorBoundary>
+        </HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
     </SidebarInset>

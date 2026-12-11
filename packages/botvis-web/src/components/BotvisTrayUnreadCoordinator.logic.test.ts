@@ -8,6 +8,7 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { BotRosterItem } from "../api.ts";
 import {
   buildTrayUnreadState,
+  countTrayUnreadByCategory,
   resolveTrayThreadProjectRef,
 } from "./BotvisTrayUnreadCoordinator.logic.ts";
 
@@ -48,7 +49,11 @@ function makeThread(
     interactionMode: "default",
     branch: null,
     worktreePath: null,
-    lineage: { kind: "root", relationshipToParent: null, parentThreadId: null } as unknown as EnvironmentThreadShell["lineage"],
+    lineage: {
+      kind: "root",
+      relationshipToParent: null,
+      parentThreadId: null,
+    } as unknown as EnvironmentThreadShell["lineage"],
     forkedFrom: null,
     linkOrigin: null,
     delegatedFrom: null,
@@ -329,9 +334,7 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
           lastMessagePreview: "已完成 sitemap 与 robots.txt 巡检",
         }),
       ],
-      conversations: [
-        { id: "conv-dns", botId: "bot-domains", title: "帮我配置一个域名邮箱" },
-      ],
+      conversations: [{ id: "conv-dns", botId: "bot-domains", title: "帮我配置一个域名邮箱" }],
       localBotReadState: {},
       threads: [
         makeThread({
@@ -398,9 +401,7 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
           lastMessagePreview: null,
         }),
       ],
-      conversations: [
-        { id: "conv-dns", botId: "bot-domains", title: "帮我配置一个域名邮箱" },
-      ],
+      conversations: [{ id: "conv-dns", botId: "bot-domains", title: "帮我配置一个域名邮箱" }],
       localBotReadState: {},
       threads: [
         makeThread({
@@ -544,5 +545,42 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
         projects,
       ),
     ).toBeNull();
+  });
+
+  it("splits tray unread items into bots, projects, and tasks counts", () => {
+    const state = buildTrayUnreadState({
+      bots: [
+        makeBot({
+          id: "bot-1",
+          name: "Ops Bot",
+          lastCompletedAt: "2026-12-08T02:00:00.000Z",
+          lastReadAt: "2026-12-08T01:00:00.000Z",
+        }),
+        makeBot({
+          id: "bot-2",
+          name: "Design Bot",
+          lastCompletedAt: "2026-12-08T02:05:00.000Z",
+          lastReadAt: "2026-12-08T01:00:00.000Z",
+        }),
+      ],
+      localBotReadState: {},
+      threads: [
+        makeThread({
+          id: "thread-proj-1",
+          title: "Fix badge layout",
+          latestMessageText: "Done",
+        }),
+      ],
+      projects: [makeProject({ id: "proj-1", title: "botvis" })],
+      claimedThreadKeys: new Set(),
+      threadLastVisitedAtById: {},
+      t: zh,
+    });
+
+    expect(countTrayUnreadByCategory(state, 4)).toEqual({
+      bots: 2,
+      projects: 1,
+      tasks: 4,
+    });
   });
 });
