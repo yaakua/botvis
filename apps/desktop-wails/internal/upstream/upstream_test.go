@@ -417,12 +417,12 @@ func TestSupervisorBuildChildEnvPassesBackendURLAndDesktopVersion(t *testing.T) 
 
 		sup := NewSupervisor(Options{
 			BaseDir:        t.TempDir(),
-			BackendURL:     "https://api.botvis.dev",
+			BackendURL:     "https://botvis.dev",
 			DesktopVersion: "0.2.0",
 		})
 		got := envMap(sup.buildChildEnv())
-		if got["BOTVIS_BACKEND_URL"] != "https://api.botvis.dev" {
-			t.Fatalf("expected BOTVIS_BACKEND_URL=https://api.botvis.dev, got %q", got["BOTVIS_BACKEND_URL"])
+		if got["BOTVIS_BACKEND_URL"] != "https://botvis.dev" {
+			t.Fatalf("expected BOTVIS_BACKEND_URL=https://botvis.dev, got %q", got["BOTVIS_BACKEND_URL"])
 		}
 		if got["T3CODE_DESKTOP_VERSION"] != "0.2.0" {
 			t.Fatalf("expected T3CODE_DESKTOP_VERSION=0.2.0, got %q", got["T3CODE_DESKTOP_VERSION"])
@@ -452,7 +452,7 @@ func TestSupervisorBuildChildEnvPassesBackendURLAndDesktopVersion(t *testing.T) 
 		t.Setenv("BOTVIS_BACKEND_URL", "")
 		sup := NewSupervisor(Options{
 			BaseDir:        t.TempDir(),
-			BackendURL:     "https://api.botvis.dev",
+			BackendURL:     "https://botvis.dev",
 			DesktopVersion: "0.2.0",
 		})
 		got := envMap(sup.buildChildEnv())

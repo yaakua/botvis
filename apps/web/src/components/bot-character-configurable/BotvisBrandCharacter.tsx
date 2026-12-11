@@ -80,40 +80,6 @@ export function BotvisBrandCharacter({
       {!decorative && <BotvisBrandCharacterTitle id={`${id}-title`} label={label} state={state} />}
       <defs>
         <linearGradient
-          id={`${id}-body`}
-          x1="28"
-          y1="20"
-          x2="104"
-          y2="116"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="65%" stopColor="#F5F3EC" />
-          <stop offset="100%" stopColor="#E4E0D4" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-visor`}
-          x1="64"
-          y1="54"
-          x2="64"
-          y2="88"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#262830" />
-          <stop offset="100%" stopColor="#14151A" />
-        </linearGradient>
-        <linearGradient
-          id={`${id}-signal`}
-          x1="76"
-          y1="61"
-          x2="76"
-          y2="83"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#FF643D" />
-          <stop offset="100%" stopColor="#F04318" />
-        </linearGradient>
-        <linearGradient
           id={`${id}-badge`}
           x1="92"
           y1="88"
@@ -125,53 +91,72 @@ export function BotvisBrandCharacter({
           <stop offset="100%" stopColor="#F5820D" />
         </linearGradient>
         <clipPath id={`${id}-lid`}>
-          <rect className="cbc-lid" x="30" y="72" width="68" height="80" />
+          <rect className="cbc-lid" x="28" y="51" width="72" height="80" />
         </clipPath>
       </defs>
       <g aria-hidden="true">
-        <ellipse className="cbc-shadow" cx="64" cy="119" rx="39" ry="3" />
+        <ellipse className="cbc-shadow" cx="64" cy="119" rx="34" ry="3" />
         <g className="cbc-pose">
-          <rect
-            className="cbc-brand-body"
-            x="16"
-            y="24"
-            width="96"
-            height="94"
-            rx="38"
-            fill={`url(#${id}-body)`}
-            stroke="#D6D2C7"
-            strokeWidth="1.5"
-          />
-          <g className="cbc-eyes">
-            <g transform="rotate(-4 64 71)">
-              <rect
-                className="cbc-brand-visor"
-                x="32"
-                y="54"
-                width="64"
-                height="34"
-                rx="17"
-                fill={`url(#${id}-visor)`}
-                stroke="#111216"
-                strokeWidth="1.2"
+          <g className="cbc-brand-body">
+            <rect
+              className="cbc-brand-tentacle cbc-brand-tentacle-1"
+              x="39.77"
+              y="81.7"
+              width="12.36"
+              height="27.08"
+              rx="6.18"
+              fill="#F8A52A"
+            />
+            <rect
+              className="cbc-brand-tentacle cbc-brand-tentacle-2 cbc-brand-pill"
+              x="58.52"
+              y="80.87"
+              width="12.36"
+              height="35.13"
+              rx="6.18"
+              fill="#EF6548"
+            />
+            <rect
+              className="cbc-brand-tentacle cbc-brand-tentacle-3"
+              x="77.26"
+              y="77.12"
+              width="12.36"
+              height="27.08"
+              rx="6.18"
+              fill="#D03B1C"
+            />
+            <g className="cbc-brand-visor" transform="rotate(-8.2 64 53.24)">
+              <path
+                d="M 24.43 59.63 C 24.43 37.13 41.78 22.00 64.00 22.00 C 86.22 22.00 103.57 37.13 103.57 59.63 C 103.57 68.79 86.63 75.46 64.00 75.46 C 41.37 75.46 24.43 68.79 24.43 59.63 Z"
+                fill="#ED9821"
               />
+              <path
+                d="M 24.43 56.02 C 24.43 35.19 41.78 22.00 64.00 22.00 C 86.22 22.00 103.57 35.19 103.57 56.02 C 103.57 63.24 86.63 68.24 64.00 68.24 C 41.37 68.24 24.43 63.24 24.43 56.02 Z"
+                fill="#CE3A1C"
+              />
+            </g>
+          </g>
+          <g className="cbc-eyes">
+            <g transform="rotate(-8.2 64 53.24)">
               <g className="cbc-gaze">
                 <g className="cbc-blink" clipPath={`url(#${id}-lid)`}>
-                  <circle
+                  <rect
                     className="cbc-eye cbc-eye-left cbc-brand-dot"
-                    cx="52"
-                    cy="71"
-                    r="6.2"
-                    fill="#FAF9F5"
+                    x="53.45"
+                    y="44.49"
+                    width="6.39"
+                    height="12.5"
+                    rx="3.19"
+                    fill="#171719"
                   />
                   <rect
-                    className="cbc-eye cbc-eye-right cbc-brand-pill"
-                    x="70.5"
-                    y="60.5"
-                    width="11"
-                    height="21"
-                    rx="5.5"
-                    fill={`url(#${id}-signal)`}
+                    className="cbc-eye cbc-eye-right cbc-brand-dot"
+                    x="67.89"
+                    y="44.22"
+                    width="6.39"
+                    height="12.5"
+                    rx="3.19"
+                    fill="#171719"
                   />
                 </g>
               </g>

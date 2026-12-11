@@ -1,4 +1,9 @@
-import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { DateTime } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,7 +11,9 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   formatAssistantContextUsage,
   formatAssistantTurnDuration,
+  resolveActiveTurnRunId,
   resolveAssistantTurnHeader,
+  resolveTurnHeaderOwnership,
 } from "./assistantMessageMeta.logic";
 
 describe("assistantMessageMeta.logic", () => {
@@ -14,7 +21,7 @@ describe("assistantMessageMeta.logic", () => {
     const instanceId = ProviderInstanceId.make("antigravity-account-1");
     const provider: ServerProvider = {
       instanceId,
-      driver: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
       provider: "antigravity",
       displayName: "Antigravity (dichtlulla@gmail.com)",
       enabled: true,
@@ -43,7 +50,7 @@ describe("assistantMessageMeta.logic", () => {
           instanceId,
           provider: "antigravity",
           model: "gemini-4-neon",
-          options: { reasoningEffort: "medium" },
+          options: [{ id: "reasoningEffort", value: "medium" }],
         },
       },
       providerInstanceEntries: entries,
@@ -107,5 +114,57 @@ describe("assistantMessageMeta.logic", () => {
       tokensText: "163k",
     });
     expect(formatAssistantContextUsage(null)).toBeNull();
+  });
+
+  it("resolves active run id only for unsettled runs", () => {
+    const r1 = RunId.make("run-1");
+    const r2 = RunId.make("run-2");
+    expect(resolveActiveTurnRunId(r2, { runId: r1, status: "completed" })).toBe(r2);
+    expect(resolveActiveTurnRunId(null, { runId: r1, status: "running" })).toBe(r1);
+    expect(resolveActiveTurnRunId(null, { runId: r1, status: "preparing" })).toBe(r1);
+    expect(resolveActiveTurnRunId(null, { runId: r1, status: "completed" })).toBeNull();
+    expect(resolveActiveTurnRunId(null, { runId: r1, status: "failed" })).toBeNull();
+  });
+
+  it("assigns turn header once per run from working row, turn-fold, or first assistant message", () => {
+    const run1 = RunId.make("run-1");
+    const run2 = RunId.make("run-2");
+    const run3 = RunId.make("run-3");
+
+    // Active turn with working + streaming message: working owns the header, no duplicate on message.
+    const activeOwnership = resolveTurnHeaderOwnership({
+      activeRunId: run3,
+      rows: [
+        { kind: "message", id: "u1", message: { role: "user", runId: run1 } },
+        { kind: "turn-fold", runId: run1 },
+        { kind: "turn-fold", runId: RunId.make(`${run1}:steer:s1`) },
+        { kind: "message", id: "a1", message: { role: "assistant", runId: run1 } },
+        { kind: "message", id: "u2", message: { role: "user", runId: run2 } },
+        { kind: "message", id: "a2-first", message: { role: "assistant", runId: run2 } },
+        { kind: "message", id: "a2-second", message: { role: "assistant", runId: run2 } },
+        { kind: "message", id: "u3", message: { role: "user", runId: run3 } },
+        { kind: "working" },
+        { kind: "message", id: "a3-stream", message: { role: "assistant", runId: run3 } },
+      ],
+    });
+
+    expect(activeOwnership.workingShowsTurnHeader).toBe(true);
+    expect([...activeOwnership.turnFoldRunIdsWithHeader]).toEqual([run1]);
+    expect([...activeOwnership.assistantMessageRowIdsWithHeader]).toEqual(["a2-first"]);
+
+    // Optimistic working turn before activeRunId exists does not steal prior completed turn-fold header.
+    const optimisticOwnership = resolveTurnHeaderOwnership({
+      activeRunId: null,
+      rows: [
+        { kind: "turn-fold", runId: run1 },
+        { kind: "message", id: "a1", message: { role: "assistant", runId: run1 } },
+        { kind: "working" },
+        { kind: "thinking" },
+      ],
+    });
+
+    expect(optimisticOwnership.workingShowsTurnHeader).toBe(true);
+    expect([...optimisticOwnership.turnFoldRunIdsWithHeader]).toEqual([run1]);
+    expect([...optimisticOwnership.assistantMessageRowIdsWithHeader]).toEqual([]);
   });
 });

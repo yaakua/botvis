@@ -3,6 +3,7 @@ import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
 import {
   BoundedThreadSnapshotLoader,
+  MOBILE_BOUNDED_SNAPSHOT_WINDOW,
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
 import * as Layer from "effect/Layer";
@@ -21,7 +22,9 @@ const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.prov
 
 const layerSnapshotLoader = Layer.mergeAll(
   PullRequestDiffLoader.layer,
-  BoundedThreadSnapshotLoader.layer,
+  BoundedThreadSnapshotLoader.layerWithOptions({
+    window: MOBILE_BOUNDED_SNAPSHOT_WINDOW,
+  }),
   ShellSnapshotLoader.layer,
   ThreadHistoryController.layer,
 );

@@ -17,6 +17,8 @@ func (s *Server) registerExecutionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+botvisBasePath+"/runs/{runId}/cancel", s.handleCancelRun)
 
 	mux.HandleFunc("GET "+botvisBasePath+"/schedules", s.handleListSchedules)
+	mux.HandleFunc("GET "+botvisBasePath+"/schedules/occurrences", s.handleListAllScheduleOccurrences)
+	mux.HandleFunc("POST "+botvisBasePath+"/schedules/occurrences/{occurrenceId}/session", s.handleEnsureScheduleOccurrenceSession)
 	mux.HandleFunc("POST "+botvisBasePath+"/schedules", s.handleCreateSchedule)
 	mux.HandleFunc("PATCH "+botvisBasePath+"/schedules/{scheduleId}", s.handleUpdateSchedule)
 	mux.HandleFunc("DELETE "+botvisBasePath+"/schedules/{scheduleId}", s.handleDeleteSchedule)
@@ -386,6 +388,9 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTriggerSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
 	if !s.requireControlPlane(w) {
 		return
 	}
@@ -426,6 +431,125 @@ func (s *Server) handleTriggerSchedule(w http.ResponseWriter, r *http.Request) {
 			ResourceType: "schedule_occurrence",
 			ResourceID:   res.Occurrence.ID,
 		}, nil
+	})
+}
+
+func (s *Server) handleListAllScheduleOccurrences(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	scheduleID := strings.TrimSpace(r.URL.Query().Get("scheduleId"))
+	botID := strings.TrimSpace(r.URL.Query().Get("botId"))
+	limit := parsePositiveIntOrDefault(r.URL.Query().Get("limit"), 300)
+	if limit > 1000 {
+		limit = 1000
+	}
+	occs, err := s.cp.ListScheduleOccurrences(r.Context(), scheduleID, limit)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	if botID != "" {
+		filtered := make([]domain.ScheduleOccurrence, 0, len(occs))
+		for _, occ := range occs {
+			if occ.BotID == botID {
+				filtered = append(filtered, occ)
+			}
+		}
+		occs = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"occurrences": nonNilSlice(occs),
+	})
+}
+
+func (s *Server) handleEnsureScheduleOccurrenceSession(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
+	if !s.requireControlPlane(w) {
+		return
+	}
+	occurrenceID := strings.TrimSpace(r.PathValue("occurrenceId"))
+	if occurrenceID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':occurrenceId'"))
+		return
+	}
+	occs, err := s.cp.ListScheduleOccurrences(r.Context(), "", 2000)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	var matched *domain.ScheduleOccurrence
+	for i := range occs {
+		if occs[i].ID == occurrenceID {
+			matched = &occs[i]
+			break
+		}
+	}
+	if matched == nil {
+		writeDomainError(w, domain.NewNotFoundError("Schedule occurrence %q not found", occurrenceID))
+		return
+	}
+	schedules, _ := s.cp.ListSchedules(r.Context())
+	var sched *domain.Schedule
+	for i := range schedules {
+		if schedules[i].ID == matched.ScheduleID {
+			sched = &schedules[i]
+			break
+		}
+	}
+	botID := strings.TrimSpace(matched.BotID)
+	if botID == "" && sched != nil {
+		botID = strings.TrimSpace(sched.BotID)
+	}
+	if botID == "" {
+		botID = "bot-default"
+	}
+	scheduleName := matched.ScheduleID
+	if sched != nil && strings.TrimSpace(sched.Name) != "" {
+		scheduleName = strings.TrimSpace(sched.Name)
+	}
+	targetConvID := "conv_sched_occ_" + matched.ID
+	if strings.TrimSpace(matched.RootTaskID) != "" {
+		targetConvID = "conv_sched_" + strings.TrimSpace(matched.RootTaskID)
+	}
+	convs, _ := s.cp.ListConversations(r.Context(), domain.ConversationFilter{})
+	var existing *domain.Conversation
+	for i := range convs {
+		if convs[i].ID == targetConvID {
+			existing = &convs[i]
+			break
+		}
+	}
+	created := false
+	var conv domain.Conversation
+	if existing != nil {
+		conv = *existing
+	} else {
+		stamp := matched.ScheduledAt
+		if len(stamp) >= 16 {
+			stamp = strings.ReplaceAll(stamp[5:16], "T", " ")
+		}
+		botIDCopy := botID
+		createdConv, createErr := s.cp.CreateConversation(r.Context(), domain.CreateConversationInput{
+			ID:    targetConvID,
+			Title: scheduleName + " · " + stamp,
+			Scope: "bot",
+			BotID: &botIDCopy,
+		})
+		if createErr != nil {
+			writeDomainError(w, createErr)
+			return
+		}
+		conv = createdConv
+		created = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"conversation": conv,
+		"botId":        botID,
+		"threadId":     "botvis:conv:" + conv.ID,
+		"created":      created,
 	})
 }
 

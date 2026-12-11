@@ -60,7 +60,8 @@ function WorkspaceRootTitle(props: {
   const isBotvisWorkspaceHeader =
     (state.selectedTab === "bots" ||
       state.selectedTab === "projects" ||
-      state.selectedTab === "threads") &&
+      state.selectedTab === "threads" ||
+      state.selectedTab === "schedules") &&
     !settingsOpen &&
     enabled.length > 0;
   const maxWidth = Math.max(
@@ -81,7 +82,9 @@ function WorkspaceRootTitle(props: {
               ? "projects"
               : state.selectedTab === "threads"
                 ? "sessions"
-                : "bots"
+                : state.selectedTab === "schedules"
+                  ? "schedules"
+                  : "bots"
           }
           maxWidth={maxWidth}
           onOpenEnvironments={props.onOpenEnvironments}

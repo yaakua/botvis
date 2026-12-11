@@ -26,7 +26,7 @@ import * as TelemetryOptOut from "../../../../apps/server/src/telemetry/Telemetr
 
 declare const __T3CODE_BUILD_CHANNEL__: string | undefined;
 
-export const DEFAULT_BOTVIS_BACKEND_URL = "https://api.botvis.dev";
+export const DEFAULT_BOTVIS_BACKEND_URL = "https://botvis.dev";
 export const DEFAULT_BOTVIS_TELEMETRY_PING_INTERVAL_MS = 86_400_000;
 const PING_TIMEOUT = "5 seconds";
 const FEEDBACK_TIMEOUT = "10 seconds";

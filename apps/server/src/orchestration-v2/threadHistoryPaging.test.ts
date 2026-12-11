@@ -18,8 +18,10 @@ import {
   computeLatestLocalTurnOrdinal,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
+  parseBoundedSnapshotQueryInt,
   projectedRowBoundedSnapshotEncodedBytes,
   projectedRowEncodedBytes,
+  resolveBoundedThreadSnapshotPolicy,
   selectHistoryPageFromCursor,
   selectDeferredWorkPage,
   selectRecentTimelineWindow,
@@ -1032,5 +1034,44 @@ describe("threadHistoryPaging", () => {
       markdown: "",
       detailInTurnItem: true,
     });
+  });
+
+  it("clamps client-requested bounded snapshot policies within server ceilings", () => {
+    expect(parseBoundedSnapshotQueryInt(undefined)).toBeUndefined();
+    expect(parseBoundedSnapshotQueryInt("0")).toBeUndefined();
+    expect(parseBoundedSnapshotQueryInt("-5")).toBeUndefined();
+    expect(parseBoundedSnapshotQueryInt("3.5")).toBeUndefined();
+    expect(parseBoundedSnapshotQueryInt("3")).toBe(3);
+
+    expect(resolveBoundedThreadSnapshotPolicy()).toEqual(THREAD_HISTORY_PAGE_POLICY);
+
+    expect(
+      resolveBoundedThreadSnapshotPolicy({
+        maxUserTurns: 3,
+        maxTurnItems: 40,
+        maxEncodedBytes: 262_144,
+      }),
+    ).toEqual({
+      maxUserTurns: 3,
+      maxItems: 40,
+      maxTurnItems: 40,
+      maxEncodedBytes: 262_144,
+    });
+
+    // Overrides cannot exceed server ceilings; non-positive overrides fall back to defaults.
+    expect(
+      resolveBoundedThreadSnapshotPolicy({
+        maxUserTurns: 999,
+        maxTurnItems: 9_999,
+        maxEncodedBytes: 99_999_999,
+      }),
+    ).toEqual(THREAD_HISTORY_PAGE_POLICY);
+    expect(
+      resolveBoundedThreadSnapshotPolicy({
+        maxUserTurns: 0,
+        maxTurnItems: -10,
+        maxEncodedBytes: Number.NaN,
+      }),
+    ).toEqual(THREAD_HISTORY_PAGE_POLICY);
   });
 });

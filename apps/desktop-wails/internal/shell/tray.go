@@ -182,23 +182,25 @@ func tintedTrayIconForStatus(status trayIconStatus, darkMode bool) []byte {
 	return assets.TrayIcon
 }
 
+// setMacOSTrayIconTemplate toggles NSImage.template on the macOS NSStatusBarButton
+// without calling Wails' SetTemplateIcon (which permanently latches isTemplateIcon=true
+// and strips colors from subsequent active-status icons). Overridable in tests.
+var setMacOSTrayIconTemplate = applyMacOSTrayIconTemplate
+
 // applyTrayIconForStatus updates the system tray icon for the current status.
-// On macOS, we deliberately use SetIcon (non-template) instead of SetTemplateIcon
-// because Wails v3's macosSystemTray.setIcon does not clear isTemplateIcon once
-// SetTemplateIcon has been called, which would strip colors from status icons.
-// Both idle and active states pick light/dark tuned bitmaps based on isDarkMode
-// and refresh on ThemeChanged.
+// On macOS, idle uses the white monochrome bitmap as default and marks the
+// NSStatusBarButton image as a template image so macOS automatically adapts
+// between white (dark mode / dark or colored wallpaper menu bars) and black
+// (light menu bars), while active statuses keep full color because Wails'
+// internal isTemplateIcon flag remains false.
 func applyTrayIconForStatus(tray systemTrayIconSetter, status trayIconStatus, goos string, isDarkMode bool) {
 	if tray == nil {
 		return
 	}
 	if status == trayStatusIdle {
 		if goos == "darwin" {
-			if isDarkMode {
-				tray.SetIcon(assets.TrayIconDark)
-			} else {
-				tray.SetIcon(assets.TrayIcon)
-			}
+			tray.SetIcon(assets.TrayIconDark)
+			setMacOSTrayIconTemplate(true)
 			return
 		}
 		tray.SetIcon(assets.TrayIcon)

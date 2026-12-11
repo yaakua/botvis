@@ -360,7 +360,7 @@ func TestResolveBuildVersionAndBackendURL(t *testing.T) {
 		t.Fatalf("expected injected version 0.2.5, got %q", got)
 	}
 
-	defaultBackendURL = "https://api.botvis.dev"
+	defaultBackendURL = "https://botvis.dev"
 	origEnv, hadEnv := os.LookupEnv("BOTVIS_BACKEND_URL")
 	_ = os.Unsetenv("BOTVIS_BACKEND_URL")
 	t.Cleanup(func() {
@@ -371,7 +371,7 @@ func TestResolveBuildVersionAndBackendURL(t *testing.T) {
 		}
 	})
 
-	if got := resolveBackendURL(); got != "https://api.botvis.dev" {
+	if got := resolveBackendURL(); got != "https://botvis.dev" {
 		t.Fatalf("expected default backend URL, got %q", got)
 	}
 

@@ -761,14 +761,22 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
     router: false,
   });
   const composer = page.getByTestId("composer-editor");
-  const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
-  await page.getByRole("button", { name: /^Files/ }).click();
+  const expandToggle = page.getByRole("button", { name: "Expand right panel", exact: true });
+  const collapseToggle = page.getByRole("button", { name: "Collapse right panel", exact: true });
+  const filesRailButton = page.getByRole("button", { name: "Files (F)", exact: true });
+  await expect.element(expandToggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(filesRailButton).toHaveAttribute("aria-pressed", "false");
+  await filesRailButton.click();
+  await expect.element(collapseToggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(filesRailButton).toHaveAttribute("aria-pressed", "true");
   await composer.click();
   await userEvent.keyboard("{Control>}t{/Control}");
   await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(collapseToggle).toHaveAttribute("aria-pressed", "true");
+  await userEvent.keyboard("{Escape}");
+  await filesRailButton.click();
+  await expect.element(expandToggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(filesRailButton).toBeVisible();
 });
 
 it("selecting a side-chat tab focuses that side chat's composer", async () => {

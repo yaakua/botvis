@@ -177,8 +177,8 @@ html[data-theme-id="upcomputer"]
   animation-play-state: var(--visible-animation-state, paused);
 }
 
-/* Tactile Companion brand mark: completely static at rest; animates only its
- * inner dot and signal pill on compositor properties while bots are active. */
+/* Botvis jellyfish brand mark: completely static at rest; animates its eyes
+ * (coordinated blink + glance) and trailing tentacles smoothly while active. */
 @keyframes botvis-companion-dot-glance {
   0%,
   100% {
@@ -186,13 +186,13 @@ html[data-theme-id="upcomputer"]
   }
   20%,
   38% {
-    transform: translateX(1.2px) scaleY(1);
+    transform: translateX(0.9px) scaleY(1);
   }
   44% {
-    transform: translateX(1.2px) scaleY(0.18);
+    transform: translateX(0.9px) scaleY(0.16);
   }
   50% {
-    transform: translateX(1.2px) scaleY(1);
+    transform: translateX(0.9px) scaleY(1);
   }
   72% {
     transform: translateX(0) scaleY(1);
@@ -202,38 +202,46 @@ html[data-theme-id="upcomputer"]
 @keyframes botvis-companion-pill-pulse {
   0%,
   100% {
-    transform: scaleY(1);
-    opacity: 1;
+    transform: translateY(0) scaleY(1);
   }
-  24% {
-    transform: scaleY(0.72);
-    opacity: 0.88;
-  }
-  56% {
-    transform: scaleY(1.12);
-    opacity: 1;
-  }
-  80% {
-    transform: scaleY(0.94);
-    opacity: 0.96;
+  50% {
+    transform: translateY(0.9px) scaleY(1.09);
   }
 }
 
 .botvis-companion-mark .botvis-companion-dot,
-.botvis-companion-mark .botvis-companion-pill {
+.botvis-companion-mark .botvis-companion-pill,
+.botvis-companion-mark .botvis-companion-tentacle {
   transform-box: fill-box;
   transform-origin: center;
   animation: none;
 }
 
+.botvis-companion-mark .botvis-companion-pill,
+.botvis-companion-mark .botvis-companion-tentacle {
+  transform-origin: center top;
+}
+
 .botvis-companion-mark[data-running="true"] .botvis-companion-dot {
-  animation: botvis-companion-dot-glance 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: botvis-companion-dot-glance 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+}
+
+.botvis-companion-mark[data-running="true"] .botvis-companion-tentacle-1 {
+  animation: botvis-companion-pill-pulse 1.8s ease-in-out 0s infinite;
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
 }
 
 .botvis-companion-mark[data-running="true"] .botvis-companion-pill {
-  animation: botvis-companion-pill-pulse 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: botvis-companion-pill-pulse 1.8s ease-in-out -0.35s infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+  will-change: var(--visible-animation-will-change, auto);
+}
+
+.botvis-companion-mark[data-running="true"] .botvis-companion-tentacle-3 {
+  animation: botvis-companion-pill-pulse 1.8s ease-in-out -0.7s infinite;
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
 }
@@ -248,7 +256,7 @@ html[data-theme-id="upcomputer"]
     transform: translateX(3px) scaleY(1);
   }
   44% {
-    transform: translateX(3px) scaleY(0.18);
+    transform: translateX(3px) scaleY(0.16);
   }
   50% {
     transform: translateX(3px) scaleY(1);
@@ -269,16 +277,13 @@ html[data-theme-id="upcomputer"]
 }
 
 .cbc-brand[data-state="working"] .cbc-brand-dot {
-  animation: cbc-brand-dot-glance 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-.cbc-brand[data-state="working"] .cbc-brand-pill {
-  animation: botvis-companion-pill-pulse 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: cbc-brand-dot-glance 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .botvis-companion-mark[data-running="true"] .botvis-companion-dot,
-  .botvis-companion-mark[data-running="true"] .botvis-companion-pill {
+  .botvis-companion-mark[data-running="true"] .botvis-companion-pill,
+  .botvis-companion-mark[data-running="true"] .botvis-companion-tentacle {
     animation: none;
   }
 }

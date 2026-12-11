@@ -253,6 +253,7 @@ export function ProjectRightActivityRail(props: ProjectRightActivityRailProps) {
               onClick={props.onToggleRightPanel}
               aria-label={toggleLabel}
               aria-pressed={props.open}
+              data-right-panel-toggle=""
               data-project-rail-item="toggle"
               className={`${RAIL_BUTTON_BASE_CLASS} border-transparent bg-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground`}
             />

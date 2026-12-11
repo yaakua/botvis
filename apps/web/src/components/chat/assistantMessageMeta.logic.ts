@@ -2,7 +2,9 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type ModelSelection,
   type OrchestrationV2Run,
+  type OrchestrationV2RunStatus,
   type ProviderInstanceId,
+  type RunId,
 } from "@t3tools/contracts";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { DateTime } from "effect";
@@ -90,6 +92,13 @@ function extractEffortLabel(modelSelection: ModelSelection | undefined): string 
     for (const option of options) {
       if (EFFORT_OPTION_IDS.has(option.id)) {
         candidate = option.value;
+        break;
+      }
+    }
+  } else if (typeof options === "object") {
+    for (const [key, value] of Object.entries(options)) {
+      if (EFFORT_OPTION_IDS.has(key)) {
+        candidate = value;
         break;
       }
     }
@@ -220,4 +229,85 @@ export function formatAssistantContextUsage(
       : null;
   const tokensText = formatContextWindowTokens(contextWindow.usedTokens);
   return { percentageText, tokensText };
+}
+
+const UNSETTLED_RUN_STATUSES = new Set<OrchestrationV2RunStatus>([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+export function resolveActiveTurnRunId(
+  runningRunId: RunId | null | undefined,
+  latestRun:
+    | { readonly runId: RunId; readonly status: OrchestrationV2RunStatus }
+    | null
+    | undefined,
+): RunId | null {
+  if (runningRunId) return runningRunId;
+  if (latestRun && UNSETTLED_RUN_STATUSES.has(latestRun.status)) {
+    return latestRun.runId;
+  }
+  return null;
+}
+
+export interface TurnHeaderOwnership {
+  readonly workingShowsTurnHeader: boolean;
+  readonly turnFoldRunIdsWithHeader: ReadonlySet<RunId>;
+  readonly assistantMessageRowIdsWithHeader: ReadonlySet<string>;
+}
+
+type TurnHeaderOwnershipRow =
+  | { readonly kind: "working" }
+  | { readonly kind: "turn-fold"; readonly runId: RunId }
+  | {
+      readonly kind: "message";
+      readonly id: string;
+      readonly message: { readonly role: string; readonly runId?: RunId | null };
+      readonly projectedItem?: { readonly item: { readonly runId: RunId | null } };
+    }
+  | { readonly kind: string };
+
+/**
+ * Decides which row renders the agent/model/account header for each turn so it
+ * appears as soon as a turn starts working and never duplicates across working,
+ * turn-fold, and assistant message rows for the same run.
+ */
+export function resolveTurnHeaderOwnership(input: {
+  readonly rows: ReadonlyArray<TurnHeaderOwnershipRow>;
+  readonly activeRunId: RunId | null;
+}): TurnHeaderOwnership {
+  const coveredRunIds = new Set<RunId>();
+  const turnFoldRunIdsWithHeader = new Set<RunId>();
+  const assistantMessageRowIdsWithHeader = new Set<string>();
+
+  const workingShowsTurnHeader = input.rows.some((row) => row.kind === "working");
+  if (workingShowsTurnHeader && input.activeRunId !== null) {
+    coveredRunIds.add(input.activeRunId);
+  }
+
+  for (const row of input.rows) {
+    if (row.kind !== "turn-fold" || !("runId" in row)) continue;
+    if (String(row.runId).includes(":steer:") || coveredRunIds.has(row.runId)) continue;
+    turnFoldRunIdsWithHeader.add(row.runId);
+    coveredRunIds.add(row.runId);
+  }
+
+  for (const row of input.rows) {
+    if (row.kind !== "message" || !("message" in row) || row.message.role !== "assistant") {
+      continue;
+    }
+    const runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
+    if (runId === null || coveredRunIds.has(runId)) continue;
+    assistantMessageRowIdsWithHeader.add(row.id);
+    coveredRunIds.add(runId);
+  }
+
+  return {
+    workingShowsTurnHeader,
+    turnFoldRunIdsWithHeader,
+    assistantMessageRowIdsWithHeader,
+  };
 }

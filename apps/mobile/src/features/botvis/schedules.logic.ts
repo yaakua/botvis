@@ -413,3 +413,395 @@ export function findMatchingExecutionThreads<T extends ExecutionThreadMatchCandi
     return String(left.id).localeCompare(String(right.id));
   });
 }
+
+export type MobileSchedulesViewMode = "runs" | "schedules";
+export type MobileRunFilter = "all" | "running" | "failed" | "completed";
+
+export const SCHEDULE_CHILD_CONVERSATION_PREFIX = "conv_sched_";
+
+export function buildScheduleChildConversationId(rootTaskId: string): string {
+  return `${SCHEDULE_CHILD_CONVERSATION_PREFIX}${rootTaskId}`;
+}
+
+export interface MobileScheduleRunItem {
+  readonly key: string;
+  readonly kind: "bot" | "project";
+  readonly occurrenceId: string | null;
+  readonly environmentId: EnvironmentId;
+  readonly scheduleId: string;
+  readonly scheduleKey: string;
+  readonly scheduleTitle: string;
+  readonly ownerName: string;
+  readonly botId: string | null;
+  readonly botAvatar: string | null;
+  readonly status: ScheduleOccurrenceStatus;
+  readonly scheduledAt: string;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly error: string | null;
+  readonly summary: string | null;
+  readonly rootTaskId: string | null;
+  readonly conversationId: string | null;
+  readonly threadId: ThreadId | null;
+}
+
+export type MobileRunListRow =
+  | {
+      readonly kind: "date-header";
+      readonly key: string;
+      readonly dateKey: string;
+      readonly label: string;
+      readonly totalCount: number;
+      readonly failedCount: number;
+    }
+  | {
+      readonly kind: "run";
+      readonly key: string;
+      readonly run: MobileScheduleRunItem;
+    };
+
+export interface MobileScheduleRunThreadLike extends ExecutionThreadMatchCandidate {
+  readonly runtime?:
+    | {
+        readonly status?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly latestRun?:
+    | {
+        readonly status?: string | null | undefined;
+        readonly error?: string | null | undefined;
+        readonly completedAt?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
+function toLocalDayKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function formatMobileRunTime(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(11, 16);
+  const hh = String(parsed.getHours()).padStart(2, "0");
+  const mm = String(parsed.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function formatMobileRunDuration(
+  startedAt: string | null | undefined,
+  completedAt: string | null | undefined,
+): string | null {
+  if (!startedAt || !completedAt) return null;
+  const startMs = Date.parse(startedAt);
+  const endMs = Date.parse(completedAt);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
+  const seconds = Math.round((endMs - startMs) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remSec = seconds % 60;
+  if (minutes < 60) return remSec > 0 ? `${minutes}m ${remSec}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMin = minutes % 60;
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
+function resolveThreadStatus(thread: MobileScheduleRunThreadLike): ScheduleOccurrenceStatus {
+  const runtimeStatus = thread.runtime?.status ?? null;
+  if (runtimeStatus === "running" || runtimeStatus === "starting") return "running";
+  if (runtimeStatus === "error" || thread.latestRun?.status === "error") return "failed";
+  if (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled") {
+    return "skipped";
+  }
+  return "completed";
+}
+
+export function buildMobileScheduleRuns(input: {
+  readonly environmentId: EnvironmentId;
+  readonly schedules: ReadonlyArray<UnifiedMobileScheduleItem>;
+  readonly occurrences: ReadonlyArray<ScheduleOccurrence>;
+  readonly botAvatarById?: ReadonlyMap<string, string | null> | undefined;
+  readonly conversationIds?: ReadonlySet<string> | undefined;
+  readonly threads?: ReadonlyArray<MobileScheduleRunThreadLike> | undefined;
+}): {
+  readonly allRuns: ReadonlyArray<MobileScheduleRunItem>;
+  readonly runsByScheduleKey: ReadonlyMap<string, ReadonlyArray<MobileScheduleRunItem>>;
+} {
+  const {
+    environmentId,
+    schedules,
+    occurrences,
+    botAvatarById,
+    conversationIds,
+    threads = [],
+  } = input;
+  const botScheduleById = new Map<string, UnifiedBotScheduleItem>();
+  for (const item of schedules) {
+    if (item.kind === "bot") {
+      botScheduleById.set(item.id, item);
+    }
+  }
+
+  const threadById = new Map<string, MobileScheduleRunThreadLike>();
+  for (const thread of threads) {
+    threadById.set(String(thread.id), thread);
+  }
+
+  const allRuns: MobileScheduleRunItem[] = [];
+  const runsByScheduleKey = new Map<string, MobileScheduleRunItem[]>();
+
+  const pushRun = (run: MobileScheduleRunItem) => {
+    allRuns.push(run);
+    const list = runsByScheduleKey.get(run.scheduleKey) ?? [];
+    list.push(run);
+    runsByScheduleKey.set(run.scheduleKey, list);
+  };
+
+  for (const occ of occurrences) {
+    const schedule = botScheduleById.get(occ.scheduleId);
+    const botId = schedule?.botId ?? occ.botId ?? null;
+    const rootTaskId = occ.rootTaskId?.trim() || null;
+    const expectedConvId = rootTaskId ? buildScheduleChildConversationId(rootTaskId) : null;
+    const hasConversation = Boolean(expectedConvId && conversationIds?.has(expectedConvId));
+    const expectedThreadId = expectedConvId ? (`botvis:conv:${expectedConvId}` as ThreadId) : null;
+    const hostThread = expectedThreadId ? threadById.get(String(expectedThreadId)) : undefined;
+
+    let status: ScheduleOccurrenceStatus = occ.status;
+    if (
+      hostThread &&
+      (hostThread.runtime?.status === "running" || hostThread.runtime?.status === "starting") &&
+      occ.status !== "completed" &&
+      occ.status !== "failed"
+    ) {
+      status = "running";
+    }
+
+    pushRun({
+      key: `occ:${occ.id}`,
+      kind: "bot",
+      occurrenceId: occ.id,
+      environmentId,
+      scheduleId: occ.scheduleId,
+      scheduleKey: schedule?.key ?? `bot:${environmentId}:${occ.scheduleId}`,
+      scheduleTitle: schedule?.name ?? occ.scheduleId,
+      ownerName: schedule?.botName ?? botId ?? "",
+      botId,
+      botAvatar: botId ? (botAvatarById?.get(botId) ?? null) : null,
+      status,
+      scheduledAt: occ.scheduledAt,
+      startedAt: occ.startedAt ?? null,
+      completedAt: occ.completedAt ?? null,
+      error: occ.error?.trim() || hostThread?.latestRun?.error?.trim() || null,
+      summary: occ.contextSummary?.trim() || null,
+      rootTaskId,
+      conversationId: hasConversation ? expectedConvId : null,
+      threadId: hostThread ? (hostThread.id as ThreadId) : expectedThreadId,
+    });
+  }
+
+  for (const item of schedules) {
+    if (item.kind !== "project") continue;
+    const matched = findMatchingExecutionThreads(item, threads);
+    if (matched.length > 0) {
+      for (const thread of matched) {
+        pushRun({
+          key: `host-thread:${thread.id}`,
+          kind: "project",
+          occurrenceId: null,
+          environmentId: item.environmentId,
+          scheduleId: item.id,
+          scheduleKey: item.key,
+          scheduleTitle: item.title,
+          ownerName: item.projectName,
+          botId: null,
+          botAvatar: null,
+          status: resolveThreadStatus(thread),
+          scheduledAt: thread.createdAt ?? thread.updatedAt,
+          startedAt: thread.createdAt ?? null,
+          completedAt: thread.latestRun?.completedAt ?? null,
+          error:
+            thread.latestRun?.error?.trim() ||
+            (String(thread.id) === String(item.threadId ?? "") ? item.lastRunError : null),
+          summary:
+            thread.title.trim() && thread.title.trim() !== item.title ? thread.title.trim() : null,
+          rootTaskId: null,
+          conversationId: null,
+          threadId: thread.id as ThreadId,
+        });
+      }
+    } else if (item.lastRunAt && item.lastRunStatus !== "never") {
+      const status: ScheduleOccurrenceStatus =
+        item.lastRunStatus === "running"
+          ? "running"
+          : item.lastRunStatus === "failed"
+            ? "failed"
+            : "completed";
+      pushRun({
+        key: `host-last:${item.id}:${item.lastRunAt}`,
+        kind: "project",
+        occurrenceId: null,
+        environmentId: item.environmentId,
+        scheduleId: item.id,
+        scheduleKey: item.key,
+        scheduleTitle: item.title,
+        ownerName: item.projectName,
+        botId: null,
+        botAvatar: null,
+        status,
+        scheduledAt: item.lastRunAt,
+        startedAt: item.lastRunAt,
+        completedAt: status === "running" ? null : item.lastRunAt,
+        error: item.lastRunError,
+        summary: null,
+        rootTaskId: null,
+        conversationId: null,
+        threadId: item.threadId,
+      });
+    }
+  }
+
+  const sortDesc = (left: MobileScheduleRunItem, right: MobileScheduleRunItem) => {
+    const diff =
+      (parseSortableMs(right.scheduledAt) ?? 0) - (parseSortableMs(left.scheduledAt) ?? 0);
+    return diff !== 0 ? diff : left.key.localeCompare(right.key);
+  };
+  allRuns.sort(sortDesc);
+  for (const list of runsByScheduleKey.values()) {
+    list.sort(sortDesc);
+  }
+
+  return { allRuns, runsByScheduleKey };
+}
+
+export function summarizeMobileScheduleRuns(
+  runs: ReadonlyArray<MobileScheduleRunItem>,
+  now: Date = new Date(),
+): {
+  readonly total: number;
+  readonly running: number;
+  readonly failed: number;
+  readonly completed: number;
+  readonly todayTotal: number;
+  readonly todayFailed: number;
+} {
+  const todayKey = toLocalDayKey(now);
+  let running = 0;
+  let failed = 0;
+  let completed = 0;
+  let todayTotal = 0;
+  let todayFailed = 0;
+
+  for (const run of runs) {
+    if (run.status === "running" || run.status === "pending") running += 1;
+    else if (run.status === "failed") failed += 1;
+    else if (run.status === "completed") completed += 1;
+
+    const ms = parseSortableMs(run.scheduledAt);
+    if (ms !== null && toLocalDayKey(new Date(ms)) === todayKey) {
+      todayTotal += 1;
+      if (run.status === "failed") todayFailed += 1;
+    }
+  }
+
+  return {
+    total: runs.length,
+    running,
+    failed,
+    completed,
+    todayTotal,
+    todayFailed,
+  };
+}
+
+export function filterMobileScheduleRuns(
+  runs: ReadonlyArray<MobileScheduleRunItem>,
+  filter: MobileRunFilter,
+  query: string,
+): MobileScheduleRunItem[] {
+  const normalized = query.trim().toLowerCase();
+  const tokens = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
+  return runs.filter((run) => {
+    if (filter === "running" && run.status !== "running" && run.status !== "pending") return false;
+    if (filter === "failed" && run.status !== "failed") return false;
+    if (filter === "completed" && run.status !== "completed") return false;
+    if (tokens.length > 0) {
+      const haystack = [run.scheduleTitle, run.ownerName, run.error ?? "", run.summary ?? ""]
+        .join(" ")
+        .toLowerCase();
+      if (!tokens.every((token) => haystack.includes(token))) return false;
+    }
+    return true;
+  });
+}
+
+export function buildMobileRunListRows(
+  runs: ReadonlyArray<MobileScheduleRunItem>,
+  locale: BotvisMobileLocale,
+  now: Date = new Date(),
+): MobileRunListRow[] {
+  const todayKey = toLocalDayKey(now);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = toLocalDayKey(yesterday);
+
+  const buckets = new Map<
+    string,
+    {
+      dateKey: string;
+      dayStartMs: number;
+      label: string;
+      totalCount: number;
+      failedCount: number;
+      runs: MobileScheduleRunItem[];
+    }
+  >();
+
+  for (const run of runs) {
+    const ms = parseSortableMs(run.scheduledAt);
+    const date = ms !== null ? new Date(ms) : now;
+    const dateKey = toLocalDayKey(date);
+    let bucket = buckets.get(dateKey);
+    if (!bucket) {
+      const label =
+        dateKey === todayKey
+          ? pickLocaleText(locale, "Today", "今天")
+          : dateKey === yesterdayKey
+            ? pickLocaleText(locale, "Yesterday", "昨天")
+            : locale === "zh"
+              ? `${date.getMonth() + 1}月${date.getDate()}日`
+              : new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date);
+      bucket = {
+        dateKey,
+        dayStartMs: new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(),
+        label,
+        totalCount: 0,
+        failedCount: 0,
+        runs: [],
+      };
+      buckets.set(dateKey, bucket);
+    }
+    bucket.totalCount += 1;
+    if (run.status === "failed") bucket.failedCount += 1;
+    bucket.runs.push(run);
+  }
+
+  const sortedBuckets = [...buckets.values()].sort((a, b) => b.dayStartMs - a.dayStartMs);
+  const rows: MobileRunListRow[] = [];
+  for (const bucket of sortedBuckets) {
+    rows.push({
+      kind: "date-header",
+      key: `date:${bucket.dateKey}`,
+      dateKey: bucket.dateKey,
+      label: bucket.label,
+      totalCount: bucket.totalCount,
+      failedCount: bucket.failedCount,
+    });
+    for (const run of bucket.runs) {
+      rows.push({ kind: "run", key: run.key, run });
+    }
+  }
+  return rows;
+}

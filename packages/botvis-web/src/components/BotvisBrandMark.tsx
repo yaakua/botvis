@@ -52,8 +52,8 @@ export function BotvisBrandMark({
           y2="31"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#2A2A2E" />
-          <stop offset="100%" stopColor="#161618" />
+          <stop offset="0%" stopColor="#F8F5EE" />
+          <stop offset="100%" stopColor="#F1ECE2" />
         </linearGradient>
       </defs>
       <rect
@@ -63,29 +63,64 @@ export function BotvisBrandMark({
         height="30"
         rx="7.5"
         fill={`url(#${gradientId})`}
-        stroke="#3A3A40"
+        stroke="#E2DACB"
         strokeWidth="1"
       />
       <rect
-        x="5.5"
-        y="10.75"
-        width="21"
-        height="10.5"
-        rx="5.25"
-        fill="#F7F6F1"
-        stroke="#E4E2DA"
-        strokeWidth="0.5"
+        className="botvis-companion-tentacle botvis-companion-tentacle-1"
+        x="10.58"
+        y="18.63"
+        width="2.78"
+        height="6.09"
+        rx="1.39"
+        fill="#F8A52A"
       />
-      <circle className="botvis-companion-dot" cx="12.1" cy="16" r="2.2" fill="#171719" />
       <rect
-        className="botvis-companion-pill"
-        x="18"
-        y="12.4"
-        width="3.7"
-        height="7.2"
-        rx="1.85"
-        fill="var(--botvis-signal, #FF5A36)"
+        className="botvis-companion-tentacle botvis-companion-pill"
+        x="14.8"
+        y="18.44"
+        width="2.78"
+        height="7.91"
+        rx="1.39"
+        fill="#EF6548"
       />
+      <rect
+        className="botvis-companion-tentacle botvis-companion-tentacle-3"
+        x="19.02"
+        y="17.6"
+        width="2.78"
+        height="6.09"
+        rx="1.39"
+        fill="#D03B1C"
+      />
+      <g transform="rotate(-8.2 16.03 12.23)">
+        <path
+          d="M 7.13 13.66 C 7.13 8.60 11.03 5.19 16.03 5.19 C 21.03 5.19 24.94 8.60 24.94 13.66 C 24.94 15.73 21.13 17.23 16.03 17.23 C 10.94 17.23 7.13 15.73 7.13 13.66 Z"
+          fill="#ED9821"
+        />
+        <path
+          d="M 7.13 12.85 C 7.13 8.16 11.03 5.19 16.03 5.19 C 21.03 5.19 24.94 8.16 24.94 12.85 C 24.94 14.48 21.13 15.60 16.03 15.60 C 10.94 15.60 7.13 14.48 7.13 12.85 Z"
+          fill="#CE3A1C"
+        />
+        <rect
+          className="botvis-companion-dot"
+          x="13.66"
+          y="10.26"
+          width="1.44"
+          height="2.81"
+          rx="0.72"
+          fill="#171719"
+        />
+        <rect
+          className="botvis-companion-dot"
+          x="16.91"
+          y="10.19"
+          width="1.44"
+          height="2.81"
+          rx="0.72"
+          fill="#171719"
+        />
+      </g>
     </svg>
   );
 }

@@ -48,6 +48,9 @@ export function workspaceTabOf(
   if (routeName === "DemoConversation") return "bots";
   if (routeName === "ScheduleDetail") return "schedules";
   if (routeName === "Thread") {
+    if (currentTab === "schedules") {
+      return "schedules";
+    }
     if (currentTab === "threads") {
       return "threads";
     }

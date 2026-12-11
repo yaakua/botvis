@@ -75,6 +75,16 @@ func WithExecution(e domain.ExecutionService) Option {
 	}
 }
 
+// WithSkipBackgroundTick registers a predicate checked before each background polling tick.
+// When it returns true (for example, while an upstream Node runtime owns schedule execution
+// against the same SQLite database), the Go loop skips evaluating due schedules so it does
+// not race with upstream or fail occurrences that rely on upstream-managed providers.
+func WithSkipBackgroundTick(fn func() bool) Option {
+	return func(s *Service) {
+		s.skipBackgroundTick = fn
+	}
+}
+
 // EvaluateScheduleResult summarizes due triggers and skipped misfires for one schedule.
 type EvaluateScheduleResult struct {
 	ScheduleID           string                      `json:"scheduleId"`
@@ -84,14 +94,15 @@ type EvaluateScheduleResult struct {
 
 // Service implements domain.SchedulerService plus a background cron evaluation loop.
 type Service struct {
-	st           *store.Store
-	inbox        domain.InboxService
-	router       domain.RouterService
-	governance   domain.GovernanceService
-	execution    domain.ExecutionService
-	pollInterval time.Duration
-	now          func() time.Time
-	onTriggered  func(context.Context, domain.TriggerScheduleResult)
+	st                 *store.Store
+	inbox              domain.InboxService
+	router             domain.RouterService
+	governance         domain.GovernanceService
+	execution          domain.ExecutionService
+	pollInterval       time.Duration
+	now                func() time.Time
+	onTriggered        func(context.Context, domain.TriggerScheduleResult)
+	skipBackgroundTick func() bool
 
 	mu     sync.Mutex
 	runCtx context.Context
@@ -135,13 +146,20 @@ func (s *Service) Start(ctx context.Context) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		_, _ = s.EvaluateDueSchedules(loopCtx)
+		evalIfActive := func() {
+			if s.skipBackgroundTick != nil && s.skipBackgroundTick() {
+				return
+			}
+			_, _ = s.EvaluateDueSchedules(loopCtx)
+		}
+
+		evalIfActive()
 		for {
 			select {
 			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				_, _ = s.EvaluateDueSchedules(loopCtx)
+				evalIfActive()
 			}
 		}
 	}()
@@ -629,6 +647,173 @@ func (s *Service) triggerScheduleAt(
 			return domain.NewNotFoundError("schedule %q not found", scheduleID)
 		}
 		triggeredSchedule = *sched
+
+		// In-place retry of an existing occurrence: reuse the occurrence record (and its root task
+		// when present) instead of creating a new occurrence row.
+		if retryOccID := strings.TrimSpace(input.OccurrenceID); retryOccID != "" {
+			existingOcc, err := getOccurrenceByIDTx(ctx, tx, retryOccID)
+			if err != nil {
+				return err
+			}
+			if existingOcc == nil || existingOcc.ScheduleID != scheduleID {
+				return domain.NewNotFoundError("schedule occurrence %q not found", retryOccID)
+			}
+
+			projectIDs, err := s.resolveScheduleProjectIDsTx(ctx, tx, *sched)
+			if err != nil {
+				return err
+			}
+			contextSummary, contextMeta := buildBotContextSnapshotTx(ctx, tx, *sched)
+			var nextRunAt *string
+			if sched.Enabled {
+				nextRunAt, err = ComputeNextCronRun(sched.Cron, sched.Timezone, nowTS)
+				if err != nil {
+					return err
+				}
+			}
+
+			var rootTask domain.Task
+			var existingTask *domain.Task
+			if strings.TrimSpace(existingOcc.RootTaskID) != "" {
+				existingTask, err = getTaskTx(ctx, tx, existingOcc.RootTaskID)
+				if err != nil {
+					return err
+				}
+			}
+
+			if existingTask != nil {
+				rootTask = *existingTask
+				if rootTask.Status != "queued" && rootTask.Status != "in_progress" {
+					rootTask.Status = "queued"
+				}
+				rootTask.NeedsAction = false
+				rootTask.CompletedAt = nil
+				rootTask.UpdatedAt = nowISO
+				meta := map[string]any{}
+				for k, v := range rootTask.Metadata {
+					meta[k] = v
+				}
+				delete(meta, "error")
+				delete(meta, "resultSummary")
+				meta["projectScopeMode"] = sched.ProjectScopeMode
+				meta["resolvedProjectIds"] = projectIDs
+				meta["hintProjectIds"] = projectIDs
+				meta["inheritBotMemory"] = sched.InheritBotMemory
+				meta["inheritBotSkills"] = sched.InheritBotSkills
+				if contextSummary != nil {
+					meta["contextSummary"] = *contextSummary
+				}
+				for k, v := range contextMeta {
+					meta[k] = v
+				}
+				if sched.ExecutorOverride != nil {
+					meta["executorSpec"] = sched.ExecutorOverride
+				}
+				if convID := strings.TrimSpace(input.ConversationID); convID != "" {
+					meta["targetConversationId"] = convID
+				}
+				rootTask.Metadata = meta
+				metaRaw, _ := json.Marshal(meta)
+				if _, err := tx.ExecContext(
+					ctx,
+					`UPDATE tasks SET status = ?, needs_action = 0, metadata = ?, updated_at = ?, completed_at = NULL WHERE id = ?`,
+					rootTask.Status, string(metaRaw), nowISO, rootTask.ID,
+				); err != nil {
+					return fmt.Errorf("reset retried schedule root task: %w", err)
+				}
+			} else {
+				rootMeta := map[string]any{
+					"scheduledAt":        existingOcc.ScheduledAt,
+					"dedupeKey":          existingOcc.DedupeKey,
+					"projectScopeMode":   sched.ProjectScopeMode,
+					"resolvedProjectIds": projectIDs,
+					"hintProjectIds":     projectIDs,
+					"inheritBotMemory":   sched.InheritBotMemory,
+					"inheritBotSkills":   sched.InheritBotSkills,
+				}
+				if contextSummary != nil {
+					rootMeta["contextSummary"] = *contextSummary
+				}
+				for k, v := range contextMeta {
+					rootMeta[k] = v
+				}
+				if sched.ExecutorOverride != nil {
+					rootMeta["executorSpec"] = sched.ExecutorOverride
+				}
+				if convID := strings.TrimSpace(input.ConversationID); convID != "" {
+					rootMeta["targetConversationId"] = convID
+				}
+				createdTask, err := insertScheduleTaskTx(ctx, tx, scheduleTaskParams{
+					Title:            fmt.Sprintf("[Schedule] %s", sched.Name),
+					Description:      sched.PromptTemplate,
+					Scope:            "bot",
+					PrimaryProjectID: nil,
+					ScheduleID:       sched.ID,
+					OccurrenceID:     existingOcc.ID,
+					AssignedBotID:    sched.BotID,
+					Metadata:         rootMeta,
+					NowISO:           nowISO,
+				})
+				if err != nil {
+					return err
+				}
+				rootTask = createdTask
+				for idx, pid := range projectIDs {
+					if err := upsertTaskProjectLinkTx(ctx, tx, domain.TaskProjectLink{
+						TaskID:       rootTask.ID,
+						ProjectID:    pid,
+						Relation:     "observed",
+						DisplayOrder: idx,
+					}); err != nil {
+						return err
+					}
+				}
+			}
+
+			sAt := nowISO
+			updatedOcc := *existingOcc
+			updatedOcc.BotID = sched.BotID
+			updatedOcc.RootTaskID = rootTask.ID
+			updatedOcc.ResolvedProjectIDs = nonNilSlice(projectIDs)
+			updatedOcc.ContextSummary = contextSummary
+			updatedOcc.StartedAt = &sAt
+			updatedOcc.CompletedAt = nil
+			updatedOcc.Status = "running"
+			updatedOcc.Error = nil
+			if err := upsertOccurrenceTx(ctx, tx, updatedOcc); err != nil {
+				return err
+			}
+
+			lastRun := nowISO
+			sched.LastRunAt = &lastRun
+			sched.NextRunAt = nextRunAt
+			sched.UpdatedAt = nowISO
+			if err := upsertScheduleTx(ctx, tx, *sched); err != nil {
+				return err
+			}
+
+			evUpd, err := s.st.Events().AppendTx(ctx, tx, "schedule", scheduleID, "schedule.occurrence_updated", map[string]any{
+				"occurrence": updatedOcc,
+				"retried":    true,
+				"rootTaskId": rootTask.ID,
+			}, nowTS)
+			if err != nil {
+				return err
+			}
+			pendingEvents = append(pendingEvents, evUpd)
+
+			result = domain.TriggerScheduleResult{
+				Occurrence:         updatedOcc,
+				Task:               &rootTask,
+				RootTask:           &rootTask,
+				ChildTasks:         []domain.Task{},
+				ResolvedProjectIDs: nonNilSlice(projectIDs),
+				ContextSummary:     contextSummary,
+				Deduplicated:       false,
+				Skipped:            false,
+			}
+			return nil
+		}
 
 		// Check occurrence dedupeKey first.
 		existingOcc, err := getOccurrenceByDedupeKeyTx(ctx, tx, dedupeKey)
@@ -1458,6 +1643,7 @@ func upsertOccurrenceTx(ctx context.Context, tx *sql.Tx, occ domain.ScheduleOccu
 			context_summary, scheduled_at, started_at, completed_at, status, error
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			root_task_id = excluded.root_task_id,
 			resolved_project_ids = excluded.resolved_project_ids,
 			context_summary = excluded.context_summary,
 			started_at = excluded.started_at,

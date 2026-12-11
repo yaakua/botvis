@@ -1,22 +1,38 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { BOTVIS_V02_LABELS, normalizeBotvisLocale } from "./i18n.ts";
+import { localizeBotvisError } from "./i18n.ts";
 
-describe("normalizeBotvisLocale", () => {
-  it("maps Simplified Chinese tags to zh and everything else to en", () => {
-    expect(normalizeBotvisLocale("zh")).toBe("zh");
-    expect(normalizeBotvisLocale("zh-CN")).toBe("zh");
-    expect(normalizeBotvisLocale("zh-Hans-CN")).toBe("zh");
-    expect(normalizeBotvisLocale("zh-TW")).toBe("en");
-    expect(normalizeBotvisLocale("en")).toBe("en");
-    expect(normalizeBotvisLocale("en-US")).toBe("en");
-    expect(normalizeBotvisLocale(undefined)).toBe("en");
+describe("localizeBotvisError", () => {
+  it("localizes known Botvis account and schedule error messages in zh", () => {
+    expect(localizeBotvisError("No eligible account available", "zh")).toBe(
+      "当前没有可用的执行账号，请先在设置中配置或启用模型账号",
+    );
+    expect(
+      localizeBotvisError('No eligible account available for provider "antigravity"', "zh"),
+    ).toBe("当前没有适用于「antigravity」的可用账号，请先在设置中配置或启用");
+    expect(
+      localizeBotvisError('No eligible account available for provider "codex" (model=gpt-5)', "zh"),
+    ).toBe("当前没有适用于「codex」的可用账号，请先在设置中配置或启用（模型：gpt-5）");
+    expect(
+      localizeBotvisError("Skipped due to concurrencyPolicy=skip (active=1, max=1)", "zh"),
+    ).toBe("因并发策略（跳过）本次未执行（运行中 1 / 上限 1）");
+    expect(localizeBotvisError("Scheduled run timed out", "zh")).toBe("定时任务执行超时");
+    expect(localizeBotvisError("Scheduled run No eligible account available", "zh")).toBe(
+      "定时任务执行失败：当前没有可用的执行账号，请先在设置中配置或启用模型账号",
+    );
+    expect(
+      localizeBotvisError("No available model provider configured to run schedule", "zh"),
+    ).toBe("未配置可用于运行定时任务的模型服务商，请先在设置中配置");
   });
 
-  it("provides clean EN/ZH v0.2 labels without em dashes", () => {
-    const allStrings = JSON.stringify(BOTVIS_V02_LABELS);
-    expect(allStrings).not.toContain("\u2014");
-    expect(BOTVIS_V02_LABELS.hub.createBot).toEqual(["Create Bot", "创建 Bot"]);
-    expect(BOTVIS_V02_LABELS.vault.navLabel).toEqual(["Vault", "密钥库"]);
+  it("keeps English messages in en locale and leaves unknown third-party errors untouched", () => {
+    expect(localizeBotvisError("No eligible account available", "en")).toBe(
+      "No eligible account available",
+    );
+    expect(localizeBotvisError("HTTP 502 Bad Gateway from upstream", "zh")).toBe(
+      "HTTP 502 Bad Gateway from upstream",
+    );
+    expect(localizeBotvisError("   ", "zh")).toBeNull();
+    expect(localizeBotvisError(null, "zh")).toBeNull();
   });
 });

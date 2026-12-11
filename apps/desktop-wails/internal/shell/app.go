@@ -515,6 +515,15 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 			showMainWindow()
 		})
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+			trayMu.Lock()
+			currentTray := tray
+			currentStatus := lastTrayStatus
+			trayMu.Unlock()
+			if currentTray != nil && currentStatus == trayStatusIdle {
+				setMacOSTrayIconTemplate(true)
+			}
+		})
 	}
 	app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(evt *application.ApplicationEvent) {
 		// Re-evaluate system theme background on OS dark/light change if user preference is system.

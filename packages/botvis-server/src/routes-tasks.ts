@@ -1263,14 +1263,39 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
 
         if (mode === "bot" && conversationId) {
           yield* reconcileBotvisTasksForConversation(cp, conversationId).pipe(Effect.ignore);
+        } else if (threadId.startsWith("botvis:task:")) {
+          const rest = threadId.slice("botvis:task:".length).trim();
+          const taskId = rest.includes(":") ? rest.slice(0, rest.indexOf(":")).trim() : rest;
+          if (taskId) {
+            yield* reconcileBotvisTaskStatus(cp, taskId).pipe(Effect.ignore);
+          }
         }
 
         const turnEnrichments = cp.store.inbox.listThreadTurnContexts(threadId);
-        const tasks = cp.store.inbox.listTasksForThread(
+        let tasks = cp.store.inbox.listTasksForThread(
           threadId,
           conversationId,
           project?.id ?? null,
         );
+        let anyThreadTaskReconciled = false;
+        for (const task of tasks) {
+          if (
+            task.status === "in_progress" ||
+            task.status === "queued" ||
+            task.status === "failed" ||
+            task.status === "cancelled"
+          ) {
+            const res = yield* reconcileBotvisTaskStatus(cp, task.id).pipe(
+              Effect.orElseSucceed(() => ({ reconciled: false, task: null })),
+            );
+            if (res.reconciled) {
+              anyThreadTaskReconciled = true;
+            }
+          }
+        }
+        if (anyThreadTaskReconciled) {
+          tasks = cp.store.inbox.listTasksForThread(threadId, conversationId, project?.id ?? null);
+        }
         const taskIds = new Set(tasks.map((t) => t.id));
         const approvals = cp.store.governance
           .listApprovals()

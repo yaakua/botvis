@@ -179,6 +179,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		scheduler.WithRouter(routerSvc),
 		scheduler.WithGovernance(govSvc),
 		scheduler.WithExecution(execSvc),
+		scheduler.WithSkipBackgroundTick(upstreamSup.IsReady),
 	)
 
 	cp := &controlPlane{

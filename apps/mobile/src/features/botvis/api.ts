@@ -629,6 +629,85 @@ export const botvisMobileApi = {
     return normalizedLimit === undefined ? list : list.slice(0, normalizedLimit);
   },
 
+  async listAllScheduleOccurrences(
+    environmentId: EnvironmentId,
+    opts?: {
+      readonly scheduleId?: string | undefined;
+      readonly botId?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly fallbackSchedules?: ReadonlyArray<Pick<Schedule, "id">> | undefined;
+    },
+  ): Promise<ScheduleOccurrence[]> {
+    const normalizedLimit =
+      typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
+        ? Math.floor(opts.limit)
+        : 300;
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      const demoSchedules = getDemoSchedules();
+      const merged = demoSchedules.flatMap((sched) => getDemoScheduleOccurrences(sched.id));
+      const scoped = merged.filter((occ) => {
+        if (opts?.scheduleId && occ.scheduleId !== opts.scheduleId) return false;
+        if (opts?.botId && occ.botId !== opts.botId) return false;
+        return true;
+      });
+      return scoped
+        .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
+        .slice(0, normalizedLimit);
+    }
+    try {
+      const raw = await requestEnvironmentJson<unknown>(environmentId, {
+        path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences`, {
+          scheduleId: opts?.scheduleId,
+          botId: opts?.botId,
+          limit: normalizedLimit,
+        }),
+        method: "GET",
+      });
+      return unwrapArray<ScheduleOccurrence>(raw, "occurrences").slice(0, normalizedLimit);
+    } catch {
+      const schedules: ReadonlyArray<Pick<Schedule, "id">> =
+        opts?.fallbackSchedules ?? (await botvisMobileApi.listSchedules(environmentId));
+      const filteredSchedules = opts?.scheduleId
+        ? schedules.filter((item) => item.id === opts.scheduleId)
+        : schedules;
+      const settled = await Promise.allSettled(
+        filteredSchedules.map((item) =>
+          botvisMobileApi.listScheduleOccurrences(environmentId, item.id, 50),
+        ),
+      );
+      const merged = settled.flatMap((entry) => (entry.status === "fulfilled" ? entry.value : []));
+      const scoped = opts?.botId ? merged.filter((occ) => occ.botId === opts.botId) : merged;
+      return scoped
+        .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
+        .slice(0, normalizedLimit);
+    }
+  },
+
+  async ensureScheduleOccurrenceSession(
+    environmentId: EnvironmentId,
+    occurrenceId: string,
+  ): Promise<{
+    readonly conversation: Conversation;
+    readonly botId: string;
+    readonly threadId: string;
+    readonly created: boolean;
+  }> {
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences/${encodeURIComponent(occurrenceId)}/session`,
+        method: "POST",
+        body: {},
+      }),
+    );
+    const conversation = raw.conversation as Conversation;
+    return {
+      conversation,
+      botId: String(raw.botId ?? conversation?.botId ?? "bot-default"),
+      threadId: String(raw.threadId ?? (conversation ? `botvis:conv:${conversation.id}` : "")),
+      created: Boolean(raw.created),
+    };
+  },
+
   async triggerSchedule(
     environmentId: EnvironmentId,
     scheduleId: string,

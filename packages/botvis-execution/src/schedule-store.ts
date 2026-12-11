@@ -369,6 +369,7 @@ export class ScheduleStore {
           (id, schedule_id, bot_id, dedupe_key, root_task_id, resolved_project_ids, context_summary, scheduled_at, started_at, completed_at, status, error)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+          root_task_id = excluded.root_task_id,
           started_at = excluded.started_at, completed_at = excluded.completed_at,
           resolved_project_ids = excluded.resolved_project_ids, context_summary = excluded.context_summary,
           status = excluded.status, error = excluded.error`,
@@ -710,6 +711,7 @@ export class ScheduleStore {
       now?: Date | undefined;
       dedupeKey?: string | undefined;
       manual?: boolean | undefined;
+      occurrenceId?: string | undefined;
     } = {},
   ): {
     occurrence: ScheduleOccurrence;
@@ -724,14 +726,138 @@ export class ScheduleStore {
       const nowDate = options.now ?? this.now();
       const nowIso = nowDate.toISOString();
       const scheduledAt = options.scheduledAt ?? nowIso;
+
+      // Always reconcile active occurrences whose backing root task has already finished or been removed.
+      this.reconcileActiveOccurrences(scheduleId);
+
+      // In-place retry of an existing occurrence: reuse the occurrence record (and its root task
+      // when present) instead of creating a new occurrence row.
+      const retryOccurrenceId = options.occurrenceId?.trim();
+      if (retryOccurrenceId) {
+        const retryRow = this.db
+          .prepare("SELECT * FROM schedule_occurrences WHERE id = ? AND schedule_id = ?")
+          .get(retryOccurrenceId, scheduleId) as Record<string, unknown> | undefined;
+        if (!retryRow) {
+          throw new Error(`Schedule occurrence ${retryOccurrenceId} not found`);
+        }
+        const existingOcc = rowToOccurrence(retryRow);
+        const hintProjectIds = this.resolveTargetProjectIds(schedule);
+        const inheritedContext = this.buildInheritedBotContextSummary(schedule, hintProjectIds);
+        const nextRunAt = schedule.enabled
+          ? computeNextCronRun(schedule.cron, nowDate, schedule.timezone)
+          : null;
+
+        let rootTask = existingOcc.rootTaskId ? this.inbox.getTask(existingOcc.rootTaskId) : null;
+        if (rootTask) {
+          if (rootTask.status !== "queued" && rootTask.status !== "in_progress") {
+            rootTask = this.inbox.updateTaskStatus(rootTask.id, "queued", {
+              needsAction: false,
+              reason: "Retried schedule occurrence",
+            });
+          }
+          const cleanedMeta: Record<string, unknown> = { ...rootTask.metadata };
+          delete cleanedMeta.error;
+          delete cleanedMeta.resultSummary;
+          cleanedMeta.projectScopeMode = schedule.projectScopeMode ?? "inherit_bot";
+          cleanedMeta.resolvedProjectIds = hintProjectIds;
+          cleanedMeta.hintProjectIds = hintProjectIds;
+          cleanedMeta.inheritedContext = inheritedContext;
+          if (schedule.executorOverride) {
+            cleanedMeta.executorSpec = schedule.executorOverride;
+          }
+          rootTask = {
+            ...rootTask,
+            metadata: cleanedMeta,
+            updatedAt: nowIso,
+          };
+          this.inbox.upsertTaskRow(rootTask);
+        } else {
+          rootTask = this.inbox.createTask({
+            title: `[Schedule] ${schedule.name}`,
+            description: schedule.promptTemplate,
+            scope: "bot",
+            primaryProjectId: null,
+            sourceConversationId: schedule.reportConversationId ?? null,
+            scheduleId: schedule.id,
+            occurrenceId: existingOcc.id,
+            assignedBotId: schedule.botId,
+            source: "schedule",
+            status: "queued",
+            metadata: {
+              scheduledAt: existingOcc.scheduledAt,
+              dedupeKey: existingOcc.dedupeKey,
+              projectScopeMode: schedule.projectScopeMode ?? "inherit_bot",
+              resolvedProjectIds: hintProjectIds,
+              hintProjectIds,
+              inheritedContext,
+              ...(schedule.executorOverride ? { executorSpec: schedule.executorOverride } : {}),
+            },
+          });
+          hintProjectIds.forEach((projectId, index) => {
+            this.inbox.upsertTaskProjectLinkRow({
+              taskId: rootTask!.id,
+              projectId,
+              relation: "observed",
+              displayOrder: index,
+            });
+            this.events.append(
+              "task",
+              rootTask!.id,
+              "task.project_linked",
+              {
+                taskId: rootTask!.id,
+                projectId,
+                relation: "observed",
+                displayOrder: index,
+              },
+              nowIso,
+            );
+          });
+        }
+
+        const updatedOcc: ScheduleOccurrence = {
+          ...existingOcc,
+          botId: schedule.botId,
+          rootTaskId: rootTask.id,
+          resolvedProjectIds: hintProjectIds,
+          contextSummary: inheritedContext.summary || null,
+          startedAt: nowIso,
+          completedAt: null,
+          status: "running",
+          error: null,
+        };
+        this.upsertOccurrenceRow(updatedOcc);
+        this.upsertScheduleRow({
+          ...schedule,
+          lastRunAt: nowIso,
+          nextRunAt,
+          updatedAt: nowIso,
+        });
+        this.events.append(
+          "schedule",
+          scheduleId,
+          "schedule.occurrence_updated",
+          {
+            occurrence: updatedOcc,
+            retried: true,
+            rootTaskId: rootTask.id,
+          },
+          nowIso,
+        );
+        return {
+          occurrence: updatedOcc,
+          rootTask,
+          childTasks: [],
+          deduplicated: false,
+          skipped: false,
+        };
+      }
+
       const dedupeKey =
         options.dedupeKey ??
         (options.manual
           ? `manual:${schedule.id}:${nowDate.getTime()}:${id("trig")}`
           : `${schedule.id}:${scheduledAt.slice(0, 16)}`);
-
-      // Always reconcile active occurrences whose backing root task has already finished or been removed.
-      this.reconcileActiveOccurrences(scheduleId);
 
       const existingRow = this.db
         .prepare("SELECT * FROM schedule_occurrences WHERE dedupe_key = ?")
@@ -990,6 +1116,13 @@ export class ScheduleStore {
       nowIso,
     );
     return updated;
+  }
+
+  getScheduleOccurrence(occurrenceId: string): ScheduleOccurrence | null {
+    const row = this.db
+      .prepare("SELECT * FROM schedule_occurrences WHERE id = ?")
+      .get(occurrenceId) as Record<string, unknown> | undefined;
+    return row ? rowToOccurrence(row) : null;
   }
 
   listScheduleOccurrences(scheduleId?: string, limit = 100): ScheduleOccurrence[] {

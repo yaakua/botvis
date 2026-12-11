@@ -14,6 +14,7 @@ import { useQuietThreadProjection } from "~/state/entities";
 
 import type { BotRosterItem } from "../api.ts";
 import { useBotvisApi, useBotvisEnvironmentId } from "../context/BotvisContext.tsx";
+import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { BOTVIS_V02_LABELS, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { BotChatChangedFilesDrawer } from "./BotChatChangedFilesDrawer.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
@@ -26,6 +27,7 @@ import {
   summarizeThreadOverlayContext,
 } from "./BotvisThreadIntegration.logic.ts";
 import { useScheduleExecutorContext } from "./ScheduleExecutorControls.tsx";
+import { ScheduleRunContextBanner } from "./ScheduleRunContextBanner.tsx";
 import { resolveBotRuntimeMode } from "../permissionMode.ts";
 import { findProviderEntryForSelection } from "./scheduleExecutor.logic.ts";
 
@@ -475,6 +477,12 @@ export function BotvisBotChatView({
       onKeyDownCapture={onConversationInteract}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {effectiveConversationId && isScheduleChildConversationId(effectiveConversationId) ? (
+          <ScheduleRunContextBanner
+            conversationId={effectiveConversationId}
+            botName={activeBot.name}
+          />
+        ) : null}
         {isDraft ? (
           <ChatView
             environmentId={primaryEnvId}

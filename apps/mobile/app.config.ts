@@ -86,12 +86,12 @@ const RELEASE_ASSETS = {
   iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIosIconPng),
   splashIcon: "./assets/ios-splash-icon-prod.png",
   androidAdaptiveForeground,
-  androidAdaptiveBackgroundColor: "#161618",
+  androidAdaptiveBackgroundColor: "#F5F1E9",
   androidAdaptiveBackgroundImage: undefined,
   androidSplashIcon: "./assets/android-splash-icon-prod.png",
   androidMonochromeIcon: "./assets/android-icon-mark.png",
   androidNotificationIcon: "./assets/android-notification-icon.png",
-  androidNotificationColor: "#FF4F24",
+  androidNotificationColor: "#CE3A1C",
 } as const;
 
 const VARIANT_CONFIG = {
@@ -251,7 +251,7 @@ const config: ExpoConfig = {
   slug: "botvis",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "1.1.6",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "1.1.7",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -266,7 +266,7 @@ const config: ExpoConfig = {
     fallbackToCacheTimeout: 0,
   },
   ios: {
-    buildNumber: "7",
+    buildNumber: "8",
     icon: variant.assets.iosIcon,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",

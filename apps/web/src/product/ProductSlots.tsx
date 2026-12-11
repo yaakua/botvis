@@ -17,6 +17,7 @@ import type {
   ExperimentalWebChatComposerAccessoryProps,
   ExperimentalWebChatEmptyStateProps,
   ExperimentalWebChatMessageFooterProps,
+  ExperimentalWebChatTopBannerProps,
   ExperimentalWebRightPanelSurfaceContribution,
   ExperimentalWebRightPanelSurfaceProps,
   ExperimentalWebThreadAccessoryProps,
@@ -49,6 +50,17 @@ export function chatHeaderAccessoryElements(
   return product.features.flatMap((feature) =>
     feature.chatHeaderAccessory
       ? [createElement(feature.chatHeaderAccessory, { ...props, key: feature.id })]
+      : [],
+  );
+}
+
+export function chatTopBannerElements(
+  product: ExperimentalWebProductComposition,
+  props: ExperimentalWebChatTopBannerProps,
+): ReadonlyArray<ReactNode> {
+  return product.features.flatMap((feature) =>
+    feature.chatTopBanner
+      ? [createElement(feature.chatTopBanner, { ...props, key: feature.id })]
       : [],
   );
 }
@@ -215,6 +227,10 @@ export function ProductThreadRowAccessory(props: ExperimentalWebThreadRowAccesso
 
 export function ProductChatHeaderAccessory(props: ExperimentalWebThreadAccessoryProps) {
   return chatHeaderAccessoryElements(WEB_PRODUCT, props);
+}
+
+export function ProductChatTopBanner(props: ExperimentalWebChatTopBannerProps) {
+  return chatTopBannerElements(WEB_PRODUCT, props);
 }
 
 export function ProductThreadDetailsAccessory(props: ExperimentalWebRightPanelSurfaceProps) {

@@ -3040,4 +3040,418 @@ describe("Botvis chatBridge", () => {
         }
       }),
   );
+
+  it.effect(
+    "watchBotvisHostThreads syncs manual retry runs in a dispatched Bot conversation back to the failed task without reopening already-done tasks",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-manual-retry-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-domains",
+            name: "我的域名",
+            enabled: true,
+          });
+          const conv = cp.store.inbox.createConversation({
+            title: "我的域名",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const task = cp.store.inbox.createTask({
+            title: "刷新 fanyueai.com EdgeOne 缓存",
+            description: "Purge EdgeOne cache",
+            scope: "bot",
+            sourceConversationId: conv.id,
+            assignedBotId: bot.id,
+            source: "chat",
+            status: "failed",
+            metadata: {
+              dispatchedByAi: true,
+              targetBotId: bot.id,
+              targetConversationId: conv.id,
+              threadId: String(threadId),
+              sourceThreadId: "project-thread-1",
+              error: "timeout",
+            },
+          });
+
+          const retryRunId = RunId.make("run:manual-retry-1");
+          const followUpRunId = RunId.make("run:casual-followup-2");
+          const eventQueue = yield* Queue.unbounded<Record<string, unknown>>();
+          const watcherFinished = yield* Deferred.make<void>();
+          const taskDoneSeen = yield* Deferred.make<void>();
+          const followUpFailedSeen = yield* Deferred.make<void>();
+          const statusTransitions: string[] = [];
+
+          const unsub = cp.subscribe((evt) => {
+            if (evt.type === "task.updated" && evt.aggregateId === task.id) {
+              const status = (evt.payload as { task?: { status?: string } })?.task?.status;
+              if (status) {
+                statusTransitions.push(status);
+                if (status === "done") {
+                  Deferred.doneUnsafe(taskDoneSeen, Effect.void);
+                }
+              }
+            }
+            if (evt.type === "conversation.message_updated" && evt.aggregateId === conv.id) {
+              const msg = cp.store.inbox
+                .listConversationMessages(conv.id, 20)
+                .find((m) => m.runId === String(followUpRunId));
+              if (msg?.metadata?.status === "failed") {
+                Deferred.doneUnsafe(followUpFailedSeen, Effect.void);
+              }
+            }
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            streamDomainEvents: Stream.fromQueue(eventQueue) as never,
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:retry-ok"),
+                    role: "assistant",
+                    runId: retryRunId,
+                    text: "EdgeOne cache purged successfully.",
+                    streaming: false,
+                  },
+                ],
+                runs: [{ id: retryRunId, status: "completed" }],
+                turnItems: [],
+              } as never),
+          });
+
+          const watchFiber = yield* watchBotvisHostThreads(cp).pipe(
+            Effect.ensuring(Deferred.succeed(watcherFinished, undefined)),
+            Effect.provide(fakeThreads),
+            Effect.forkDetach,
+          );
+
+          const baseEvent = {
+            eventId: "evt-retry",
+            sequence: 1,
+            projectId: ProjectId.make("botvis-chat-project"),
+            threadId,
+            occurredAt: "2026-05-01T10:10:00.000Z",
+          };
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            type: "run.created",
+            payload: {
+              id: retryRunId,
+              threadId,
+              ordinal: 2,
+              status: "running",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 2,
+            type: "run.updated",
+            payload: {
+              id: retryRunId,
+              threadId,
+              ordinal: 2,
+              status: "completed",
+            },
+          });
+
+          yield* Deferred.await(taskDoneSeen);
+
+          const updatedTask = cp.store.inbox.getTask(task.id);
+          expect(statusTransitions).toContain("in_progress");
+          expect(statusTransitions.at(-1)).toBe("done");
+          expect(updatedTask?.status).toBe("done");
+          expect(updatedTask?.metadata?.error).toBeNull();
+          expect(updatedTask?.metadata?.resultSummary).toBe("EdgeOne cache purged successfully.");
+
+          // A later unrelated run in the same Bot conversation that fails must NOT reopen the completed task.
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 3,
+            type: "run.created",
+            payload: {
+              id: followUpRunId,
+              threadId,
+              ordinal: 3,
+              status: "running",
+            },
+          });
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 4,
+            type: "run.updated",
+            payload: {
+              id: followUpRunId,
+              threadId,
+              ordinal: 3,
+              status: "failed",
+            },
+          });
+
+          yield* Deferred.await(followUpFailedSeen);
+          yield* Queue.shutdown(eventQueue);
+          yield* Deferred.await(watcherFinished);
+          void watchFiber;
+          unsub();
+
+          expect(cp.store.inbox.getTask(task.id)?.status).toBe("done");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "reconcileBotvisTaskStatus reconciles a failed dispatched task after a newer manual retry completes in its target conversation",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "botvis-reconcile-manual-retry-"),
+        );
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const bot = cp.store.saveBot({
+            id: "bot-domains-2",
+            name: "我的域名",
+            enabled: true,
+          });
+          const conv = cp.store.inbox.createConversation({
+            title: "我的域名",
+            scope: "bot",
+            botId: bot.id,
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+          const failedRunId = RunId.make("run:initial-fail");
+          const retryRunId = RunId.make("run:manual-retry-ok");
+
+          const task = cp.store.inbox.createTask({
+            title: "刷新 fanyueai.com EdgeOne 缓存",
+            scope: "bot",
+            sourceConversationId: conv.id,
+            assignedBotId: bot.id,
+            source: "chat",
+            status: "failed",
+            metadata: {
+              targetConversationId: conv.id,
+              threadId: String(threadId),
+              runId: String(failedRunId),
+              error: "timeout",
+            },
+          });
+
+          // Initial failed reply linked to the task
+          cp.store.inbox.addConversationMessage({
+            conversationId: conv.id,
+            senderType: "bot",
+            senderId: bot.id,
+            taskId: task.id,
+            runId: String(failedRunId),
+            kind: "text",
+            content: "",
+            metadata: { status: "failed", error: "timeout" },
+          });
+
+          // Later manual retry completed in the same host thread
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:retry-ok-2"),
+                    role: "assistant",
+                    runId: retryRunId,
+                    text: "Cache refresh succeeded on retry.",
+                    streaming: false,
+                  },
+                ],
+                runs: [
+                  { id: failedRunId, status: "failed" },
+                  { id: retryRunId, status: "completed" },
+                ],
+                turnItems: [],
+              } as never),
+          });
+
+          const result = yield* reconcileBotvisTaskStatus(cp, task.id).pipe(
+            Effect.provide(fakeThreads),
+          );
+          expect(result.reconciled).toBe(true);
+          expect(result.task?.status).toBe("done");
+          expect(result.task?.metadata?.error).toBeNull();
+          expect(result.task?.metadata?.resultSummary).toBe("Cache refresh succeeded on retry.");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "watchBotvisHostThreads syncs botvis:task:* run lifecycle including follow-up turns and cancellation",
+    () =>
+      Effect.gen(function* () {
+        const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-task-watch-"));
+        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        try {
+          const parentTask = cp.store.inbox.createTask({
+            title: "Parent portfolio task",
+            scope: "portfolio",
+            source: "chat",
+            status: "queued",
+          });
+          const task = cp.store.inbox.createTask({
+            title: "Dispatched project task",
+            scope: "project",
+            parentTaskId: parentTask.id,
+            source: "chat",
+            status: "queued",
+          });
+          const threadId = ThreadId.make(`botvis:task:${task.id}`);
+          const run1Id = RunId.make("run:task-watch-1");
+          const run2Id = RunId.make("run:task-watch-2");
+
+          const eventQueue = yield* Queue.unbounded<Record<string, unknown>>();
+          const watcherFinished = yield* Deferred.make<void>();
+          const statusEvents: string[] = [];
+          const run1DoneSeen = yield* Deferred.make<void>();
+          const run2CancelledSeen = yield* Deferred.make<void>();
+
+          const unsubTask = cp.subscribe((evt) => {
+            if (evt.type !== "task.updated") return;
+            const updated = (evt.payload as { task?: { status?: string } })?.task;
+            if (evt.aggregateId === task.id && updated?.status) {
+              statusEvents.push(updated.status);
+              if (updated.status === "cancelled") {
+                Deferred.doneUnsafe(run2CancelledSeen, Effect.void);
+              }
+            }
+            if (evt.aggregateId === parentTask.id && updated?.status === "done") {
+              Deferred.doneUnsafe(run1DoneSeen, Effect.void);
+            }
+          });
+
+          const fakeThreads = Layer.mock(ThreadManagementService)({
+            streamDomainEvents: Stream.fromQueue(eventQueue) as never,
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  {
+                    id: MessageId.make("msg:task-watch-a1"),
+                    role: "assistant",
+                    runId: run1Id,
+                    text: "Implemented requested change.",
+                    streaming: false,
+                  },
+                ],
+                runs: [],
+                turnItems: [],
+              } as never),
+          });
+
+          yield* watchBotvisHostThreads(cp).pipe(
+            Effect.ensuring(Deferred.succeed(watcherFinished, undefined)),
+            Effect.provide(fakeThreads),
+            Effect.forkDetach,
+          );
+
+          const baseEvent = {
+            sequence: 1,
+            eventId: "evt-task-1",
+            aggregateKind: "thread" as const,
+            aggregateId: threadId,
+            threadId,
+            projectId: ProjectId.make("proj-real"),
+            occurredAt: "2026-05-01T10:00:00.000Z",
+            commandId: null,
+            actor: { kind: "user" as const, id: "local" },
+          };
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            type: "run.created",
+            payload: {
+              id: run1Id,
+              threadId,
+              ordinal: 1,
+              status: "running",
+              createdAt: "2026-05-01T10:00:00.000Z",
+              updatedAt: "2026-05-01T10:00:00.000Z",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 2,
+            eventId: "evt-task-2",
+            type: "run.updated",
+            payload: {
+              id: run1Id,
+              threadId,
+              ordinal: 1,
+              status: "completed",
+              createdAt: "2026-05-01T10:00:00.000Z",
+              updatedAt: "2026-05-01T10:00:05.000Z",
+            },
+          });
+
+          yield* Deferred.await(run1DoneSeen);
+          const afterRun1 = cp.store.inbox.getTask(task.id);
+          expect(afterRun1?.status).toBe("done");
+          expect(afterRun1?.metadata?.resultSummary).toBe("Implemented requested change.");
+          expect(cp.store.inbox.getTask(parentTask.id)?.status).toBe("done");
+
+          // Follow-up turn in Project View reopens the task and syncs cancellation
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 3,
+            eventId: "evt-task-3",
+            type: "run.created",
+            payload: {
+              id: run2Id,
+              threadId,
+              ordinal: 2,
+              status: "running",
+              createdAt: "2026-05-01T10:01:00.000Z",
+              updatedAt: "2026-05-01T10:01:00.000Z",
+            },
+          });
+
+          yield* Queue.offer(eventQueue, {
+            ...baseEvent,
+            sequence: 4,
+            eventId: "evt-task-4",
+            type: "run.updated",
+            payload: {
+              id: run2Id,
+              threadId,
+              ordinal: 2,
+              status: "cancelled",
+              createdAt: "2026-05-01T10:01:00.000Z",
+              updatedAt: "2026-05-01T10:01:02.000Z",
+            },
+          });
+
+          yield* Deferred.await(run2CancelledSeen);
+          unsubTask();
+          yield* Queue.shutdown(eventQueue);
+          yield* Deferred.await(watcherFinished);
+
+          const afterRun2 = cp.store.inbox.getTask(task.id);
+          expect(afterRun2?.status).toBe("cancelled");
+          expect(afterRun2?.metadata?.runId).toBe(String(run2Id));
+          expect(statusEvents).toContain("in_progress");
+          expect(statusEvents).toContain("done");
+          expect(statusEvents).toContain("cancelled");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

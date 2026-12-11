@@ -15,6 +15,7 @@ import {
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
 import {
+  ensureScheduleOccurrenceSession,
   launchBotvisScheduleOccurrence,
   reconcileScheduleOccurrencesForHost,
   refineScheduleWithAi,
@@ -331,16 +332,31 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
           return yield* Effect.fail(new NotFoundError(`Schedule "${scheduleId}" not found`));
         }
         const body = rawBody.trim()
-          ? parseJsonString<{ scheduledAt?: string; dedupeKey?: string }>(rawBody)
+          ? parseJsonString<{
+              scheduledAt?: string;
+              dedupeKey?: string;
+              occurrenceId?: string;
+              conversationId?: string;
+            }>(rawBody)
           : {};
 
         // Clear any stale/orphaned active occurrences that no longer have a live execution.
         yield* reconcileScheduleOccurrencesForHost(cp, scheduleId).pipe(Effect.ignore);
 
+        const retryOccurrenceId =
+          typeof body.occurrenceId === "string" && body.occurrenceId.trim().length > 0
+            ? body.occurrenceId.trim()
+            : undefined;
+        const targetConversationId =
+          typeof body.conversationId === "string" && body.conversationId.trim().length > 0
+            ? body.conversationId.trim()
+            : undefined;
+
         const execTrigger = () =>
           cp.store.schedules.triggerSchedule(scheduleId, {
             scheduledAt: typeof body.scheduledAt === "string" ? body.scheduledAt : undefined,
             dedupeKey: typeof body.dedupeKey === "string" ? body.dedupeKey : undefined,
+            occurrenceId: retryOccurrenceId,
             manual: true,
           });
 
@@ -392,6 +408,7 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
             occurrence: result.occurrence,
             rootTask: result.rootTask,
             childTasks: result.childTasks,
+            conversationId: targetConversationId,
           }).pipe(Effect.orElseSucceed(() => false));
         }
 
@@ -425,6 +442,58 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
           },
           200,
         );
+      }).pipe(
+        Effect.catch((err) => {
+          const mapped = mapErrorToHttp(err);
+          return Effect.succeed(
+            jsonResponse({ error: mapped.error, code: mapped.code }, mapped.status),
+          );
+        }),
+      );
+
+      return requestId ? HttpServerResponse.setHeader(outcome, "x-request-id", requestId) : outcome;
+    }) as unknown as HttpRouteContribution["handler"],
+  }),
+
+  defineBotvisRoute(
+    "schedules.occurrences.all",
+    "GET",
+    BOTVIS_HTTP_ROUTES.scheduleOccurrencesAll,
+    ({ cp, query }) => {
+      const scheduleId = query.get("scheduleId")?.trim() || undefined;
+      const botId = query.get("botId")?.trim() || undefined;
+      const rawLimit = Number(query.get("limit") ?? 300);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000)
+        : 300;
+      cp.store.schedules.reconcileActiveOccurrences(scheduleId);
+      const all = cp.store.schedules.listScheduleOccurrences(scheduleId, limit);
+      const occurrences = botId ? all.filter((occ) => occ.botId === botId) : all;
+      return jsonResponse({ occurrences });
+    },
+  ),
+
+  defineHttpRouteContribution({
+    id: "schedules.occurrence.session",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.scheduleOccurrenceSession,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const params = yield* HttpRouter.params;
+      const requestId = getHeader(request, "x-request-id");
+
+      const outcome = yield* Effect.gen(function* () {
+        const occurrenceId = requireParam(params, "occurrenceId");
+        const ensured = yield* ensureScheduleOccurrenceSession(cp, occurrenceId);
+        if (!ensured) {
+          return yield* Effect.fail(
+            new NotFoundError(`Schedule occurrence "${occurrenceId}" not found`),
+          );
+        }
+        return jsonResponse(ensured, 200);
       }).pipe(
         Effect.catch((err) => {
           const mapped = mapErrorToHttp(err);

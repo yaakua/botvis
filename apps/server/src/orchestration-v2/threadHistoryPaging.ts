@@ -43,6 +43,54 @@ export type ThreadHistoryPagePolicy = {
   readonly maxEncodedBytes: number;
 };
 
+export type BoundedThreadSnapshotWindowOverrides = {
+  readonly maxUserTurns?: number | undefined;
+  readonly maxTurnItems?: number | undefined;
+  readonly maxEncodedBytes?: number | undefined;
+};
+
+function clampPositiveInt(value: number | undefined, ceiling: number): number {
+  if (value === undefined || !Number.isSafeInteger(value) || value <= 0) {
+    return ceiling;
+  }
+  return Math.min(value, ceiling);
+}
+
+/** Parses a positive integer query param; invalid or non-positive values fall back to default. */
+export function parseBoundedSnapshotQueryInt(raw: string | undefined): number | undefined {
+  if (raw === undefined || !/^[1-9]\d*$/.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/**
+ * Resolves a client-requested bounded snapshot window against server ceilings.
+ * Clients may request a tighter window (for example on mobile) but never exceed server defaults.
+ */
+export function resolveBoundedThreadSnapshotPolicy(
+  overrides?: BoundedThreadSnapshotWindowOverrides,
+): ThreadHistoryPagePolicy {
+  const maxUserTurns = clampPositiveInt(
+    overrides?.maxUserTurns,
+    THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+  );
+  const maxTurnItems = clampPositiveInt(
+    overrides?.maxTurnItems,
+    THREAD_HISTORY_PAGE_POLICY.maxTurnItems,
+  );
+  const maxItems = Math.min(THREAD_HISTORY_PAGE_POLICY.maxItems, maxTurnItems);
+  const maxEncodedBytes = clampPositiveInt(
+    overrides?.maxEncodedBytes,
+    THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
+  );
+  return {
+    maxUserTurns,
+    maxItems,
+    maxTurnItems,
+    maxEncodedBytes,
+  };
+}
+
 export type ThreadHistoryCursorPayload = {
   readonly v: 1;
   readonly seq: number;

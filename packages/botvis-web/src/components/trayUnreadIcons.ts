@@ -102,26 +102,18 @@ async function rasterizeSvgToPngDataUrl(svg: string): Promise<string | null> {
 function buildBotAvatarSvg(bot: Pick<BotRosterItem, "id" | "avatar">): string {
   if (isBotvisBrandAvatar(bot.avatar, bot.id)) {
     return [
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 26 96 96" width="${TRAY_ICON_PIXEL_SIZE}" height="${TRAY_ICON_PIXEL_SIZE}">`,
-      `<defs>`,
-      `<linearGradient id="b" x1="64" y1="34" x2="64" y2="114" gradientUnits="userSpaceOnUse">`,
-      `<stop offset="0%" stop-color="#2A2A2E"/>`,
-      `<stop offset="100%" stop-color="#161618"/>`,
-      `</linearGradient>`,
-      `<linearGradient id="v" x1="64" y1="60" x2="64" y2="88" gradientUnits="userSpaceOnUse">`,
-      `<stop offset="0%" stop-color="#F7F6F1"/>`,
-      `<stop offset="100%" stop-color="#ECEAE2"/>`,
-      `</linearGradient>`,
-      `<linearGradient id="s" x1="74.3" y1="64.4" x2="74.3" y2="83.6" gradientUnits="userSpaceOnUse">`,
-      `<stop offset="0%" stop-color="#FF5A36"/>`,
-      `<stop offset="100%" stop-color="#F3451B"/>`,
-      `</linearGradient>`,
-      `</defs>`,
-      `<rect x="24" y="34" width="80" height="80" rx="20" fill="url(#b)" stroke="#3A3A40" stroke-width="2.4"/>`,
-      `<rect x="36" y="60" width="56" height="28" rx="14" fill="url(#v)" stroke="#E4E2DA" stroke-width="1.2"/>`,
-      `<circle cx="53.6" cy="74" r="5.8" fill="#171719"/>`,
-      `<rect x="69.4" y="64.4" width="9.8" height="19.2" rx="4.9" fill="url(#s)"/>`,
-      `</svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="${TRAY_ICON_PIXEL_SIZE}" height="${TRAY_ICON_PIXEL_SIZE}">`,
+      `<rect x="32" y="32" width="960" height="960" rx="224" fill="#F5F1E9" stroke="#E2DACB" stroke-width="24"/>`,
+      `<g transform="translate(8 12)">`,
+      `<rect x="330.5" y="585" width="89" height="195" rx="44.5" fill="#F8A52A"/>`,
+      `<rect x="465.5" y="579" width="89" height="253" rx="44.5" fill="#EF6548"/>`,
+      `<rect x="600.5" y="552" width="89" height="195" rx="44.5" fill="#D03B1C"/>`,
+      `<g transform="rotate(-8.2 505 380)">`,
+      `<path d="M 220 426 C 220 264 345 155 505 155 C 665 155 790 264 790 426 C 790 492 668 540 505 540 C 342 540 220 492 220 426 Z" fill="#ED9821"/>`,
+      `<path d="M 220 400 C 220 250 345 155 505 155 C 665 155 790 250 790 400 C 790 452 668 488 505 488 C 342 488 220 452 220 400 Z" fill="#CE3A1C"/>`,
+      `<rect x="429" y="317" width="46" height="90" rx="23" fill="#171719"/>`,
+      `<rect x="533" y="315" width="46" height="90" rx="23" fill="#171719"/>`,
+      `</g></g></svg>`,
     ].join("");
   }
 

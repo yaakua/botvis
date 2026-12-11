@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Auto-detects OTA vs Shell + iOS changes since the latest vX.Y.Z tag, bumps/commits/pushes,
-// triggers release-botvis.yml, and runs iOS App Store build/upload/submit when apps/mobile/ changed.
+// Auto-detects OTA vs Shell changes since the latest vX.Y.Z tag, bumps/commits/pushes,
+// triggers release-botvis.yml, and runs iOS App Store build/upload/submit only when mobile native shell changed.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -13,6 +13,12 @@ const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import
 const GITHUB_REPO = "yaakua/botvis";
 const GITHUB_USER = "yaakua";
 const APPLE_TEAM_ID = "YGTQGCDN2W";
+const ASC_KEY_ID = "A82W5TD35S";
+const ASC_ISSUER_ID = "c65dae4f-d7f9-4341-af0a-c81cdf148249";
+const ASC_PRIVATE_KEY_PATH = NodePath.join(
+  NodeOS.homedir(),
+  `.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8`,
+);
 const RELAY_URL = process.env.T3CODE_RELAY_URL || "https://botvis.youidian.com";
 
 function parseArgs(argv) {
@@ -193,6 +199,12 @@ function buildUploadAndSubmitIos(version, buildNumber) {
       "-exportPath",
       exportPath,
       "-allowProvisioningUpdates",
+      "-authenticationKeyPath",
+      ASC_PRIVATE_KEY_PATH,
+      "-authenticationKeyID",
+      ASC_KEY_ID,
+      "-authenticationKeyIssuerID",
+      ASC_ISSUER_ID,
     ],
     { cwd: iosDir, env: iosEnv },
   );
@@ -347,8 +359,8 @@ function main() {
   }
 
   const classified = classifyChangedFiles(changedFiles);
-  const hasIosChanges = changedFiles.some((file) => file.startsWith("apps/mobile/"));
-  const needsIosSubmit = opts.forceIos !== null ? opts.forceIos : hasIosChanges;
+  const hasMobileShellChanges = classified.mobileMode === "shell";
+  const needsIosSubmit = opts.forceIos !== null ? opts.forceIos : hasMobileShellChanges;
   const needsShell =
     opts.forceMode === "shell" ||
     (opts.forceMode !== "ota" &&

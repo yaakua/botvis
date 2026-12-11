@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -5,13 +6,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { StatusPill, type StatusTone } from "../../components/StatusPill";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -20,12 +22,17 @@ import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { useContentTopInset } from "../../components/ui/useBarInset";
+import { cn } from "../../lib/cn";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
+import {
+  startOpeningEnvironmentThread,
+  steadyNavigationThreadShellsAtom,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
@@ -34,9 +41,13 @@ import {
   useWorkspaceTabScrollToTop,
   useWorkspaceTabs,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
+import { botvisMobileApi } from "./api";
+import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { enableBotvisDemoMode } from "./demoWorkspace";
 import {
   formatRelativeTime,
   formatShortTime,
@@ -44,27 +55,35 @@ import {
   useBotvisMobileText,
 } from "./i18n";
 import {
+  buildMobileRunListRows,
+  buildMobileScheduleRuns,
+  filterMobileScheduleRuns,
   filterUnifiedSchedules,
+  formatMobileRunDuration,
+  formatMobileRunTime,
   formatScheduleRuleLabel,
   getUnifiedScheduleLastError,
   getUnifiedScheduleTitle,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
+  summarizeMobileScheduleRuns,
   summarizeUnifiedSchedules,
   toUnifiedBotScheduleItem,
   toUnifiedProjectScheduleItem,
+  type MobileRunFilter,
+  type MobileRunListRow,
+  type MobileScheduleRunItem,
+  type MobileSchedulesViewMode,
   type UnifiedMobileScheduleItem,
   type UnifiedScheduleFilter,
   type UnifiedScheduleStatus,
 } from "./schedules.logic";
-import { botvisMobileApi } from "./api";
 import {
   bumpBotvisMobileRefresh,
   useBotvisWorkspaceSnapshot,
   usePrimaryBotvisEnvironment,
 } from "./state";
-import { enableBotvisDemoMode } from "./demoWorkspace";
-import type { ScheduleOccurrence } from "./types";
+import type { ScheduleOccurrence, ScheduleOccurrenceStatus } from "./types";
 
 export type ScheduleDetailRouteParams = {
   readonly environmentId: string;
@@ -75,6 +94,16 @@ export type ScheduleDetailRouteParams = {
 type SchedulesStackRoutes = {
   ScheduleDetail: ScheduleDetailRouteParams;
 };
+
+type SchedulesTabListRow =
+  | MobileRunListRow
+  | {
+      readonly kind: "schedule";
+      readonly key: string;
+      readonly item: UnifiedMobileScheduleItem;
+    };
+
+const INITIAL_NESTED_RUNS_PER_SCHEDULE = 3;
 
 function scheduleStatusTone(
   status: UnifiedScheduleStatus,
@@ -114,6 +143,107 @@ function scheduleStatusTone(
   }
 }
 
+function runStatusTone(
+  status: ScheduleOccurrenceStatus,
+  t: (en: string, zh: string) => string,
+): StatusTone {
+  switch (status) {
+    case "running":
+      return {
+        label: t("Running", "运行中"),
+        pillClassName: "bg-primary/15",
+        textClassName: "text-primary-text",
+      };
+    case "completed":
+      return {
+        label: t("Done", "成功"),
+        pillClassName: "bg-adaptive-emerald-500-a12-a16",
+        textClassName: "text-adaptive-emerald-700-300",
+      };
+    case "failed":
+      return {
+        label: t("Failed", "失败"),
+        pillClassName: "bg-danger",
+        textClassName: "text-danger-foreground",
+      };
+    case "pending":
+      return {
+        label: t("Queued", "排队中"),
+        pillClassName: "bg-warning",
+        textClassName: "text-warning-foreground",
+      };
+    case "skipped":
+      return {
+        label: t("Skipped", "已跳过"),
+        pillClassName: "bg-subtle",
+        textClassName: "text-foreground-muted",
+      };
+  }
+}
+
+function SchedulesViewModeToggle(props: {
+  readonly value: MobileSchedulesViewMode;
+  readonly onChange: (mode: MobileSchedulesViewMode) => void;
+}) {
+  const t = useBotvisMobileText();
+
+  const handleSelect = (mode: MobileSchedulesViewMode) => {
+    if (mode === props.value) return;
+    void Haptics.selectionAsync().catch(() => {});
+    props.onChange(mode);
+  };
+
+  return (
+    <View
+      accessibilityRole="tablist"
+      className="flex-row items-center rounded-full border border-border-subtle bg-subtle p-0.5"
+    >
+      <Pressable
+        accessibilityRole="tab"
+        accessibilityState={{ selected: props.value === "runs" }}
+        accessibilityLabel={t("Execution runs view", "按执行记录视图")}
+        onPress={() => handleSelect("runs")}
+        className={cn(
+          "rounded-full px-2.5 py-1 active:opacity-75",
+          props.value === "runs" ? "bg-card" : "bg-transparent",
+        )}
+      >
+        <Text
+          textRole="caption"
+          className={cn(
+            props.value === "runs"
+              ? "font-t3-semibold text-foreground"
+              : "font-t3-medium text-foreground-muted",
+          )}
+        >
+          {t("Runs", "按记录")}
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="tab"
+        accessibilityState={{ selected: props.value === "schedules" }}
+        accessibilityLabel={t("Schedules view", "按定时器视图")}
+        onPress={() => handleSelect("schedules")}
+        className={cn(
+          "rounded-full px-2.5 py-1 active:opacity-75",
+          props.value === "schedules" ? "bg-card" : "bg-transparent",
+        )}
+      >
+        <Text
+          textRole="caption"
+          className={cn(
+            props.value === "schedules"
+              ? "font-t3-semibold text-foreground"
+              : "font-t3-medium text-foreground-muted",
+          )}
+        >
+          {t("Schedules", "按定时")}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export function SchedulesTabScreen(
   props: {
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
@@ -122,6 +252,7 @@ export function SchedulesTabScreen(
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const navigation = useNavigation<NativeStackNavigationProp<SchedulesStackRoutes>>();
+  const selectDetail = useSelectWorkspaceDetail();
   const workspace = useWorkspaceTabs();
   const selectTab = useSelectWorkspaceTab();
   const insets = useSafeAreaInsets();
@@ -141,6 +272,7 @@ export function SchedulesTabScreen(
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const workspaceProjects = useProjects();
+  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
   const hostTasksQuery = useEnvironmentQuery(
     primaryEnv.environmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
@@ -151,10 +283,21 @@ export function SchedulesTabScreen(
     reportFailure: false,
   });
 
-  const [filterMode, setFilterMode] = useState<UnifiedScheduleFilter>("all");
+  const [viewMode, setViewMode] = useState<MobileSchedulesViewMode>("runs");
+  const [runFilter, setRunFilter] = useState<MobileRunFilter>("all");
+  const [scheduleFilter, setScheduleFilter] = useState<UnifiedScheduleFilter>("all");
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [triggeringKey, setTriggeringKey] = useState<string | null>(null);
+  const [openingRunKey, setOpeningRunKey] = useState<string | null>(null);
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [expandedScheduleKeys, setExpandedScheduleKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [occurrencesState, setOccurrencesState] = useState<{
+    readonly envId: EnvironmentId | null;
+    readonly rows: ReadonlyArray<ScheduleOccurrence>;
+  }>({ envId: null, rows: [] });
+  const [loadingOccurrences, setLoadingOccurrences] = useState(false);
 
   const searchQuery =
     Platform.OS === "android"
@@ -167,51 +310,64 @@ export function SchedulesTabScreen(
       setLocalSearchQuery(query);
     }
   };
-  const [latestOccurrencesById, setLatestOccurrencesById] = useState<
-    Readonly<Record<string, ScheduleOccurrence>>
-  >({});
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrate each Bot schedule's latest occurrence status/error because GET /schedules omits lastStatus
+  const fetchAllOccurrences = async (
+    envId: EnvironmentId,
+    fallbackSchedules: ReadonlyArray<Pick<{ readonly id: string }, "id">>,
+  ) => {
+    setLoadingOccurrences(true);
+    try {
+      const rows = await botvisMobileApi.listAllScheduleOccurrences(envId, {
+        limit: 300,
+        fallbackSchedules,
+      });
+      setOccurrencesState({ envId, rows });
+    } catch {
+      // Keep last known occurrences on transient errors.
+    } finally {
+      setLoadingOccurrences(false);
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads all schedule execution records from server API for the unified runs view
   useEffect(() => {
     const envId = primaryEnv.environmentId;
-    if (!envId || snapshot.schedules.length === 0) return;
+    if (!envId) return;
     let cancelled = false;
-    void Promise.all(
-      snapshot.schedules.map((schedule) =>
-        botvisMobileApi.listScheduleOccurrences(envId, schedule.id, 1).then(
-          (rows) => [schedule.id, rows[0] ?? null] as const,
-          () => [schedule.id, null] as const,
-        ),
-      ),
-    ).then((entries) => {
-      if (cancelled) return;
-      setLatestOccurrencesById((prev) => {
-        const next: Record<string, ScheduleOccurrence> = { ...prev };
-        let changed = false;
-        for (const [scheduleId, occurrence] of entries) {
-          if (!occurrence) continue;
-          const existing = next[scheduleId];
-          if (
-            !existing ||
-            existing.id !== occurrence.id ||
-            existing.status !== occurrence.status ||
-            existing.error !== occurrence.error
-          ) {
-            next[scheduleId] = occurrence;
-            changed = true;
-          }
+    void botvisMobileApi
+      .listAllScheduleOccurrences(envId, {
+        limit: 300,
+        fallbackSchedules: snapshot.schedules,
+      })
+      .then((rows) => {
+        if (!cancelled) {
+          setOccurrencesState({ envId, rows });
         }
-        return changed ? next : prev;
-      });
-    });
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [primaryEnv.environmentId, snapshot.schedules]);
 
+  const allOccurrences =
+    primaryEnv.environmentId !== null && occurrencesState.envId === primaryEnv.environmentId
+      ? occurrencesState.rows
+      : [];
+
+  const latestOccurrencesById = new Map<string, ScheduleOccurrence>();
+  for (const occ of allOccurrences) {
+    const existing = latestOccurrencesById.get(occ.scheduleId);
+    if (!existing || occ.scheduledAt > existing.scheduledAt) {
+      latestOccurrencesById.set(occ.scheduleId, occ);
+    }
+  }
+
   const botNameById = new Map<string, string>();
+  const botAvatarById = new Map<string, string | null>();
   for (const bot of snapshot.bots) {
     botNameById.set(bot.id, bot.name);
+    botAvatarById.set(bot.id, bot.avatar ?? null);
   }
 
   const projectTitleById = new Map<string, string>();
@@ -232,7 +388,7 @@ export function SchedulesTabScreen(
           environmentId: primaryEnv.environmentId,
           schedule,
           botName: botNameById.get(schedule.botId) ?? schedule.botId,
-          latestOccurrence: latestOccurrencesById[schedule.id] ?? null,
+          latestOccurrence: latestOccurrencesById.get(schedule.id) ?? null,
         }),
       );
     }
@@ -249,14 +405,146 @@ export function SchedulesTabScreen(
   }
 
   const sortedItems = sortUnifiedSchedules(unifiedItems);
-  const summary = summarizeUnifiedSchedules(sortedItems);
-  const filteredItems = filterUnifiedSchedules(sortedItems, filterMode, searchQuery);
+  const scheduleSummary = summarizeUnifiedSchedules(sortedItems);
+  const filteredScheduleItems = filterUnifiedSchedules(sortedItems, scheduleFilter, searchQuery);
+
+  const envThreads =
+    primaryEnv.environmentId !== null
+      ? allThreads.filter((thread) => thread.environmentId === primaryEnv.environmentId)
+      : [];
+  const conversationIds = new Set(snapshot.conversations.map((conv) => conv.id));
+
+  const { allRuns, runsByScheduleKey } =
+    primaryEnv.environmentId !== null
+      ? buildMobileScheduleRuns({
+          environmentId: primaryEnv.environmentId,
+          schedules: sortedItems,
+          occurrences: allOccurrences,
+          botAvatarById,
+          conversationIds,
+          threads: envThreads,
+        })
+      : { allRuns: [], runsByScheduleKey: new Map<string, ReadonlyArray<MobileScheduleRunItem>>() };
+
+  const runSummary = summarizeMobileScheduleRuns(allRuns);
+  const filteredRuns = filterMobileScheduleRuns(allRuns, runFilter, searchQuery);
+  const runRows = buildMobileRunListRows(filteredRuns, locale);
+
+  const listRows: ReadonlyArray<SchedulesTabListRow> =
+    viewMode === "runs"
+      ? runRows
+      : filteredScheduleItems.map((item) => ({
+          kind: "schedule" as const,
+          key: item.key,
+          item,
+        }));
 
   const handleRefresh = async () => {
     setManualRefreshing(true);
     hostTasksQuery.refresh();
-    await snapshot.refresh().catch(() => undefined);
+    await Promise.all([
+      snapshot.refresh().catch(() => undefined),
+      primaryEnv.environmentId
+        ? fetchAllOccurrences(primaryEnv.environmentId, snapshot.schedules)
+        : Promise.resolve(),
+    ]);
     setManualRefreshing(false);
+  };
+
+  const openThreadById = (environmentId: EnvironmentId, threadId: ThreadId) => {
+    startOpeningEnvironmentThread(environmentId, threadId);
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: String(environmentId),
+        threadId: String(threadId),
+      },
+    });
+  };
+
+  const openScheduleDetailById = (input: {
+    readonly environmentId: EnvironmentId;
+    readonly kind: "bot" | "project";
+    readonly scheduleId: string;
+  }) => {
+    void Haptics.selectionAsync().catch(() => {});
+    navigation.navigate("ScheduleDetail", {
+      environmentId: String(input.environmentId),
+      kind: input.kind,
+      scheduleId: input.scheduleId,
+    });
+  };
+
+  const openScheduleDetail = (item: UnifiedMobileScheduleItem) => {
+    openScheduleDetailById({
+      environmentId: item.environmentId,
+      kind: item.kind,
+      scheduleId: item.id,
+    });
+  };
+
+  const handleOpenRunSession = async (run: MobileScheduleRunItem) => {
+    if (openingRunKey !== null) return;
+    void Haptics.selectionAsync().catch(() => {});
+
+    if (run.kind === "project") {
+      if (run.threadId) {
+        openThreadById(run.environmentId, run.threadId);
+      } else {
+        openScheduleDetailById({
+          environmentId: run.environmentId,
+          kind: "project",
+          scheduleId: run.scheduleId,
+        });
+      }
+      return;
+    }
+
+    if (run.conversationId || run.occurrenceId) {
+      setOpeningRunKey(run.key);
+      let outcome:
+        | { readonly ok: true; readonly threadId: string }
+        | { readonly ok: false; readonly error: unknown };
+      try {
+        let targetConvId = run.conversationId;
+        if (!targetConvId && run.occurrenceId) {
+          const ensuredSession = await botvisMobileApi.ensureScheduleOccurrenceSession(
+            run.environmentId,
+            run.occurrenceId,
+          );
+          targetConvId = ensuredSession.conversation.id;
+        }
+        if (targetConvId) {
+          const ensured = await botvisMobileApi.ensureConversationThread(
+            run.environmentId,
+            targetConvId,
+          );
+          outcome = { ok: true, threadId: ensured.threadId };
+        } else {
+          outcome = { ok: false, error: new Error("Missing conversation ID") };
+        }
+      } catch (error) {
+        outcome = { ok: false, error };
+      }
+      setOpeningRunKey(null);
+      if (outcome.ok) {
+        openThreadById(run.environmentId, ThreadId.make(outcome.threadId));
+        return;
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      Dialog.alert(
+        t("Could not open session", "无法打开执行会话"),
+        outcome.error instanceof Error ? outcome.error.message : t("Unknown error", "发生未知错误"),
+      );
+      return;
+    }
+
+    // Fallback: open schedule detail page where full history & error context are shown
+    openScheduleDetailById({
+      environmentId: run.environmentId,
+      kind: "bot",
+      scheduleId: run.scheduleId,
+    });
   };
 
   const handleTriggerNow = async (item: UnifiedMobileScheduleItem) => {
@@ -302,25 +590,21 @@ export function SchedulesTabScreen(
         return;
       }
       const { res } = outcome;
-      const triggeredOccurrence = res.occurrence;
-      if (triggeredOccurrence) {
-        setLatestOccurrencesById((prev) => ({
-          ...prev,
-          [item.id]: triggeredOccurrence,
-        }));
-      }
       if (!res.ok) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
         Dialog.alert(
           t("Trigger skipped", "本次未执行"),
-          triggeredOccurrence?.error ??
+          res.occurrence?.error ??
             t("This schedule was skipped by its concurrency policy.", "本次触发因并发策略被跳过。"),
         );
       } else {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       bumpBotvisMobileRefresh();
-      await snapshot.refresh();
+      await Promise.all([
+        snapshot.refresh(),
+        fetchAllOccurrences(item.environmentId, snapshot.schedules),
+      ]);
       setTriggeringKey(null);
       return;
     }
@@ -381,18 +665,77 @@ export function SchedulesTabScreen(
     setTriggeringKey(null);
   };
 
-  const openScheduleDetail = (item: UnifiedMobileScheduleItem) => {
+  const toggleScheduleExpanded = (key: string) => {
     void Haptics.selectionAsync().catch(() => {});
-    navigation.navigate("ScheduleDetail", {
-      environmentId: String(item.environmentId),
-      kind: item.kind,
-      scheduleId: item.id,
+    setExpandedScheduleKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
     });
   };
 
   const isInitialLoading =
-    (snapshot.isLoading || hostTasksQuery.isPending) && sortedItems.length === 0;
+    (snapshot.isLoading || hostTasksQuery.isPending || loadingOccurrences) &&
+    sortedItems.length === 0 &&
+    allRuns.length === 0;
   const combinedError = snapshot.error ?? hostTasksQuery.error;
+
+  const isFilterCustomized = viewMode === "runs" ? runFilter !== "all" : scheduleFilter !== "all";
+  const filterItems =
+    viewMode === "runs"
+      ? [
+          {
+            id: "all",
+            title: t("All", "全部"),
+            selected: runFilter === "all",
+            onPress: () => setRunFilter("all"),
+          },
+          {
+            id: "running",
+            title: t("Running", "运行中"),
+            selected: runFilter === "running",
+            onPress: () => setRunFilter("running"),
+          },
+          {
+            id: "failed",
+            title: t("Failed", "失败"),
+            selected: runFilter === "failed",
+            onPress: () => setRunFilter("failed"),
+          },
+          {
+            id: "completed",
+            title: t("Done", "成功"),
+            selected: runFilter === "completed",
+            onPress: () => setRunFilter("completed"),
+          },
+        ]
+      : [
+          {
+            id: "all",
+            title: t("All", "全部"),
+            selected: scheduleFilter === "all",
+            onPress: () => setScheduleFilter("all"),
+          },
+          {
+            id: "enabled",
+            title: t("Enabled", "已启用"),
+            selected: scheduleFilter === "enabled",
+            onPress: () => setScheduleFilter("enabled"),
+          },
+          {
+            id: "failed",
+            title: t("Failed", "最近失败"),
+            selected: scheduleFilter === "failed",
+            onPress: () => setScheduleFilter("failed"),
+          },
+          {
+            id: "paused",
+            title: t("Paused", "已暂停"),
+            selected: scheduleFilter === "paused",
+            onPress: () => setScheduleFilter("paused"),
+          },
+        ];
 
   return (
     <View className="flex-1 bg-screen">
@@ -405,46 +748,32 @@ export function SchedulesTabScreen(
         search={{
           value: searchQuery,
           onChangeText: setSearchQuery,
-          placeholder: t("Search schedules", "搜索定时任务"),
+          placeholder:
+            viewMode === "runs"
+              ? t("Search runs, Bots, errors", "搜索执行记录、Bot、错误")
+              : t("Search schedules", "搜索定时任务"),
           accessibilityLabel: t("Search schedules", "搜索定时任务"),
         }}
         filter={{
-          customized: filterMode !== "all",
-          items: [
-            {
-              id: "all",
-              title: t("All", "全部"),
-              selected: filterMode === "all",
-              onPress: () => setFilterMode("all"),
-            },
-            {
-              id: "enabled",
-              title: t("Enabled", "已启用"),
-              selected: filterMode === "enabled",
-              onPress: () => setFilterMode("enabled"),
-            },
-            {
-              id: "failed",
-              title: t("Failed", "最近失败"),
-              selected: filterMode === "failed",
-              onPress: () => setFilterMode("failed"),
-            },
-            {
-              id: "paused",
-              title: t("Paused", "已暂停"),
-              selected: filterMode === "paused",
-              onPress: () => setFilterMode("paused"),
-            },
-          ],
+          customized: isFilterCustomized,
+          items: filterItems,
         }}
       />
 
       <LegendList
         ref={listRef}
-        data={filteredItems}
-        extraData={{ locale, filterMode, triggeringKey }}
-        keyExtractor={(item) => item.key}
-        estimatedItemSize={164}
+        data={listRows as SchedulesTabListRow[]}
+        extraData={{
+          locale,
+          viewMode,
+          runFilter,
+          scheduleFilter,
+          triggeringKey,
+          openingRunKey,
+          expandedScheduleKeys,
+        }}
+        keyExtractor={(row) => row.key}
+        estimatedItemSize={128}
         recycleItems
         alwaysBounceVertical
         renderScrollComponent={NativeScrollView}
@@ -466,49 +795,108 @@ export function SchedulesTabScreen(
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <View className="gap-2.5 pb-3">
-            <View className="flex-row flex-wrap items-center gap-2">
-              <Chip
-                label={t(`All (${summary.total})`, `全部 (${summary.total})`)}
-                selected={filterMode === "all"}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setFilterMode("all");
-                }}
-              />
-              <Chip
-                label={t(`Enabled (${summary.enabled})`, `已启用 (${summary.enabled})`)}
-                selected={filterMode === "enabled"}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setFilterMode("enabled");
-                }}
-              />
-              <Chip
-                label={t(`Failed (${summary.failed})`, `最近失败 (${summary.failed})`)}
-                selected={filterMode === "failed"}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setFilterMode("failed");
-                }}
-              />
-              <Chip
-                label={t(`Paused (${summary.paused})`, `已暂停 (${summary.paused})`)}
-                selected={filterMode === "paused"}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setFilterMode("paused");
-                }}
-              />
-            </View>
-
-            <View className="flex-row flex-wrap items-center justify-between gap-2 px-0.5">
-              <Text textRole="caption" className="text-foreground-muted">
-                {t(
-                  `${summary.total} schedules · ${summary.enabled} enabled · ${summary.running} running · ${summary.failed} failed`,
-                  `共 ${summary.total} 个 · 已启用 ${summary.enabled} · 运行中 ${summary.running} · 失败 ${summary.failed}`,
-                )}
+            {/* Sub-view mode switch + summary */}
+            <View className="flex-row items-center justify-between gap-2">
+              <SchedulesViewModeToggle value={viewMode} onChange={setViewMode} />
+              <Text textRole="caption" className="tabular-nums text-foreground-muted">
+                {viewMode === "runs"
+                  ? runSummary.todayFailed > 0
+                    ? t(
+                        `Today ${runSummary.todayTotal} · ${runSummary.todayFailed} failed`,
+                        `今日 ${runSummary.todayTotal} 次 · ${runSummary.todayFailed} 失败`,
+                      )
+                    : t(
+                        `Today ${runSummary.todayTotal} · Total ${runSummary.total}`,
+                        `今日 ${runSummary.todayTotal} 次 · 共 ${runSummary.total} 条`,
+                      )
+                  : t(
+                      `${scheduleSummary.enabled}/${scheduleSummary.total} active`,
+                      `已启用 ${scheduleSummary.enabled}/${scheduleSummary.total}`,
+                    )}
               </Text>
             </View>
+
+            {/* Filter chips */}
+            {viewMode === "runs" ? (
+              <View className="flex-row flex-wrap items-center gap-2">
+                <Chip
+                  label={t(`All (${runSummary.total})`, `全部 (${runSummary.total})`)}
+                  selected={runFilter === "all"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setRunFilter("all");
+                  }}
+                />
+                <Chip
+                  label={t(`Failed (${runSummary.failed})`, `失败 (${runSummary.failed})`)}
+                  selected={runFilter === "failed"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setRunFilter("failed");
+                  }}
+                />
+                <Chip
+                  label={t(`Running (${runSummary.running})`, `运行中 (${runSummary.running})`)}
+                  selected={runFilter === "running"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setRunFilter("running");
+                  }}
+                />
+                <Chip
+                  label={t(`Done (${runSummary.completed})`, `成功 (${runSummary.completed})`)}
+                  selected={runFilter === "completed"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setRunFilter("completed");
+                  }}
+                />
+              </View>
+            ) : (
+              <View className="flex-row flex-wrap items-center gap-2">
+                <Chip
+                  label={t(`All (${scheduleSummary.total})`, `全部 (${scheduleSummary.total})`)}
+                  selected={scheduleFilter === "all"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setScheduleFilter("all");
+                  }}
+                />
+                <Chip
+                  label={t(
+                    `Enabled (${scheduleSummary.enabled})`,
+                    `已启用 (${scheduleSummary.enabled})`,
+                  )}
+                  selected={scheduleFilter === "enabled"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setScheduleFilter("enabled");
+                  }}
+                />
+                <Chip
+                  label={t(
+                    `Failed (${scheduleSummary.failed})`,
+                    `最近失败 (${scheduleSummary.failed})`,
+                  )}
+                  selected={scheduleFilter === "failed"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setScheduleFilter("failed");
+                  }}
+                />
+                <Chip
+                  label={t(
+                    `Paused (${scheduleSummary.paused})`,
+                    `已暂停 (${scheduleSummary.paused})`,
+                  )}
+                  selected={scheduleFilter === "paused"}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setScheduleFilter("paused");
+                  }}
+                />
+              </View>
+            )}
 
             {combinedError ? (
               <Text textRole="caption" className="text-danger-foreground">
@@ -517,7 +905,151 @@ export function SchedulesTabScreen(
             ) : null}
           </View>
         }
-        renderItem={({ item }) => {
+        renderItem={({ item: row }) => {
+          if (row.kind === "date-header") {
+            return (
+              <View className="mt-1 mb-2 flex-row items-center justify-between px-1">
+                <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
+                  {row.label}
+                </Text>
+                <View className="flex-row items-center gap-2">
+                  <Text textRole="caption" className="tabular-nums text-foreground-muted">
+                    {t(`${row.totalCount}`, `${row.totalCount} 次`)}
+                  </Text>
+                  {row.failedCount > 0 ? (
+                    <Text
+                      textRole="caption"
+                      className="font-t3-semibold tabular-nums text-danger-foreground"
+                    >
+                      {t(`${row.failedCount} failed`, `${row.failedCount} 失败`)}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            );
+          }
+
+          if (row.kind === "run") {
+            const { run } = row;
+            const tone = runStatusTone(run.status, t);
+            const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
+            const isOpening = openingRunKey === run.key;
+            const hasDirectSession = Boolean(
+              run.conversationId || run.occurrenceId || (run.kind === "project" && run.threadId),
+            );
+
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${run.scheduleTitle}, ${tone.label}`}
+                disabled={openingRunKey !== null}
+                onPress={() => void handleOpenRunSession(run)}
+                className="mb-2.5 gap-2 rounded-[20px] border border-border bg-card p-3.5 active:opacity-75"
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                    <StatusPill {...tone} size="compact" />
+                    <View className="min-w-0 flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
+                      {run.kind === "bot" && run.botId ? (
+                        <BotvisMobileBotAvatar avatar={run.botAvatar} botId={run.botId} size={14} />
+                      ) : (
+                        <SymbolView
+                          name={run.kind === "bot" ? "robot" : "folder"}
+                          size={11}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      )}
+                      <Text
+                        className="max-w-36 text-2xs font-t3-medium text-foreground-muted"
+                        numberOfLines={1}
+                      >
+                        {run.ownerName}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View className="flex-row items-center gap-1.5">
+                    <Text className="font-mono text-2xs tabular-nums text-foreground-muted">
+                      {formatMobileRunTime(run.scheduledAt)}
+                      {duration ? ` · ${duration}` : ""}
+                    </Text>
+                    {isOpening ? (
+                      <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                    ) : (
+                      <SymbolView
+                        name="chevron.right"
+                        size={13}
+                        tintColorClassName="accent-chevron"
+                        type="monochrome"
+                      />
+                    )}
+                  </View>
+                </View>
+
+                <Text
+                  textRole="body"
+                  className="font-t3-semibold text-foreground"
+                  numberOfLines={1}
+                >
+                  {run.scheduleTitle}
+                </Text>
+
+                {run.error ? (
+                  <View className="flex-row items-start gap-1.5 rounded-xl border border-danger-border bg-danger px-2.5 py-1.5">
+                    <SymbolView
+                      name="exclamationmark.triangle"
+                      size={13}
+                      tintColorClassName="accent-danger-foreground"
+                    />
+                    <Text
+                      className="min-w-0 flex-1 text-2xs text-danger-foreground"
+                      numberOfLines={2}
+                    >
+                      {run.error}
+                    </Text>
+                  </View>
+                ) : run.summary ? (
+                  <Text textRole="caption" className="text-foreground-muted" numberOfLines={2}>
+                    {run.summary}
+                  </Text>
+                ) : null}
+
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-2xs text-foreground-tertiary">
+                    {hasDirectSession
+                      ? t("Tap to open session", "点击查看执行会话")
+                      : t("Tap to inspect details", "点击查看执行详情")}
+                  </Text>
+                  <Pressable
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("View schedule settings", "查看所属定时器")}
+                    onPress={(event) => {
+                      event.stopPropagation();
+                      openScheduleDetailById({
+                        environmentId: run.environmentId,
+                        kind: run.kind,
+                        scheduleId: run.scheduleId,
+                      });
+                    }}
+                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5 active:opacity-70"
+                  >
+                    <SymbolView
+                      name="calendar.badge.clock"
+                      size={11}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                    <Text className="text-2xs font-t3-medium text-foreground-muted">
+                      {t("Schedule", "定时器")}
+                    </Text>
+                  </Pressable>
+                </View>
+              </Pressable>
+            );
+          }
+
+          // Schedule group card ("按定时" view)
+          const { item } = row;
           const title = getUnifiedScheduleTitle(item);
           const ruleLabel = formatScheduleRuleLabel(item, locale);
           const status = resolveUnifiedScheduleStatus(item);
@@ -525,10 +1057,13 @@ export function SchedulesTabScreen(
           const errorPreview = getUnifiedScheduleLastError(item);
           const isWebhook = item.kind === "project" && item.schedule.type === "webhook";
           const isTriggering = triggeringKey === item.key;
-          const sourceLabel =
-            item.kind === "bot"
-              ? t(`Bot · ${item.botName}`, `Bot · ${item.botName}`)
-              : t(`Project · ${item.projectName}`, `项目 · ${item.projectName}`);
+          const scheduleRuns = runsByScheduleKey.get(item.key) ?? [];
+          const isExpanded = expandedScheduleKeys.has(item.key);
+          const visibleNestedRuns = isExpanded
+            ? scheduleRuns
+            : scheduleRuns.slice(0, INITIAL_NESTED_RUNS_PER_SCHEDULE);
+          const hiddenNestedCount = Math.max(0, scheduleRuns.length - visibleNestedRuns.length);
+          const failedRunCount = scheduleRuns.filter((r) => r.status === "failed").length;
 
           return (
             <View className="mb-3 overflow-hidden rounded-[22px] border border-border bg-card">
@@ -541,20 +1076,35 @@ export function SchedulesTabScreen(
                 <View className="flex-row items-start justify-between gap-2">
                   <View className="min-w-0 flex-1 gap-1.5">
                     <View className="flex-row flex-wrap items-center gap-1.5">
-                      <View className="flex-row items-center gap-1 rounded-full bg-grouped-card px-2.5 py-0.5">
-                        <SymbolView
-                          name={item.kind === "bot" ? "robot" : "folder"}
-                          size={12}
-                          tintColorClassName="accent-icon-muted"
-                        />
+                      <View className="flex-row items-center gap-1 rounded-full bg-grouped-card px-2 py-0.5">
+                        {item.kind === "bot" ? (
+                          <BotvisMobileBotAvatar
+                            avatar={botAvatarById.get(item.botId) ?? null}
+                            botId={item.botId}
+                            size={14}
+                          />
+                        ) : (
+                          <SymbolView
+                            name="folder"
+                            size={12}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                        )}
                         <Text
                           className="max-w-44 text-2xs font-t3-medium text-foreground-muted"
                           numberOfLines={1}
                         >
-                          {sourceLabel}
+                          {item.kind === "bot" ? item.botName : item.projectName}
                         </Text>
                       </View>
                       <StatusPill {...statusTone} size="compact" />
+                      {failedRunCount > 0 ? (
+                        <View className="rounded-full bg-danger px-2 py-0.5">
+                          <Text className="text-2xs font-t3-semibold tabular-nums text-danger-foreground">
+                            {t(`${failedRunCount} failed`, `${failedRunCount} 次失败`)}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
 
                     <Text
@@ -606,7 +1156,7 @@ export function SchedulesTabScreen(
                   </Text>
                 </View>
 
-                {errorPreview ? (
+                {errorPreview && visibleNestedRuns.length === 0 ? (
                   <View className="flex-row items-center gap-1.5 rounded-xl border border-danger-border bg-danger px-2.5 py-1.5">
                     <SymbolView
                       name="exclamationmark.triangle"
@@ -623,12 +1173,88 @@ export function SchedulesTabScreen(
                 ) : null}
               </Pressable>
 
-              <View className="flex-row items-center justify-between gap-2 border-t border-border-subtle pt-3 px-4 pb-3">
+              {/* Nested execution records under this schedule */}
+              {visibleNestedRuns.length > 0 ? (
+                <View className="gap-1.5 border-t border-border-subtle px-3.5 py-2.5">
+                  <View className="flex-row items-center justify-between px-0.5">
+                    <Text className="text-2xs font-t3-medium text-foreground-muted">
+                      {t("Recent runs", "最近执行记录")}
+                    </Text>
+                    <Text className="font-mono text-2xs tabular-nums text-foreground-tertiary">
+                      {scheduleRuns.length}
+                    </Text>
+                  </View>
+                  {visibleNestedRuns.map((run) => {
+                    const tone = runStatusTone(run.status, t);
+                    const duration = formatMobileRunDuration(run.startedAt, run.completedAt);
+                    const isOpening = openingRunKey === run.key;
+                    return (
+                      <Pressable
+                        key={run.key}
+                        accessibilityRole="button"
+                        disabled={openingRunKey !== null}
+                        onPress={() => void handleOpenRunSession(run)}
+                        className="gap-1 rounded-xl bg-subtle/70 px-2.5 py-2 active:opacity-75"
+                      >
+                        <View className="flex-row items-center justify-between gap-2">
+                          <StatusPill {...tone} size="compact" />
+                          <View className="flex-row items-center gap-1.5">
+                            <Text className="font-mono text-2xs tabular-nums text-foreground-muted">
+                              {formatShortTime(run.scheduledAt, locale)}
+                              {duration ? ` · ${duration}` : ""}
+                            </Text>
+                            {isOpening ? (
+                              <AppActivityIndicator
+                                size="small"
+                                colorClassName="accent-icon-muted"
+                              />
+                            ) : (
+                              <SymbolView
+                                name="chevron.right"
+                                size={11}
+                                tintColorClassName="accent-chevron"
+                                type="monochrome"
+                              />
+                            )}
+                          </View>
+                        </View>
+                        {run.error ? (
+                          <Text className="text-2xs text-danger-foreground" numberOfLines={1}>
+                            {run.error}
+                          </Text>
+                        ) : run.summary ? (
+                          <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+                            {run.summary}
+                          </Text>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                  {hiddenNestedCount > 0 || isExpanded ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => toggleScheduleExpanded(item.key)}
+                      className="items-center py-1 active:opacity-70"
+                    >
+                      <Text className="text-2xs font-t3-medium text-foreground-muted">
+                        {isExpanded
+                          ? t("Show fewer", "收起记录")
+                          : t(
+                              `Show ${hiddenNestedCount} more runs`,
+                              `展开其余 ${hiddenNestedCount} 条记录`,
+                            )}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <View className="flex-row items-center justify-between gap-2 border-t border-border-subtle px-4 pt-3 pb-3">
                 <ActionPillButton
                   tone="secondary"
                   icon="clock"
-                  label={t("History", "执行记录")}
-                  accessibilityLabel={t(`Open details for ${title}`, `查看 ${title} 执行记录`)}
+                  label={t("Details", "定时器详情")}
+                  accessibilityLabel={t(`Open details for ${title}`, `查看 ${title} 详情`)}
                   onPress={() => openScheduleDetail(item)}
                 />
 
@@ -653,9 +1279,13 @@ export function SchedulesTabScreen(
                   ? t("No environments connected", "尚未连接运行环境")
                   : isInitialLoading
                     ? t("Loading schedules…", "正在加载定时任务…")
-                    : filterMode !== "all" || searchQuery.trim().length > 0
-                      ? t("No matching schedules", "没有匹配的定时任务")
-                      : t("No scheduled tasks yet", "暂无定时任务")
+                    : isFilterCustomized || searchQuery.trim().length > 0
+                      ? viewMode === "runs"
+                        ? t("No matching execution records", "没有符合条件的执行记录")
+                        : t("No matching schedules", "没有匹配的定时任务")
+                      : viewMode === "runs"
+                        ? t("No execution records yet", "暂无定时执行记录")
+                        : t("No scheduled tasks yet", "暂无定时任务")
               }
               detail={
                 !primaryEnv.hasConnections
@@ -664,16 +1294,21 @@ export function SchedulesTabScreen(
                       "请先连接桌面或服务端环境，或先体验内置离线演示空间。",
                     )
                   : isInitialLoading
-                    ? t("Fetching Bot and Project schedules.", "正在获取 Bot 与项目定时任务。")
-                    : filterMode !== "all" || searchQuery.trim().length > 0
+                    ? t("Fetching scheduled runs and timers.", "正在获取定时任务与执行记录。")
+                    : isFilterCustomized || searchQuery.trim().length > 0
                       ? t(
                           "Try another filter or search keyword.",
                           "可尝试切换筛选条件或搜索关键词。",
                         )
-                      : t(
-                          "Bot schedules and project scheduled tasks will appear here.",
-                          "创建的 Bot 定时任务与项目定时任务会显示在这里。",
-                        )
+                      : viewMode === "runs"
+                        ? t(
+                            "Switch to Schedules view to trigger a task or check your Bot timers.",
+                            "可切换到「按定时」视图查看全部定时器并手动触发一次。",
+                          )
+                        : t(
+                            "Bot schedules and project scheduled tasks will appear here.",
+                            "创建的 Bot 定时任务与项目定时任务会显示在这里。",
+                          )
               }
               action={
                 !primaryEnv.hasConnections ? (
@@ -692,14 +1327,21 @@ export function SchedulesTabScreen(
                 ) : undefined
               }
               actionLabel={
-                primaryEnv.hasConnections && filterMode !== "all"
+                primaryEnv.hasConnections && isFilterCustomized
                   ? t("Show all", "查看全部")
-                  : undefined
+                  : primaryEnv.hasConnections && viewMode === "runs" && sortedItems.length > 0
+                    ? t("View Schedules", "查看定时器")
+                    : undefined
               }
               onAction={
-                primaryEnv.hasConnections && filterMode !== "all"
-                  ? () => setFilterMode("all")
-                  : undefined
+                primaryEnv.hasConnections && isFilterCustomized
+                  ? () => {
+                      if (viewMode === "runs") setRunFilter("all");
+                      else setScheduleFilter("all");
+                    }
+                  : primaryEnv.hasConnections && viewMode === "runs" && sortedItems.length > 0
+                    ? () => setViewMode("schedules")
+                    : undefined
               }
             />
           </View>

@@ -91,7 +91,7 @@ import {
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   formatHostScheduleSummary,
   resolveHostScheduledTaskAssociation,
@@ -427,7 +427,7 @@ export function BotvisSchedulesContent({
       await loadOccurrences();
       if (res.skipped) {
         setError(
-          res.occurrence?.error ??
+          localizeBotvisError(res.occurrence?.error, locale) ??
             t(
               "Schedule trigger was skipped due to concurrency policy.",
               "本次触发因并发策略被跳过。",
@@ -440,7 +440,11 @@ export function BotvisSchedulesContent({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to trigger schedule");
+      setError(
+        err instanceof Error
+          ? (localizeBotvisError(err.message, locale) ?? err.message)
+          : t("Failed to trigger schedule", "立即触发失败"),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -2829,7 +2833,7 @@ export function BotvisSchedulesContent({
                             </div>
                             {occ.error ? (
                               <div className="mt-0.5 truncate text-[11px] text-destructive-foreground">
-                                {occ.error}
+                                {localizeBotvisError(occ.error, locale)}
                               </div>
                             ) : null}
                           </td>

@@ -15,6 +15,7 @@ import {
   defineExperimentalWebFeature,
   type ExperimentalWebChatComposerAccessoryProps,
   type ExperimentalWebChatMessageFooterProps,
+  type ExperimentalWebChatTopBannerProps,
   type ExperimentalWebCommandPaletteContext,
   type ExperimentalWebCommandPaletteItem,
   type ExperimentalWebComposerRecipient,
@@ -79,6 +80,12 @@ const LazyBotSchedulesRightPanelSurface = lazy(() =>
 const LazyProjectQuickCommandsHeaderAccessory = lazy(() =>
   import("./components/ProjectQuickCommandsSurface.tsx").then((module) => ({
     default: module.ProjectQuickCommandsHeaderAccessory,
+  })),
+);
+
+const LazyBotvisSessionNavBar = lazy(() =>
+  import("./components/BotvisSessionNavBar.tsx").then((module) => ({
+    default: module.BotvisSessionNavBar,
   })),
 );
 
@@ -152,6 +159,14 @@ function ProjectQuickCommandsHeaderAccessorySlot(props: ExperimentalWebThreadAcc
   return (
     <Suspense fallback={null}>
       <LazyProjectQuickCommandsHeaderAccessory {...props} />
+    </Suspense>
+  );
+}
+
+function BotvisSessionNavBarSlot(props: ExperimentalWebChatTopBannerProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotvisSessionNavBar {...props} />
     </Suspense>
   );
 }
@@ -277,6 +292,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
   sidebarSection: BotvisSidebarSectionSlot,
   coordinator: BotvisCoordinatorSlot,
   chatHeaderAccessory: ProjectQuickCommandsHeaderAccessorySlot,
+  chatTopBanner: BotvisSessionNavBarSlot,
   threadDetailsAccessory: ProjectQuickCommandsDetailsAccessorySlot,
   chatComposerAccessory: BotvisThreadComposerAccessorySlot,
   chatMessageFooter: BotvisThreadMessageFooterSlot,

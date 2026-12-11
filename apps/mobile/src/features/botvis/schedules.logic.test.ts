@@ -2,11 +2,17 @@ import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/co
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildMobileRunListRows,
+  buildMobileScheduleRuns,
+  buildScheduleChildConversationId,
+  filterMobileScheduleRuns,
   filterUnifiedSchedules,
   findMatchingExecutionThreads,
+  formatMobileRunDuration,
   formatScheduleRuleLabel,
   resolveUnifiedScheduleStatus,
   sortUnifiedSchedules,
+  summarizeMobileScheduleRuns,
   summarizeUnifiedSchedules,
   toUnifiedBotScheduleItem,
   toUnifiedProjectScheduleItem,
@@ -328,5 +334,74 @@ describe("findMatchingExecutionThreads", () => {
       "thread-bound",
       "thread-run-1",
     ]);
+  });
+});
+
+describe("mobile schedule runs helpers", () => {
+  it("builds grouped daily run rows, counts failures, and links child conversations", () => {
+    const botSchedule = makeBotItem({
+      id: "sched-xhs",
+      name: "每日小红书选题雷达",
+      botId: "bot-xhs",
+      botName: "小红书助手",
+    });
+    const now = new Date("2026-12-11T04:00:00Z");
+    const { allRuns, runsByScheduleKey } = buildMobileScheduleRuns({
+      environmentId: ENV_1,
+      schedules: [botSchedule],
+      occurrences: [
+        {
+          id: "occ-today",
+          scheduleId: "sched-xhs",
+          botId: "bot-xhs",
+          dedupeKey: "d-1",
+          rootTaskId: "task-1",
+          scheduledAt: "2026-12-11T01:30:00Z",
+          startedAt: "2026-12-11T01:30:00Z",
+          completedAt: "2026-12-11T01:31:15Z",
+          status: "failed",
+          error: "No eligible account available",
+        },
+        {
+          id: "occ-yesterday",
+          scheduleId: "sched-xhs",
+          botId: "bot-xhs",
+          dedupeKey: "d-2",
+          rootTaskId: "task-2",
+          scheduledAt: "2026-12-10T01:30:00Z",
+          startedAt: "2026-12-10T01:30:00Z",
+          completedAt: "2026-12-10T01:30:40Z",
+          status: "completed",
+          error: null,
+        },
+      ],
+      conversationIds: new Set([buildScheduleChildConversationId("task-1")]),
+    });
+
+    expect(allRuns.map((r) => r.key)).toEqual(["occ:occ-today", "occ:occ-yesterday"]);
+    expect(allRuns[0]?.conversationId).toBe("conv_sched_task-1");
+    expect(allRuns[1]?.conversationId).toBeNull();
+    expect(runsByScheduleKey.get(botSchedule.key)?.length).toBe(2);
+
+    const summary = summarizeMobileScheduleRuns(allRuns, now);
+    expect(summary).toEqual({
+      total: 2,
+      running: 0,
+      failed: 1,
+      completed: 1,
+      todayTotal: 1,
+      todayFailed: 1,
+    });
+
+    const filtered = filterMobileScheduleRuns(allRuns, "failed", "eligible");
+    expect(filtered.map((r) => r.key)).toEqual(["occ:occ-today"]);
+
+    const rows = buildMobileRunListRows(allRuns, "zh", now);
+    expect(rows.map((r) => r.kind)).toEqual(["date-header", "run", "date-header", "run"]);
+    if (rows[0]?.kind === "date-header") {
+      expect(rows[0].label).toBe("今天");
+      expect(rows[0].failedCount).toBe(1);
+    }
+    expect(formatMobileRunDuration("2026-12-11T01:30:00Z", "2026-12-11T01:31:15Z")).toBe("1m 15s");
   });
 });

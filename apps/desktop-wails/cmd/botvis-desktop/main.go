@@ -22,7 +22,7 @@ import (
 var (
 	// Injected at build time via -ldflags "-X main.appVersion=... -X main.defaultBackendURL=...".
 	appVersion        = ""
-	defaultBackendURL = "https://api.botvis.dev"
+	defaultBackendURL = "https://botvis.dev"
 )
 
 func resolveAppVersion() string {

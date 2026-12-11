@@ -208,6 +208,7 @@ function BotvisHubViewContent() {
   const t = useBotvisText();
   const {
     bots: storeBots,
+    conversations: storeConversations,
     localBotReadState,
     selectedBotId,
     selectedConversationByBot,
@@ -249,7 +250,7 @@ function BotvisHubViewContent() {
   const [templates, setTemplates] = useState<BotTemplate[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [rootGroups, setRootGroups] = useState<ProjectRootGroup[]>([]);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>(() => [...storeConversations]);
   const [tasks, setTasks] = useState<InboxTask[]>([]);
 
   const [closedConversationIds, setClosedConversationIds] = useState<Set<string>>(() =>
@@ -435,9 +436,17 @@ function BotvisHubViewContent() {
     return subscribeDocumentReturn(markVisibleBotRead);
   }, [activeBotForReadCheck, api, localBotReadState, settingsOpen, workspaceMode]);
 
+  const effectiveConversations = useMemo(() => {
+    if (storeConversations.length === 0) return conversations;
+    const seen = new Set(conversations.map((c) => c.id));
+    const additions = storeConversations.filter((c) => !seen.has(c.id));
+    return additions.length > 0 ? [...conversations, ...additions] : conversations;
+  }, [conversations, storeConversations]);
+
   const sortedActiveBotConversations = useMemo(
-    () => (activeBot ? sortBotConversations(conversations, activeBot.id, activeBot.name) : []),
-    [activeBot, conversations],
+    () =>
+      activeBot ? sortBotConversations(effectiveConversations, activeBot.id, activeBot.name) : [],
+    [activeBot, effectiveConversations],
   );
 
   const effectiveOpenedChildIds = useMemo(() => {
@@ -469,7 +478,7 @@ function BotvisHubViewContent() {
   const selectedConversationId = useMemo(() => {
     if (!activeBot) return null;
     const preferred = selectedConversationByBot[activeBot.id] ?? null;
-    return pickConversationForBot(conversations, activeBot.id, preferred, {
+    return pickConversationForBot(effectiveConversations, activeBot.id, preferred, {
       botName: activeBot.name,
       closedConversationIds,
       openedChildConversationIds: effectiveOpenedChildIds,
@@ -477,7 +486,7 @@ function BotvisHubViewContent() {
     });
   }, [
     activeBot,
-    conversations,
+    effectiveConversations,
     selectedConversationByBot,
     closedConversationIds,
     effectiveOpenedChildIds,

@@ -12,7 +12,7 @@ import {
 } from "./sidebarViewMode";
 
 describe("sidebarViewMode", () => {
-  it("defaults to bots and toggles cleanly between bots and projects", () => {
+  it("defaults to bots and cycles cleanly across bots, projects, and tasks", () => {
     resetSidebarViewModeForTest();
     expect(getSidebarViewMode()).toBe(DEFAULT_SIDEBAR_VIEW_MODE);
     expect(getSidebarViewMode()).toBe("bots");
@@ -21,7 +21,13 @@ describe("sidebarViewMode", () => {
     expect(getSidebarViewMode()).toBe("projects");
 
     toggleSidebarViewMode();
+    expect(getSidebarViewMode()).toBe("tasks");
+
+    toggleSidebarViewMode();
     expect(getSidebarViewMode()).toBe("bots");
+
+    setSidebarViewMode("tasks");
+    expect(getSidebarViewMode()).toBe("tasks");
 
     setSidebarViewMode("projects");
     expect(getSidebarViewMode()).toBe("projects");

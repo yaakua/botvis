@@ -4281,6 +4281,9 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  snapshotMaxUserTurns: Schema.optionalKey(PositiveInt),
+  snapshotMaxTurnItems: Schema.optionalKey(PositiveInt),
+  snapshotMaxEncodedBytes: Schema.optionalKey(PositiveInt),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

@@ -25,6 +25,7 @@ import {
 
 import { SidebarCompactTooltip, useSidebarCompact } from "~/adaptiveSidebar/adaptiveSidebar";
 import { openCommandPalette } from "~/commandPaletteBus";
+import { clearSessionNavStack } from "~/state/sessionNavStack";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -52,9 +53,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
 import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
+import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
 
 import type { BotRosterItem } from "../api.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BotvisTasksSidebarSection } from "./BotvisTasksSidebarSection.tsx";
 import {
   type BotSidebarGroup,
   type BotSidebarLayout,
@@ -191,6 +194,14 @@ function BotActivityDot({
 }
 
 export function BotvisSidebarSection() {
+  const [sidebarViewMode] = useSidebarViewMode();
+  if (sidebarViewMode === "tasks") {
+    return <BotvisTasksSidebarSection />;
+  }
+  return <BotvisBotsSidebarSection />;
+}
+
+function BotvisBotsSidebarSection() {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -386,6 +397,7 @@ export function BotvisSidebarSection() {
   const openBot = (botId: string) => {
     const clickedBot = bots.find((entry) => entry.id === botId);
     markReadNow(clickedBot);
+    clearSessionNavStack();
     selectBotvisBot(botId);
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });
@@ -452,6 +464,7 @@ export function BotvisSidebarSection() {
 
   const startNewChatForBot = (bot: BotRosterItem) => {
     markReadNow(bot);
+    clearSessionNavStack();
     startBotvisNewChat(bot.id);
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });

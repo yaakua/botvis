@@ -66,6 +66,12 @@ export interface TimelineRowSharedState {
   workspaceRoot: string | undefined;
   skills: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun & Partial<AssistantMetaRun>>;
+  activeTurnHeaderRun?:
+    | Pick<AssistantMetaRun, "providerInstanceId" | "modelSelection">
+    | null
+    | undefined;
+  turnFoldRunIdsWithHeader?: ReadonlySet<RunId> | undefined;
+  assistantMessageRowIdsWithHeader?: ReadonlySet<string> | undefined;
   finishedRunElapsedMs?: ReadonlyMap<RunId, number> | undefined;
   providerInstanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
   contextWindow?: ContextWindowSnapshot | null | undefined;
@@ -128,6 +134,7 @@ export interface TimelineRowActivityState {
   awaitingUser: boolean;
   isPreparingWorktree: boolean;
   providerStartingLabel: string | null;
+  activeRunId?: RunId | null | undefined;
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
   liveAnswerPreview: string | null;

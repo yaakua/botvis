@@ -883,6 +883,7 @@ func TestGatewayBotvisRoutesIdempotencyAndErrors(t *testing.T) {
 		{"POST", botvisBasePath + "/runs/run-1/resume", map[string]any{"prompt": "continue"}, 200},
 		{"POST", botvisBasePath + "/runs/run-1/cancel", map[string]any{"reason": "done"}, 200},
 		{"GET", botvisBasePath + "/schedules", nil, 200},
+		{"GET", botvisBasePath + "/schedules/occurrences", nil, 200},
 		{"POST", botvisBasePath + "/schedules", map[string]any{"name": "Daily", "promptTemplate": "Audit", "cron": "0 9 * * *", "botId": "bot-supervisor"}, 201},
 		{"PATCH", botvisBasePath + "/schedules/sched-1", map[string]any{"enabled": false}, 200},
 		{"POST", botvisBasePath + "/schedules/sched-1/trigger", map[string]any{}, 200},
@@ -1399,5 +1400,79 @@ func TestGatewayProxiedUpstreamCORSHeadersNoDuplicate(t *testing.T) {
 	h.ServeHTTP(assetRR, assetReq)
 	if assetRR.Code != http.StatusOK || assetRR.Body.String() != "png-bytes" {
 		t.Fatalf("GET /api/assets/payload.sig/image.png expected 200 png-bytes, got %d %q", assetRR.Code, assetRR.Body.String())
+	}
+}
+
+func TestGatewayProxiesScheduleTriggerAndOccurrenceSessionToUpstreamWhenReady(t *testing.T) {
+	var upstreamTriggerAuth string
+	var upstreamSessionAuth string
+	var triggerHits int
+	var sessionHits int
+
+	mockUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/t3/environment":
+			_, _ = w.Write([]byte(`{"environmentId":"env-sched-1","serverVersion":"0.0.45"}`))
+		case "/oauth/token":
+			_, _ = w.Write([]byte(`{"access_token":"up-desktop-bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600,"scope":"access:write orchestration:operate orchestration:read"}`))
+		case botvisBasePath + "/schedules/sched-1/trigger":
+			triggerHits++
+			upstreamTriggerAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"occurrence":{"id":"occ-upstream-1","scheduleId":"sched-1","status":"running"},"launched":true}`))
+		case botvisBasePath + "/schedules/occurrences/occ-upstream-1/session":
+			sessionHits++
+			upstreamSessionAuth = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"conversation":{"id":"conv_sched_upstream"},"botId":"bot-default","threadId":"botvis:conv:conv_sched_upstream","created":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockUp.Close()
+
+	sup := upstream.NewSupervisor(upstream.Options{
+		ExternalURL:      mockUp.URL,
+		BootstrapSecret:  "gateway-sched-secret",
+		BaseDir:          t.TempDir(),
+		ReadinessTimeout: 5 * time.Second,
+		PollInterval:     20 * time.Millisecond,
+	})
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start external upstream: %v", err)
+	}
+	defer func() { _ = sup.Stop(context.Background()) }()
+
+	srv, _, authSvc, _, _ := newTestGateway(t, sup)
+	h := srv.Handler()
+	localTok := authSvc.CurrentBootstrapToken()
+
+	// 1. Triggering a schedule while upstream is ready must proxy to upstream (not run Go's AccountBroker).
+	rTrig := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/schedules/sched-1/trigger", localTok, map[string]any{}, nil)
+	if rTrig.Code != http.StatusOK {
+		t.Fatalf("POST schedule trigger expected 200, got %d: %s", rTrig.Code, rTrig.Body.String())
+	}
+	if triggerHits != 1 {
+		t.Fatalf("expected upstream trigger to be called once, got %d", triggerHits)
+	}
+	if !strings.Contains(rTrig.Body.String(), `"occ-upstream-1"`) {
+		t.Fatalf("expected upstream occurrence response, got %s", rTrig.Body.String())
+	}
+	if upstreamTriggerAuth != "Bearer up-desktop-bearer" {
+		t.Fatalf("expected exchanged upstream desktop bearer token, got %q", upstreamTriggerAuth)
+	}
+
+	// 2. Ensuring an occurrence session while upstream is ready must also proxy to upstream.
+	rSess := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/schedules/occurrences/occ-upstream-1/session", localTok, map[string]any{}, nil)
+	if rSess.Code != http.StatusOK {
+		t.Fatalf("POST occurrence session expected 200, got %d: %s", rSess.Code, rSess.Body.String())
+	}
+	if sessionHits != 1 {
+		t.Fatalf("expected upstream session endpoint to be called once, got %d", sessionHits)
+	}
+	if !strings.Contains(rSess.Body.String(), `"conv_sched_upstream"`) {
+		t.Fatalf("expected upstream session response, got %s", rSess.Body.String())
+	}
+	if upstreamSessionAuth != "Bearer up-desktop-bearer" {
+		t.Fatalf("expected exchanged upstream desktop bearer token on session, got %q", upstreamSessionAuth)
 	}
 }

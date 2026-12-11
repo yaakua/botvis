@@ -5,6 +5,11 @@ import type { Conversation, InboxTask, ProjectInstance } from "@botvis/contracts
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import {
+  makeBotSessionNavKey,
+  makeThreadSessionNavKey,
+  pushSessionNavOrigin,
+} from "~/state/sessionNavStack";
 
 import type { BotRosterItem } from "../api.ts";
 import {
@@ -223,11 +228,30 @@ export function BotTasksTab({
                     size="xs"
                     variant="outline"
                     onClick={() => {
+                      const origin = {
+                        kind: "bot" as const,
+                        botId: bot.id,
+                        conversationId: conversations[0]?.id ?? null,
+                        title: bot.name,
+                        ownerKind: "bot" as const,
+                        ownerLabel: bot.name,
+                      };
                       if (sessionTarget.kind === "conversation") {
+                        pushSessionNavOrigin(
+                          origin,
+                          makeBotSessionNavKey(bot.id, sessionTarget.conversationId),
+                        );
                         onOpenConversation?.(sessionTarget.conversationId);
                         return;
                       }
                       if (!primaryEnvironment?.environmentId) return;
+                      pushSessionNavOrigin(
+                        origin,
+                        makeThreadSessionNavKey(
+                          primaryEnvironment.environmentId,
+                          sessionTarget.threadId,
+                        ),
+                      );
                       void navigate({
                         to: "/$environmentId/$threadId",
                         params: {

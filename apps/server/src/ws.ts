@@ -169,6 +169,7 @@ import {
 } from "./orchestration-v2/ThreadStream.ts";
 import {
   buildBoundedThreadProjection,
+  resolveBoundedThreadSnapshotPolicy,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./orchestration-v2/threadHistoryPaging.ts";
@@ -939,6 +940,9 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly snapshotMaxUserTurns?: number;
+    readonly snapshotMaxTurnItems?: number;
+    readonly snapshotMaxEncodedBytes?: number;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
@@ -1015,12 +1019,17 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
+      const boundedPolicy = resolveBoundedThreadSnapshotPolicy({
+        maxUserTurns: input.snapshotMaxUserTurns,
+        maxTurnItems: input.snapshotMaxTurnItems,
+        maxEncodedBytes: input.snapshotMaxEncodedBytes,
+      });
       const snapshot = yield* (
         useBoundedSnapshot
           ? threadManagement.getThreadSnapshotWindow(input.threadId, {
-              rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+              rowLimit: boundedPolicy.maxItems + 2,
               deferWork: input.acceptDeferredWork === true,
-              userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+              userTurnLimit: boundedPolicy.maxUserTurns ?? THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
             })
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
@@ -1040,6 +1049,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             compactTurnItems: input.acceptCompactTurnItems === true,
             dedupeBodies,
             compactIds: input.acceptCompactIds === true,
+            policy: boundedPolicy,
           })
         : (() => {
             const projection = projectThreadProjectionForWire(snapshot.projection);

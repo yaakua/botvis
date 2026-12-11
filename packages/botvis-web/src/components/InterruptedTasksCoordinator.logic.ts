@@ -106,6 +106,9 @@ export function isThreadActiveRuntime(thread: EnvironmentThreadShell): boolean {
 }
 
 function isBotThread(thread: Pick<EnvironmentThreadShell, "id" | "projectId">): boolean {
+  if (thread.id.startsWith("botvis:task:")) {
+    return thread.projectId === BOTVIS_CHAT_PROJECT_ID;
+  }
   return thread.id.startsWith("botvis:") || thread.projectId === BOTVIS_CHAT_PROJECT_ID;
 }
 
@@ -130,8 +133,7 @@ function resolveTaskPresentation(
   const kind: "bot" | "thread" = isBotThread(thread) ? "bot" : "thread";
   const project = projectsByKey.get(`${thread.environmentId}:${thread.projectId}`);
   const title = thread.title.trim() || fallbackTitle;
-  const subtitle =
-    kind === "bot" ? botSubtitle : project?.title?.trim() || undefined;
+  const subtitle = kind === "bot" ? botSubtitle : project?.title?.trim() || undefined;
   return {
     kind,
     title,

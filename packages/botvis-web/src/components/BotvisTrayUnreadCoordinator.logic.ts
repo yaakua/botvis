@@ -50,6 +50,9 @@ function parseSortTimeMs(iso: string | null | undefined): number {
 }
 
 function isBotvisInternalThread(thread: Pick<EnvironmentThreadShell, "id" | "projectId">): boolean {
+  if (thread.id.startsWith("botvis:task:")) {
+    return thread.projectId === BOTVIS_CHAT_PROJECT_ID;
+  }
   return thread.id.startsWith("botvis:") || thread.projectId === BOTVIS_CHAT_PROJECT_ID;
 }
 

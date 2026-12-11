@@ -4,7 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const DEFAULT_API_URL = "https://api.botvis.dev";
+const DEFAULT_API_URL = "https://botvis.dev";
 
 const SKIP_BASENAMES = new Set(["SHA256SUMS.txt", ".DS_Store", "Thumbs.db"]);
 const SKIP_EXTENSIONS = [".sha256", ".sig", ".asc", ".minisig"];
@@ -159,7 +159,10 @@ function detectTargetKey(filename) {
     { key: "win32-arm64", regex: /(?:^|[-_.])(win32|windows|win)[-_](arm64|aarch64)(?:[-_.]|$)/ },
     { key: "linux-x64", regex: /(?:^|[-_.])linux[-_](x64|amd64|x86_64)(?:[-_.]|$)/ },
     { key: "linux-arm64", regex: /(?:^|[-_.])linux[-_](arm64|aarch64)(?:[-_.]|$)/ },
-    { key: "android-universal", regex: /(?:^|[-_.])android(?:[-_](universal|all|release))?(?:[-_.]|$)/ },
+    {
+      key: "android-universal",
+      regex: /(?:^|[-_.])android(?:[-_](universal|all|release))?(?:[-_.]|$)/,
+    },
     { key: "android-arm64", regex: /(?:^|[-_.])android[-_](arm64|aarch64|arm64-v8a)(?:[-_.]|$)/ },
   ];
   for (const entry of patterns) {
@@ -372,7 +375,11 @@ async function main() {
       artifacts,
     });
     NodeFS.mkdirSync(NodePath.dirname(NodePath.resolve(args.outputManifest)), { recursive: true });
-    NodeFS.writeFileSync(args.outputManifest, `${JSON.stringify(staticManifest, null, 2)}\n`, "utf8");
+    NodeFS.writeFileSync(
+      args.outputManifest,
+      `${JSON.stringify(staticManifest, null, 2)}\n`,
+      "utf8",
+    );
     console.log(
       `Wrote static release manifest (${version}, ${artifactKeys.join(", ")}) to ${args.outputManifest}.`,
     );

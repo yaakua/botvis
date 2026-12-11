@@ -104,9 +104,7 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = visibleNavigationTabs(order, hidden, 4).filter(
-    (tab) => tab !== "schedules" && tab !== "projects",
-  );
+  const tabs = visibleNavigationTabs(order, hidden, 4).filter((tab) => tab !== "projects");
   const tabLabels = {
     bots: m(WORKSPACE_TAB_LABELS.bots),
     projects: m(WORKSPACE_TAB_LABELS.projects),

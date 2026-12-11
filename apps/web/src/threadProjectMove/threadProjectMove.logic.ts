@@ -32,13 +32,20 @@ const BUSY_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new Set([
 
 /**
  * Why the server would refuse to move the thread now, or null. Mirrors the orchestrator's
- * `thread.project.move` check: no subagent, no worktree, no queued or live run, no open request.
+ * `thread.project.move` check: no subagent, no git worktree, no queued or live run, no open request.
+ * Scratch ("No project") threads store their per-thread scratch folder in `worktreePath`, which is
+ * not a Git worktree and is cleared on move.
  */
-function threadProjectMoveBlocker(thread: ThreadProjectMoveSubject): string | null {
+function threadProjectMoveBlocker(
+  thread: ThreadProjectMoveSubject,
+  isScratchSource: boolean,
+): string | null {
   if (thread.lineage.relationshipToParent === "subagent") {
     return msg("Subagents stay with their parent");
   }
-  if (thread.worktreePath !== null) return msg("Threads in a worktree cannot move");
+  if (thread.worktreePath !== null && !isScratchSource) {
+    return msg("Threads in a worktree cannot move");
+  }
   if (
     BUSY_STATUSES.has(thread.source.status) ||
     (thread.source.activityRunStatus ?? null) !== null ||
@@ -46,6 +53,19 @@ function threadProjectMoveBlocker(thread: ThreadProjectMoveSubject): string | nu
   )
     return msg("Available when the thread is idle");
   return null;
+}
+
+/** Whether the thread currently belongs to its environment's Scratch ("No project") bucket. */
+export function isThreadInScratchProject(
+  projects: ReadonlyArray<Pick<EnvironmentProject, "environmentId" | "id" | "isScratch">>,
+  thread: Pick<ThreadProjectMoveSubject, "environmentId" | "projectId">,
+): boolean {
+  return projects.some(
+    (project) =>
+      project.environmentId === thread.environmentId &&
+      project.id === thread.projectId &&
+      project.isScratch === true,
+  );
 }
 
 /** The other projects on the thread's own computer, by name, with Scratch last as "No project". */
@@ -83,9 +103,10 @@ export function threadProjectMoveTargets(
 export function threadProjectMoveUnavailableReason(
   thread: ThreadProjectMoveSubject,
   targets: ReadonlyArray<ThreadProjectMoveTarget>,
+  options?: { readonly isScratchSource?: boolean },
 ): string | null {
   return (
-    threadProjectMoveBlocker(thread) ??
+    threadProjectMoveBlocker(thread, options?.isScratchSource === true) ??
     (targets.length === 0 ? msg("No other project on this computer") : null)
   );
 }

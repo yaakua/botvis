@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -48,7 +49,14 @@ const testLayer = Layer.mergeAll(
   ProviderReplayHarness.layerWithRegistry(
     { name: "linked-projects" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: database, runEffectWorker: false },
+    {
+      databaseLayer: database,
+      runEffectWorker: false,
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/work/projects",
+        isScratchProject: (projectId) => Effect.succeed(projectId === scratch),
+      }),
+    },
   ),
 );
 
@@ -56,6 +64,7 @@ const home = ProjectId.make("project-home");
 const docs = ProjectId.make("project-docs");
 const infra = ProjectId.make("project-infra");
 const gone = ProjectId.make("project-gone");
+const scratch = ProjectId.make("project-scratch");
 const now = "2026-01-01T00:00:00.000Z";
 
 const projectEvent = (
@@ -108,7 +117,7 @@ const projectEvent = (
 const seed = (threadId: ThreadId) =>
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
-    for (const projectId of [home, docs, infra, gone]) {
+    for (const projectId of [home, docs, infra, gone, scratch]) {
       yield* projects.apply(projectEvent(projectId, { type: "project.created" }));
     }
     yield* projects.apply(projectEvent(gone, { type: "project.deleted" }));
@@ -300,7 +309,7 @@ it.layer(runtimePolicyLayer)("linked project folders in the runtime policy", (it
   it.effect("grants thread and project links, skipping deleted projects", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectStore.ProjectStoreV2;
-      for (const projectId of [home, docs, infra, gone]) {
+      for (const projectId of [home, docs, infra, gone, scratch]) {
         yield* projects.apply(projectEvent(projectId, { type: "project.created" }));
       }
       yield* projects.apply(
@@ -410,6 +419,33 @@ it.layer(testLayer)("moving a thread to another project", (it) => {
         notes.map((item) => (item.type === "notification" ? [item.runId, item.summary] : [])),
         [[null, "Moved from project-home to project-docs"]],
       );
+    }),
+  );
+
+  it.effect("moves an idle scratch thread with a scratch folder worktreePath and clears it", () =>
+    Effect.gen(function* () {
+      const scratchThread = ThreadId.make("thread:move-scratch");
+      const orchestrator = yield* seed(ThreadId.make("thread:move-scratch-seed"));
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:move-scratch"),
+        threadId: scratchThread,
+        projectId: scratch,
+        title: "Scratch task",
+        modelSelection: { instanceId, model: "gpt-5.1-codex" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: "/work/project-scratch/2026-12-10-233ea307",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const exit = yield* move(scratchThread, docs, "scratch");
+      assert.equal(exit._tag, "Success");
+      const thread = yield* threadOf(scratchThread);
+      assert.equal(thread.projectId, docs);
+      assert.equal(thread.worktreePath, null);
+      assert.equal(thread.branch, null);
     }),
   );
 

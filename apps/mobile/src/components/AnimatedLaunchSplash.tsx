@@ -1,6 +1,6 @@
 import * as SplashScreen from "expo-splash-screen";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet } from "react-native";
 import Animated, {
   Easing,
   cancelAnimation,
@@ -13,6 +13,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from "react-native-reanimated";
+import Svg, { G, Path, Rect } from "react-native-svg";
 
 import { shouldDismissLaunchSplash } from "../features/home/home-launch-splash";
 
@@ -23,8 +24,8 @@ import { shouldDismissLaunchSplash } from "../features/home/home-launch-splash";
 export const LAUNCH_SPLASH_LOGO_SIZE = 120;
 
 /**
- * Short minimum display time so fast cold starts still show the signature blink
- * animation before fading out, mirroring desktop's animated boot logo.
+ * Short minimum display time so fast cold starts still show the signature float
+ * and blink animation before fading out, mirroring desktop's animated boot logo.
  */
 export const MIN_SPLASH_ANIMATION_MS = 850;
 
@@ -38,68 +39,43 @@ export function AnimatedBotvisSplashLogo(props: {
   const reducedMotion = props.reducedMotion ?? false;
 
   const badgeScale = useSharedValue(1);
+  const floatY = useSharedValue(0);
   const eyeOffsetX = useSharedValue(0);
-  const leftEyeScaleY = useSharedValue(1);
-  const rightEyeScaleY = useSharedValue(1);
+  const eyeScaleY = useSharedValue(1);
 
   const cornerRadius = Math.round(size * 0.23);
-  const capsuleWidth = Math.round(size * 0.7);
-  const capsuleHeight = Math.round(size * 0.44);
-  const leftEyeSize = Math.round(size * 0.145 * 2) / 2;
-  const rightEyeWidth = Math.round(size * 0.12 * 2) / 2;
-  const rightEyeHeight = Math.round(size * 0.258 * 2) / 2;
-  const eyeGap = Math.round(size * 0.1);
-  const lookShiftX = size * 0.055;
+  const glanceShiftX = size * 0.032;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the continuous UI-thread Reanimated blink/glance loop mirroring desktop boot-logo.gif
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the continuous UI-thread Reanimated float/glance/blink loop mirroring desktop boot-logo.gif
   useEffect(() => {
     if (reducedMotion) {
       badgeScale.set(1);
+      floatY.set(0);
       eyeOffsetX.set(0);
-      leftEyeScaleY.set(1);
-      rightEyeScaleY.set(1);
+      eyeScaleY.set(1);
       return;
     }
 
+    const floatEase = Easing.inOut(Easing.sin);
     const blinkEase = Easing.inOut(Easing.quad);
     const glanceEase = Easing.inOut(Easing.cubic);
 
-    // 2200ms loop mirroring apps/web/public/boot-logo.gif:
-    // 0-160ms rest -> 160-360ms double blink -> 480-1120ms glance right -> 1280-1760ms right-eye dot wink -> rest
     badgeScale.set(
       withRepeat(
         withSequence(
-          withDelay(160, withTiming(0.982, { duration: 90, easing: blinkEase })),
-          withTiming(1, { duration: 130, easing: Easing.out(Easing.quad) }),
-          withDelay(1820, withTiming(1, { duration: 0 })),
+          withTiming(1.018, { duration: 1200, easing: floatEase }),
+          withTiming(1, { duration: 1200, easing: floatEase }),
         ),
         -1,
         false,
       ),
     );
 
-    leftEyeScaleY.set(
+    floatY.set(
       withRepeat(
         withSequence(
-          withDelay(160, withTiming(0.14, { duration: 85, easing: blinkEase })),
-          withTiming(1, { duration: 115, easing: blinkEase }),
-          withDelay(1840, withTiming(1, { duration: 0 })),
-        ),
-        -1,
-        false,
-      ),
-    );
-
-    rightEyeScaleY.set(
-      withRepeat(
-        withSequence(
-          // Synchronized blink
-          withDelay(160, withTiming(0.12, { duration: 85, easing: blinkEase })),
-          withTiming(1, { duration: 115, easing: blinkEase }),
-          // Signature vermilion-bar wink into a dot and back
-          withDelay(920, withTiming(0.46, { duration: 180, easing: glanceEase })),
-          withDelay(120, withTiming(1, { duration: 180, easing: glanceEase })),
-          withDelay(440, withTiming(1, { duration: 0 })),
+          withTiming(-size * 0.028, { duration: 1200, easing: floatEase }),
+          withTiming(size * 0.02, { duration: 1200, easing: floatEase }),
         ),
         -1,
         false,
@@ -109,9 +85,21 @@ export function AnimatedBotvisSplashLogo(props: {
     eyeOffsetX.set(
       withRepeat(
         withSequence(
-          withDelay(480, withTiming(lookShiftX, { duration: 220, easing: glanceEase })),
-          withDelay(200, withTiming(0, { duration: 220, easing: glanceEase })),
-          withDelay(1080, withTiming(0, { duration: 0 })),
+          withDelay(460, withTiming(glanceShiftX, { duration: 240, easing: glanceEase })),
+          withDelay(520, withTiming(0, { duration: 260, easing: glanceEase })),
+          withDelay(920, withTiming(0, { duration: 0 })),
+        ),
+        -1,
+        false,
+      ),
+    );
+
+    eyeScaleY.set(
+      withRepeat(
+        withSequence(
+          withDelay(820, withTiming(0.14, { duration: 85, easing: blinkEase })),
+          withTiming(1, { duration: 115, easing: blinkEase }),
+          withDelay(1380, withTiming(1, { duration: 0 })),
         ),
         -1,
         false,
@@ -120,26 +108,22 @@ export function AnimatedBotvisSplashLogo(props: {
 
     return () => {
       cancelAnimation(badgeScale);
+      cancelAnimation(floatY);
       cancelAnimation(eyeOffsetX);
-      cancelAnimation(leftEyeScaleY);
-      cancelAnimation(rightEyeScaleY);
+      cancelAnimation(eyeScaleY);
     };
-  }, [badgeScale, eyeOffsetX, leftEyeScaleY, lookShiftX, reducedMotion, rightEyeScaleY]);
+  }, [badgeScale, eyeOffsetX, eyeScaleY, floatY, glanceShiftX, reducedMotion, size]);
 
   const badgeAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: badgeScale.value }],
   }));
 
-  const eyesRowAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: eyeOffsetX.value }],
+  const jellyfishAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: floatY.value }],
   }));
 
-  const leftEyeAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: leftEyeScaleY.value }],
-  }));
-
-  const rightEyeAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: rightEyeScaleY.value }],
+  const eyesAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: eyeOffsetX.value }, { scaleY: eyeScaleY.value }],
   }));
 
   return (
@@ -156,41 +140,36 @@ export function AnimatedBotvisSplashLogo(props: {
         badgeAnimatedStyle,
       ]}
     >
-      <View
-        style={[
-          styles.capsule,
-          {
-            width: capsuleWidth,
-            height: capsuleHeight,
-            borderRadius: capsuleHeight / 2,
-          },
-        ]}
-      >
-        <Animated.View style={[styles.eyesRow, { gap: eyeGap }, eyesRowAnimatedStyle]}>
-          <Animated.View
-            style={[
-              styles.leftEye,
-              {
-                width: leftEyeSize,
-                height: leftEyeSize,
-                borderRadius: leftEyeSize / 2,
-              },
-              leftEyeAnimatedStyle,
-            ]}
-          />
-          <Animated.View
-            style={[
-              styles.rightEye,
-              {
-                width: rightEyeWidth,
-                height: rightEyeHeight,
-                borderRadius: rightEyeWidth / 2,
-              },
-              rightEyeAnimatedStyle,
-            ]}
-          />
+      <Animated.View style={[{ width: size, height: size }, jellyfishAnimatedStyle]}>
+        <Svg width={size} height={size} viewBox="0 0 1024 1024">
+          <G transform="translate(8, 12)">
+            <Rect x="330.5" y="585" width="89" height="195" rx="44.5" fill="#F8A52A" />
+            <Rect x="465.5" y="579" width="89" height="253" rx="44.5" fill="#EF6548" />
+            <Rect x="600.5" y="552" width="89" height="195" rx="44.5" fill="#D03B1C" />
+            <G transform="rotate(-8.2, 505, 380)">
+              <Path
+                d="M 220 426 C 220 264 345 155 505 155 C 665 155 790 264 790 426 C 790 492 668 540 505 540 C 342 540 220 492 220 426 Z"
+                fill="#ED9821"
+              />
+              <Path
+                d="M 220 400 C 220 250 345 155 505 155 C 665 155 790 250 790 400 C 790 452 668 488 505 488 C 342 488 220 452 220 400 Z"
+                fill="#CE3A1C"
+              />
+            </G>
+          </G>
+        </Svg>
+        <Animated.View
+          pointerEvents="none"
+          style={[{ position: "absolute", inset: 0, width: size, height: size }, eyesAnimatedStyle]}
+        >
+          <Svg width={size} height={size} viewBox="0 0 1024 1024">
+            <G transform="translate(8, 12) rotate(-8.2, 505, 380)">
+              <Rect x="429" y="317" width="46" height="90" rx="23" fill="#171719" />
+              <Rect x="533" y="315" width="46" height="90" rx="23" fill="#171719" />
+            </G>
+          </Svg>
         </Animated.View>
-      </View>
+      </Animated.View>
     </Animated.View>
   );
 }
@@ -310,36 +289,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   badge: {
-    backgroundColor: "#17171A",
+    backgroundColor: "#F5F1E9",
+    borderColor: "#E2DACB",
+    borderWidth: 1,
     borderCurve: "continuous",
     overflow: "hidden",
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#000000",
     shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.16,
+    shadowOpacity: 0.14,
     shadowRadius: 20,
     elevation: 6,
-  },
-  capsule: {
-    backgroundColor: "#F6F5F0",
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.28,
-    shadowRadius: 6,
-    elevation: 4,
-  },
-  eyesRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  leftEye: {
-    backgroundColor: "#171719",
-  },
-  rightEye: {
-    backgroundColor: "#FF4F24",
   },
 });

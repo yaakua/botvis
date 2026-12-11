@@ -319,6 +319,26 @@ func (s *Server) requireControlPlane(w http.ResponseWriter) bool {
 	return true
 }
 
+// proxyToUpstreamWithAuth forwards the request to the upstream Node server when it is ready.
+// If the caller authenticated via Go's local auth rather than an upstream Bearer token, it
+// attaches a desktop Bearer token exchanged with upstream so upstream accepts the request.
+func (s *Server) proxyToUpstreamWithAuth(w http.ResponseWriter, r *http.Request) bool {
+	if s.upstream == nil || !s.upstream.IsReady() {
+		return false
+	}
+	req := r
+	if p, ok := auth.PrincipalFromContext(r.Context()); !ok || p.Method != "upstream-bearer-token" {
+		if tok, err := s.upstream.ExchangeDesktopBearerToken(r.Context()); err == nil && tok != "" {
+			cloned := r.Clone(r.Context())
+			cloned.Header = r.Header.Clone()
+			cloned.Header.Set("Authorization", "Bearer "+tok)
+			req = cloned
+		}
+	}
+	s.upstream.ReverseProxy().ServeHTTP(w, req)
+	return true
+}
+
 func idempotencyKeyFromRequest(r *http.Request) string {
 	if k := strings.TrimSpace(r.Header.Get("Idempotency-Key")); k != "" {
 		return k

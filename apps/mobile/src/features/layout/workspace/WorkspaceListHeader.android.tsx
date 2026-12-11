@@ -64,8 +64,11 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     <AppBar
       title={props.accessibilityLabel}
       titleContent={
-        activeTab === "threads" ? (
-          <BotsHeaderControls mode="sessions" onOpenEnvironments={props.onOpenEnvironments} />
+        activeTab === "threads" || activeTab === "schedules" ? (
+          <BotsHeaderControls
+            mode={activeTab === "schedules" ? "schedules" : "sessions"}
+            onOpenEnvironments={props.onOpenEnvironments}
+          />
         ) : (
           <WorkspaceBrandTitle
             accessibilityLabel={props.accessibilityLabel}

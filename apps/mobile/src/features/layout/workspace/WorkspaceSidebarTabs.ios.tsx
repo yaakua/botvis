@@ -46,8 +46,8 @@ export function WorkspaceSidebarTabs(props: {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const tabs = visibleNavigationTabs(order, hidden)
-    .filter((tab) => tab !== "schedules" && tab !== "projects")
-    .slice(0, 2);
+    .filter((tab) => tab !== "projects")
+    .slice(0, 3);
   const tabLabels = {
     bots: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.bots), tabBadges.bots, t),
     projects: formatTabBadgeAccessibilityLabel(

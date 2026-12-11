@@ -474,7 +474,7 @@ it.effect(
 );
 
 it.effect(
-  "defaults backendUrl to https://api.botvis.dev in packaged builds unless BOTVIS_BACKEND_URL is explicitly set",
+  "defaults backendUrl to https://botvis.dev in packaged builds unless BOTVIS_BACKEND_URL is explicitly set",
   () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW);

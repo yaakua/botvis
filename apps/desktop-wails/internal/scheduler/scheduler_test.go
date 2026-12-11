@@ -678,4 +678,127 @@ func TestScheduleTriggerDispatchesExecutionAndUpdatesOccurrenceStatus(t *testing
 	if failedOcc == nil || failedOcc.Status != "failed" || failedOcc.Error == nil || !strings.Contains(*failedOcc.Error, "provider unavailable") {
 		t.Fatalf("expected failed occurrence with error, got %+v", failedOcc)
 	}
+
+	// 4. Retrying the failed occurrence in-place reuses the same occurrence ID & root task without adding a new row.
+	beforeCount := len(occs)
+	mu.Lock()
+	execErr = nil
+	currentNow = time.Date(2026, 5, 1, 12, 2, 0, 0, time.UTC)
+	mu.Unlock()
+
+	retried, err := svc.TriggerSchedule(ctx, sched.ID, domain.TriggerScheduleInput{
+		OccurrenceID: failedOcc.ID,
+	})
+	if err != nil {
+		t.Fatalf("TriggerSchedule in-place retry: %v", err)
+	}
+	svc.Stop()
+
+	if retried.Occurrence.ID != failedOcc.ID {
+		t.Fatalf("expected in-place retry to keep occurrence id %q, got %q", failedOcc.ID, retried.Occurrence.ID)
+	}
+	if retried.RootTask == nil || retried.RootTask.ID != failedOcc.RootTaskID {
+		t.Fatalf("expected in-place retry to reuse root task %q, got %+v", failedOcc.RootTaskID, retried.RootTask)
+	}
+	occsAfter, err := svc.ListScheduleOccurrences(ctx, sched.ID, 10)
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrences after retry: %v", err)
+	}
+	if len(occsAfter) != beforeCount {
+		t.Fatalf("expected occurrence count %d unchanged after retry, got %d", beforeCount, len(occsAfter))
+	}
+}
+
+func TestSchedulerSkipBackgroundTickDefersWhenUpstreamOwnsSchedules(t *testing.T) {
+	st := openSchedulerTestStore(t)
+	inboxSvc := inbox.NewService(st)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	currentNow := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return currentNow
+	}
+
+	var skip atomic.Bool
+	skip.Store(true)
+
+	checked := make(chan struct{}, 8)
+	triggered := make(chan struct{}, 4)
+
+	svc := NewService(
+		st,
+		inboxSvc,
+		WithClock(nowFn),
+		WithPollInterval(10*time.Millisecond),
+		WithSkipBackgroundTick(func() bool {
+			select {
+			case checked <- struct{}{}:
+			default:
+			}
+			return skip.Load()
+		}),
+		WithOnTriggered(func(context.Context, domain.TriggerScheduleResult) {
+			select {
+			case triggered <- struct{}{}:
+			default:
+			}
+		}),
+	)
+
+	enabled := true
+	sched, err := svc.CreateSchedule(ctx, domain.CreateScheduleInput{
+		Name:           "Upstream-owned hourly monitor",
+		PromptTemplate: "Check latency",
+		Cron:           "0 * * * *",
+		Timezone:       "UTC",
+		Enabled:        &enabled,
+		BotID:          "bot-default",
+	})
+	if err != nil {
+		t.Fatalf("CreateSchedule: %v", err)
+	}
+
+	// Advance clock past nextRunAt so the schedule is due.
+	mu.Lock()
+	currentNow = time.Date(2026, 5, 1, 11, 5, 0, 0, time.UTC)
+	mu.Unlock()
+
+	svc.Start(ctx)
+	defer svc.Stop()
+
+	// Wait for at least two background ticks while skip=true.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-checked:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for background tick check")
+		}
+	}
+
+	occs, err := svc.ListScheduleOccurrences(ctx, sched.ID, 10)
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrences: %v", err)
+	}
+	if len(occs) != 0 {
+		t.Fatalf("expected 0 occurrences while skipBackgroundTick=true, got %d", len(occs))
+	}
+
+	// Once upstream is no longer active (skip=false), the Go background loop takes over.
+	skip.Store(false)
+	select {
+	case <-triggered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Go scheduler to trigger after skipBackgroundTick=false")
+	}
+
+	occs, err = svc.ListScheduleOccurrences(ctx, sched.ID, 10)
+	if err != nil {
+		t.Fatalf("ListScheduleOccurrences after resume: %v", err)
+	}
+	if len(occs) != 1 {
+		t.Fatalf("expected 1 occurrence after skipBackgroundTick=false, got %d", len(occs))
+	}
 }

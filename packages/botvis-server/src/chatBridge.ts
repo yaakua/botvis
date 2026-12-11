@@ -1802,6 +1802,55 @@ export const reconcileStaleBotvisChatMessages = Effect.fn("BotvisChatBridge.reco
 
 const IN_FLIGHT_CHAT_STATUSES = new Set(["pending", "streaming", "thinking"]);
 
+const ACTIVE_HOST_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
+function hasActiveOrchestratorRun(cp: BotvisControlPlane, taskId: string): boolean {
+  return cp.orchestrator
+    .listRuns({ taskId })
+    .some((r) => r.status === "running" || r.status === "queued" || r.status === "paused");
+}
+
+function listTasksTargetingConversation(cp: BotvisControlPlane, conversationId: string): Task[] {
+  return cp.store.inbox
+    .listTasks({ limit: 200 })
+    .filter((t) => {
+      const targetConvId =
+        typeof t.metadata?.targetConversationId === "string"
+          ? t.metadata.targetConversationId.trim()
+          : "";
+      return targetConvId === conversationId;
+    })
+    .toSorted((a, b) => {
+      const byCreated = b.createdAt.localeCompare(a.createdAt);
+      if (byCreated !== 0) return byCreated;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+}
+
+function findSyncableTaskForConversation(
+  cp: BotvisControlPlane,
+  conversationId: string,
+): Task | null {
+  const targeting = listTasksTargetingConversation(cp, conversationId);
+  if (targeting.length === 0) return null;
+
+  const active = targeting.find(
+    (t) =>
+      (t.status === "in_progress" || t.status === "queued") && !hasActiveOrchestratorRun(cp, t.id),
+  );
+  if (active) return active;
+
+  const latest = targeting[0];
+  if (
+    latest &&
+    (latest.status === "failed" || latest.status === "cancelled") &&
+    !hasActiveOrchestratorRun(cp, latest.id)
+  ) {
+    return latest;
+  }
+  return null;
+}
+
 function reconcileTaskFromSingleSession(
   cp: BotvisControlPlane,
   taskId: string,
@@ -1809,12 +1858,15 @@ function reconcileTaskFromSingleSession(
   reason: string,
   summary?: string,
   error?: string,
+  extraMeta?: Record<string, unknown>,
 ): Task | null {
-  const patch: Record<string, unknown> = {};
+  const patch: Record<string, unknown> = { ...extraMeta };
   if (summary && summary.trim().length > 0) {
     patch.resultSummary = summary.trim().slice(0, 240);
   }
-  if (error) {
+  if (targetStatus === "done") {
+    patch.error = null;
+  } else if (error) {
     patch.error = error;
   }
   if (Object.keys(patch).length > 0) {
@@ -1828,9 +1880,10 @@ function reconcileTaskFromSingleSession(
 }
 
 /**
- * Checks whether an active (`in_progress` / `queued`) task's underlying conversation
- * or host thread has already reached a terminal state, and reconciles the task status
- * if a completion/failure callback was missed (e.g., after a restart or disconnect).
+ * Checks whether an active (`in_progress` / `queued`) or retryable (`failed` / `cancelled`)
+ * task's underlying conversation or host thread has reached a newer state, and reconciles
+ * the task status if a completion/failure callback was missed or the user manually retried
+ * inside the dispatched session.
  */
 export const reconcileBotvisTaskStatus = Effect.fn("BotvisChatBridge.reconcileTaskStatus")(
   function* (cp: BotvisControlPlane, taskId: string) {
@@ -1838,15 +1891,17 @@ export const reconcileBotvisTaskStatus = Effect.fn("BotvisChatBridge.reconcileTa
     if (!task) {
       return { reconciled: false, task: null as Task | null };
     }
-    if (task.status !== "in_progress" && task.status !== "queued") {
+    if (
+      task.status !== "in_progress" &&
+      task.status !== "queued" &&
+      task.status !== "failed" &&
+      task.status !== "cancelled"
+    ) {
       return { reconciled: false, task };
     }
 
     // Do not override tasks with an actively managed orchestrator run.
-    const activeRuns = cp.orchestrator
-      .listRuns({ taskId })
-      .filter((r) => r.status === "running" || r.status === "queued" || r.status === "paused");
-    if (activeRuns.length > 0) {
+    if (hasActiveOrchestratorRun(cp, taskId)) {
       return { reconciled: false, task };
     }
 
@@ -1854,7 +1909,12 @@ export const reconcileBotvisTaskStatus = Effect.fn("BotvisChatBridge.reconcileTa
     const children = cp.store.inbox.listTasks({ parentTaskId: task.id, limit: 200 });
     if (children.length > 0) {
       for (const child of children) {
-        if (child.status === "in_progress" || child.status === "queued") {
+        if (
+          child.status === "in_progress" ||
+          child.status === "queued" ||
+          child.status === "failed" ||
+          child.status === "cancelled"
+        ) {
           yield* reconcileSingleTaskSession(cp, child);
         }
       }
@@ -1872,6 +1932,7 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
   task: Task,
 ) {
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  const isTerminalRetryable = task.status === "failed" || task.status === "cancelled";
   const targetConversationId =
     typeof task.metadata?.targetConversationId === "string" &&
     task.metadata.targetConversationId.trim().length > 0
@@ -1884,6 +1945,101 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
     const botMessages = messages.filter((m) => m.senderType !== "user");
     const taskReply =
       [...botMessages].reverse().find((m) => m.taskId === task.id) ?? botMessages.at(-1) ?? null;
+
+    if (isTerminalRetryable) {
+      // Only reconcile a failed/cancelled task when it is still the latest task targeting this conversation.
+      if (listTasksTargetingConversation(cp, targetConversationId)[0]?.id !== task.id) {
+        return { reconciled: false, task };
+      }
+
+      const taskUpdatedMs = Date.parse(task.updatedAt);
+      const newerCompletedMsg = [...botMessages].reverse().find((m) => {
+        if (m.id === taskReply?.id && m.metadata?.status === "failed") return false;
+        const rawStatus = typeof m.metadata?.status === "string" ? m.metadata.status : null;
+        if (rawStatus === "failed" || rawStatus === "cancelled") return false;
+        if (rawStatus && IN_FLIGHT_CHAT_STATUSES.has(rawStatus)) return false;
+        const msgTimeMs = Date.parse(m.createdAt);
+        const isAfterTask =
+          Number.isFinite(msgTimeMs) && Number.isFinite(taskUpdatedMs) && msgTimeMs > taskUpdatedMs;
+        if (!isAfterTask) return false;
+        return rawStatus === "completed" || (m.content ?? "").trim().length > 0;
+      });
+
+      if (newerCompletedMsg) {
+        const updated = reconcileTaskFromSingleSession(
+          cp,
+          task.id,
+          "done",
+          "Reconciled from manually retried session",
+          (newerCompletedMsg.content ?? "").trim(),
+          undefined,
+          typeof newerCompletedMsg.runId === "string" && newerCompletedMsg.runId
+            ? { runId: newerCompletedMsg.runId }
+            : undefined,
+        );
+        return { reconciled: updated?.status !== task.status, task: updated };
+      }
+
+      const rawThreadId =
+        typeof taskReply?.metadata?.threadId === "string"
+          ? taskReply.metadata.threadId
+          : typeof task.metadata?.threadId === "string"
+            ? task.metadata.threadId
+            : `botvis:conv:${targetConversationId}`;
+      const prevRunId =
+        taskReply?.runId ??
+        (typeof taskReply?.metadata?.runId === "string" ? taskReply.metadata.runId : null) ??
+        (typeof task.metadata?.runId === "string" ? task.metadata.runId : null);
+
+      if (Option.isSome(threadsOpt) && rawThreadId) {
+        const records = yield* threadsOpt.value
+          .getThreadRecords(ThreadId.make(rawThreadId), ["messages", "runs"])
+          .pipe(Effect.orElseSucceed(() => null));
+        const latestRun = records?.runs.at(-1) ?? null;
+        if (records && latestRun) {
+          const prevIdx = prevRunId
+            ? records.runs.findIndex((r) => String(r.id) === prevRunId)
+            : -1;
+          const isNewerRun = prevRunId
+            ? String(latestRun.id) !== prevRunId &&
+              (prevIdx < 0 || records.runs.length - 1 > prevIdx)
+            : true;
+          if (isNewerRun && latestRun.status === "completed") {
+            const runMessages = records.messages.filter(
+              (m) => m.role === "assistant" && m.runId === latestRun.id && m.text.trim().length > 0,
+            );
+            const finalText = runMessages
+              .map((m) => m.text)
+              .join("\n\n")
+              .trim();
+            const updated = reconcileTaskFromSingleSession(
+              cp,
+              task.id,
+              "done",
+              "Reconciled from manually retried host thread",
+              finalText,
+              undefined,
+              { threadId: rawThreadId, runId: String(latestRun.id) },
+            );
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+          if (isNewerRun && ACTIVE_HOST_RUN_STATUSES.has(latestRun.status)) {
+            patchTaskMetadata(cp, task.id, {
+              threadId: rawThreadId,
+              runId: String(latestRun.id),
+              error: null,
+            });
+            const updated = safeTransitionTaskStatus(cp, task.id, "in_progress");
+            if (updated?.parentTaskId) {
+              syncParentPortfolioTaskStatus(cp, updated.parentTaskId);
+            }
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+        }
+      }
+
+      return { reconciled: false, task };
+    }
 
     if (taskReply) {
       if (activeChatTurns.has(taskReply.id)) {
@@ -2046,9 +2202,48 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
         typeof task.metadata?.runId === "string" && task.metadata.runId.trim().length > 0
           ? task.metadata.runId.trim()
           : null;
+      const latestRun = records.runs.at(-1) ?? null;
+
+      if (isTerminalRetryable) {
+        if (latestRun && (!rawRunId || String(latestRun.id) !== rawRunId)) {
+          if (latestRun.status === "completed") {
+            const runMessages = records.messages.filter(
+              (m) => m.role === "assistant" && m.runId === latestRun.id && m.text.trim().length > 0,
+            );
+            const summary = runMessages
+              .map((m) => m.text.trim())
+              .join("\n")
+              .slice(0, 240);
+            const updated = reconcileTaskFromSingleSession(
+              cp,
+              task.id,
+              "done",
+              "Reconciled from manually retried host thread",
+              summary,
+              undefined,
+              { threadId: rawThreadId, runId: String(latestRun.id) },
+            );
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+          if (ACTIVE_HOST_RUN_STATUSES.has(latestRun.status)) {
+            patchTaskMetadata(cp, task.id, {
+              threadId: rawThreadId,
+              runId: String(latestRun.id),
+              error: null,
+            });
+            const updated = safeTransitionTaskStatus(cp, task.id, "in_progress");
+            if (updated?.parentTaskId) {
+              syncParentPortfolioTaskStatus(cp, updated.parentTaskId);
+            }
+            return { reconciled: updated?.status !== task.status, task: updated };
+          }
+        }
+        return { reconciled: false, task };
+      }
+
       const matchingRun = rawRunId
         ? (records.runs.find((r) => String(r.id) === rawRunId) ?? null)
-        : (records.runs.at(-1) ?? null);
+        : latestRun;
 
       if (matchingRun && matchingRun.status === "completed") {
         const runMessages = records.messages.filter(
@@ -2104,6 +2299,8 @@ export const reconcileBotvisTasksForConversation = Effect.fn(
   const candidates = [
     ...cp.store.inbox.listTasks({ status: "in_progress", limit: 200 }),
     ...cp.store.inbox.listTasks({ status: "queued", limit: 200 }),
+    ...cp.store.inbox.listTasks({ status: "failed", limit: 200 }),
+    ...cp.store.inbox.listTasks({ status: "cancelled", limit: 200 }),
   ].filter(
     (t) =>
       t.sourceConversationId === conversationId ||
@@ -2330,7 +2527,20 @@ export function safeTransitionTaskStatus(
       return existing;
     }
 
-    // Follow TASK_TRANSITIONS: queued -> in_progress -> to_verify -> done (or failed)
+    // Follow TASK_TRANSITIONS:
+    // Reopenable/terminal states step through queued -> in_progress -> to_verify -> done (or failed).
+    if (
+      (nextStatus === "in_progress" || nextStatus === "done" || nextStatus === "failed") &&
+      (existing.status === "idea" ||
+        existing.status === "needs_user" ||
+        existing.status === "approval" ||
+        existing.status === "blocked" ||
+        existing.status === "failed" ||
+        existing.status === "cancelled" ||
+        existing.status === "done")
+    ) {
+      existing = cp.store.inbox.updateTaskStatus(taskId, "queued");
+    }
     if (nextStatus === "done") {
       if (existing.status === "queued") {
         existing = cp.store.inbox.updateTaskStatus(taskId, "in_progress");
@@ -2622,6 +2832,8 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
           finalRun.status === "cancelled" ||
           finalRun.status === "interrupted"))
     ) {
+      const terminalStatus =
+        !waitResult.timedOut && finalRun?.status === "cancelled" ? "cancelled" : "failed";
       patchTaskMetadata(input.cp, input.task.id, {
         ...(summary ? { resultSummary: summary } : {}),
         error: waitResult.timedOut ? "timeout" : (finalRun?.status ?? "failed"),
@@ -2629,7 +2841,7 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
       safeTransitionTaskStatus(
         input.cp,
         input.task.id,
-        "failed",
+        terminalStatus,
         waitResult.timedOut ? "Session timed out" : `Session ${finalRun?.status ?? "failed"}`,
       );
     } else {
@@ -3314,6 +3526,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
   readonly occurrence: ScheduleOccurrence;
   readonly rootTask: Task;
   readonly childTasks: ReadonlyArray<Task>;
+  readonly conversationId?: string | undefined;
 }) {
   const hasRuntime = yield* hasHostChatRuntime;
   if (!hasRuntime) return false;
@@ -3331,7 +3544,15 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     .filter((proj): proj is ProjectInstance => Boolean(proj && proj.status === "active"));
 
   const reportConversationId = resolveScheduleReportConversationId(cp, schedule);
-  const childConversationId = buildScheduleChildConversationId(rootTask.id);
+  const existingTargetConvId =
+    typeof rootTask.metadata?.targetConversationId === "string" &&
+    rootTask.metadata.targetConversationId.trim().length > 0
+      ? rootTask.metadata.targetConversationId.trim()
+      : null;
+  const childConversationId =
+    input.conversationId?.trim() ||
+    existingTargetConvId ||
+    buildScheduleChildConversationId(rootTask.id);
   const childTitle = `${schedule.name} · ${formatScheduleRunStamp(occurrence.scheduledAt)}`;
   cp.store.inbox.createConversation({
     id: childConversationId,
@@ -3446,6 +3667,16 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
   if (!launched) {
     activeScheduleTaskIds.delete(rootTask.id);
     const errMsg = "No available model provider configured to run schedule";
+    cp.store.inbox.updateConversationMessage(pendingReply.id, {
+      content: errMsg,
+      metadata: {
+        status: "error",
+        scheduleId: schedule.id,
+        occurrenceId: occurrence.id,
+        reportConversationId,
+        error: errMsg,
+      },
+    });
     patchTaskMetadata(cp, rootTask.id, { error: errMsg });
     postScheduleOutcomeReminder({
       cp,
@@ -3460,6 +3691,153 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     safeTransitionTaskStatus(cp, rootTask.id, "failed", errMsg);
   }
   return launched;
+});
+
+function buildOccurrenceOutcomeMessageContent(input: {
+  readonly scheduleName: string;
+  readonly occurrence: ScheduleOccurrence;
+  readonly rootTask: Task | null;
+}): string {
+  const { scheduleName, occurrence, rootTask } = input;
+  const resultSummary =
+    typeof rootTask?.metadata?.resultSummary === "string"
+      ? rootTask.metadata.resultSummary.trim()
+      : "";
+  const errorText =
+    occurrence.error?.trim() ||
+    (typeof rootTask?.metadata?.error === "string" ? rootTask.metadata.error.trim() : "") ||
+    "";
+
+  if (occurrence.status === "failed") {
+    const parts = [
+      `定时任务「${scheduleName}」执行失败。`,
+      errorText ? `失败原因：${errorText}` : "",
+      resultSummary ? `摘要：${resultSummary}` : "",
+    ].filter(Boolean);
+    return parts.join("\n\n");
+  }
+  if (occurrence.status === "skipped") {
+    return errorText
+      ? `本次定时任务「${scheduleName}」已跳过：${errorText}`
+      : `本次定时任务「${scheduleName}」已跳过。`;
+  }
+  if (occurrence.status === "completed") {
+    if (resultSummary) return resultSummary;
+    if (occurrence.contextSummary?.trim()) return occurrence.contextSummary.trim();
+    return `定时任务「${scheduleName}」已执行完成。`;
+  }
+  if (occurrence.status === "pending") {
+    return `定时任务「${scheduleName}」排队等待执行中…`;
+  }
+  return `定时任务「${scheduleName}」正在执行中…`;
+}
+
+export const ensureScheduleOccurrenceSession = Effect.fn(
+  "BotvisChatBridge.ensureScheduleOccurrenceSession",
+)(function* (cp: BotvisControlPlane, occurrenceId: string) {
+  const occurrence = cp.store.schedules.getScheduleOccurrence(occurrenceId);
+  if (!occurrence) {
+    return null;
+  }
+  const schedule = cp.store.schedules.getSchedule(occurrence.scheduleId);
+  const rootTask = occurrence.rootTaskId ? cp.store.inbox.getTask(occurrence.rootTaskId) : null;
+  const botId = occurrence.botId ?? schedule?.botId ?? rootTask?.assignedBotId ?? "bot-default";
+  const scheduleName =
+    schedule?.name ?? rootTask?.title.replace(/^\[Schedule\]\s*/i, "") ?? occurrence.scheduleId;
+
+  const existingConversations = cp.store.inbox.listConversations();
+  const recordedTargetConvId =
+    typeof rootTask?.metadata?.targetConversationId === "string" &&
+    rootTask.metadata.targetConversationId.trim().length > 0
+      ? rootTask.metadata.targetConversationId.trim()
+      : null;
+
+  let conversation =
+    (recordedTargetConvId
+      ? existingConversations.find((c) => c.id === recordedTargetConvId)
+      : undefined) ?? null;
+
+  const targetConvId =
+    conversation?.id ??
+    (occurrence.rootTaskId
+      ? buildScheduleChildConversationId(occurrence.rootTaskId)
+      : `${SCHEDULE_CHILD_CONVERSATION_PREFIX}occ_${occurrence.id}`);
+
+  if (!conversation) {
+    conversation = existingConversations.find((c) => c.id === targetConvId) ?? null;
+  }
+
+  let created = false;
+  if (!conversation) {
+    const title = `${scheduleName} · ${formatScheduleRunStamp(occurrence.scheduledAt)}`;
+    conversation = cp.store.inbox.createConversation({
+      id: targetConvId,
+      title,
+      scope: "bot",
+      botId,
+    });
+    created = true;
+  }
+
+  const existingMessages = cp.store.inbox.listConversationMessages(conversation.id, 10);
+  if (existingMessages.length === 0) {
+    const promptBody =
+      schedule?.promptTemplate.trim() || rootTask?.description?.trim() || scheduleName;
+    cp.store.inbox.addConversationMessage({
+      conversationId: conversation.id,
+      senderType: "user",
+      senderId: "local-user",
+      taskId: rootTask?.id,
+      kind: "text",
+      content: promptBody,
+      metadata: {
+        scheduleId: occurrence.scheduleId,
+        scheduleName,
+        occurrenceId: occurrence.id,
+        source: "schedule",
+      },
+    });
+    cp.store.inbox.addConversationMessage({
+      conversationId: conversation.id,
+      senderType: "bot",
+      senderId: botId,
+      taskId: rootTask?.id,
+      kind: "text",
+      content: buildOccurrenceOutcomeMessageContent({ scheduleName, occurrence, rootTask }),
+      metadata: {
+        status: occurrence.status === "failed" ? "error" : occurrence.status,
+        scheduleId: occurrence.scheduleId,
+        scheduleName,
+        occurrenceId: occurrence.id,
+        ...(occurrence.error ? { error: occurrence.error } : {}),
+      },
+    });
+  }
+
+  if (rootTask) {
+    patchTaskMetadata(cp, rootTask.id, {
+      targetConversationId: conversation.id,
+      threadId: `botvis:conv:${conversation.id}`,
+    });
+  }
+
+  const hasRuntime = yield* hasHostChatRuntime;
+  let threadId = `botvis:conv:${conversation.id}`;
+  if (hasRuntime) {
+    const ensured = yield* ensureBotvisConversationThread(cp, conversation.id).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (ensured?.threadId) {
+      threadId = ensured.threadId;
+    }
+  }
+
+  return {
+    conversation,
+    botId,
+    threadId,
+    created,
+  };
 });
 
 const BOTVIS_SCHEDULE_TICK_MS = 30_000;
@@ -3801,6 +4179,7 @@ interface WatchedHostRunState {
   readonly botId: string;
   readonly tracker: BotChatProcessTracker;
   hostAssistantMessageId: string | null;
+  syncedTaskId: string | null | undefined;
   lastText: string;
   lastBroadcastAt: number;
   status: "queued" | "streaming" | "completed" | "failed" | "cancelled";
@@ -3881,6 +4260,7 @@ function ensureWatchedHostRun(
     botId: input.botId,
     tracker,
     hostAssistantMessageId: null,
+    syncedTaskId: undefined,
     lastText: existingRow?.content ?? "",
     lastBroadcastAt: 0,
     status: input.initialStatus,
@@ -3942,6 +4322,107 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
   }
 });
 
+const extractBotvisTaskIdFromHostThreadId = (threadIdStr: string): string | null => {
+  if (!threadIdStr.startsWith("botvis:task:")) return null;
+  const rest = threadIdStr.slice("botvis:task:".length).trim();
+  if (!rest) return null;
+  const colonIdx = rest.indexOf(":");
+  const taskId = colonIdx >= 0 ? rest.slice(0, colonIdx).trim() : rest;
+  return taskId.length > 0 ? taskId : null;
+};
+
+const syncWatchedBotvisTaskRunEvent = Effect.fn("BotvisChatBridge.syncWatchedTaskRunEvent")(
+  function* (
+    cp: BotvisControlPlane,
+    threads: (typeof ThreadManagementService)["Service"],
+    taskId: string,
+    threadIdStr: string,
+    event: OrchestrationV2DomainEvent,
+  ) {
+    if (event.type !== "run.created" && event.type !== "run.updated") return;
+    const task = cp.store.inbox.getTask(taskId);
+    if (!task) return;
+
+    const run = event.payload;
+    const runIdStr = String(run.id);
+
+    if (
+      run.status === "preparing" ||
+      run.status === "queued" ||
+      run.status === "starting" ||
+      run.status === "running" ||
+      run.status === "waiting"
+    ) {
+      const metadataChanged =
+        task.metadata?.threadId !== threadIdStr ||
+        task.metadata?.runId !== runIdStr ||
+        (task.metadata?.error !== undefined && task.metadata?.error !== null);
+      if (metadataChanged) {
+        patchTaskMetadata(cp, task.id, {
+          threadId: threadIdStr,
+          runId: runIdStr,
+          error: null,
+        });
+      }
+      if (task.status !== "in_progress") {
+        safeTransitionTaskStatus(cp, task.id, "in_progress");
+      }
+      if (task.parentTaskId) {
+        syncParentPortfolioTaskStatus(cp, task.parentTaskId);
+      }
+      return;
+    }
+
+    if (run.status === "completed") {
+      const records = yield* threads
+        .getThreadRecords(event.threadId, ["messages"])
+        .pipe(Effect.orElseSucceed(() => null));
+      const runMessages = (records?.messages ?? []).filter(
+        (m) => m.role === "assistant" && m.runId === run.id && m.text.trim().length > 0,
+      );
+      const summary = runMessages
+        .map((m) => m.text.trim())
+        .join("\n")
+        .slice(0, 240);
+      patchTaskMetadata(cp, task.id, {
+        threadId: threadIdStr,
+        runId: runIdStr,
+        ...(summary ? { resultSummary: summary } : {}),
+        error: null,
+      });
+      safeTransitionTaskStatus(cp, task.id, "done");
+      if (task.parentTaskId) {
+        syncParentPortfolioTaskStatus(cp, task.parentTaskId);
+      }
+      return;
+    }
+
+    if (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted") {
+      const targetStatus = run.status === "cancelled" ? "cancelled" : "failed";
+      const records = yield* threads
+        .getThreadRecords(event.threadId, ["messages"])
+        .pipe(Effect.orElseSucceed(() => null));
+      const runMessages = (records?.messages ?? []).filter(
+        (m) => m.role === "assistant" && m.runId === run.id && m.text.trim().length > 0,
+      );
+      const summary = runMessages
+        .map((m) => m.text.trim())
+        .join("\n")
+        .slice(0, 240);
+      patchTaskMetadata(cp, task.id, {
+        threadId: threadIdStr,
+        runId: runIdStr,
+        ...(summary ? { resultSummary: summary } : {}),
+        error: run.status,
+      });
+      safeTransitionTaskStatus(cp, task.id, targetStatus, `Session ${run.status}`);
+      if (task.parentTaskId) {
+        syncParentPortfolioTaskStatus(cp, task.parentTaskId);
+      }
+    }
+  },
+);
+
 const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatchedHostEvent")(
   function* (
     cp: BotvisControlPlane,
@@ -3950,6 +4431,11 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
     event: OrchestrationV2DomainEvent,
   ) {
     const threadIdStr = String(event.threadId);
+    const taskId = extractBotvisTaskIdFromHostThreadId(threadIdStr);
+    if (taskId) {
+      yield* syncWatchedBotvisTaskRunEvent(cp, threads, taskId, threadIdStr, event);
+      return;
+    }
     if (!threadIdStr.startsWith("botvis:conv:")) return;
     const rest = threadIdStr.slice("botvis:conv:".length);
     const colonIdx = rest.indexOf(":");
@@ -4070,6 +4556,32 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
             },
           });
         }
+        if (runState.syncedTaskId === undefined) {
+          runState.syncedTaskId = findSyncableTaskForConversation(cp, convId)?.id ?? null;
+        }
+        if (runState.syncedTaskId) {
+          const linkedTask = cp.store.inbox.getTask(runState.syncedTaskId);
+          if (linkedTask) {
+            const runIdStr = String(run.id);
+            const metadataChanged =
+              linkedTask.metadata?.threadId !== threadIdStr ||
+              linkedTask.metadata?.runId !== runIdStr ||
+              (linkedTask.metadata?.error !== undefined && linkedTask.metadata?.error !== null);
+            if (metadataChanged) {
+              patchTaskMetadata(cp, linkedTask.id, {
+                threadId: threadIdStr,
+                runId: runIdStr,
+                error: null,
+              });
+            }
+            if (linkedTask.status !== "in_progress") {
+              safeTransitionTaskStatus(cp, linkedTask.id, "in_progress");
+            }
+            if (linkedTask.parentTaskId) {
+              syncParentPortfolioTaskStatus(cp, linkedTask.parentTaskId);
+            }
+          }
+        }
         return;
       }
 
@@ -4098,6 +4610,17 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
             process: finalProcess,
           },
         });
+        if (runState.syncedTaskId) {
+          reconcileTaskFromSingleSession(
+            cp,
+            runState.syncedTaskId,
+            terminalStatus,
+            `Session ${run.status}`,
+            runState.lastText,
+            run.status,
+            { threadId: threadIdStr, runId: String(run.id) },
+          );
+        }
         return;
       }
 
@@ -4151,6 +4674,21 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
           content: completion.finalContent,
           metadata: completion.completionMetadata,
         });
+        const targetTaskId =
+          runState.syncedTaskId !== undefined
+            ? runState.syncedTaskId
+            : (findSyncableTaskForConversation(cp, convId)?.id ?? null);
+        if (targetTaskId) {
+          reconcileTaskFromSingleSession(
+            cp,
+            targetTaskId,
+            "done",
+            "Completed via Bot conversation",
+            completion.finalContent,
+            undefined,
+            { threadId: threadIdStr, runId: String(run.id) },
+          );
+        }
       }
       return;
     }

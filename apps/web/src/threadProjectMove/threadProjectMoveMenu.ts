@@ -9,6 +9,7 @@ import type {
 import { readProjects, readThreadShell } from "~/state/entities";
 import { moveThreadToProject } from "./moveThreadToProject";
 import {
+  isThreadInScratchProject,
   threadProjectMoveTargets,
   threadProjectMoveUnavailableReason,
 } from "./threadProjectMove.logic";
@@ -20,8 +21,11 @@ export function threadProjectMoveActions(
   const threadRef = scopeThreadRef(props.environmentId, props.threadId);
   const thread = readThreadShell(threadRef);
   if (thread === null || thread.archivedAt !== null || isBotChatThread(props)) return [];
-  const targets = threadProjectMoveTargets(readProjects(), thread);
-  const unavailableReason = threadProjectMoveUnavailableReason(thread, targets);
+  const projects = readProjects();
+  const targets = threadProjectMoveTargets(projects, thread);
+  const unavailableReason = threadProjectMoveUnavailableReason(thread, targets, {
+    isScratchSource: isThreadInScratchProject(projects, thread),
+  });
   return [
     {
       id: "move-to-project",

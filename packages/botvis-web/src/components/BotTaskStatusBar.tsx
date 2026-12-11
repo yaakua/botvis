@@ -46,7 +46,21 @@ import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelSto
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
 
+import {
+  bumpBotvisEventVersion,
+  closeBotvisScheduleDrawer,
+  closeBotvisTaskDrawer,
+  selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisDraftConversation,
+  setBotvisSettingsOpen,
+  setBotvisWorkspaceMode,
+  upsertBotvisConversation,
+  useBotvisApi,
+  useBotvisStore,
+} from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { buildScheduleChildConversationId } from "./BotvisTasksSidebarSection.logic.ts";
 import {
   formatHostScheduleSummary,
   sortHostScheduledTasks,
@@ -564,7 +578,40 @@ export function BotSchedulesPanelContent({
   const gt = useGT();
   const t = useBotvisText();
   const locale = useBotvisLocale();
+  const api = useBotvisApi();
   const executorCtx = useScheduleExecutorContext();
+  const { conversations } = useBotvisStore();
+
+  const handleOpenOccurrence = async (schedule: Schedule, occ: ScheduleOccurrence) => {
+    closeBotvisTaskDrawer();
+    closeBotvisScheduleDrawer();
+    const rootTaskId = occ.rootTaskId?.trim();
+    if (rootTaskId) {
+      const childConvId = buildScheduleChildConversationId(rootTaskId);
+      const hasChildConv = conversations.some((c) => c.id === childConvId);
+      if (hasChildConv && schedule.botId) {
+        setBotvisSettingsOpen(false);
+        setBotvisWorkspaceMode("bot");
+        setBotvisDraftConversation(schedule.botId, false);
+        selectBotvisBot(schedule.botId);
+        selectBotvisConversation(schedule.botId, childConvId);
+        return;
+      }
+    }
+    try {
+      const ensured = await api.ensureScheduleOccurrenceSession(occ.id);
+      upsertBotvisConversation(ensured.conversation);
+      bumpBotvisEventVersion();
+      setBotvisSettingsOpen(false);
+      setBotvisWorkspaceMode("bot");
+      setBotvisDraftConversation(ensured.botId, false);
+      selectBotvisBot(ensured.botId);
+      selectBotvisConversation(ensured.botId, ensured.conversation.id);
+      return;
+    } catch {
+      onOpenScheduleDetail?.(schedule.id);
+    }
+  };
 
   const scheduleItems = useMemo(
     () => summarizeBotSchedulesForStatusBar(botSchedules, scheduleOccurrencesById),
@@ -688,7 +735,12 @@ export function BotSchedulesPanelContent({
                   ) : (
                     <div className="space-y-1">
                       {recentOccurrences.map((occ) => (
-                        <div key={occ.id} className="space-y-0.5">
+                        <button
+                          key={occ.id}
+                          type="button"
+                          onClick={() => void handleOpenOccurrence(schedule, occ)}
+                          className="w-full cursor-pointer space-y-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/60"
+                        >
                           <div className="flex items-center justify-between gap-1.5">
                             <OccurrenceStatusBadge status={occ.status} />
                             <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -700,7 +752,7 @@ export function BotSchedulesPanelContent({
                               {occ.error}
                             </div>
                           ) : null}
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}

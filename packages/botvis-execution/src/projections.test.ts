@@ -242,6 +242,31 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(manual2.skipped).toBe(false);
     expect(manual2.deduplicated).toBe(false);
     expect(manual2.occurrence.id).not.toBe(manual1.occurrence.id);
+
+    // Retrying an existing failed occurrence reuses the same occurrence & rootTask in-place
+    store.schedules.updateOccurrenceStatus(
+      manual2.occurrence.id,
+      "failed",
+      "No eligible account available",
+    );
+    store.inbox.updateTaskStatus(manual2.rootTask!.id, "in_progress");
+    store.inbox.updateTaskStatus(manual2.rootTask!.id, "failed", {
+      reason: "No eligible account available",
+    });
+    const beforeCount = store.schedules.listScheduleOccurrences(sched.id, 50).length;
+    const retried = store.schedules.triggerSchedule(sched.id, {
+      occurrenceId: manual2.occurrence.id,
+      now: new Date("2026-05-01T15:06:00.000Z"),
+      manual: true,
+    });
+    expect(retried.skipped).toBe(false);
+    expect(retried.deduplicated).toBe(false);
+    expect(retried.occurrence.id).toBe(manual2.occurrence.id);
+    expect(retried.rootTask?.id).toBe(manual2.rootTask?.id);
+    expect(retried.rootTask?.status).toBe("queued");
+    expect(retried.occurrence.status).toBe("running");
+    expect(retried.occurrence.error).toBeNull();
+    expect(store.schedules.listScheduleOccurrences(sched.id, 50)).toHaveLength(beforeCount);
     store.close();
   });
 

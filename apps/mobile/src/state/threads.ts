@@ -6,6 +6,9 @@ import {
   createEnvironmentThreadStateAtoms,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
+  MOBILE_BOUNDED_SNAPSHOT_WINDOW,
+  MOBILE_CACHED_THREAD_WINDOW,
+  MOBILE_OPEN_THREAD_WINDOW,
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
@@ -38,7 +41,11 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
 );
-export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime, {
+  snapshotWindow: MOBILE_BOUNDED_SNAPSHOT_WINDOW,
+  cachedWindow: MOBILE_CACHED_THREAD_WINDOW,
+  openWindow: MOBILE_OPEN_THREAD_WINDOW,
+});
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );

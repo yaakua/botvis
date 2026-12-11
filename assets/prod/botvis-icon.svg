@@ -1,82 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
   <defs>
-    <linearGradient id="rimGrad" x1="512" y1="100.0" x2="512" y2="924.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#4A4A50"/><stop offset="22%" stop-color="#29292D"/><stop offset="68%" stop-color="#1B1B1E"/><stop offset="100%" stop-color="#141416"/>
+    <linearGradient id="bgGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8F5EE"/>
+      <stop offset="100%" stop-color="#F1ECE2"/>
     </linearGradient>
-    <linearGradient id="faceGrad" x1="512" y1="112.0" x2="512" y2="912.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1C1C1F"/><stop offset="55%" stop-color="#18181B"/><stop offset="100%" stop-color="#141416"/>
-    </linearGradient>
-    <linearGradient id="topChamferHighlight" x1="512" y1="100.0" x2="512" y2="924.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
-      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.06"/>
-      <stop offset="85%" stop-color="#000000" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.28"/>
-    </linearGradient>
-    <linearGradient id="innerSeamGrad" x1="512" y1="112.0" x2="512" y2="912.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06"/>
-      <stop offset="50%" stop-color="#000000" stop-opacity="0.08"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
-    </linearGradient>
-    <linearGradient id="capsuleGrad" x1="512" y1="377.0" x2="512" y2="647.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F7F6F1"/>
-      <stop offset="18%" stop-color="#F5F4EF"/>
-      <stop offset="68%" stop-color="#EFECE4"/>
-      <stop offset="90%" stop-color="#ECEAE2"/>
-      <stop offset="100%" stop-color="#E2DFD5"/>
-    </linearGradient>
-    <linearGradient id="capsuleTopRim" x1="512" y1="377.0" x2="512" y2="647.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
-      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.10"/>
-      <stop offset="72%" stop-color="#171719" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#171719" stop-opacity="0.16"/>
-    </linearGradient>
-    <linearGradient id="vermilionGrad" x1="512" y1="434.0" x2="512" y2="590.0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FF562B"/>
-      <stop offset="50%" stop-color="#FF4F24"/>
-      <stop offset="100%" stop-color="#F3451B"/>
+    <linearGradient id="rimHighlight" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#E5DFD3" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#CFC7B8" stop-opacity="0.75"/>
     </linearGradient>
     <filter id="macShadow" x="-12%" y="-10%" width="124%" height="126%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#000000" flood-opacity="0.28"/>
-      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#000000" flood-opacity="0.18"/>
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#000000" flood-opacity="0.16"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#000000" flood-opacity="0.10"/>
     </filter>
-    <filter id="capsuleShadow" x="-20%" y="-25%" width="140%" height="175%" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000000" flood-opacity="0.56"/>
-      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000000" flood-opacity="0.38"/>
-    </filter>
-    <filter id="softInnerRim" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="2.2"/>
-    </filter>
-    <clipPath id="outerClip">
-      <path d="M 642.35 100.00 C 715.97 100.00 783.92 100.00 823.35 120.09 C 858.04 137.76 886.24 165.96 903.91 200.65 C 924.00 240.08 924.00 308.03 924.00 381.65 L 924.00 642.35 C 924.00 715.97 924.00 783.92 903.91 823.35 C 886.24 858.04 858.04 886.24 823.35 903.91 C 783.92 924.00 715.97 924.00 642.35 924.00 L 381.65 924.00 C 308.03 924.00 240.08 924.00 200.65 903.91 C 165.96 886.24 137.76 858.04 120.09 823.35 C 100.00 783.92 100.00 715.97 100.00 642.35 L 100.00 381.65 C 100.00 308.03 100.00 240.08 120.09 200.65 C 137.76 165.96 165.96 137.76 200.65 120.09 C 240.08 100.00 308.03 100.00 381.65 100.00 Z"/>
-    </clipPath>
-    <clipPath id="innerClip">
-      <path d="M 638.55 112.00 C 710.03 112.00 776.00 112.00 814.29 131.51 C 847.96 148.66 875.34 176.04 892.49 209.71 C 912.00 248.00 912.00 313.97 912.00 385.45 L 912.00 638.55 C 912.00 710.03 912.00 776.00 892.49 814.29 C 875.34 847.96 847.96 875.34 814.29 892.49 C 776.00 912.00 710.03 912.00 638.55 912.00 L 385.45 912.00 C 313.97 912.00 248.00 912.00 209.71 892.49 C 176.04 875.34 148.66 847.96 131.51 814.29 C 112.00 776.00 112.00 710.03 112.00 638.55 L 112.00 385.45 C 112.00 313.97 112.00 248.00 131.51 209.71 C 148.66 176.04 176.04 148.66 209.71 131.51 C 248.00 112.00 313.97 112.00 385.45 112.00 Z"/>
-    </clipPath>
-    <clipPath id="capsuleClip">
-      <rect x="242.0" y="377.0" width="540.0" height="270.0" rx="135.0"/>
-    </clipPath>
   </defs>
-  
+
+  <!-- Apple macOS Squircle Tile -->
   <g filter="url(#macShadow)">
-    <path d="M 642.35 100.00 C 715.97 100.00 783.92 100.00 823.35 120.09 C 858.04 137.76 886.24 165.96 903.91 200.65 C 924.00 240.08 924.00 308.03 924.00 381.65 L 924.00 642.35 C 924.00 715.97 924.00 783.92 903.91 823.35 C 886.24 858.04 858.04 886.24 823.35 903.91 C 783.92 924.00 715.97 924.00 642.35 924.00 L 381.65 924.00 C 308.03 924.00 240.08 924.00 200.65 903.91 C 165.96 886.24 137.76 858.04 120.09 823.35 C 100.00 783.92 100.00 715.97 100.00 642.35 L 100.00 381.65 C 100.00 308.03 100.00 240.08 120.09 200.65 C 137.76 165.96 165.96 137.76 200.65 120.09 C 240.08 100.00 308.03 100.00 381.65 100.00 Z" fill="url(#rimGrad)"/>
-    <path d="M 638.55 112.00 C 710.03 112.00 776.00 112.00 814.29 131.51 C 847.96 148.66 875.34 176.04 892.49 209.71 C 912.00 248.00 912.00 313.97 912.00 385.45 L 912.00 638.55 C 912.00 710.03 912.00 776.00 892.49 814.29 C 875.34 847.96 847.96 875.34 814.29 892.49 C 776.00 912.00 710.03 912.00 638.55 912.00 L 385.45 912.00 C 313.97 912.00 248.00 912.00 209.71 892.49 C 176.04 875.34 148.66 847.96 131.51 814.29 C 112.00 776.00 112.00 710.03 112.00 638.55 L 112.00 385.45 C 112.00 313.97 112.00 248.00 131.51 209.71 C 148.66 176.04 176.04 148.66 209.71 131.51 C 248.00 112.00 313.97 112.00 385.45 112.00 Z" fill="url(#faceGrad)"/>
-    <g clip-path="url(#innerClip)">
-    </g>
-    <path d="M 638.55 112.00 C 710.03 112.00 776.00 112.00 814.29 131.51 C 847.96 148.66 875.34 176.04 892.49 209.71 C 912.00 248.00 912.00 313.97 912.00 385.45 L 912.00 638.55 C 912.00 710.03 912.00 776.00 892.49 814.29 C 875.34 847.96 847.96 875.34 814.29 892.49 C 776.00 912.00 710.03 912.00 638.55 912.00 L 385.45 912.00 C 313.97 912.00 248.00 912.00 209.71 892.49 C 176.04 875.34 148.66 847.96 131.51 814.29 C 112.00 776.00 112.00 710.03 112.00 638.55 L 112.00 385.45 C 112.00 313.97 112.00 248.00 131.51 209.71 C 148.66 176.04 176.04 148.66 209.71 131.51 C 248.00 112.00 313.97 112.00 385.45 112.00 Z" fill="none" stroke="url(#innerSeamGrad)" stroke-width="1.8"/>
-    <g clip-path="url(#outerClip)">
-      <path d="M 642.35 100.00 C 715.97 100.00 783.92 100.00 823.35 120.09 C 858.04 137.76 886.24 165.96 903.91 200.65 C 924.00 240.08 924.00 308.03 924.00 381.65 L 924.00 642.35 C 924.00 715.97 924.00 783.92 903.91 823.35 C 886.24 858.04 858.04 886.24 823.35 903.91 C 783.92 924.00 715.97 924.00 642.35 924.00 L 381.65 924.00 C 308.03 924.00 240.08 924.00 200.65 903.91 C 165.96 886.24 137.76 858.04 120.09 823.35 C 100.00 783.92 100.00 715.97 100.00 642.35 L 100.00 381.65 C 100.00 308.03 100.00 240.08 120.09 200.65 C 137.76 165.96 165.96 137.76 200.65 120.09 C 240.08 100.00 308.03 100.00 381.65 100.00 Z" fill="none" stroke="url(#topChamferHighlight)" stroke-width="3.5"/>
-    </g>
+    <path d="M 642.35 100.00 C 715.97 100.00 783.92 100.00 823.35 120.09 C 858.04 137.76 886.24 165.96 903.91 200.65 C 924.00 240.08 924.00 308.03 924.00 381.65 L 924.00 642.35 C 924.00 715.97 924.00 783.92 903.91 823.35 C 886.24 858.04 858.04 886.24 823.35 903.91 C 783.92 924.00 715.97 924.00 642.35 924.00 L 381.65 924.00 C 308.03 924.00 240.08 924.00 200.65 903.91 C 165.96 886.24 137.76 858.04 120.09 823.35 C 100.00 783.92 100.00 715.97 100.00 642.35 L 100.00 381.65 C 100.00 308.03 100.00 240.08 120.09 200.65 C 137.76 165.96 165.96 137.76 200.65 120.09 C 240.08 100.00 308.03 100.00 381.65 100.00 Z" fill="url(#bgGrad)"/>
+    <path d="M 642.35 100.00 C 715.97 100.00 783.92 100.00 823.35 120.09 C 858.04 137.76 886.24 165.96 903.91 200.65 C 924.00 240.08 924.00 308.03 924.00 381.65 L 924.00 642.35 C 924.00 715.97 924.00 783.92 903.91 823.35 C 886.24 858.04 858.04 886.24 823.35 903.91 C 783.92 924.00 715.97 924.00 642.35 924.00 L 381.65 924.00 C 308.03 924.00 240.08 924.00 200.65 903.91 C 165.96 886.24 137.76 858.04 120.09 823.35 C 100.00 783.92 100.00 715.97 100.00 642.35 L 100.00 381.65 C 100.00 308.03 100.00 240.08 120.09 200.65 C 137.76 165.96 165.96 137.76 200.65 120.09 C 240.08 100.00 308.03 100.00 381.65 100.00 Z" fill="none" stroke="url(#rimHighlight)" stroke-width="2.5"/>
   </g>
 
-  <!-- Pillowed warm ivory-ceramic horizontal capsule -->
-  <g filter="url(#capsuleShadow)">
-    <rect x="242.0" y="377.0" width="540.0" height="270.0" rx="135.0" fill="url(#capsuleGrad)"/>
-    <g clip-path="url(#capsuleClip)">
-      <rect x="242.0" y="377.0" width="540.0" height="270.0" rx="135.0" fill="none" stroke="url(#capsuleTopRim)" stroke-width="8" filter="url(#softInnerRim)"/>
+  <!-- Botvis Jellyfish Mascot Emblem -->
+  <g transform="translate(106.4, 109.7) scale(0.8046875)">
+    <!-- Three vertical capsule tentacles representing orchestrated projects -->
+    <rect x="330.5" y="585" width="89" height="195" rx="44.5" fill="#F8A52A"/>
+    <rect x="465.5" y="579" width="89" height="253" rx="44.5" fill="#EF6548"/>
+    <rect x="600.5" y="552" width="89" height="195" rx="44.5" fill="#D03B1C"/>
+    <!-- Tilted jellyfish dome + warm amber rim + expressive eyes -->
+    <g transform="rotate(-8.2 505 380)">
+      <path d="M 220 426 C 220 264 345 155 505 155 C 665 155 790 264 790 426 C 790 492 668 540 505 540 C 342 540 220 492 220 426 Z" fill="#ED9821"/>
+      <path d="M 220 400 C 220 250 345 155 505 155 C 665 155 790 250 790 400 C 790 452 668 488 505 488 C 342 488 220 452 220 400 Z" fill="#CE3A1C"/>
+      <rect x="429" y="317" width="46" height="90" rx="23" fill="#171719"/>
+      <rect x="533" y="315" width="46" height="90" rx="23" fill="#171719"/>
     </g>
   </g>
-
-  <!-- Asymmetric geometric companion marks -->
-  <circle cx="435.0" cy="512" r="44.0" fill="#171719"/>
-  <rect x="563.0" y="434.0" width="70.0" height="156.0" rx="35.0" fill="url(#vermilionGrad)"/>
 </svg>

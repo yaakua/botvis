@@ -222,6 +222,7 @@ import {
 import {
   ProductChatComposerAccessory,
   ProductChatMessageFooter,
+  ProductChatTopBanner,
   productChatEmptyState,
 } from "~/product/ProductSlots";
 import { useIssuesShown } from "~/issuesSetting/issuesShown";
@@ -527,8 +528,6 @@ export default function ChatView(props: ChatViewProps) {
   } = props;
   const embedded = parentPanel !== undefined;
   const hideSingleRepoControls = botMode?.hideSingleRepoControls === true;
-  const hideRightPanelTitlebarToggle =
-    botMode?.hideRightPanelTitlebarToggle ?? botMode?.hideHeader === true;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
@@ -1233,6 +1232,11 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
   );
   const rightPanelPresent = rightPanelPresence.present;
+  const showProjectRightActivityRail =
+    activeThreadRef !== null && !embedded && !botMode && !shouldUsePlanSidebarSheet;
+  const hideRightPanelTitlebarToggle =
+    (botMode?.hideRightPanelTitlebarToggle ?? botMode?.hideHeader === true) ||
+    showProjectRightActivityRail;
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
@@ -2633,6 +2637,27 @@ export default function ChatView(props: ChatViewProps) {
     activeLatestRun,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
+    sessionNavOrigin: activeThread
+      ? botMode
+        ? {
+            kind: "bot" as const,
+            botId: botMode.botId,
+            conversationId: botMode.conversationId,
+            title: activeThread.title || botMode.botName,
+            ownerKind: "bot" as const,
+            ownerLabel: botMode.botName,
+          }
+        : {
+            kind: "thread" as const,
+            environmentId: activeThread.environmentId,
+            threadId: String(activeThread.id),
+            title: activeThread.title,
+            ownerKind: String(activeThread.id).startsWith("botvis:conv:")
+              ? ("bot" as const)
+              : ("project" as const),
+            ownerLabel: activeProject?.isScratch ? "" : (activeProject?.title ?? ""),
+          }
+      : null,
     serverConfig,
     runtimeMode,
     isWorking,
@@ -3638,7 +3663,7 @@ export default function ChatView(props: ChatViewProps) {
   } satisfies PanelLayoutControlsProps;
   const threadDetailsTogglePlacement = resolveThreadDetailsTogglePlacement({
     enabled: threadDetailsEnabled,
-    rightPanelOwnsTitleBar: inlineRightPanelOwnsTitleBar,
+    rightPanelOwnsTitleBar: inlineRightPanelOwnsTitleBar || showProjectRightActivityRail,
   });
   const panelToggleControls = (
     <PanelLayoutControls
@@ -3735,7 +3760,7 @@ export default function ChatView(props: ChatViewProps) {
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
+              rightPanelOpen={inlineRightPanelOwnsTitleBar || showProjectRightActivityRail}
               onNewThreadInProject={handleNewThreadInActiveProjectStable}
               {...(activeDraftLogicalProjectKey
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
@@ -3743,6 +3768,20 @@ export default function ChatView(props: ChatViewProps) {
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
           </header>
+        )}
+
+        {embedded ? null : (
+          <ProductChatTopBanner
+            environmentId={activeThread.environmentId}
+            threadId={activeThread.id}
+            isBotMode={botMode !== undefined}
+            botId={botMode?.botId ?? null}
+            conversationId={botMode?.conversationId ?? null}
+            botName={botMode?.botName ?? null}
+            threadTitle={activeThread.title}
+            projectName={activeProject?.isScratch ? null : (activeProject?.title ?? null)}
+            projectId={activeProject?.id ?? null}
+          />
         )}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
@@ -3852,6 +3891,14 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  activeTurnHeaderRun={
+                    activeThread?.modelSelection
+                      ? {
+                          providerInstanceId: activeThread.modelSelection.instanceId,
+                          modelSelection: activeThread.modelSelection,
+                        }
+                      : null
+                  }
                   providerInstanceEntries={providerInstanceEntries}
                   contextWindow={activeContextWindow}
                   latestRun={activeActivityRun}
@@ -4550,11 +4597,11 @@ export default function ChatView(props: ChatViewProps) {
         </ChatRightPanel>
       ) : null}
 
-      {rightPanelPresent && activeThreadRef && !embedded && !botMode ? (
+      {showProjectRightActivityRail ? (
         <ProjectRightActivityRail
           open={rightPanelOpen}
-          surfaces={renderedRightPanelSurfaces}
-          activeSurface={renderedRightPanelSurface}
+          surfaces={rightPanelState.surfaces}
+          activeSurface={activeRightPanelSurface}
           onToggleRightPanel={toggleRightPanelStable}
           onCloseRightPanel={closePreviewPanelStable}
           onActivateSurface={activateRightPanelSurfaceStable}

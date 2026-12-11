@@ -234,12 +234,32 @@ describe("InterruptedTasksCoordinator.logic", () => {
       conversationId: "conv-prod-2",
     });
 
-    expect(
-      buildInterruptedTaskRestartPayload(recoverable[0]!, "继续之前未完成的任务。"),
-    ).toEqual({
+    expect(buildInterruptedTaskRestartPayload(recoverable[0]!, "继续之前未完成的任务。")).toEqual({
       threadId: "botvis:conv:conv-prod-2",
       text: "继续之前未完成的任务。",
       runtimeMode: "full-access",
+    });
+  });
+
+  it("classifies dispatched botvis:task:* threads under real projects as project threads", () => {
+    const runningTaskThread = makeThread({
+      id: "botvis:task:task_e351b7bb" as ThreadId,
+      projectId: "proj-1" as ProjectId,
+      title: "Fix build script",
+    });
+
+    const state = buildRunningTasksState({
+      threads: [runningTaskThread],
+      projects: [makeProject({ id: "proj-1" as ProjectId, title: "botvis" })],
+      confirmQuitWithRunningTasks: true,
+      t: (en) => en,
+    });
+
+    expect(state.tasks).toHaveLength(1);
+    expect(state.tasks[0]).toMatchObject({
+      threadId: "botvis:task:task_e351b7bb",
+      kind: "thread",
+      subtitle: "botvis",
     });
   });
 });

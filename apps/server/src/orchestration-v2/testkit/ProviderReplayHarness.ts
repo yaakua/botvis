@@ -20,6 +20,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ThreadManagementService from "../ThreadManagementService.ts";
@@ -207,6 +208,7 @@ export function runOrchestratorV2ProviderReplayScenario<
     readonly recoverOnStartup?: boolean;
     readonly continueThreadsAfterServerUpdate?: boolean;
     readonly managedPolicy?: ManagedPolicyDocument;
+    readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   } = {},
 ): Effect.Effect<
   OrchestratorV2ScenarioResult,
@@ -290,6 +292,7 @@ export function layerWithRegistry<Error>(
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
     readonly managedPolicy?: ManagedPolicyDocument;
+    readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   } = {},
 ): Layer.Layer<
   | Orchestrator.OrchestratorV2
@@ -506,12 +509,19 @@ export function layerWithRegistry<Error>(
       }),
     }),
   );
+  const layerManagedFolders =
+    options.managedFolders ??
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "/test/projects",
+      isScratchProject: () => Effect.succeed(false),
+    });
   const layerOrchestratorProvided = Orchestrator.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         layerCheckpointServiceProvided,
         CommandPolicy.layer,
         layerContextHandoffServiceProvided,
+        layerManagedFolders,
         layerPersistence,
         layerProvidedRegistry,
         layerContinuationRequests,

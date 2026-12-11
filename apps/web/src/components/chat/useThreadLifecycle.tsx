@@ -56,6 +56,11 @@ import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
 import { newMessageId } from "~/lib/utils";
+import {
+  makeThreadSessionNavKey,
+  pushSessionNavOrigin,
+  type SessionNavEntry,
+} from "../../state/sessionNavStack";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironmentScope } from "~/state/session";
@@ -112,6 +117,7 @@ interface ThreadLifecycleInput {
   readonly limitRecoveryHoldsSnooze: boolean;
   readonly activeLatestRun: EnvironmentThreadShell["latestRun"];
   readonly activeProjectCwd: string | null;
+  readonly sessionNavOrigin?: SessionNavEntry | null | undefined;
   readonly serverConfig: EnvironmentServerConfig | null;
   readonly runtimeMode: RuntimeMode;
   readonly isWorking: boolean;
@@ -166,6 +172,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeLatestRun,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
+    sessionNavOrigin,
     serverConfig,
     runtimeMode,
     isWorking,
@@ -508,6 +515,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     }
     const routeRef = resolveThreadOpenRoute(threadRef, shell);
     if (scopedThreadKey(routeRef) === routeThreadKey) return;
+    if (sessionNavOrigin) {
+      pushSessionNavOrigin(
+        sessionNavOrigin,
+        makeThreadSessionNavKey(routeRef.environmentId, String(routeRef.threadId)),
+      );
+    }
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(routeRef),

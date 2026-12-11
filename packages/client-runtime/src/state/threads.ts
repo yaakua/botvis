@@ -58,10 +58,13 @@ import {
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 import { makeThreadRequestsResolvedAnnouncer } from "./threadRequests.ts";
 import {
+  type BoundedThreadSnapshotWindowOptions,
   CACHED_THREAD_WINDOW,
   exceedsThreadWindow,
   isSettledRunStatus,
   OPEN_THREAD_WINDOW,
+  type ThreadOpenWindowPolicy,
+  type ThreadWindowBudget,
   threadWindowViewsAllowTrim,
   trimThreadWindow,
 } from "./threadWindow.ts";
@@ -142,10 +145,11 @@ function snapshotToPersist(
   fullProjection: OrchestrationV2ThreadProjection,
   fullHistory: ThreadHistoryMeta,
   acceptsBoundedSnapshots: boolean,
+  cachedWindow: ThreadWindowBudget = CACHED_THREAD_WINDOW,
 ): OrchestrationV2ThreadDetailSnapshot {
   // A server that pages history refills the rest, so the cache keeps only the newest turns.
   const tail = acceptsBoundedSnapshots
-    ? trimThreadWindow(fullProjection, fullHistory, CACHED_THREAD_WINDOW)
+    ? trimThreadWindow(fullProjection, fullHistory, cachedWindow)
     : null;
   const projection = tail?.projection ?? fullProjection;
   const history = tail?.history ?? fullHistory;
@@ -255,10 +259,20 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
   return true;
 }
 
+export interface EnvironmentThreadStateOptions {
+  readonly snapshotWindow?: BoundedThreadSnapshotWindowOptions | undefined;
+  readonly cachedWindow?: ThreadWindowBudget | undefined;
+  readonly openWindow?: ThreadOpenWindowPolicy | undefined;
+}
+
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
+  options?: EnvironmentThreadStateOptions,
 ) {
+  const cachedWindow = options?.cachedWindow ?? CACHED_THREAD_WINDOW;
+  const openWindow = options?.openWindow ?? OPEN_THREAD_WINDOW;
+  const snapshotWindow = options?.snapshotWindow;
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
@@ -421,6 +435,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                   projection,
                   current.history,
                   committed.acceptsBoundedSnapshots === true,
+                  cachedWindow,
                 ),
               )
             : // The consumer may still be waiting out its delay; an expanded thread queues
@@ -514,6 +529,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           thread,
           next.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
+          cachedWindow,
         ),
       );
     }
@@ -666,13 +682,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           !result.history.expanded &&
           !result.history.loading &&
           threadWindowViewsAllowTrim(threadKey({ environmentId, threadId })) &&
-          exceedsThreadWindow(result.projection, OPEN_THREAD_WINDOW.trimAbove)
+          exceedsThreadWindow(result.projection, openWindow.trimAbove)
         ) {
-          const trimmed = trimThreadWindow(
-            result.projection,
-            result.history,
-            OPEN_THREAD_WINDOW.keep,
-          );
+          const trimmed = trimThreadWindow(result.projection, result.history, openWindow.keep);
           if (trimmed !== null) {
             result = { _tag: "applied", ...trimmed };
             current = {
@@ -699,6 +711,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           result.projection,
           result.history,
           yield* Ref.get(acceptsBoundedSocketSnapshots),
+          cachedWindow,
         ),
       );
     }
@@ -1167,6 +1180,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 acceptDeferredWork: true as const,
                 acceptCompactTurnItems: true as const,
                 acceptCompactIds: true as const,
+                ...(snapshotWindow?.maxUserTurns === undefined
+                  ? {}
+                  : { snapshotMaxUserTurns: snapshotWindow.maxUserTurns }),
+                ...(snapshotWindow?.maxTurnItems === undefined
+                  ? {}
+                  : { snapshotMaxTurnItems: snapshotWindow.maxTurnItems }),
+                ...(snapshotWindow?.maxEncodedBytes === undefined
+                  ? {}
+                  : { snapshotMaxEncodedBytes: snapshotWindow.maxEncodedBytes }),
               }
             : {}),
           acceptDedupedBodies: true as const,
@@ -1226,11 +1248,14 @@ function threadStateChanges(
   environmentId: EnvironmentIdType,
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
+  options?: EnvironmentThreadStateOptions,
 ) {
   return followStreamInEnvironment(
     environmentId,
     Stream.unwrap(
-      makeEnvironmentThreadState(threadId, resumeCache).pipe(Effect.map(SubscriptionRef.changes)),
+      makeEnvironmentThreadState(threadId, resumeCache, options).pipe(
+        Effect.map(SubscriptionRef.changes),
+      ),
     ),
   );
 }
@@ -1243,6 +1268,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     | R,
     E
   >,
+  options?: EnvironmentThreadStateOptions,
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
@@ -1263,7 +1289,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
         (get) => {
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
-          const live = threadStateChanges(environmentId, threadId, resume);
+          const live = threadStateChanges(environmentId, threadId, resume, options);
           return resume.snapshot === undefined
             ? live
             : Stream.concat(Stream.succeed(cachedThreadState(resume.snapshot.state)), live);
@@ -1293,7 +1319,15 @@ export * from "./threadCommands.ts";
 export * from "./threadFeedback.ts";
 export * from "./threadDetail.ts";
 export * from "./threadFamilies.ts";
-export { holdThreadWindowView } from "./threadWindow.ts";
+export {
+  holdThreadWindowView,
+  MOBILE_BOUNDED_SNAPSHOT_WINDOW,
+  MOBILE_CACHED_THREAD_WINDOW,
+  MOBILE_OPEN_THREAD_WINDOW,
+  type BoundedThreadSnapshotWindowOptions,
+  type ThreadOpenWindowPolicy,
+  type ThreadWindowBudget,
+} from "./threadWindow.ts";
 export * from "./olderSettledThreads.ts";
 export * from "./threadShell.ts";
 export * from "./threadState.ts";

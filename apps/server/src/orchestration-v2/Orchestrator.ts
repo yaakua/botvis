@@ -109,6 +109,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { threadProjectMoveRefusal } from "./ThreadProjectMoveGate.ts";
 import {
@@ -1630,6 +1631,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const eventSink = yield* EventSinkV2;
   const commandReceipts = yield* CommandReceiptStoreV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
   const projects = yield* ProjectStore.ProjectStoreV2;
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
@@ -4484,11 +4486,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getThreadRecords(command.threadId, ["runs", "runtimeRequests"])
         .pipe(mapDispatchError(command));
       const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+      // Scratch ("No project") threads reuse `worktreePath` for their per-thread scratch folder;
+      // they are not Git worktrees and may move to another project (clearing `worktreePath`).
+      const isScratchWorktree =
+        thread.worktreePath !== null &&
+        Option.isSome(managedFolders) &&
+        (yield* managedFolders.value.isScratchProject(thread.projectId));
       if (
         Option.isNone(target) ||
         state.runs.some((run) => run.status === "queued" || isActiveRun(run)) ||
         state.runtimeRequests.some((request) => request.status === "pending") ||
-        thread.worktreePath !== null ||
+        (thread.worktreePath !== null && !isScratchWorktree) ||
         thread.lineage.relationshipToParent === "subagent"
       ) {
         return yield* new OrchestratorDispatchError({

@@ -333,8 +333,10 @@ type UpdateScheduleInput struct {
 }
 
 type TriggerScheduleInput struct {
-	ScheduledAt string `json:"scheduledAt,omitempty"`
-	DedupeKey   string `json:"dedupeKey,omitempty"`
+	ScheduledAt    string `json:"scheduledAt,omitempty"`
+	DedupeKey      string `json:"dedupeKey,omitempty"`
+	OccurrenceID   string `json:"occurrenceId,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
 }
 
 type TriggerScheduleResult struct {

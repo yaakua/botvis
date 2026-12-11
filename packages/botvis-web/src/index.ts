@@ -49,4 +49,4 @@ export {
   useBotvisStore,
   type BotvisQuickCommandLogTarget,
 } from "./context/BotvisContext.tsx";
-export { useBotvisLocale, useBotvisText } from "./i18n.ts";
+export { localizeBotvisError, useBotvisLocale, useBotvisText } from "./i18n.ts";

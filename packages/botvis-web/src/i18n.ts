@@ -23,6 +23,106 @@ export function useBotvisText() {
   return (en: string, zh: string): string => (locale === "zh" ? zh : en);
 }
 
+const NO_ELIGIBLE_ACCOUNT_RE =
+  /^No eligible account available(?:\s+for provider "([^"]+)")?(?:\s+\(model=([^)]+)\))?$/i;
+const LEASE_RESERVE_FAILED_RE = /^Unable to reserve lease on account "([^"]+)":\s*(.+)$/i;
+const ACCOUNT_NOT_FOUND_RE = /^Account "([^"]+)" not found$/i;
+const CONCURRENCY_SKIP_RE =
+  /^Skipped due to concurrencyPolicy=skip\s*\(active=(\d+),\s*max=(\d+)\)$/i;
+const SCHEDULED_RUN_PREFIX_RE = /^Scheduled run\s+(.+)$/i;
+
+/**
+ * Localize known Botvis-generated execution/schedule/account error strings into the active UI
+ * locale while leaving third-party or provider-native error messages untouched.
+ */
+export function localizeBotvisError(
+  message: string | null | undefined,
+  locale: BotvisLocale,
+): string | null {
+  const trimmed = message?.trim();
+  if (!trimmed) return null;
+  if (locale !== "zh") return trimmed;
+
+  const noAccountMatch = NO_ELIGIBLE_ACCOUNT_RE.exec(trimmed);
+  if (noAccountMatch) {
+    const provider = noAccountMatch[1]?.trim();
+    const model = noAccountMatch[2]?.trim();
+    const base = provider
+      ? `当前没有适用于「${provider}」的可用账号，请先在设置中配置或启用`
+      : "当前没有可用的执行账号，请先在设置中配置或启用模型账号";
+    return model ? `${base}（模型：${model}）` : base;
+  }
+
+  if (/^Failed to reserve lease on any eligible account$/i.test(trimmed)) {
+    return "无法锁定任何可用账号的执行租约，请稍后重试";
+  }
+
+  const leaseMatch = LEASE_RESERVE_FAILED_RE.exec(trimmed);
+  if (leaseMatch) {
+    return `无法锁定账号「${leaseMatch[1]}」的执行租约（${leaseMatch[2]}）`;
+  }
+
+  const accountNotFoundMatch = ACCOUNT_NOT_FOUND_RE.exec(trimmed);
+  if (accountNotFoundMatch) {
+    return `未找到账号「${accountNotFoundMatch[1]}」`;
+  }
+
+  if (/^No available model provider configured to run schedule$/i.test(trimmed)) {
+    return "未配置可用于运行定时任务的模型服务商，请先在设置中配置";
+  }
+
+  const skipMatch = CONCURRENCY_SKIP_RE.exec(trimmed);
+  if (skipMatch) {
+    return `因并发策略（跳过）本次未执行（运行中 ${skipMatch[1]} / 上限 ${skipMatch[2]}）`;
+  }
+
+  if (
+    /^Root task no longer exists$/i.test(trimmed) ||
+    /^Backing task ended or no longer exists$/i.test(trimmed)
+  ) {
+    return "关联任务已结束或不存在";
+  }
+
+  if (/^Previous run was inactive or interrupted$/i.test(trimmed)) {
+    return "上次执行已中断或无响应";
+  }
+
+  if (/^Scheduled run timed out$/i.test(trimmed)) {
+    return "定时任务执行超时";
+  }
+
+  if (/^Scheduled run cancelled$/i.test(trimmed)) {
+    return "定时任务已取消";
+  }
+
+  if (/^Scheduled run failed$/i.test(trimmed)) {
+    return "定时任务执行失败";
+  }
+
+  const scheduledRunMatch = SCHEDULED_RUN_PREFIX_RE.exec(trimmed);
+  if (scheduledRunMatch?.[1]) {
+    const inner = scheduledRunMatch[1].trim();
+    if (/^timeout$/i.test(inner)) return "定时任务执行超时";
+    if (/^cancelled$/i.test(inner)) return "定时任务已取消";
+    const localizedInner = localizeBotvisError(inner, locale) ?? inner;
+    return `定时任务执行失败：${localizedInner}`;
+  }
+
+  if (/^Task cancelled$/i.test(trimmed)) {
+    return "任务已取消";
+  }
+
+  if (/^Task failed$/i.test(trimmed)) {
+    return "任务执行失败";
+  }
+
+  if (/^Stopped by user$/i.test(trimmed)) {
+    return "已由用户手动停止";
+  }
+
+  return trimmed;
+}
+
 export const BOTVIS_V02_LABELS = {
   hub: {
     emptyTitle: ["Create your first Bot", "创建你的第一个 Bot"] as const,

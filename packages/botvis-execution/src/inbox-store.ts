@@ -35,7 +35,7 @@ export const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   blocked: ["queued", "cancelled"],
   failed: ["queued", "cancelled"],
   to_verify: ["done", "queued", "failed", "cancelled"],
-  done: [],
+  done: ["queued"],
   cancelled: ["queued"],
 };
 

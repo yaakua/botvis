@@ -44,6 +44,7 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
+import { clearSessionNavStack } from "~/state/sessionNavStack";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   threadRuntimeCanArchive,
@@ -1041,6 +1042,9 @@ function isBotvisInternalThread(thread: {
   readonly id: string;
   readonly projectId: string;
 }): boolean {
+  if (thread.id.startsWith("botvis:task:")) {
+    return isBotvisInternalProjectId(thread.projectId);
+  }
   return thread.id.startsWith("botvis:") || isBotvisInternalProjectId(thread.projectId);
 }
 
@@ -1264,6 +1268,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const sidebarCompact = useSidebarCompact();
   const [sidebarViewMode, setSidebarViewMode] = useSidebarViewMode();
   const isBotvisBotsView = hasBotvisFeature && sidebarViewMode === "bots";
+  const isBotvisTasksView = hasBotvisFeature && sidebarViewMode === "tasks";
+  const isBotvisCustomSidebarView = isBotvisBotsView || isBotvisTasksView;
   const isBotvisProjectsView = hasBotvisFeature && sidebarViewMode === "projects";
   const [threadFilterMode, setThreadFilterMode] = useLocalStorage(
     SIDEBAR_THREAD_FILTER_STORAGE_KEY,
@@ -1871,6 +1877,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (isMobile) {
       setOpenMobile(false);
     }
+    clearSessionNavStack();
     return router.navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(threadRef),
@@ -3778,7 +3785,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
-  const useFixedProjectListHeader = hasBotvisFeature && !sidebarCompact && !isBotvisBotsView;
+  const useFixedProjectListHeader =
+    hasBotvisFeature && !sidebarCompact && !isBotvisCustomSidebarView;
   const handleQuickArchiveThread = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
       const threadKey = scopedThreadKey(threadRef);
@@ -4289,8 +4297,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ) : undefined
       }
     >
-      {isBotvisBotsView ? (
-        <SidebarGroup className="flex-1" data-botvis-bots-only-sidebar="">
+      {isBotvisCustomSidebarView ? (
+        <SidebarGroup
+          className="flex-1"
+          data-botvis-bots-only-sidebar={isBotvisBotsView ? "" : undefined}
+          data-botvis-tasks-only-sidebar={isBotvisTasksView ? "" : undefined}
+        >
           <ProductSidebarSections />
         </SidebarGroup>
       ) : (
@@ -4901,13 +4913,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     <SidebarFolderDrop>
       <SidebarChromeHeader
         isElectron={isElectron}
-        hideVersionBadge={isBotvisBotsView && !sidebarCompact}
+        hideVersionBadge={isBotvisCustomSidebarView && !sidebarCompact}
       />
-      {isBotvisBotsView && !sidebarCompact ? (
+      {isBotvisCustomSidebarView && !sidebarCompact ? (
         <div
           ref={sidebarContentRef}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
-          data-botvis-bots-only-sidebar=""
+          data-botvis-bots-only-sidebar={isBotvisBotsView ? "" : undefined}
+          data-botvis-tasks-only-sidebar={isBotvisTasksView ? "" : undefined}
         >
           <ProductSidebarSections />
         </div>

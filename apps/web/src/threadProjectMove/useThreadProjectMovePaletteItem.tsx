@@ -13,6 +13,7 @@ import { useProjects, useThreadShell } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { moveThreadToProject } from "./moveThreadToProject";
 import {
+  isThreadInScratchProject,
   threadProjectMoveTargets,
   threadProjectMoveUnavailableReason,
 } from "./threadProjectMove.logic";
@@ -40,7 +41,11 @@ export function useThreadProjectMovePaletteItem(
     return null;
   const targets = threadProjectMoveTargets(projects, thread);
   const unavailableReason = canOperate
-    ? m(threadProjectMoveUnavailableReason(thread, targets))
+    ? m(
+        threadProjectMoveUnavailableReason(thread, targets, {
+          isScratchSource: isThreadInScratchProject(projects, thread),
+        }),
+      )
     : gt("This connection cannot change threads");
   const icon = <FolderInputIcon className={ITEM_ICON_CLASS} />;
   if (unavailableReason !== null) {

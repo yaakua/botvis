@@ -1,4 +1,6 @@
 import { useCallback, useState } from "react";
+import { ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftRightIcon,
   CheckCheckIcon,
@@ -35,6 +37,7 @@ import {
   selectBotvisConversation,
   setBotvisWorkspaceMode,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -58,6 +61,8 @@ import {
 
 export function TaskDetailDrawer() {
   const api = useBotvisApi();
+  const navigate = useNavigate();
+  const environmentId = useBotvisEnvironmentId();
   const t = useBotvisText();
   const { activeTaskId } = useBotvisStore();
   const [detail, setDetail] = useState<TaskDetailResponse | null>(null);
@@ -188,13 +193,27 @@ export function TaskDetailDrawer() {
   };
 
   const handleOpenTaskSession = () => {
-    if (!detail || !taskSessionTarget || taskSessionTarget.kind !== "conversation") return;
-    const targetBotId = detail.task.assignedBotId ?? null;
-    if (targetBotId) {
-      selectBotvisBot(targetBotId);
-      selectBotvisConversation(targetBotId, taskSessionTarget.conversationId);
-      setBotvisWorkspaceMode("bot");
+    if (!detail || !taskSessionTarget) return;
+    if (taskSessionTarget.kind === "conversation") {
+      const targetBotId = detail.task.assignedBotId ?? null;
+      if (targetBotId) {
+        selectBotvisBot(targetBotId);
+        selectBotvisConversation(targetBotId, taskSessionTarget.conversationId);
+        setBotvisWorkspaceMode("bot");
+        closeBotvisTaskDrawer();
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+      }
+      return;
+    }
+    if (taskSessionTarget.kind === "thread" && environmentId) {
       closeBotvisTaskDrawer();
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: {
+          environmentId,
+          threadId: ThreadId.make(taskSessionTarget.threadId),
+        },
+      });
     }
   };
 
@@ -251,7 +270,8 @@ export function TaskDetailDrawer() {
 
           {detail ? (
             <div className="flex flex-wrap items-center gap-2 pt-2">
-              {taskSessionTarget?.kind === "conversation" && detail.task.assignedBotId ? (
+              {(taskSessionTarget?.kind === "conversation" && detail.task.assignedBotId) ||
+              (taskSessionTarget?.kind === "thread" && environmentId) ? (
                 <Button size="xs" variant="default" onClick={handleOpenTaskSession}>
                   <ExternalLinkIcon className="size-3.5" />
                   {t("Open Session", "进入会话")}

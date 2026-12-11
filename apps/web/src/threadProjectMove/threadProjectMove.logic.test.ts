@@ -109,4 +109,15 @@ describe("threadProjectMoveUnavailableReason", () => {
   it("is unavailable with no other project on the computer", () => {
     expect(threadProjectMoveUnavailableReason(idle, [])).toBe("No other project on this computer");
   });
+
+  it("allows moving a scratch thread whose worktreePath is its scratch folder", () => {
+    const scratchThread: ThreadProjectMoveSubject = {
+      ...idle,
+      projectId: ProjectId.make("scratch"),
+      worktreePath: "/work/scratch/2026-12-10-233ea307",
+    };
+    expect(
+      threadProjectMoveUnavailableReason(scratchThread, targets, { isScratchSource: true }),
+    ).toBeNull();
+  });
 });

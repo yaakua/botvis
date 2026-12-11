@@ -8,6 +8,7 @@ import { PrimaryConnectionTarget, type PreparedConnection } from "../connection/
 import * as RpcHttp from "../rpc/http.ts";
 import * as BoundedThreadSnapshotHttp from "./boundedThreadSnapshotHttp.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
+import { MOBILE_BOUNDED_SNAPSHOT_WINDOW } from "./threadWindow.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: "environment-bounded" as never,
@@ -212,4 +213,33 @@ describe("boundedThreadSnapshotLoader", () => {
       );
     },
   );
+
+  it.effect("forwards tighter snapshot window query parameters when configured", () => {
+    const urls: string[] = [];
+    const fetchFn = ((input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Promise.resolve(Response.json(boundedBody(true)));
+    }) satisfies typeof fetch;
+
+    return Effect.gen(function* () {
+      const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+      const result = yield* loader.load(PREPARED, THREAD_ID);
+      expect(result._tag).toBe("present");
+      const params = new URL(urls[0]!).searchParams;
+      expect(params.get("maxUserTurns")).toBe(String(MOBILE_BOUNDED_SNAPSHOT_WINDOW.maxUserTurns));
+      expect(params.get("maxTurnItems")).toBe(String(MOBILE_BOUNDED_SNAPSHOT_WINDOW.maxTurnItems));
+      expect(params.get("maxEncodedBytes")).toBe(
+        String(MOBILE_BOUNDED_SNAPSHOT_WINDOW.maxEncodedBytes),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.provide(
+          BoundedThreadSnapshotHttp.layerWithOptions({
+            window: MOBILE_BOUNDED_SNAPSHOT_WINDOW,
+          }),
+          RpcHttp.layerRemoteHttpClient(fetchFn),
+        ),
+      ),
+    );
+  });
 });

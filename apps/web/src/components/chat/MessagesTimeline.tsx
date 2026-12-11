@@ -137,11 +137,13 @@ import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
+  AssistantTurnHeader,
   ProposedPlanTimelineRow,
   HtmlRenderTimelineRow,
   SentMessageTimelineRow,
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
+import { resolveActiveTurnRunId, resolveTurnHeaderOwnership } from "./assistantMessageMeta.logic";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
@@ -338,6 +340,10 @@ interface MessagesTimelineProps {
       Pick<OrchestrationV2Run, "startedAt" | "completedAt"> &
       Partial<AssistantMetaRun>
   >;
+  activeTurnHeaderRun?:
+    | Pick<AssistantMetaRun, "providerInstanceId" | "modelSelection">
+    | null
+    | undefined;
   providerInstanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
   contextWindow?: ContextWindowSnapshot | null | undefined;
   anchorMessageId: MessageId | null;
@@ -448,6 +454,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  activeTurnHeaderRun,
   providerInstanceEntries,
   contextWindow = null,
   anchorMessageId,
@@ -1178,6 +1185,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const activeRunId = resolveActiveTurnRunId(runningRunId, latestRun);
+  const turnHeaderOwnership = resolveTurnHeaderOwnership({ rows, activeRunId });
   const sharedState: TimelineRowSharedState = {
     assistantMessageFooter,
     renderAssistantMessageFooter,
@@ -1196,6 +1205,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workspaceRoot,
     skills,
     runs,
+    activeTurnHeaderRun,
+    turnFoldRunIdsWithHeader: turnHeaderOwnership.turnFoldRunIdsWithHeader,
+    assistantMessageRowIdsWithHeader: turnHeaderOwnership.assistantMessageRowIdsWithHeader,
     finishedRunElapsedMs,
     providerInstanceEntries,
     contextWindow,
@@ -1266,6 +1278,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     awaitingUser: awaitingUser !== null,
     isPreparingWorktree,
     providerStartingLabel,
+    activeRunId,
     latestRunId: latestRun?.runId ?? null,
     liveAnswerPreview:
       isWorking && toolCallVisibility === "zen" ? liveAnswerPreview(timelineEntries) : null,
@@ -1961,9 +1974,11 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  const showTurnHeader = ctx.turnFoldRunIdsWithHeader?.has(row.runId) ?? false;
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+      {showTurnHeader ? <AssistantTurnHeader runId={row.runId} className="mb-1 px-1" /> : null}
       <div className="relative flex items-center gap-1">
         <button
           type="button"

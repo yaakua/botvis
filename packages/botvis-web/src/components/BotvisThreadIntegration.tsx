@@ -54,6 +54,12 @@ import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { readEnvironmentScope } from "~/state/session";
+import {
+  makeBotSessionNavKey,
+  makeThreadSessionNavKey,
+  pushSessionNavOrigin,
+  type SessionNavEntry,
+} from "~/state/sessionNavStack";
 import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
@@ -950,16 +956,34 @@ export function BotModeSidebarStatusPanel(props: {
 
   const onOpenSession = useCallback(
     (target: Parameters<BotRightPanelBridgeState["onOpenSession"]>[0]) => {
+      const currentConversation = props.conversations?.find((c) => c.id === props.conversationId);
+      const origin: SessionNavEntry = {
+        kind: "bot",
+        botId: props.botId,
+        conversationId: props.conversationId ?? null,
+        title: currentConversation?.title?.trim() || activeBotProfile?.name || "Bot",
+        ownerKind: "bot",
+        ownerLabel: activeBotProfile?.name || "Bot",
+      };
       if (target.kind === "conversation") {
+        pushSessionNavOrigin(origin, makeBotSessionNavKey(props.botId, target.conversationId));
         selectBotvisConversation(props.botId, target.conversationId);
         return;
       }
+      pushSessionNavOrigin(origin, makeThreadSessionNavKey(props.environmentId, target.threadId));
       void navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId: props.environmentId, threadId: ThreadId.make(target.threadId) },
       });
     },
-    [navigate, props.botId, props.environmentId],
+    [
+      activeBotProfile?.name,
+      navigate,
+      props.botId,
+      props.conversationId,
+      props.conversations,
+      props.environmentId,
+    ],
   );
 
   const onOpenTaskDetail = useCallback((taskId: string) => openBotvisTaskDrawer(taskId), []);
@@ -1430,18 +1454,45 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
 
   const openTaskConversation = (task: NonNullable<typeof context>["tasks"][number]) => {
     const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
+    const currentOrigin: SessionNavEntry =
+      props.isBotMode && (props.botId ?? context?.bot?.id)
+        ? {
+            kind: "bot",
+            botId: props.botId ?? context?.bot?.id ?? "",
+            conversationId: props.conversationId ?? context?.conversationId ?? null,
+            title: context?.bot?.name || effectiveBotName,
+            ownerKind: "bot",
+            ownerLabel: context?.bot?.name || effectiveBotName,
+          }
+        : {
+            kind: "thread",
+            environmentId: props.environmentId,
+            threadId: rawThreadId,
+            title: context?.project?.name || rawThreadId,
+            ownerKind: rawThreadId.startsWith("botvis:conv:") ? "bot" : "project",
+            ownerLabel: rawThreadId.startsWith("botvis:conv:")
+              ? context?.bot?.name || effectiveBotName
+              : context?.project?.name || t("Project", "项目"),
+          };
     if (task.assignedBotId) {
+      const targetConvId =
+        sessionTarget?.kind === "conversation"
+          ? sessionTarget.conversationId
+          : (task.sourceConversationId ?? null);
+      pushSessionNavOrigin(currentOrigin, makeBotSessionNavKey(task.assignedBotId, targetConvId));
       selectBotvisBot(task.assignedBotId);
-      if (sessionTarget?.kind === "conversation") {
-        selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
-      } else if (task.sourceConversationId) {
-        selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+      if (targetConvId) {
+        selectBotvisConversation(task.assignedBotId, targetConvId);
       }
       setBotvisWorkspaceMode("bot");
       void navigate({ to: "/$", params: { _splat: "botvis" } });
       return;
     }
     if (sessionTarget?.kind === "thread") {
+      pushSessionNavOrigin(
+        currentOrigin,
+        makeThreadSessionNavKey(props.environmentId, sessionTarget.threadId),
+      );
       void navigate({
         to: "/$environmentId/$threadId",
         params: {
@@ -1869,18 +1920,49 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
           {linkedTasks.map(({ task, childTasks, targetKind, targetLabel }) => {
             const sessionTarget = extractTaskSessionTarget(toInboxTask(task));
             const openTaskConversation = () => {
+              const currentOrigin: SessionNavEntry =
+                props.isBotMode && context?.bot?.id
+                  ? {
+                      kind: "bot",
+                      botId: context.bot.id,
+                      conversationId: context.conversationId ?? null,
+                      title: projection?.thread.title?.trim() || effectiveBotName,
+                      ownerKind: "bot",
+                      ownerLabel: effectiveBotName,
+                    }
+                  : {
+                      kind: "thread",
+                      environmentId: props.environmentId,
+                      threadId: rawThreadId,
+                      title:
+                        projection?.thread.title?.trim() || context?.project?.name || rawThreadId,
+                      ownerKind: rawThreadId.startsWith("botvis:conv:") ? "bot" : "project",
+                      ownerLabel: rawThreadId.startsWith("botvis:conv:")
+                        ? effectiveBotName
+                        : context?.project?.name || t("Project", "项目"),
+                    };
               if (task.assignedBotId) {
+                const targetConvId =
+                  sessionTarget?.kind === "conversation"
+                    ? sessionTarget.conversationId
+                    : (task.sourceConversationId ?? null);
+                pushSessionNavOrigin(
+                  currentOrigin,
+                  makeBotSessionNavKey(task.assignedBotId, targetConvId),
+                );
                 selectBotvisBot(task.assignedBotId);
-                if (sessionTarget?.kind === "conversation") {
-                  selectBotvisConversation(task.assignedBotId, sessionTarget.conversationId);
-                } else if (task.sourceConversationId) {
-                  selectBotvisConversation(task.assignedBotId, task.sourceConversationId);
+                if (targetConvId) {
+                  selectBotvisConversation(task.assignedBotId, targetConvId);
                 }
                 setBotvisWorkspaceMode("bot");
                 void navigate({ to: "/$", params: { _splat: "botvis" } });
                 return;
               }
               if (sessionTarget?.kind === "thread") {
+                pushSessionNavOrigin(
+                  currentOrigin,
+                  makeThreadSessionNavKey(props.environmentId, sessionTarget.threadId),
+                );
                 void navigate({
                   to: "/$environmentId/$threadId",
                   params: {

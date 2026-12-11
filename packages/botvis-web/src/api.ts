@@ -2223,14 +2223,27 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async triggerSchedule(
       scheduleId: string,
-      idempotencyKey?: string,
+      optionsOrIdempotencyKey?:
+        | string
+        | {
+            readonly idempotencyKey?: string | undefined;
+            readonly occurrenceId?: string | undefined;
+            readonly conversationId?: string | undefined;
+          },
     ): Promise<ScheduleTriggerResponse> {
+      const options =
+        typeof optionsOrIdempotencyKey === "string"
+          ? { idempotencyKey: optionsOrIdempotencyKey }
+          : optionsOrIdempotencyKey;
+      const body: Record<string, string> = {};
+      if (options?.occurrenceId) body.occurrenceId = options.occurrenceId;
+      if (options?.conversationId) body.conversationId = options.conversationId;
       return request<ScheduleTriggerResponse>(
         fillRoute(BOTVIS_HTTP_ROUTES.scheduleTrigger, { scheduleId }),
         {
           method: "POST",
-          body: {},
-          ...(idempotencyKey ? { idempotencyKey } : {}),
+          body,
+          ...(options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
         },
       );
     },
@@ -2240,6 +2253,72 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrences, { scheduleId }),
       );
       return unwrapArray<ScheduleOccurrence>(raw, "occurrences");
+    },
+
+    async listAllScheduleOccurrences(options?: {
+      readonly scheduleId?: string | undefined;
+      readonly botId?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly fallbackSchedules?: ReadonlyArray<Pick<Schedule, "id">> | undefined;
+    }): Promise<ScheduleOccurrence[]> {
+      const params = new URLSearchParams();
+      if (options?.scheduleId) params.set("scheduleId", options.scheduleId);
+      if (options?.botId) params.set("botId", options.botId);
+      if (options?.limit) params.set("limit", String(options.limit));
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      try {
+        const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.scheduleOccurrencesAll}${suffix}`);
+        return unwrapArray<ScheduleOccurrence>(raw, "occurrences");
+      } catch (err) {
+        const errStatus =
+          typeof err === "object" && err !== null && "status" in err
+            ? (err as { status?: unknown }).status
+            : undefined;
+        if (errStatus === 404) {
+          const schedules: ReadonlyArray<Pick<Schedule, "id">> =
+            options?.fallbackSchedules ??
+            (await request<unknown>(BOTVIS_HTTP_ROUTES.schedules).then((raw) =>
+              unwrapArray<Schedule>(raw, "schedules"),
+            ));
+          const filteredSchedules = options?.scheduleId
+            ? schedules.filter((item) => item.id === options.scheduleId)
+            : schedules;
+          const settled = await Promise.allSettled(
+            filteredSchedules.map((item) =>
+              request<unknown>(
+                fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrences, { scheduleId: item.id }),
+              ).then((raw) => unwrapArray<ScheduleOccurrence>(raw, "occurrences")),
+            ),
+          );
+          const merged = settled.flatMap((entry) =>
+            entry.status === "fulfilled" ? entry.value : [],
+          );
+          const scoped = options?.botId
+            ? merged.filter((occ) => occ.botId === options.botId)
+            : merged;
+          return scoped
+            .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
+            .slice(0, options?.limit ?? 300);
+        }
+        throw err;
+      }
+    },
+
+    async ensureScheduleOccurrenceSession(occurrenceId: string): Promise<{
+      readonly conversation: Conversation;
+      readonly botId: string;
+      readonly threadId: string;
+      readonly created: boolean;
+    }> {
+      return request<{
+        readonly conversation: Conversation;
+        readonly botId: string;
+        readonly threadId: string;
+        readonly created: boolean;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrenceSession, { occurrenceId }), {
+        method: "POST",
+        body: {},
+      });
     },
 
     async refineScheduleWithAi(input: {

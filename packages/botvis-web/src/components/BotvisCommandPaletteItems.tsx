@@ -284,6 +284,30 @@ export function buildBotvisCommandPaletteItems(
       },
     },
     {
+      id: "botvis:page:tasks-sidebar",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Switch Sidebar to Tasks View", "切换到任务视图"),
+      description: t(
+        "View all scheduled execution records and timers",
+        "统一查看所有定时任务的执行记录与状态",
+      ),
+      searchTerms: [
+        "tasks",
+        "runs",
+        "schedules",
+        "history",
+        "cron",
+        "任务视图",
+        "定时任务",
+        "执行记录",
+      ],
+      icon: <CalendarClockIcon className={ICON_CLASS} />,
+      run: async () => {
+        setSidebarViewMode("tasks");
+      },
+    },
+    {
       id: "botvis:page:schedules",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),

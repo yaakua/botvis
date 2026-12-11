@@ -430,7 +430,7 @@ func TestDisabledModesAndInstallErrors(t *testing.T) {
 
 	t.Run("BOTVIS_AUTO_UPDATE=false", func(t *testing.T) {
 		t.Setenv("BOTVIS_AUTO_UPDATE", "false")
-		mgr := NewManager(Options{BackendURL: "https://api.botvis.dev", CurrentVersion: "0.1.0"})
+		mgr := NewManager(Options{BackendURL: "https://botvis.dev", CurrentVersion: "0.1.0"})
 		if st := mgr.State(); st.Enabled || st.Status != "disabled" {
 			t.Fatalf("expected disabled when BOTVIS_AUTO_UPDATE=false, got %+v", st)
 		}
@@ -438,7 +438,7 @@ func TestDisabledModesAndInstallErrors(t *testing.T) {
 
 	t.Run("BOTVIS_AUTO_UPDATE=0", func(t *testing.T) {
 		t.Setenv("BOTVIS_AUTO_UPDATE", "0")
-		mgr := NewManager(Options{BackendURL: "https://api.botvis.dev", CurrentVersion: "0.1.0"})
+		mgr := NewManager(Options{BackendURL: "https://botvis.dev", CurrentVersion: "0.1.0"})
 		if st := mgr.State(); st.Enabled || st.Status != "disabled" {
 			t.Fatalf("expected disabled when BOTVIS_AUTO_UPDATE=0, got %+v", st)
 		}

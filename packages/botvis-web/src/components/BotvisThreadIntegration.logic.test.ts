@@ -15,6 +15,7 @@ import {
   filterUnmigratedLegacyMessages,
   findTurnEnrichmentForMessage,
   hasProjectThreadOverlayContent,
+  isBotModeThreadId,
   normalizeBotvisMessageIdCandidates,
   resolveLinkedTasksForEnrichment,
 } from "./BotvisThreadIntegration.logic.ts";
@@ -498,5 +499,12 @@ describe("BotvisThreadIntegration logic", () => {
     expect(ownSchedule?.disabled).toBeUndefined();
     expect(otherBotSchedule?.disabled).toBe(true);
     expect(otherBotSchedule?.disabledReason).toBe("当前定时任务不属于当前 Bot 管辖");
+  });
+
+  it("treats botvis:conv:* as Bot mode but botvis:task:* as a Project View thread", () => {
+    expect(isBotModeThreadId("botvis:conv:conv-1")).toBe(true);
+    expect(isBotModeThreadId("botvis:draft:bot-1")).toBe(true);
+    expect(isBotModeThreadId("botvis:task:task_123")).toBe(false);
+    expect(isBotModeThreadId("a56254f2-916c-4adc-92d7-c4ae81d20f8d")).toBe(false);
   });
 });

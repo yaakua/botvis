@@ -19,7 +19,7 @@ const binDir = NodePath.join(wailsDir, "bin");
 const distDir = NodePath.join(repoRoot, "dist", "wails");
 const serverPackageJsonPath = NodePath.join(serverDir, "package.json");
 const rootWorkspaceYamlPath = NodePath.join(repoRoot, "pnpm-workspace.yaml");
-const DEFAULT_BACKEND_URL = "https://api.botvis.dev";
+const DEFAULT_BACKEND_URL = "https://botvis.dev";
 
 // Keep aligned with scripts/lib/cli-external-packages.ts.
 const SERVER_RUNTIME_EXTERNAL_PREFIXES = [

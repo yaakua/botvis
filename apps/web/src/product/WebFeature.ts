@@ -196,6 +196,18 @@ export interface ExperimentalWebNotificationCardContribution {
   readonly component: ComponentType<ExperimentalWebNotificationCardProps>;
 }
 
+export interface ExperimentalWebChatTopBannerProps {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly isBotMode: boolean;
+  readonly botId?: string | null | undefined;
+  readonly conversationId?: string | null | undefined;
+  readonly botName?: string | null | undefined;
+  readonly threadTitle?: string | null | undefined;
+  readonly projectName?: string | null | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+}
+
 export interface ExperimentalWebThreadRowAccessoryProps extends ExperimentalWebThreadAccessoryProps {
   /** The row's timestamp. Render it when there is nothing to show instead. */
   readonly fallback: ReactNode;
@@ -240,6 +252,8 @@ export interface ExperimentalWebFeatureContribution {
   readonly threadRowAccessory?: ComponentType<ExperimentalWebThreadRowAccessoryProps>;
   /** Follows the open thread's title in the chat header. */
   readonly chatHeaderAccessory?: ComponentType<ExperimentalWebThreadAccessoryProps>;
+  /** Renders directly below the chat header (or at the top of Bot View) across both views. */
+  readonly chatTopBanner?: ComponentType<ExperimentalWebChatTopBannerProps>;
   /** Follows the workspace controls inside the thread details panel. */
   readonly threadDetailsAccessory?: ComponentType<ExperimentalWebRightPanelSurfaceProps>;
   /** Replaces the generic empty-thread placeholder for threads this feature owns. */

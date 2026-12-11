@@ -905,11 +905,18 @@ func (f *fakeTrayIconSetter) SetTemplateIcon(icon []byte) *application.SystemTra
 }
 
 func TestConfigureSystemTrayIcon(t *testing.T) {
-	t.Run("darwin idle uses light/dark monochrome icons without locking template mode", func(t *testing.T) {
+	t.Run("darwin idle defaults to white icon and enables template mode without latching Wails template flag", func(t *testing.T) {
+		var templateCalls []bool
+		orig := setMacOSTrayIconTemplate
+		setMacOSTrayIconTemplate = func(v bool) {
+			templateCalls = append(templateCalls, v)
+		}
+		t.Cleanup(func() { setMacOSTrayIconTemplate = orig })
+
 		lightTray := &fakeTrayIconSetter{}
 		configureSystemTrayIcon(lightTray, "darwin", false)
-		if !bytes.Equal(lightTray.icon, assets.TrayIcon) {
-			t.Fatalf("expected darwin light mode idle icon to be assets.TrayIcon")
+		if !bytes.Equal(lightTray.icon, assets.TrayIconDark) {
+			t.Fatalf("expected darwin light mode idle icon to default to white assets.TrayIconDark")
 		}
 		if lightTray.templateIcon != nil || lightTray.darkModeIcon != nil {
 			t.Fatalf("expected darwin light mode not to call SetTemplateIcon or SetDarkModeIcon")
@@ -918,10 +925,13 @@ func TestConfigureSystemTrayIcon(t *testing.T) {
 		darkTray := &fakeTrayIconSetter{}
 		configureSystemTrayIcon(darkTray, "darwin", true)
 		if !bytes.Equal(darkTray.icon, assets.TrayIconDark) {
-			t.Fatalf("expected darwin dark mode idle icon to be assets.TrayIconDark")
+			t.Fatalf("expected darwin dark mode idle icon to be white assets.TrayIconDark")
 		}
 		if darkTray.templateIcon != nil || darkTray.darkModeIcon != nil {
 			t.Fatalf("expected darwin dark mode not to call SetTemplateIcon or SetDarkModeIcon")
+		}
+		if len(templateCalls) != 2 || !templateCalls[0] || !templateCalls[1] {
+			t.Fatalf("expected setMacOSTrayIconTemplate(true) to be called for darwin idle states, got %v", templateCalls)
 		}
 	})
 

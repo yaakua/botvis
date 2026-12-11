@@ -13,17 +13,48 @@ export interface ThreadWindowBudget {
   readonly maxBytes: number;
 }
 
+export interface ThreadOpenWindowPolicy {
+  readonly trimAbove: ThreadWindowBudget;
+  readonly keep: ThreadWindowBudget;
+}
+
+export interface BoundedThreadSnapshotWindowOptions {
+  readonly maxUserTurns?: number | undefined;
+  readonly maxTurnItems?: number | undefined;
+  readonly maxEncodedBytes?: number | undefined;
+}
+
 /**
  * An open thread keeps everything it streams. Past either limit, a settled run trims it back to
  * `keep`, so a thread followed for days stays bounded and trims rarely; older rows page back in.
  */
-export const OPEN_THREAD_WINDOW = {
+export const OPEN_THREAD_WINDOW: ThreadOpenWindowPolicy = {
   trimAbove: { maxRows: 1_000, maxBytes: 2 * 1024 * 1024 },
   keep: { maxRows: 600, maxBytes: 1_200_000 },
 } as const;
 
 /** The tail the thread cache saves: small enough to write after every settled run. */
 export const CACHED_THREAD_WINDOW: ThreadWindowBudget = { maxRows: 300, maxBytes: 1024 * 1024 };
+
+/**
+ * Tighter defaults for mobile clients: load only the most recent few turns first so long threads
+ * open quickly over mobile networks and stay light to decode, cache, and lay out.
+ */
+export const MOBILE_BOUNDED_SNAPSHOT_WINDOW: BoundedThreadSnapshotWindowOptions = {
+  maxUserTurns: 3,
+  maxTurnItems: 80,
+  maxEncodedBytes: 256 * 1024,
+} as const;
+
+export const MOBILE_CACHED_THREAD_WINDOW: ThreadWindowBudget = {
+  maxRows: 60,
+  maxBytes: 256 * 1024,
+};
+
+export const MOBILE_OPEN_THREAD_WINDOW: ThreadOpenWindowPolicy = {
+  trimAbove: { maxRows: 300, maxBytes: 768 * 1024 },
+  keep: { maxRows: 120, maxBytes: 384 * 1024 },
+} as const;
 
 const UNFINISHED_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "preparing",

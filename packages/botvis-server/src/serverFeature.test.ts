@@ -840,6 +840,31 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(occRes.status).toBe(200);
     expect((occRes.json.occurrences as unknown[]).length).toBe(1);
 
+    const allOccRes = await api(BOTVIS_HTTP_ROUTES.scheduleOccurrencesAll);
+    expect(allOccRes.status).toBe(200);
+    const allOccs = allOccRes.json.occurrences as Array<{ id: string; scheduleId: string }>;
+    const matchedOcc = allOccs.find((occ) => occ.scheduleId === scheduleId);
+    expect(matchedOcc).toBeDefined();
+
+    const ensureOccSessionRes = await api(
+      BOTVIS_HTTP_ROUTES.scheduleOccurrenceSession.replace(":occurrenceId", matchedOcc!.id),
+      { method: "POST", body: {} },
+    );
+    expect(ensureOccSessionRes.status).toBe(200);
+    const ensuredSession = ensureOccSessionRes.json as {
+      conversation: { id: string; botId: string | null };
+      botId: string;
+      threadId: string;
+    };
+    expect(ensuredSession.conversation.id.startsWith("conv_sched_")).toBe(true);
+    expect(ensuredSession.threadId).toBe(`botvis:conv:${ensuredSession.conversation.id}`);
+
+    const occTimelineRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/conversations/${ensuredSession.conversation.id}/timeline`,
+    );
+    expect(occTimelineRes.status).toBe(200);
+    expect((occTimelineRes.json.messages as unknown[]).length).toBeGreaterThanOrEqual(2);
+
     const sessionsRes = await api(`${BOTVIS_HTTP_BASE_PATH}/projects/${projectIds[0]}/sessions`);
     expect(sessionsRes.status).toBe(200);
     const sessionTasks = sessionsRes.json.tasks as Array<{ scheduleId: string | null }>;

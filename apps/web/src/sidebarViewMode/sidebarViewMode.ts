@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type SidebarViewMode = "bots" | "projects";
+export type SidebarViewMode = "bots" | "tasks" | "projects";
 
 export interface SidebarProjectLocateRequest {
   readonly environmentId: string;
@@ -18,7 +18,7 @@ function readStoredMode(): SidebarViewMode {
   if (typeof window === "undefined") return DEFAULT_SIDEBAR_VIEW_MODE;
   try {
     const raw = window.localStorage.getItem(SIDEBAR_VIEW_MODE_STORAGE_KEY);
-    if (raw === "projects" || raw === "bots") return raw;
+    if (raw === "projects" || raw === "tasks" || raw === "bots") return raw;
   } catch {
     // Ignore storage failures in restricted contexts.
   }
@@ -59,7 +59,9 @@ export function setSidebarViewMode(mode: SidebarViewMode): void {
 }
 
 export function toggleSidebarViewMode(): void {
-  setSidebarViewMode(currentMode === "bots" ? "projects" : "bots");
+  const next: SidebarViewMode =
+    currentMode === "bots" ? "projects" : currentMode === "projects" ? "tasks" : "bots";
+  setSidebarViewMode(next);
 }
 
 export function getPendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {

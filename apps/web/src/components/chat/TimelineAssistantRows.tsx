@@ -35,6 +35,7 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import {
+  type AssistantMetaRun,
   formatAssistantContextUsage,
   formatAssistantTurnDuration,
   formatAssistantTurnDurationMs,
@@ -58,12 +59,13 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const messageText =
     text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
   const runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
-  const showTurnHeader = Boolean(row.showAssistantMeta || row.message.streaming);
+  const showTurnHeader = ctx.assistantMessageRowIdsWithHeader
+    ? ctx.assistantMessageRowIdsWithHeader.has(row.id)
+    : Boolean(row.showAssistantMeta || row.message.streaming);
 
   return (
     <>
       <div className="relative min-w-0 px-1 py-0.5">
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name as the author */}
         <MessageAuthorHeading>Botvis</MessageAuthorHeading>
         {showTurnHeader ? <AssistantTurnHeader runId={runId} /> : null}
         <div data-thread-find-text="true">
@@ -140,7 +142,6 @@ export function SentMessageTimelineRow({
 
   return (
     <div className="min-w-0 px-1 py-0.5">
-      {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product name as the author */}
       <MessageAuthorHeading>Botvis</MessageAuthorHeading>
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
@@ -235,23 +236,35 @@ export function AssistantMetaTimelineRow({
   );
 }
 
-function AssistantTurnHeader({ runId }: { readonly runId: RunId | null }) {
+export function AssistantTurnHeader({
+  runId,
+  fallbackRun = null,
+  className,
+}: {
+  readonly runId: RunId | null;
+  readonly fallbackRun?:
+    | Pick<AssistantMetaRun, "providerInstanceId" | "modelSelection">
+    | null
+    | undefined;
+  readonly className?: string;
+}) {
   const ctx = use(TimelineRowCtx);
   const run = runId ? (ctx.runs.find((candidate) => candidate.id === runId) ?? null) : null;
+  const resolvedRun =
+    run && run.providerInstanceId && run.modelSelection
+      ? {
+          providerInstanceId: run.providerInstanceId,
+          modelSelection: run.modelSelection,
+        }
+      : (fallbackRun ?? null);
   const header = resolveAssistantTurnHeader({
-    run:
-      run && run.providerInstanceId && run.modelSelection
-        ? {
-            providerInstanceId: run.providerInstanceId,
-            modelSelection: run.modelSelection,
-          }
-        : null,
+    run: resolvedRun,
     providerInstanceEntries: ctx.providerInstanceEntries,
   });
   if (!header) return null;
 
-  const modelParts = [header.modelLabel, header.effortLabel].filter(
-    (part): part is string => Boolean(part),
+  const modelParts = [header.modelLabel, header.effortLabel].filter((part): part is string =>
+    Boolean(part),
   );
   const showProviderName =
     Boolean(header.providerLabel) &&
@@ -261,7 +274,10 @@ function AssistantTurnHeader({ runId }: { readonly runId: RunId | null }) {
   return (
     <div
       data-assistant-turn-header="true"
-      className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+      className={cn(
+        "mb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground",
+        className,
+      )}
     >
       {header.providerEntry ? (
         <ProviderInstanceIcon
@@ -288,7 +304,7 @@ function AssistantTurnHeader({ runId }: { readonly runId: RunId | null }) {
       {header.accountLabel ? (
         <span
           data-assistant-turn-account="true"
-          className="max-w-44 truncate rounded bg-muted/70 px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground"
+          className="max-w-44 truncate rounded bg-muted/70 px-1.5 py-0.5 text-2xs leading-tight text-muted-foreground"
         >
           {header.accountLabel}
         </span>

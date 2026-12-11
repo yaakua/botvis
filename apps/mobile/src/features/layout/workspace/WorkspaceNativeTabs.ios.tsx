@@ -165,8 +165,8 @@ export function WorkspaceNativeTabs(props: {
   const tabBadges = useWorkspaceTabStatusBadges();
   const order = useEnabledNavigationTabs();
   const primaryTabs: readonly NavigationTab[] = order
-    .filter((tab) => tab !== "schedules" && tab !== "projects")
-    .slice(0, 2);
+    .filter((tab) => tab !== "projects")
+    .slice(0, 3);
   const selectTab = useSelectWorkspaceTab();
   useWorkspaceTabDeepLink();
   const [provenance, setProvenance] = useState(0);
@@ -302,7 +302,9 @@ export function WorkspaceNativeTabs(props: {
                           imageSource: TAB_ICON_SOURCES[tab].inactive,
                           renderingMode: "template",
                         }
-                      : { type: "sfSymbol", name: "text.bubble" },
+                      : tab === "schedules"
+                        ? { type: "sfSymbol", name: "calendar.badge.clock" }
+                        : { type: "sfSymbol", name: "text.bubble" },
                   selectedIcon:
                     tab === "bots" || tab === "projects" || tab === "threads"
                       ? {
@@ -310,7 +312,9 @@ export function WorkspaceNativeTabs(props: {
                           imageSource: TAB_ICON_SOURCES[tab].active,
                           renderingMode: "original",
                         }
-                      : undefined,
+                      : tab === "schedules"
+                        ? { type: "sfSymbol", name: "calendar.badge.clock" }
+                        : undefined,
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >

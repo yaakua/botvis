@@ -4,6 +4,7 @@ import {
   ArrowUpRightIcon,
   CalendarClockIcon,
   ExternalLinkIcon,
+  MessageSquareIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -44,12 +45,19 @@ import {
   bumpBotvisEventVersion,
   closeBotvisScheduleDrawer,
   openBotvisTaskDrawer,
+  selectBotvisBot,
+  selectBotvisConversation,
+  setBotvisDraftConversation,
+  setBotvisSettingsOpen,
+  setBotvisWorkspaceMode,
+  upsertBotvisConversation,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
   type BotvisScheduleDrawerTarget,
 } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { buildScheduleChildConversationId } from "./BotvisTasksSidebarSection.logic.ts";
+import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   formatHostScheduleSummary,
   type HostScheduledTaskRunStatus,
@@ -372,7 +380,7 @@ export function ScheduleDetailDrawer() {
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const navigate = useNavigate();
-  const { activeScheduleTarget, bots } = useBotvisStore();
+  const { activeScheduleTarget, bots, conversations } = useBotvisStore();
   const hostProjects = useProjects();
   const executorCtx = useScheduleExecutorContext();
 
@@ -534,7 +542,7 @@ export function ScheduleDetailDrawer() {
       await loadBotvisDetail();
       if (res.skipped) {
         setError(
-          res.occurrence?.error ??
+          localizeBotvisError(res.occurrence?.error, locale) ??
             t(
               "Schedule trigger was skipped due to concurrency policy.",
               "本次触发因并发策略被跳过。",
@@ -543,7 +551,9 @@ export function ScheduleDetailDrawer() {
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : t("Failed to trigger schedule", "立即触发失败"),
+        err instanceof Error
+          ? (localizeBotvisError(err.message, locale) ?? err.message)
+          : t("Failed to trigger schedule", "立即触发失败"),
       );
     } finally {
       setBusyAction(null);
@@ -1093,21 +1103,65 @@ export function ScheduleDetailDrawer() {
 
                           {occ.error ? (
                             <p className="text-[11px] leading-relaxed text-destructive-foreground">
-                              {occ.error}
+                              {localizeBotvisError(occ.error, locale)}
                             </p>
                           ) : null}
                         </div>
 
-                        {occ.rootTaskId ? (
+                        <div className="flex shrink-0 items-center gap-1">
                           <Button
                             size="xs"
                             variant="outline"
-                            onClick={() => openBotvisTaskDrawer(occ.rootTaskId)}
+                            onClick={() => {
+                              void (async () => {
+                                const existingConvId = occ.rootTaskId
+                                  ? buildScheduleChildConversationId(occ.rootTaskId)
+                                  : null;
+                                if (
+                                  existingConvId &&
+                                  schedule?.botId &&
+                                  conversations.some((c) => c.id === existingConvId)
+                                ) {
+                                  setBotvisSettingsOpen(false);
+                                  setBotvisWorkspaceMode("bot");
+                                  setBotvisDraftConversation(schedule.botId, false);
+                                  selectBotvisBot(schedule.botId);
+                                  selectBotvisConversation(schedule.botId, existingConvId);
+                                  closeBotvisScheduleDrawer();
+                                  void navigate({ to: "/$", params: { _splat: "botvis" } });
+                                  return;
+                                }
+                                try {
+                                  const ensured = await api.ensureScheduleOccurrenceSession(occ.id);
+                                  upsertBotvisConversation(ensured.conversation);
+                                  bumpBotvisEventVersion();
+                                  setBotvisSettingsOpen(false);
+                                  setBotvisWorkspaceMode("bot");
+                                  setBotvisDraftConversation(ensured.botId, false);
+                                  selectBotvisBot(ensured.botId);
+                                  selectBotvisConversation(ensured.botId, ensured.conversation.id);
+                                  closeBotvisScheduleDrawer();
+                                  void navigate({ to: "/$", params: { _splat: "botvis" } });
+                                } catch {
+                                  if (occ.rootTaskId) openBotvisTaskDrawer(occ.rootTaskId);
+                                }
+                              })();
+                            }}
                           >
-                            <ExternalLinkIcon className="size-3" />
-                            {t("View Task", "查看任务")}
+                            <MessageSquareIcon className="size-3" />
+                            {t("Session", "查看会话")}
                           </Button>
-                        ) : null}
+                          {occ.rootTaskId ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openBotvisTaskDrawer(occ.rootTaskId)}
+                            >
+                              <ExternalLinkIcon className="size-3" />
+                              {t("View Task", "查看任务")}
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     ))}
                   </div>

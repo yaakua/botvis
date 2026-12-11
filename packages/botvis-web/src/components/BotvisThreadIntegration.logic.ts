@@ -34,7 +34,11 @@ const BOTVIS_MESSAGE_ID_PREFIX = "botvis:msg:";
 const BOTVIS_ATTEMPT_SUFFIX_RE = /:a\d+$/;
 
 export function isBotModeThreadId(threadId: string | null | undefined): boolean {
-  return typeof threadId === "string" && threadId.startsWith("botvis:");
+  return (
+    typeof threadId === "string" &&
+    threadId.startsWith("botvis:") &&
+    !threadId.startsWith("botvis:task:")
+  );
 }
 
 export function normalizeBotvisMessageIdCandidates(id: string | null | undefined): string[] {

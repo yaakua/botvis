@@ -105,7 +105,8 @@ function WorkspaceRoot() {
                         titleContent={
                           paneTab === "bots" ||
                           paneTab === "projects" ||
-                          paneTab === "threads" ? (
+                          paneTab === "threads" ||
+                          paneTab === "schedules" ? (
                             <BotsHeaderControls
                               mode={paneTab === "threads" ? "sessions" : paneTab}
                               onOpenEnvironments={() =>
