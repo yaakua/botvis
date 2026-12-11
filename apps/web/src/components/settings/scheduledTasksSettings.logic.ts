@@ -491,7 +491,7 @@ export interface BotScheduleExecutorSpecLike {
   readonly roleHint?: string | undefined;
   readonly instructionsOverride?: string | undefined;
   readonly runtimeMode?: string | undefined;
-  readonly permissionMode?: string | undefined;
+  readonly permissionMode?: string | null | undefined;
   readonly skillIds?: ReadonlyArray<string> | undefined;
   readonly modelOptions?:
     | ReadonlyArray<{

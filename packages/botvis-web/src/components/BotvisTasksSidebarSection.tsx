@@ -732,7 +732,11 @@ export function BotvisTasksSidebarSection() {
           break;
         case "copy-error":
           if (run.error) {
-            void copyTextWithToast(localizeBotvisError(run.error, locale), "error", "错误信息");
+            void copyTextWithToast(
+              localizeBotvisError(run.error, locale) ?? run.error,
+              "error",
+              "错误信息",
+            );
           }
           break;
         case "delete-record":

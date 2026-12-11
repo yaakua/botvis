@@ -352,9 +352,13 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           );
         }
         const unread = body.unread === true;
-        const res = cp.markBotRead(botId, {
-          ...(readAt !== undefined ? { readAt } : {}),
-          unread,
+        const res = yield* Effect.try({
+          try: () =>
+            cp.markBotRead(botId, {
+              ...(readAt !== undefined ? { readAt } : {}),
+              unread,
+            }),
+          catch: (err) => err,
         });
         yield* syncBotReadWatermarkToHostThreads(cp, botId, {
           readAt: res.lastReadAt ?? readAt,
