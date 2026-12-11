@@ -92,6 +92,7 @@ import {
   ProviderInteractionMode,
   resolveIdleCompaction,
   RuntimeMode,
+  RuntimeRequestId,
 } from "@t3tools/contracts";
 import {
   canResumeThread,
@@ -340,6 +341,7 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { answeringAgentSetupOffer, useAgentSetupOffer } from "../onboardingSurface/AgentSetupOffer";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
+import { PendingApprovalDialog } from "./chat/PendingApprovalDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { ThreadSwarmStatusBar } from "./chat/SwarmStatusBanner";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
@@ -3581,6 +3583,21 @@ export default function ChatView(props: ChatViewProps) {
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
   );
+  const [dismissedApprovalDialogIds, setDismissedApprovalDialogIds] = useState<
+    ReadonlySet<RuntimeRequestId>
+  >(() => new Set());
+  const [openedApprovalDialogId, setOpenedApprovalDialogId] = useState<RuntimeRequestId | null>(
+    null,
+  );
+  const handleOpenApprovalDialogStable = useStableCallback((requestId: RuntimeRequestId) => {
+    setDismissedApprovalDialogIds((prev) => {
+      if (!prev.has(requestId)) return prev;
+      const next = new Set(prev);
+      next.delete(requestId);
+      return next;
+    });
+    setOpenedApprovalDialogId(requestId);
+  });
   // Above the early return, where React Compiler can cache it for the side chat pane.
   const sideChatParentPanel = {
     openToolDiff: onOpenToolDiffStable,
@@ -3688,6 +3705,35 @@ export default function ChatView(props: ChatViewProps) {
     addFiles: addDroppedFilesToComposer,
     addFolders: addDroppedFoldersToComposer,
   });
+
+  const livePendingApprovals = pendingApprovals.filter(
+    (approval) =>
+      approval.responseCapability === "live" && !heldApprovalRequestIds.has(approval.requestId),
+  );
+  const dialogPendingApproval =
+    (openedApprovalDialogId
+      ? livePendingApprovals.find((approval) => approval.requestId === openedApprovalDialogId)
+      : null) ??
+    livePendingApprovals[0] ??
+    null;
+  const isApprovalDialogOpen =
+    dialogPendingApproval !== null &&
+    canOperateThread &&
+    (openedApprovalDialogId === dialogPendingApproval.requestId ||
+      !dismissedApprovalDialogIds.has(dialogPendingApproval.requestId));
+
+  const handleApprovalDialogOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) return;
+    if (dialogPendingApproval) {
+      setDismissedApprovalDialogIds((prev) => {
+        if (prev.has(dialogPendingApproval.requestId)) return prev;
+        const next = new Set(prev);
+        next.add(dialogPendingApproval.requestId);
+        return next;
+      });
+    }
+    setOpenedApprovalDialogId(null);
+  };
 
   const content = (
     <div
@@ -3835,6 +3881,7 @@ export default function ChatView(props: ChatViewProps) {
                   heldApprovalRequestIds={heldApprovalRequestIds}
                   respondingRequestIds={respondingRequestIds}
                   onRespondToApproval={onRespondToApprovalStable}
+                  onOpenApprovalDialog={handleOpenApprovalDialogStable}
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
@@ -4633,6 +4680,18 @@ export default function ChatView(props: ChatViewProps) {
       {embedded ? null : <LinkPullRequestDialogHost />}
       <ThreadVisitWatermark threadRef={routeThreadRef} />
       <ExpandedImageDialogHost threadKey={routeThreadKey} />
+      <PendingApprovalDialog
+        approval={dialogPendingApproval}
+        open={isApprovalDialogOpen}
+        totalPendingCount={livePendingApprovals.length}
+        isResponding={
+          dialogPendingApproval !== null &&
+          respondingRequestIds.includes(dialogPendingApproval.requestId)
+        }
+        canOperateThread={canOperateThread}
+        onOpenChange={handleApprovalDialogOpenChange}
+        onRespondToApproval={onRespondToApprovalStable}
+      />
     </div>
   );
   return (

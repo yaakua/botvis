@@ -91,6 +91,9 @@ export function selectionToExecutorOverride(
   }
   if (previousSpec?.runtimeMode) preserved.runtimeMode = previousSpec.runtimeMode;
   if (previousSpec?.permissionMode) preserved.permissionMode = previousSpec.permissionMode;
+  if (previousSpec?.inheritBotPermission === true) {
+    preserved.inheritBotPermission = true;
+  }
   if (previousSpec?.skillIds && previousSpec.skillIds.length > 0) {
     preserved.skillIds = [...previousSpec.skillIds];
   }
@@ -278,4 +281,61 @@ export function resolveScheduleExecutorDisplay(input: {
     modelLabel: modelObj?.name ?? (modelSlug || null),
     effortLabel,
   };
+}
+
+export type SchedulePermissionSelectValue =
+  | "full-access"
+  | "inherit_bot"
+  | "auto-accept-edits"
+  | "approval-required";
+
+export function executorSpecToSchedulePermission(
+  spec: DynamicExecutorSpec | null | undefined,
+): SchedulePermissionSelectValue {
+  if (spec?.runtimeMode === "full-access") return "full-access";
+  if (spec?.runtimeMode === "auto-accept-edits") return "auto-accept-edits";
+  if (spec?.runtimeMode === "approval-required") return "approval-required";
+  if (spec?.permissionMode === "full") return "full-access";
+  if (spec?.permissionMode === "workspace_write") return "auto-accept-edits";
+  if (spec?.permissionMode === "approval_required" || spec?.permissionMode === "read_only") {
+    return "approval-required";
+  }
+  if (spec?.inheritBotPermission === true) return "inherit_bot";
+  return "full-access";
+}
+
+export function applySchedulePermissionToExecutorOverride(
+  previousSpec: DynamicExecutorSpec | null | undefined,
+  permission: SchedulePermissionSelectValue,
+): DynamicExecutorSpec | null {
+  const next: DynamicExecutorSpec = { ...previousSpec };
+  delete next.runtimeMode;
+  delete next.permissionMode;
+  delete next.inheritBotPermission;
+
+  if (permission === "inherit_bot") {
+    next.inheritBotPermission = true;
+  } else if (permission === "auto-accept-edits" || permission === "approval-required") {
+    next.runtimeMode = permission;
+  } else {
+    next.runtimeMode = "full-access";
+  }
+
+  return Object.keys(next).length > 0 ? next : null;
+}
+
+export function formatSchedulePermissionLabel(
+  permission: SchedulePermissionSelectValue,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (permission) {
+    case "full-access":
+      return t("Full auto (no approval)", "免审批全自动（默认）");
+    case "inherit_bot":
+      return t("Follow Bot / global setting", "跟随 Bot / 全局权限");
+    case "auto-accept-edits":
+      return t("Auto-accept edits (approve commands)", "自动改文件（命令需审批）");
+    case "approval-required":
+      return t("Ask before every action", "每次操作均需审批");
+  }
 }

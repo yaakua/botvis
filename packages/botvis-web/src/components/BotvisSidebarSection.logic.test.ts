@@ -189,8 +189,16 @@ describe("BotvisSidebarSection.logic", () => {
       isUnread: true,
     });
     expect(attentionOverUnread.kind).toBe("attention");
-    expect(attentionOverUnread.compactLabel).toBe("1 待审批");
-    expect(attentionOverUnread.fullLabel).toBe("1 项待审批或待确认");
+    expect(attentionOverUnread.compactLabel).toBe("等待我批准");
+    expect(attentionOverUnread.fullLabel).toBe("1 项等待我批准或确认");
+
+    // Pending approval takes precedence over running so blocked sessions are never shadowed.
+    const approvalOverRunning = resolveBotSidebarStatus(
+      { ...baseBot, running: 1, approvals: 1 },
+      zh,
+    );
+    expect(approvalOverRunning.kind).toBe("attention");
+    expect(approvalOverRunning.compactLabel).toBe("等待我批准");
 
     const needsActionStatus = resolveBotSidebarStatus({ ...baseBot, needsAction: 2 }, zh);
     expect(needsActionStatus.kind).toBe("attention");
@@ -203,7 +211,7 @@ describe("BotvisSidebarSection.logic", () => {
     );
     expect(combinedAttentionStatus.kind).toBe("attention");
     expect(combinedAttentionStatus.compactLabel).toBe("3 待处理");
-    expect(combinedAttentionStatus.fullLabel).toBe("1 项待审批，2 项待处理任务");
+    expect(combinedAttentionStatus.fullLabel).toBe("1 项等待我批准，2 项待处理任务");
   });
 
   it("builds context menu actions for regular, pinned, unread, and default bots", () => {

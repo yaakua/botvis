@@ -322,6 +322,42 @@ func (s *Service) DeleteSchedule(ctx context.Context, scheduleID string) error {
 	return nil
 }
 
+// DeleteScheduleOccurrence deletes a single schedule execution occurrence by ID.
+func (s *Service) DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error {
+	trimmed := strings.TrimSpace(occurrenceID)
+	if trimmed == "" {
+		return domain.NewValidationError("occurrenceId is required")
+	}
+	var scheduleID string
+	var botID sql.NullString
+	err := s.st.DB().QueryRowContext(
+		ctx,
+		"SELECT schedule_id, bot_id FROM schedule_occurrences WHERE id = ?",
+		trimmed,
+	).Scan(&scheduleID, &botID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return domain.NewNotFoundError("schedule occurrence %q not found", trimmed)
+		}
+		return fmt.Errorf("lookup schedule occurrence %q: %w", trimmed, err)
+	}
+	res, err := s.st.DB().ExecContext(ctx, "DELETE FROM schedule_occurrences WHERE id = ?", trimmed)
+	if err != nil {
+		return fmt.Errorf("delete schedule occurrence %q: %w", trimmed, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.NewNotFoundError("schedule occurrence %q not found", trimmed)
+	}
+	if ev, evErr := s.st.Events().Append(ctx, "schedule", scheduleID, "schedule.occurrence_deleted", map[string]any{
+		"occurrenceId": trimmed,
+		"scheduleId":   scheduleID,
+		"botId":        botID.String,
+	}); evErr == nil {
+		s.st.Events().Publish(ev)
+	}
+	return nil
+}
+
 // CreateSchedule creates and persists a validated Bot-owned cron schedule.
 func (s *Service) CreateSchedule(ctx context.Context, input domain.CreateScheduleInput) (domain.Schedule, error) {
 	name := strings.TrimSpace(input.Name)

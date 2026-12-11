@@ -170,6 +170,8 @@ export interface DynamicExecutorSpec {
     | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
   permissionMode?: PermissionMode | null | undefined;
+  /** When true on a schedule, follow the Bot's permissionMode / system default instead of defaulting to unattended full-access. */
+  inheritBotPermission?: boolean | undefined;
   skillIds?: string[] | undefined;
 }
 

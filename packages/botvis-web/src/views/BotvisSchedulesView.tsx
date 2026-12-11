@@ -74,11 +74,15 @@ import {
   useScheduleExecutorContext,
 } from "../components/ScheduleExecutorControls.tsx";
 import {
+  applySchedulePermissionToExecutorOverride,
+  executorSpecToSchedulePermission,
   executorSpecToSelection,
+  formatSchedulePermissionLabel,
   hostModelSelectionToSelection,
   selectionToExecutorOverride,
   selectionToHostModelSelection,
   type ScheduleExecutorSelection,
+  type SchedulePermissionSelectValue,
 } from "../components/scheduleExecutor.logic.ts";
 import { OccurrenceStatusBadge } from "../components/StatusBadges.tsx";
 import {
@@ -247,6 +251,8 @@ export function BotvisSchedulesContent({
   const [showCreate, setShowCreate] = useState(false);
   const [createExecutorSelection, setCreateExecutorSelection] =
     useState<ScheduleExecutorSelection | null>(null);
+  const [createPermissionMode, setCreatePermissionMode] =
+    useState<SchedulePermissionSelectValue>("full-access");
   const [name, setName] = useState("");
   const [promptTemplate, setPromptTemplate] = useState(
     "Check repository git status, failing tests, and report summary.",
@@ -378,10 +384,9 @@ export function BotvisSchedulesContent({
         targetProjectIds: projectScopeMode === "explicit" ? selectedProjectIds : [],
         inheritBotMemory,
         inheritBotSkills,
-        executorOverride: selectionToExecutorOverride(
-          createExecutorSelection,
-          executorCtx.entries,
-          null,
+        executorOverride: applySchedulePermissionToExecutorOverride(
+          selectionToExecutorOverride(createExecutorSelection, executorCtx.entries, null),
+          createPermissionMode,
         ),
         concurrencyPolicy,
         misfirePolicy,
@@ -390,6 +395,7 @@ export function BotvisSchedulesContent({
       });
       setName("");
       setCreateExecutorSelection(null);
+      setCreatePermissionMode("full-access");
       setShowCreate(false);
       setSelectedScheduleKey(`botvis:${created.id}`);
       bumpBotvisEventVersion();
@@ -1294,6 +1300,40 @@ export function BotvisSchedulesContent({
                 onChange={setCreateExecutorSelection}
                 disabled={busyKey !== null}
               />
+            </div>
+
+            <div className="space-y-1 sm:col-span-2">
+              <span className="block text-[11px] font-medium text-foreground">
+                {t("Execution Permission", "执行权限策略")}
+              </span>
+              <Select
+                value={createPermissionMode}
+                onValueChange={(value) => {
+                  if (value) {
+                    setCreatePermissionMode(value as SchedulePermissionSelectValue);
+                  }
+                }}
+              >
+                <SelectTrigger size="sm">
+                  <SelectValue>
+                    {formatSchedulePermissionLabel(createPermissionMode, t)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem hideIndicator value="full-access">
+                    {formatSchedulePermissionLabel("full-access", t)}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="inherit_bot">
+                    {formatSchedulePermissionLabel("inherit_bot", t)}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="auto-accept-edits">
+                    {formatSchedulePermissionLabel("auto-accept-edits", t)}
+                  </SelectItem>
+                  <SelectItem hideIndicator value="approval-required">
+                    {formatSchedulePermissionLabel("approval-required", t)}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
             </div>
 
             <div className="grid grid-cols-3 gap-2 sm:col-span-2">
@@ -2456,6 +2496,52 @@ export function BotvisSchedulesContent({
                         }
                         disabled={busyKey === `save:${selectedSchedule.id}`}
                       />
+                    </div>
+
+                    <div className="space-y-1 sm:col-span-2">
+                      <span className="block text-[11px] font-medium text-foreground">
+                        {t("Execution Permission", "执行权限策略")}
+                      </span>
+                      <Select
+                        value={executorSpecToSchedulePermission(botvisEditDraft.executorOverride)}
+                        onValueChange={(value) => {
+                          if (!value) return;
+                          setBotvisEditDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  executorOverride: applySchedulePermissionToExecutorOverride(
+                                    prev.executorOverride,
+                                    value as SchedulePermissionSelectValue,
+                                  ),
+                                }
+                              : prev,
+                          );
+                        }}
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue>
+                            {formatSchedulePermissionLabel(
+                              executorSpecToSchedulePermission(botvisEditDraft.executorOverride),
+                              t,
+                            )}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem hideIndicator value="full-access">
+                            {formatSchedulePermissionLabel("full-access", t)}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="inherit_bot">
+                            {formatSchedulePermissionLabel("inherit_bot", t)}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="auto-accept-edits">
+                            {formatSchedulePermissionLabel("auto-accept-edits", t)}
+                          </SelectItem>
+                          <SelectItem hideIndicator value="approval-required">
+                            {formatSchedulePermissionLabel("approval-required", t)}
+                          </SelectItem>
+                        </SelectPopup>
+                      </Select>
                     </div>
 
                     <div className="space-y-1">

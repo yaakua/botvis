@@ -449,6 +449,10 @@ func (m *mockControlPlane) ListScheduleOccurrences(ctx context.Context, schedule
 	return []domain.ScheduleOccurrence{{ID: "occ-1", ScheduleID: scheduleID, RootTaskID: "task-sched", Status: "completed"}}, nil
 }
 
+func (m *mockControlPlane) DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error {
+	return nil
+}
+
 // ExecutionService
 func (m *mockControlPlane) ListProviders(ctx context.Context) ([]domain.ProviderInfo, error) {
 	return []domain.ProviderInfo{{ID: "local", Name: "Local Deterministic", Available: true, Authenticated: true, Installed: true, Models: []string{"local-deterministic-v1"}, Capabilities: []string{"read"}, Source: "botvis"}}, nil

@@ -82,6 +82,41 @@ export function resolveBotSidebarStatus(
   t: BotvisTextTranslator,
   options?: { readonly isUnread?: boolean },
 ): BotSidebarStatusSummary {
+  const attention = bot.approvals + bot.needsAction;
+  if (attention > 0) {
+    if (bot.approvals > 0 && bot.needsAction > 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel: t(`${attention} pending`, `${attention} 待处理`),
+        fullLabel: t(
+          `${bot.approvals} approval, ${bot.needsAction} task needs action`,
+          `${bot.approvals} 项等待我批准，${bot.needsAction} 项待处理任务`,
+        ),
+      };
+    }
+    if (bot.approvals > 0) {
+      return {
+        kind: "attention",
+        count: attention,
+        compactLabel:
+          bot.approvals > 1
+            ? t(`${bot.approvals} approvals`, `${bot.approvals} 待我批准`)
+            : t("Needs approval", "等待我批准"),
+        fullLabel: t(
+          `${bot.approvals} pending approval or confirmation`,
+          `${bot.approvals} 项等待我批准或确认`,
+        ),
+      };
+    }
+    return {
+      kind: "attention",
+      count: attention,
+      compactLabel: t(`${bot.needsAction} action`, `${bot.needsAction} 待处理`),
+      fullLabel: t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
+    };
+  }
+
   if (bot.running > 0) {
     const compactLabel =
       bot.running > 1
@@ -118,38 +153,6 @@ export function resolveBotSidebarStatus(
       count: bot.waiting,
       compactLabel,
       fullLabel,
-    };
-  }
-
-  const attention = bot.approvals + bot.needsAction;
-  if (attention > 0) {
-    if (bot.approvals > 0 && bot.needsAction > 0) {
-      return {
-        kind: "attention",
-        count: attention,
-        compactLabel: t(`${attention} pending`, `${attention} 待处理`),
-        fullLabel: t(
-          `${bot.approvals} approval, ${bot.needsAction} task needs action`,
-          `${bot.approvals} 项待审批，${bot.needsAction} 项待处理任务`,
-        ),
-      };
-    }
-    if (bot.approvals > 0) {
-      return {
-        kind: "attention",
-        count: attention,
-        compactLabel: t(`${bot.approvals} approval`, `${bot.approvals} 待审批`),
-        fullLabel: t(
-          `${bot.approvals} pending approval or confirmation`,
-          `${bot.approvals} 项待审批或待确认`,
-        ),
-      };
-    }
-    return {
-      kind: "attention",
-      count: attention,
-      compactLabel: t(`${bot.needsAction} action`, `${bot.needsAction} 待处理`),
-      fullLabel: t(`${bot.needsAction} task needs action`, `${bot.needsAction} 项待处理任务`),
     };
   }
 

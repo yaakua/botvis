@@ -29,6 +29,7 @@ import {
   ensureBotvisConversationThread,
   launchBotvisChatTurn,
   resolveBotRuntimeMode,
+  resolveScheduleRuntimeMode,
   launchBotvisScheduleOccurrence,
   launchBotvisTaskSession,
   reconcileBotvisTaskStatus,
@@ -2360,6 +2361,31 @@ describe("Botvis chatBridge", () => {
     expect(resolveBotRuntimeMode("read_only", "full-access")).toBe("approval-required");
     expect(resolveBotRuntimeMode(undefined, "auto")).toBe("auto");
     expect(resolveBotRuntimeMode(null, "approval-required")).toBe("approval-required");
+  });
+
+  it("defaults scheduled runs to full-access unless inheritBotPermission or explicit mode is set", () => {
+    expect(resolveScheduleRuntimeMode(null, "workspace_write", "approval-required")).toBe(
+      "full-access",
+    );
+    expect(resolveScheduleRuntimeMode({}, "approval_required", "approval-required")).toBe(
+      "full-access",
+    );
+    expect(
+      resolveScheduleRuntimeMode(
+        { inheritBotPermission: true },
+        "workspace_write",
+        "approval-required",
+      ),
+    ).toBe("auto-accept-edits");
+    expect(
+      resolveScheduleRuntimeMode({ inheritBotPermission: true }, null, "approval-required"),
+    ).toBe("approval-required");
+    expect(
+      resolveScheduleRuntimeMode({ runtimeMode: "approval-required" }, "full", "full-access"),
+    ).toBe("approval-required");
+    expect(resolveScheduleRuntimeMode({ permissionMode: "read_only" }, "full", "full-access")).toBe(
+      "approval-required",
+    );
   });
 
   it.effect(

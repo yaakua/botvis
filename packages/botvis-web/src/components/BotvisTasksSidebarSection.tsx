@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { Schedule, ScheduleOccurrence, ScheduleOccurrenceStatus } from "@botvis/contracts";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
@@ -26,12 +26,17 @@ import { SlidingTabIndicator } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "~/components/ui/sidebar";
 import { SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
+import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { useUiStateStore } from "~/uiStateStore";
 
 import {
   bumpBotvisEventVersion,
@@ -57,6 +62,7 @@ import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { extractTaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
 import {
   buildSidebarTasksModel,
+  buildTaskRunContextMenuItems,
   computeTaskRunCounts,
   DEFAULT_TASKS_SIDEBAR_LIST_MODE,
   filterScheduleGroups,
@@ -64,10 +70,14 @@ import {
   formatDateGroupLabel,
   formatRunDuration,
   formatRunTimeOnly,
+  getTaskRunActivityAt,
   groupTaskRunsByDate,
+  isTaskRunUnread,
   TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY,
+  TASKS_SIDEBAR_READ_STATE_STORAGE_KEY,
   type SidebarScheduleGroup,
   type SidebarTaskRunItem,
+  type TaskRunLocalReadOverride,
   type TasksSidebarListMode,
   type TasksSidebarStatusFilter,
 } from "./BotvisTasksSidebarSection.logic.ts";
@@ -95,13 +105,66 @@ function writeStoredTasksListMode(mode: TasksSidebarListMode): void {
   }
 }
 
+function readStoredRunReadState(): Record<string, TaskRunLocalReadOverride> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(TASKS_SIDEBAR_READ_STATE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const next: Record<string, TaskRunLocalReadOverride> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== "object") continue;
+      const record = value as Record<string, unknown>;
+      if (record.mode === "read" && typeof record.readAt === "string") {
+        next[key] = { mode: "read", readAt: record.readAt };
+      } else if (record.mode === "unread" && typeof record.targetActivityAt === "string") {
+        next[key] = { mode: "unread", targetActivityAt: record.targetActivityAt };
+      }
+    }
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredRunReadState(state: Readonly<Record<string, TaskRunLocalReadOverride>>): void {
+  if (typeof window === "undefined") return;
+  try {
+    // Keep storage bounded to the most recent 500 entries.
+    const entries = Object.entries(state);
+    const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : state;
+    window.localStorage.setItem(TASKS_SIDEBAR_READ_STATE_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage write failures.
+  }
+}
+
 function RunStatusDot({
   status,
+  needsApproval = false,
+  needsInput = false,
   className = "",
 }: {
   readonly status: ScheduleOccurrenceStatus;
+  readonly needsApproval?: boolean;
+  readonly needsInput?: boolean;
   readonly className?: string;
 }) {
+  if (needsApproval || needsInput) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "relative inline-flex size-3 shrink-0 items-center justify-center",
+          className,
+        )}
+      >
+        <span className="absolute inline-flex size-2.5 rounded-full bg-amber-400/75 opacity-75 motion-safe:animate-ping" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-amber-500" />
+      </span>
+    );
+  }
   if (status === "running") {
     return (
       <Loader2Icon
@@ -129,6 +192,17 @@ function RunStatusDot({
 }
 
 function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) {
+  if (group.approvalCount > 0) {
+    return (
+      <span
+        aria-hidden="true"
+        className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
+      >
+        <span className="absolute inline-flex size-full rounded-full bg-amber-400/75 opacity-75 motion-safe:animate-ping" />
+        <span className="relative inline-flex size-1.5 rounded-full bg-amber-500" />
+      </span>
+    );
+  }
   if (group.runningCount > 0) {
     return (
       <span
@@ -155,7 +229,10 @@ function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) 
 function getRunStatusLabel(
   status: ScheduleOccurrenceStatus,
   t: (en: string, zh: string) => string,
+  options?: { readonly needsApproval?: boolean; readonly needsInput?: boolean },
 ): string {
+  if (options?.needsApproval) return t("Needs approval", "等待我批准");
+  if (options?.needsInput) return t("Needs input", "等待我回复");
   switch (status) {
     case "running":
       return t("Running", "运行中");
@@ -170,7 +247,13 @@ function getRunStatusLabel(
   }
 }
 
-function getRunStatusTextClass(status: ScheduleOccurrenceStatus): string {
+function getRunStatusTextClass(
+  status: ScheduleOccurrenceStatus,
+  options?: { readonly needsApproval?: boolean; readonly needsInput?: boolean },
+): string {
+  if (options?.needsApproval || options?.needsInput) {
+    return "text-amber-600 dark:text-amber-400";
+  }
   switch (status) {
     case "running":
       return "text-sky-600 dark:text-sky-400";
@@ -204,8 +287,21 @@ export function BotvisTasksSidebarSection() {
   const runHostTaskNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
     label: "tasks sidebar run host scheduled task",
   });
+  const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
+  const markThreadUnreadMutation = useAtomCommand(threadEnvironment.markUnread, {
+    reportFailure: false,
+  });
+  const deleteHostThreadMutation = useOrchestrationCommand(threadEnvironment.delete, {
+    label: "tasks sidebar delete host scheduled run thread",
+  });
 
   const [listMode, setListMode] = useState<TasksSidebarListMode>(() => readStoredTasksListMode());
+  const [localRunReadState, setLocalRunReadState] = useState<
+    Readonly<Record<string, TaskRunLocalReadOverride>>
+  >(() => readStoredRunReadState());
   const [statusFilter, setStatusFilter] = useState<TasksSidebarStatusFilter>("all");
   const [botIdFilter, setBotIdFilter] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -353,9 +449,171 @@ export function BotvisTasksSidebarSection() {
     return false;
   };
 
+  const isRunUnread = useCallback(
+    (run: SidebarTaskRunItem): boolean => {
+      const localThreadLastVisitedAt =
+        run.threadId && run.environmentId
+          ? threadLastVisitedAtById[`${run.environmentId}:${run.threadId}`]
+          : undefined;
+      return isTaskRunUnread(run, {
+        localOverride: localRunReadState[run.key],
+        localThreadLastVisitedAt,
+      });
+    },
+    [localRunReadState, threadLastVisitedAtById],
+  );
+
+  const markRunRead = useCallback(
+    (run: SidebarTaskRunItem) => {
+      const nowIso = new Date().toISOString();
+      setLocalRunReadState((prev) => {
+        const next: Record<string, TaskRunLocalReadOverride> = {
+          ...prev,
+          [run.key]: { mode: "read", readAt: nowIso },
+        };
+        writeStoredRunReadState(next);
+        return next;
+      });
+      if (run.threadId && run.environmentId) {
+        useUiStateStore
+          .getState()
+          .markThreadVisited(`${run.environmentId}:${run.threadId}`, nowIso);
+        void visitThreadMutation({
+          environmentId: run.environmentId as EnvironmentId,
+          input: {
+            threadId: ThreadId.make(run.threadId),
+            visitedAt: nowIso,
+          },
+        });
+      }
+    },
+    [visitThreadMutation],
+  );
+
+  const markRunUnread = useCallback(
+    (run: SidebarTaskRunItem) => {
+      const activityAt = getTaskRunActivityAt(run);
+      setLocalRunReadState((prev) => {
+        const next: Record<string, TaskRunLocalReadOverride> = {
+          ...prev,
+          [run.key]: { mode: "unread", targetActivityAt: activityAt },
+        };
+        writeStoredRunReadState(next);
+        return next;
+      });
+      if (run.threadId && run.environmentId) {
+        useUiStateStore
+          .getState()
+          .markThreadUnread(`${run.environmentId}:${run.threadId}`, activityAt);
+        void markThreadUnreadMutation({
+          environmentId: run.environmentId as EnvironmentId,
+          input: { threadId: ThreadId.make(run.threadId) },
+        });
+      }
+    },
+    [markThreadUnreadMutation],
+  );
+
+  const copyTextWithToast = useCallback(
+    async (value: string, labelEn: string, labelZh: string) => {
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(value);
+        } else if (typeof document !== "undefined") {
+          const textarea = document.createElement("textarea");
+          textarea.value = value;
+          textarea.style.position = "fixed";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          textarea.select();
+          document.execCommand("copy");
+          textarea.remove();
+        }
+        toastManager.add({
+          type: "success",
+          title: t(`Copied ${labelEn}`, `已复制${labelZh}`),
+          description: value.length > 96 ? `${value.slice(0, 96)}…` : value,
+        });
+      } catch {
+        toastManager.add({
+          type: "error",
+          title: t(`Failed to copy ${labelEn}`, `复制${labelZh}失败`),
+        });
+      }
+    },
+    [t],
+  );
+
+  const deleteRunRecord = useCallback(
+    async (run: SidebarTaskRunItem) => {
+      const localApi = readLocalApi();
+      const confirmed = localApi
+        ? await localApi.dialogs.confirm(
+            t(
+              `Delete execution record "${run.scheduleName}"?`,
+              `确定要删除执行记录「${run.scheduleName}」吗？`,
+            ),
+          )
+        : typeof window !== "undefined"
+          ? window.confirm(
+              t(
+                `Delete execution record "${run.scheduleName}"?`,
+                `确定要删除执行记录「${run.scheduleName}」吗？`,
+              ),
+            )
+          : true;
+      if (!confirmed) return;
+
+      try {
+        if (run.source === "botvis" && run.occurrenceId) {
+          await api.deleteScheduleOccurrence(run.occurrenceId);
+          setOccurrences((prev) => prev.filter((occ) => occ.id !== run.occurrenceId));
+          setLocalRunReadState((prev) => {
+            if (!(run.key in prev)) return prev;
+            const next = { ...prev };
+            delete next[run.key];
+            writeStoredRunReadState(next);
+            return next;
+          });
+          bumpBotvisEventVersion();
+          toastManager.add({
+            type: "success",
+            title: t("Execution record deleted", "已删除执行记录"),
+          });
+          return;
+        }
+        if (run.source === "host" && run.threadId && run.environmentId) {
+          await deleteHostThreadMutation({
+            environmentId: run.environmentId as EnvironmentId,
+            input: { threadId: ThreadId.make(run.threadId) },
+          });
+          setLocalRunReadState((prev) => {
+            if (!(run.key in prev)) return prev;
+            const next = { ...prev };
+            delete next[run.key];
+            writeStoredRunReadState(next);
+            return next;
+          });
+          toastManager.add({
+            type: "success",
+            title: t("Execution record deleted", "已删除执行记录"),
+          });
+        }
+      } catch (err) {
+        toastManager.add({
+          type: "error",
+          title: t("Failed to delete execution record", "删除执行记录失败"),
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [api, deleteHostThreadMutation, t],
+  );
+
   const openRunSession = useCallback(
     async (run: SidebarTaskRunItem) => {
       if (openingRunKey === run.key) return;
+      markRunRead(run);
       closeBotvisTaskDrawer();
       closeBotvisScheduleDrawer();
 
@@ -446,7 +704,7 @@ export function BotvisTasksSidebarSection() {
         void navigate({ to: "/$", params: { _splat: "botvis" } });
       }
     },
-    [activeEnvironmentId, api, navigate, openingRunKey],
+    [activeEnvironmentId, api, markRunRead, navigate, openingRunKey],
   );
 
   const openScheduleDetail = useCallback(
@@ -458,6 +716,87 @@ export function BotvisTasksSidebarSection() {
       openBotvisScheduleDrawer(group.scheduleId);
     },
     [],
+  );
+
+  const handleRunContextMenu = useCallback(
+    async (event: ReactMouseEvent, run: SidebarTaskRunItem) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const localApi = readLocalApi();
+      if (!localApi) return;
+
+      const items = buildTaskRunContextMenuItems({
+        run,
+        isUnread: isRunUnread(run),
+        t,
+      });
+      const selected = await localApi.contextMenu.show(
+        items,
+        { x: event.clientX, y: event.clientY },
+        "mouse",
+      );
+      if (!selected) return;
+
+      switch (selected) {
+        case "open-session":
+          void openRunSession(run);
+          break;
+        case "mark-read":
+          markRunRead(run);
+          break;
+        case "mark-unread":
+          markRunUnread(run);
+          break;
+        case "task-details":
+          if (run.rootTaskId) {
+            openBotvisTaskDrawer(run.rootTaskId);
+          }
+          break;
+        case "view-schedule":
+          openScheduleDetail({
+            source: run.source,
+            scheduleId: run.scheduleId,
+            environmentId: run.environmentId,
+          });
+          break;
+        case "copy-session-id": {
+          const sessionId = run.threadId ?? run.conversationId;
+          if (sessionId) {
+            void copyTextWithToast(sessionId, "session ID", "会话 ID");
+          }
+          break;
+        }
+        case "copy-task-id":
+          if (run.rootTaskId) {
+            void copyTextWithToast(run.rootTaskId, "task ID", "任务 ID");
+          }
+          break;
+        case "copy-record-id":
+          if (run.occurrenceId) {
+            void copyTextWithToast(run.occurrenceId, "record ID", "记录 ID");
+          }
+          break;
+        case "copy-error":
+          if (run.error) {
+            void copyTextWithToast(localizeBotvisError(run.error, locale), "error", "错误信息");
+          }
+          break;
+        case "delete-record":
+          void deleteRunRecord(run);
+          break;
+      }
+    },
+    [
+      copyTextWithToast,
+      deleteRunRecord,
+      isRunUnread,
+      locale,
+      markRunRead,
+      markRunUnread,
+      openRunSession,
+      openScheduleDetail,
+      t,
+    ],
   );
 
   const handleTriggerSchedule = useCallback(
@@ -566,6 +905,12 @@ export function BotvisTasksSidebarSection() {
     readonly dotClass?: string;
   }> = [
     { mode: "all", label: t("All", "全部"), count: counts.total },
+    {
+      mode: "waiting_approval",
+      label: t("Needs approval", "等待我批准"),
+      count: counts.needsApproval,
+      dotClass: "bg-amber-500",
+    },
     {
       mode: "running",
       label: t("Running", "运行中"),
@@ -761,6 +1106,43 @@ export function BotvisTasksSidebarSection() {
 
           {/* Quick alert counters on the right */}
           <div className="flex shrink-0 items-center gap-1">
+            {counts.needsApproval > 0 ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={t("Filter needs approval", "筛选等待我批准")}
+                      aria-pressed={statusFilter === "waiting_approval"}
+                      data-testid="tasks-sidebar-quick-approval-filter"
+                      onClick={() =>
+                        setStatusFilter((prev) =>
+                          prev === "waiting_approval" ? "all" : "waiting_approval",
+                        )
+                      }
+                      className={cn(
+                        "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 font-mono text-2xs tabular-nums transition-colors",
+                        statusFilter === "waiting_approval"
+                          ? "bg-amber-500/15 font-medium text-amber-700 ring-1 ring-inset ring-amber-500/35 dark:text-amber-300"
+                          : "text-amber-700 hover:bg-amber-500/10 dark:text-amber-400",
+                      )}
+                    />
+                  }
+                >
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-amber-500 motion-safe:animate-pulse"
+                  />
+                  <span>{counts.needsApproval}</span>
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {t(
+                    `${counts.needsApproval} waiting for your approval`,
+                    `${counts.needsApproval} 个任务等待我批准`,
+                  )}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
             {counts.running > 0 ? (
               <Tooltip>
                 <TooltipTrigger
@@ -972,8 +1354,17 @@ export function BotvisTasksSidebarSection() {
       </div>
 
       {/* Main scrollable list */}
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-1 px-2 pb-3">
+      <ScrollArea
+        hideScrollbars
+        scrollFade
+        scrollFadePadding={false}
+        viewportTabIndex={-1}
+        className="h-auto min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:[--fade-size:0.75rem]"
+      >
+        <div
+          className="space-y-1 px-2 pt-0.5 pb-[calc(var(--sidebar-scroll-bottom,0px)+0.5rem)]"
+          data-botvis-tasks-list-scroll-content=""
+        >
           {loading && allRuns.length === 0 && scheduleGroups.length === 0 ? (
             <div className="flex items-center justify-center gap-1.5 py-8 text-xs text-sidebar-muted-foreground">
               <Loader2Icon className="size-3.5 animate-spin" />
@@ -1033,11 +1424,14 @@ export function BotvisTasksSidebarSection() {
                     <div className="space-y-0.5">
                       {group.runs.map((run) => {
                         const active = isRunActive(run);
+                        const unread = isRunUnread(run);
                         const duration = formatRunDuration(run.startedAt, run.completedAt);
                         return (
                           <div
                             key={run.key}
                             data-testid={`tasks-sidebar-run-${run.key}`}
+                            data-unread={unread ? "true" : undefined}
+                            onContextMenu={(event) => void handleRunContextMenu(event, run)}
                             className="group/run-row relative"
                           >
                             <button
@@ -1050,19 +1444,32 @@ export function BotvisTasksSidebarSection() {
                                   : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
                               )}
                             >
-                              <RunStatusDot status={run.status} className="mt-0.5" />
+                              <RunStatusDot
+                                status={run.status}
+                                needsApproval={run.needsApproval}
+                                needsInput={run.needsInput}
+                                className="mt-0.5"
+                              />
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex items-center justify-between gap-1.5">
                                   <span
                                     className={cn(
                                       "truncate text-[12.5px] leading-snug",
-                                      active ? "font-semibold" : "font-medium",
+                                      active || unread ? "font-semibold" : "font-medium",
                                     )}
                                   >
                                     {run.scheduleName}
                                   </span>
-                                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground transition-opacity group-hover/run-row:opacity-0">
-                                    {formatRunTimeOnly(run.scheduledAt)}
+                                  <span className="flex shrink-0 items-center gap-1 transition-opacity group-hover/run-row:opacity-0">
+                                    {unread && !active ? (
+                                      <span
+                                        aria-label={t("Unread", "未读")}
+                                        className="size-1.5 shrink-0 rounded-full bg-sky-500"
+                                      />
+                                    ) : null}
+                                    <span className="font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
+                                      {formatRunTimeOnly(run.scheduledAt)}
+                                    </span>
                                   </span>
                                 </div>
 
@@ -1087,10 +1494,16 @@ export function BotvisTasksSidebarSection() {
                                   <span
                                     className={cn(
                                       "shrink-0 font-medium",
-                                      getRunStatusTextClass(run.status),
+                                      getRunStatusTextClass(run.status, {
+                                        needsApproval: run.needsApproval,
+                                        needsInput: run.needsInput,
+                                      }),
                                     )}
                                   >
-                                    {getRunStatusLabel(run.status, t)}
+                                    {getRunStatusLabel(run.status, t, {
+                                      needsApproval: run.needsApproval,
+                                      needsInput: run.needsInput,
+                                    })}
                                   </span>
                                   {duration ? (
                                     <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
@@ -1363,13 +1776,16 @@ export function BotvisTasksSidebarSection() {
                           <>
                             {visibleRuns.map((run) => {
                               const active = isRunActive(run);
+                              const unread = isRunUnread(run);
                               const duration = formatRunDuration(run.startedAt, run.completedAt);
                               return (
                                 <button
                                   key={run.key}
                                   type="button"
                                   data-testid={`tasks-sidebar-child-run-${run.key}`}
+                                  data-unread={unread ? "true" : undefined}
                                   onClick={() => void openRunSession(run)}
+                                  onContextMenu={(event) => void handleRunContextMenu(event, run)}
                                   className={cn(
                                     "flex w-full cursor-pointer items-start gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                     active
@@ -1377,20 +1793,39 @@ export function BotvisTasksSidebarSection() {
                                       : "text-sidebar-foreground hover:bg-sidebar-row-hover/75",
                                   )}
                                 >
-                                  <RunStatusDot status={run.status} className="mt-0.5" />
+                                  <RunStatusDot
+                                    status={run.status}
+                                    needsApproval={run.needsApproval}
+                                    needsInput={run.needsInput}
+                                    className="mt-0.5"
+                                  />
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
                                       <span
                                         className={cn(
-                                          "font-medium",
-                                          getRunStatusTextClass(run.status),
+                                          unread ? "font-semibold" : "font-medium",
+                                          getRunStatusTextClass(run.status, {
+                                            needsApproval: run.needsApproval,
+                                            needsInput: run.needsInput,
+                                          }),
                                         )}
                                       >
-                                        {getRunStatusLabel(run.status, t)}
+                                        {getRunStatusLabel(run.status, t, {
+                                          needsApproval: run.needsApproval,
+                                          needsInput: run.needsInput,
+                                        })}
                                       </span>
-                                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
-                                        {formatShortTimestamp(run.scheduledAt)}
-                                        {duration ? ` · ${duration}` : ""}
+                                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
+                                        {unread && !active ? (
+                                          <span
+                                            aria-label={t("Unread", "未读")}
+                                            className="size-1.5 shrink-0 rounded-full bg-sky-500"
+                                          />
+                                        ) : null}
+                                        <span>
+                                          {formatShortTimestamp(run.scheduledAt)}
+                                          {duration ? ` · ${duration}` : ""}
+                                        </span>
                                       </span>
                                     </div>
                                     {run.error ? (

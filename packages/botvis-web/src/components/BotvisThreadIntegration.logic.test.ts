@@ -270,6 +270,14 @@ describe("BotvisThreadIntegration logic", () => {
         createdAt: "2026-12-07T00:02:30.000Z",
       }),
       makeLegacyMessage({
+        id: "m-schedule-user-dup",
+        senderType: "user",
+        senderId: "local-user",
+        content: "Run daily patrol",
+        metadata: { source: "schedule" },
+        createdAt: "2026-12-07T00:02:45.000Z",
+      }),
+      makeLegacyMessage({
         id: "m-onboarding",
         senderType: "bot",
         senderId: "bot-1",
@@ -280,7 +288,11 @@ describe("BotvisThreadIntegration logic", () => {
 
     const unmigrated = filterUnmigratedLegacyMessages({
       legacyMessages,
-      serverMessages: [{ id: "botvis:msg:srv-1" }, { id: "botvis:msg:m-mirrored-prefix" }],
+      serverMessages: [
+        { id: "botvis:msg:srv-1" },
+        { id: "botvis:msg:m-mirrored-prefix" },
+        { id: "botvis:msg:pending-reply-id", role: "user", text: "Run daily patrol" },
+      ],
       serverRuns: [],
     });
 

@@ -2304,6 +2304,18 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       }
     },
 
+    async deleteScheduleOccurrence(occurrenceId: string): Promise<{
+      readonly deleted: boolean;
+      readonly occurrenceId: string;
+    }> {
+      return request<{
+        readonly deleted: boolean;
+        readonly occurrenceId: string;
+      }>(fillRoute(BOTVIS_HTTP_ROUTES.scheduleOccurrenceById, { occurrenceId }), {
+        method: "DELETE",
+      });
+    },
+
     async ensureScheduleOccurrenceSession(occurrenceId: string): Promise<{
       readonly conversation: Conversation;
       readonly botId: string;

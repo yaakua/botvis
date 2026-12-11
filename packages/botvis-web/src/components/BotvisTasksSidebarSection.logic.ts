@@ -15,10 +15,20 @@ import {
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 
 export type TasksSidebarListMode = "runs" | "schedules";
-export type TasksSidebarStatusFilter = "all" | "running" | "failed" | "completed";
+export type TasksSidebarStatusFilter =
+  | "all"
+  | "waiting_approval"
+  | "running"
+  | "failed"
+  | "completed";
 
 export const TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY = "botvis:tasks-sidebar-list-mode";
+export const TASKS_SIDEBAR_READ_STATE_STORAGE_KEY = "botvis:tasks-sidebar-read-state";
 export const DEFAULT_TASKS_SIDEBAR_LIST_MODE: TasksSidebarListMode = "runs";
+
+export type TaskRunLocalReadOverride =
+  | { readonly mode: "read"; readonly readAt: string }
+  | { readonly mode: "unread"; readonly targetActivityAt: string };
 
 export interface SidebarHostThreadLike {
   readonly id: string;
@@ -28,6 +38,10 @@ export interface SidebarHostThreadLike {
   readonly scheduledTaskId?: string | null | undefined;
   readonly createdAt?: string | null | undefined;
   readonly updatedAt?: string | null | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: "approval" | "user_input" | null | undefined;
   readonly runtime?:
     | {
         readonly status?: string | null | undefined;
@@ -56,6 +70,8 @@ export interface SidebarTaskRunItem {
   readonly botName: string | null;
   readonly botAvatar: string | null;
   readonly status: ScheduleOccurrenceStatus;
+  readonly needsApproval: boolean;
+  readonly needsInput: boolean;
   readonly scheduledAt: string;
   readonly startedAt: string | null;
   readonly completedAt: string | null;
@@ -64,6 +80,7 @@ export interface SidebarTaskRunItem {
   readonly rootTaskId: string | null;
   readonly conversationId: string | null;
   readonly threadId: string | null;
+  readonly threadLastVisitedAt: string | null;
   readonly environmentId: string | null;
   readonly hasSession: boolean;
 }
@@ -82,6 +99,7 @@ export interface SidebarScheduleGroup {
   readonly botAvatar: string | null;
   readonly runs: ReadonlyArray<SidebarTaskRunItem>;
   readonly latestStatus: ScheduleOccurrenceStatus | null;
+  readonly approvalCount: number;
   readonly runningCount: number;
   readonly failedCount: number;
   readonly completedCount: number;
@@ -103,6 +121,7 @@ export interface TaskRunDateGroup {
 
 export interface TaskRunCounts {
   readonly total: number;
+  readonly needsApproval: number;
   readonly running: number;
   readonly failed: number;
   readonly completed: number;
@@ -150,13 +169,20 @@ function resolveHostThreadOccurrenceStatus(
 }
 
 function matchesStatusFilter(
-  status: ScheduleOccurrenceStatus,
+  run: Pick<SidebarTaskRunItem, "status" | "needsApproval" | "needsInput">,
   filter: TasksSidebarStatusFilter,
 ): boolean {
   if (filter === "all") return true;
-  if (filter === "running") return status === "running" || status === "pending";
-  if (filter === "failed") return status === "failed";
-  if (filter === "completed") return status === "completed";
+  if (filter === "waiting_approval") return run.needsApproval || run.needsInput;
+  if (filter === "running") {
+    return (
+      !run.needsApproval &&
+      !run.needsInput &&
+      (run.status === "running" || run.status === "pending")
+    );
+  }
+  if (filter === "failed") return run.status === "failed";
+  if (filter === "completed") return run.status === "completed";
   return true;
 }
 
@@ -238,6 +264,14 @@ export function buildSidebarTasksModel(input: {
     ) {
       effectiveStatus = "running";
     }
+    const needsApproval = Boolean(
+      hostThread?.hasPendingApprovals || hostThread?.pendingSubagentRequest === "approval",
+    );
+    const needsInput =
+      !needsApproval &&
+      Boolean(
+        hostThread?.hasPendingUserInput || hostThread?.pendingSubagentRequest === "user_input",
+      );
 
     const runItem: SidebarTaskRunItem = {
       key: `occ:${occ.id}`,
@@ -250,6 +284,8 @@ export function buildSidebarTasksModel(input: {
       botName: bot?.name ?? null,
       botAvatar: bot?.avatar ?? null,
       status: effectiveStatus,
+      needsApproval,
+      needsInput,
       scheduledAt: occ.scheduledAt,
       startedAt: occ.startedAt ?? null,
       completedAt: occ.completedAt ?? null,
@@ -258,6 +294,7 @@ export function buildSidebarTasksModel(input: {
       rootTaskId,
       conversationId: hasConversation ? expectedConvId : null,
       threadId: hostThread?.id ?? expectedHostThreadId,
+      threadLastVisitedAt: hostThread?.lastVisitedAt ?? null,
       environmentId: hostThread?.environmentId ?? envId,
       hasSession,
     };
@@ -316,6 +353,12 @@ export function buildSidebarTasksModel(input: {
 
     const hostRuns: SidebarTaskRunItem[] = linkedThreads.map((thread) => {
       const status = resolveHostThreadOccurrenceStatus(thread);
+      const needsApproval = Boolean(
+        thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval",
+      );
+      const needsInput =
+        !needsApproval &&
+        Boolean(thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input");
       const scheduledAt = thread.createdAt ?? hostTask.lastRunAt ?? hostTask.updatedAt;
       return {
         key: `host-thread:${thread.id}`,
@@ -328,6 +371,8 @@ export function buildSidebarTasksModel(input: {
         botName: bot?.name ?? null,
         botAvatar: bot?.avatar ?? null,
         status,
+        needsApproval,
+        needsInput,
         scheduledAt,
         startedAt: thread.createdAt ?? null,
         completedAt: thread.latestRun?.completedAt ?? null,
@@ -341,6 +386,7 @@ export function buildSidebarTasksModel(input: {
         rootTaskId: null,
         conversationId: null,
         threadId: thread.id,
+        threadLastVisitedAt: thread.lastVisitedAt ?? null,
         environmentId: thread.environmentId,
         hasSession: true,
       };
@@ -366,6 +412,8 @@ export function buildSidebarTasksModel(input: {
         botName: bot?.name ?? null,
         botAvatar: bot?.avatar ?? null,
         status: fallbackStatus,
+        needsApproval: false,
+        needsInput: false,
         scheduledAt: hostTask.lastRunAt,
         startedAt: hostTask.lastRunAt,
         completedAt: fallbackStatus === "running" ? null : hostTask.lastRunAt,
@@ -374,6 +422,7 @@ export function buildSidebarTasksModel(input: {
         rootTaskId: null,
         conversationId: null,
         threadId: hostTask.threadId ?? null,
+        threadLastVisitedAt: null,
         environmentId: envId,
         hasSession: Boolean(hostTask.threadId),
       });
@@ -426,6 +475,7 @@ function buildScheduleGroupSummary(input: {
   readonly todayKey: string;
   readonly environmentId: string | null;
 }): SidebarScheduleGroup {
+  let approvalCount = 0;
   let runningCount = 0;
   let failedCount = 0;
   let completedCount = 0;
@@ -433,7 +483,8 @@ function buildScheduleGroupSummary(input: {
   let todayFailedCount = 0;
 
   for (const run of input.runs) {
-    if (run.status === "running" || run.status === "pending") runningCount += 1;
+    if (run.needsApproval || run.needsInput) approvalCount += 1;
+    else if (run.status === "running" || run.status === "pending") runningCount += 1;
     else if (run.status === "failed") failedCount += 1;
     else if (run.status === "completed") completedCount += 1;
 
@@ -458,6 +509,7 @@ function buildScheduleGroupSummary(input: {
     botAvatar: input.botAvatar,
     runs: input.runs,
     latestStatus: input.runs[0]?.status ?? null,
+    approvalCount,
     runningCount,
     failedCount,
     completedCount,
@@ -471,6 +523,10 @@ export function sortScheduleGroups(
   groups: ReadonlyArray<SidebarScheduleGroup>,
 ): SidebarScheduleGroup[] {
   return [...groups].sort((a, b) => {
+    const aApproval = a.approvalCount > 0 ? 1 : 0;
+    const bApproval = b.approvalCount > 0 ? 1 : 0;
+    if (aApproval !== bApproval) return bApproval - aApproval;
+
     const aRunning = a.runningCount > 0 ? 1 : 0;
     const bRunning = b.runningCount > 0 ? 1 : 0;
     if (aRunning !== bRunning) return bRunning - aRunning;
@@ -498,6 +554,7 @@ export function computeTaskRunCounts(
   now: Date = new Date(),
 ): TaskRunCounts {
   const todayKey = toLocalDayKey(now);
+  let needsApproval = 0;
   let running = 0;
   let failed = 0;
   let completed = 0;
@@ -505,7 +562,8 @@ export function computeTaskRunCounts(
   let todayFailed = 0;
 
   for (const run of runs) {
-    if (run.status === "running" || run.status === "pending") running += 1;
+    if (run.needsApproval || run.needsInput) needsApproval += 1;
+    else if (run.status === "running" || run.status === "pending") running += 1;
     else if (run.status === "failed") failed += 1;
     else if (run.status === "completed") completed += 1;
 
@@ -518,6 +576,7 @@ export function computeTaskRunCounts(
 
   return {
     total: runs.length,
+    needsApproval,
     running,
     failed,
     completed,
@@ -546,7 +605,7 @@ export function filterTaskRuns(
   },
 ): SidebarTaskRunItem[] {
   return runs.filter((run) => {
-    if (!matchesStatusFilter(run.status, options.statusFilter)) return false;
+    if (!matchesStatusFilter(run, options.statusFilter)) return false;
     if (options.botIdFilter && run.botId !== options.botIdFilter) return false;
     if (
       !matchesSearch(options.searchQuery, [
@@ -582,7 +641,7 @@ export function filterScheduleGroups(
       matchesSearch(options.searchQuery, [group.name, group.botName, group.cronLabel]);
 
     const filteredRuns = group.runs.filter((run) => {
-      if (!matchesStatusFilter(run.status, options.statusFilter)) return false;
+      if (!matchesStatusFilter(run, options.statusFilter)) return false;
       if (!hasSearch || groupMatchesSearch) return true;
       return matchesSearch(options.searchQuery, [run.error, run.summary, run.scheduleName]);
     });
@@ -698,4 +757,188 @@ export function formatDateGroupLabel(
     return `${date.getMonth() + 1}月${date.getDate()}日`;
   }
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date);
+}
+
+export function getTaskRunActivityAt(
+  run: Pick<SidebarTaskRunItem, "completedAt" | "startedAt" | "scheduledAt">,
+): string {
+  return run.completedAt ?? run.startedAt ?? run.scheduledAt;
+}
+
+export function isTaskRunUnread(
+  run: Pick<
+    SidebarTaskRunItem,
+    "status" | "completedAt" | "startedAt" | "scheduledAt" | "threadLastVisitedAt"
+  >,
+  options?: {
+    readonly localOverride?: TaskRunLocalReadOverride | null | undefined;
+    readonly localThreadLastVisitedAt?: string | null | undefined;
+  },
+): boolean {
+  if (run.status === "running" || run.status === "pending") {
+    return false;
+  }
+  const activityAt = getTaskRunActivityAt(run);
+  const activityMs = Date.parse(activityAt);
+  if (Number.isNaN(activityMs)) {
+    return false;
+  }
+  const localOverride = options?.localOverride ?? null;
+  if (localOverride) {
+    if (localOverride.mode === "unread") {
+      if (localOverride.targetActivityAt === activityAt) {
+        return true;
+      }
+    } else {
+      const overrideMs = Date.parse(localOverride.readAt);
+      if (!Number.isNaN(overrideMs) && overrideMs >= activityMs) {
+        return false;
+      }
+    }
+  }
+  const candidates = [run.threadLastVisitedAt, options?.localThreadLastVisitedAt];
+  let latestVisitedMs = -Infinity;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const ms = Date.parse(candidate);
+    if (!Number.isNaN(ms) && ms > latestVisitedMs) {
+      latestVisitedMs = ms;
+    }
+  }
+  if (latestVisitedMs !== -Infinity) {
+    return activityMs > latestVisitedMs;
+  }
+  return true;
+}
+
+export type TaskRunContextMenuActionId =
+  | "open-session"
+  | "mark-read"
+  | "mark-unread"
+  | "task-details"
+  | "view-schedule"
+  | "copy"
+  | "copy-session-id"
+  | "copy-task-id"
+  | "copy-record-id"
+  | "copy-error"
+  | "delete-record";
+
+export interface TaskRunContextMenuItem {
+  readonly id: TaskRunContextMenuActionId;
+  readonly label: string;
+  readonly icon?: string;
+  readonly destructive?: boolean;
+  readonly disabled?: boolean;
+  readonly separatorBefore?: boolean;
+  readonly children?: ReadonlyArray<TaskRunContextMenuItem>;
+}
+
+export function buildTaskRunContextMenuItems(input: {
+  readonly run: Pick<
+    SidebarTaskRunItem,
+    "source" | "status" | "occurrenceId" | "rootTaskId" | "conversationId" | "threadId" | "error"
+  >;
+  readonly isUnread: boolean;
+  readonly t: (en: string, zh: string) => string;
+}): ReadonlyArray<TaskRunContextMenuItem> {
+  const { run, isUnread, t } = input;
+  const sessionId = run.threadId ?? run.conversationId;
+  const canToggleRead = run.status !== "running" && run.status !== "pending";
+  const canDelete =
+    (run.source === "botvis" && Boolean(run.occurrenceId)) ||
+    (run.source === "host" && Boolean(run.threadId));
+
+  const extraCopyChildren: TaskRunContextMenuItem[] = [];
+  if (run.rootTaskId) {
+    extraCopyChildren.push({
+      id: "copy-task-id",
+      label: t("Task ID", "任务 ID"),
+      icon: "hash",
+    });
+  }
+  if (run.occurrenceId) {
+    extraCopyChildren.push({
+      id: "copy-record-id",
+      label: t("Record ID", "记录 ID"),
+      icon: "hash",
+    });
+  }
+  if (run.error) {
+    extraCopyChildren.push({
+      id: "copy-error",
+      label: t("Error message", "错误信息"),
+      icon: "copy",
+    });
+  }
+
+  const items: TaskRunContextMenuItem[] = [
+    {
+      id: "open-session",
+      label: t("Open session", "打开会话"),
+      icon: "message-square",
+    },
+  ];
+
+  if (canToggleRead) {
+    items.push(
+      isUnread
+        ? {
+            id: "mark-read",
+            label: t("Mark as read", "标记为已读"),
+            icon: "mail-check",
+            separatorBefore: true,
+          }
+        : {
+            id: "mark-unread",
+            label: t("Mark unread", "标记为未读"),
+            icon: "mail-open",
+            separatorBefore: true,
+          },
+    );
+  }
+
+  if (run.rootTaskId) {
+    items.push({
+      id: "task-details",
+      label: t("Task details", "查看任务详情"),
+      icon: "file-text",
+      separatorBefore: !canToggleRead,
+    });
+  }
+  items.push({
+    id: "view-schedule",
+    label: t("View schedule", "查看所属定时器"),
+    icon: "sliders-horizontal",
+    separatorBefore: !canToggleRead && !run.rootTaskId,
+  });
+
+  if (sessionId) {
+    items.push({
+      id: "copy-session-id",
+      label: t("Copy session ID", "复制会话 ID"),
+      icon: "hash",
+      separatorBefore: true,
+    });
+  }
+  if (extraCopyChildren.length > 0) {
+    items.push({
+      id: "copy",
+      label: t("Copy", "复制"),
+      icon: "copy",
+      separatorBefore: !sessionId,
+      children: extraCopyChildren,
+    });
+  }
+
+  items.push({
+    id: "delete-record",
+    label: t("Delete record", "删除记录"),
+    icon: "trash",
+    destructive: true,
+    disabled: !canDelete,
+    separatorBefore: true,
+  });
+
+  return items;
 }

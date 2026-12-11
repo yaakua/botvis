@@ -53,6 +53,7 @@ export const BOTVIS_HTTP_ROUTES = {
   // Schedules (Section 9.5)
   schedules: `${BOTVIS_HTTP_BASE_PATH}/schedules`,
   scheduleOccurrencesAll: `${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences`,
+  scheduleOccurrenceById: `${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences/:occurrenceId`,
   scheduleOccurrenceSession: `${BOTVIS_HTTP_BASE_PATH}/schedules/occurrences/:occurrenceId/session`,
   scheduleAiRefine: `${BOTVIS_HTTP_BASE_PATH}/schedules/ai-refine`,
   schedulesStopActive: `${BOTVIS_HTTP_BASE_PATH}/schedules/stop-active`,

@@ -286,7 +286,33 @@ export function resolveRequestedRuntimeMode(
   if (requested && VALID_RUNTIME_MODES.has(requested)) {
     return requested;
   }
+  if (executorSpec?.permissionMode) {
+    return resolveBotRuntimeMode(executorSpec.permissionMode, fallback);
+  }
   return fallback;
+}
+
+/**
+ * Resolves the effective runtimeMode for a scheduled task run:
+ * - Explicit `executorOverride.runtimeMode` or `permissionMode` wins.
+ * - `executorOverride.inheritBotPermission === true` follows the Bot's permissionMode / system default.
+ * - Otherwise unattended schedules default to `full-access` so background runs don't stall on shell approvals.
+ */
+export function resolveScheduleRuntimeMode(
+  executorSpec: DynamicExecutorSpec | null | undefined,
+  botPermissionMode: PermissionMode | null | undefined,
+  systemDefaultRuntimeMode: RuntimeMode = DEFAULT_RUNTIME_MODE,
+): RuntimeMode {
+  if (executorSpec?.runtimeMode && VALID_RUNTIME_MODES.has(executorSpec.runtimeMode)) {
+    return executorSpec.runtimeMode;
+  }
+  if (executorSpec?.permissionMode) {
+    return resolveBotRuntimeMode(executorSpec.permissionMode, systemDefaultRuntimeMode);
+  }
+  if (executorSpec?.inheritBotPermission === true) {
+    return resolveBotRuntimeMode(botPermissionMode, systemDefaultRuntimeMode);
+  }
+  return "full-access";
 }
 
 export interface BotvisChatTurnOutcome {
@@ -3572,7 +3598,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
 
   const promptBody = schedule.promptTemplate.trim() || schedule.name;
 
-  cp.store.inbox.addConversationMessage({
+  const userMessage = cp.store.inbox.addConversationMessage({
     conversationId: childConversationId,
     senderType: "user",
     senderId: "local-user",
@@ -3603,6 +3629,14 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     },
   });
 
+  // Stamp hostMessageId so BotvisBotChatView deduplicates this legacy inbox row
+  // against the host thread's user_message (which uses `botvis:msg:${pendingReply.id}`).
+  cp.store.inbox.updateConversationMessage(userMessage.id, {
+    metadata: {
+      hostMessageId: `botvis:msg:${pendingReply.id}`,
+    },
+  });
+
   patchTaskMetadata(cp, rootTask.id, {
     targetConversationId: childConversationId,
     reportConversationId,
@@ -3611,6 +3645,13 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
   activeScheduleTaskIds.add(rootTask.id);
   safeTransitionTaskStatus(cp, rootTask.id, "in_progress");
 
+  const systemDefaultRuntimeMode = yield* readSystemDefaultRuntimeMode;
+  const effectiveScheduleRuntimeMode = resolveScheduleRuntimeMode(
+    executorSpec,
+    bot?.permissionMode,
+    systemDefaultRuntimeMode,
+  );
+
   const launched = yield* launchBotvisChatTurn({
     cp,
     conversationId: childConversationId,
@@ -3618,7 +3659,10 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     bot,
     userContent: promptBody,
     hintProjects,
-    executorSpec: executorSpec ?? {},
+    executorSpec: {
+      ...executorSpec,
+      runtimeMode: effectiveScheduleRuntimeMode,
+    },
     onComplete: (outcome) => {
       activeScheduleTaskIds.delete(rootTask.id);
       const summary = outcome.text.trim().slice(0, 240);

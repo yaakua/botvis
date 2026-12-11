@@ -530,6 +530,7 @@ export interface DynamicExecutorSpec {
     | undefined;
   runtimeMode?: BotvisRuntimeMode | undefined;
   permissionMode?: PermissionMode | null | undefined;
+  inheritBotPermission?: boolean | undefined;
   skillIds?: string[] | undefined;
 }
 

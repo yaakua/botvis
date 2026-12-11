@@ -45,7 +45,8 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
 }: {
   approval: PendingApproval;
 }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const { respondingRequestIds, canOperateThread, onRespondToApproval, onOpenApprovalDialog } =
+    use(TimelineRowCtx);
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   const canRespond = approval.responseCapability === "live";
@@ -84,11 +85,27 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {canRespond ? (
             <>
-              <span className="inline-flex items-center gap-1 text-warning">
+              <span className="inline-flex items-center gap-1 font-medium text-warning">
                 <ShieldIcon aria-hidden className="size-3 shrink-0" />
                 <T>Waiting for approval</T>
               </span>
-              {onRespondToApproval ? (
+              {onOpenApprovalDialog ? (
+                <>
+                  <span aria-hidden className="text-muted-foreground">
+                    ·
+                  </span>
+                  <InlineButton
+                    tone="default"
+                    disabled={
+                      !canOperateThread || respondingRequestIds.includes(approval.requestId)
+                    }
+                    onClick={() => onOpenApprovalDialog(approval.requestId)}
+                    data-testid="timeline-open-approval-dialog"
+                  >
+                    <T>Open approval</T>
+                  </InlineButton>
+                </>
+              ) : onRespondToApproval ? (
                 <>
                   <span aria-hidden className="text-muted-foreground">
                     ·

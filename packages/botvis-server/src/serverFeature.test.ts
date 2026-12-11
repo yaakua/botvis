@@ -865,6 +865,19 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
     expect(occTimelineRes.status).toBe(200);
     expect((occTimelineRes.json.messages as unknown[]).length).toBeGreaterThanOrEqual(2);
 
+    const deleteOccRes = await api(
+      BOTVIS_HTTP_ROUTES.scheduleOccurrenceById.replace(":occurrenceId", matchedOcc!.id),
+      { method: "DELETE" },
+    );
+    expect(deleteOccRes.status).toBe(200);
+    expect(deleteOccRes.json.deleted).toBe(true);
+
+    const occAfterDeleteRes = await api(
+      `${BOTVIS_HTTP_BASE_PATH}/schedules/${scheduleId}/occurrences`,
+    );
+    expect(occAfterDeleteRes.status).toBe(200);
+    expect((occAfterDeleteRes.json.occurrences as unknown[]).length).toBe(0);
+
     const sessionsRes = await api(`${BOTVIS_HTTP_BASE_PATH}/projects/${projectIds[0]}/sessions`);
     expect(sessionsRes.status).toBe(200);
     const sessionTasks = sessionsRes.json.tasks as Array<{ scheduleId: string | null }>;

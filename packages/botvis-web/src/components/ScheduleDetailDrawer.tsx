@@ -71,10 +71,14 @@ import {
   useScheduleExecutorContext,
 } from "./ScheduleExecutorControls.tsx";
 import {
+  applySchedulePermissionToExecutorOverride,
+  executorSpecToSchedulePermission,
   executorSpecToSelection,
+  formatSchedulePermissionLabel,
   hostModelSelectionToSelection,
   selectionToExecutorOverride,
   type ScheduleExecutorSelection,
+  type SchedulePermissionSelectValue,
 } from "./scheduleExecutor.logic.ts";
 
 function mapHostRunStatusToOccurrenceStatus(
@@ -135,6 +139,9 @@ function BotvisScheduleEditForm({
     useState<ScheduleExecutorSelection | null>(() =>
       executorSpecToSelection(schedule.executorOverride),
     );
+  const [draftPermissionMode, setDraftPermissionMode] = useState<SchedulePermissionSelectValue>(
+    () => executorSpecToSchedulePermission(schedule.executorOverride),
+  );
   const [draftScopeMode, setDraftScopeMode] = useState<ScheduleProjectScopeMode>(
     () =>
       schedule.projectScopeMode ??
@@ -183,10 +190,13 @@ function BotvisScheduleEditForm({
       targetProjectIds: draftScopeMode === "explicit" ? draftTargetProjectIds : [],
       inheritBotMemory: draftInheritMemory,
       inheritBotSkills: draftInheritSkills,
-      executorOverride: selectionToExecutorOverride(
-        draftExecutorSelection,
-        executorCtx.entries,
-        schedule.executorOverride,
+      executorOverride: applySchedulePermissionToExecutorOverride(
+        selectionToExecutorOverride(
+          draftExecutorSelection,
+          executorCtx.entries,
+          schedule.executorOverride,
+        ),
+        draftPermissionMode,
       ),
       concurrencyPolicy: draftConcurrency,
       misfirePolicy: draftMisfire,
@@ -321,6 +331,28 @@ function BotvisScheduleEditForm({
           </span>
           <Switch size="sm" checked={draftInheritSkills} onCheckedChange={setDraftInheritSkills} />
         </div>
+
+        <label className="space-y-1 sm:col-span-2">
+          <span className="font-medium text-foreground">
+            {t("Execution Permission", "执行权限策略")}
+          </span>
+          <select
+            className="h-8 w-full rounded-md border border-input bg-card px-2 text-xs text-foreground"
+            value={draftPermissionMode}
+            onChange={(e) =>
+              setDraftPermissionMode(e.target.value as SchedulePermissionSelectValue)
+            }
+          >
+            <option value="full-access">{formatSchedulePermissionLabel("full-access", t)}</option>
+            <option value="inherit_bot">{formatSchedulePermissionLabel("inherit_bot", t)}</option>
+            <option value="auto-accept-edits">
+              {formatSchedulePermissionLabel("auto-accept-edits", t)}
+            </option>
+            <option value="approval-required">
+              {formatSchedulePermissionLabel("approval-required", t)}
+            </option>
+          </select>
+        </label>
 
         <label className="space-y-1">
           <span className="font-medium text-foreground">{t("Concurrency", "并发策略")}</span>
@@ -1017,6 +1049,20 @@ export function ScheduleDetailDrawer() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge
+                    size="sm"
+                    variant={
+                      executorSpecToSchedulePermission(schedule.executorOverride) === "full-access"
+                        ? "success"
+                        : "warning"
+                    }
+                  >
+                    {t("Permission:", "权限:")}{" "}
+                    {formatSchedulePermissionLabel(
+                      executorSpecToSchedulePermission(schedule.executorOverride),
+                      t,
+                    )}
+                  </Badge>
                   <Badge
                     size="sm"
                     variant={schedule.inheritBotMemory !== false ? "success" : "outline"}

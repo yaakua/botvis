@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ProviderInstanceEntry } from "~/providerInstances";
 import {
+  applySchedulePermissionToExecutorOverride,
+  executorSpecToSchedulePermission,
   executorSpecToSelection,
   extractEffortLabel,
   hostModelSelectionToSelection,
@@ -182,5 +184,22 @@ describe("scheduleExecutor logic", () => {
 
     // Falls back to model's declared default effort when no explicit option is stored
     expect(extractEffortLabel(undefined, entries[0] ?? null, "gpt-5.4", "zh")).toBe("中");
+  });
+
+  it("maps and updates schedule permission mode on executorOverride", () => {
+    expect(executorSpecToSchedulePermission(null)).toBe("full-access");
+    expect(executorSpecToSchedulePermission({ inheritBotPermission: true })).toBe("inherit_bot");
+    expect(executorSpecToSchedulePermission({ runtimeMode: "approval-required" })).toBe(
+      "approval-required",
+    );
+
+    const inherited = applySchedulePermissionToExecutorOverride(
+      { model: "gpt-5.4", runtimeMode: "full-access" },
+      "inherit_bot",
+    );
+    expect(inherited).toEqual({ model: "gpt-5.4", inheritBotPermission: true });
+
+    const autoEdits = applySchedulePermissionToExecutorOverride(inherited, "auto-accept-edits");
+    expect(autoEdits).toEqual({ model: "gpt-5.4", runtimeMode: "auto-accept-edits" });
   });
 });

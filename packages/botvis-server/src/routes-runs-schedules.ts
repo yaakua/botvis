@@ -473,6 +473,29 @@ export const BOTVIS_RUN_SCHEDULE_ROUTES: ReadonlyArray<HttpRouteContribution> = 
     },
   ),
 
+  defineBotvisRoute(
+    "schedules.occurrence.delete",
+    "DELETE",
+    BOTVIS_HTTP_ROUTES.scheduleOccurrenceById,
+    ({ cp, params }) => {
+      const occurrenceId = requireParam(params, "occurrenceId");
+      const existing = cp.store.schedules.getScheduleOccurrence(occurrenceId);
+      if (!existing) {
+        throw new NotFoundError(`Schedule occurrence "${occurrenceId}" not found`);
+      }
+      const deleted = cp.store.schedules.deleteScheduleOccurrence(occurrenceId);
+      if (!deleted) {
+        throw new NotFoundError(`Schedule occurrence "${occurrenceId}" not found`);
+      }
+      cp.publishDomainEvent("schedule", existing.scheduleId, "schedule.occurrence_deleted", {
+        occurrenceId,
+        scheduleId: existing.scheduleId,
+        botId: existing.botId ?? null,
+      });
+      return jsonResponse({ deleted: true, occurrenceId, scheduleId: existing.scheduleId });
+    },
+  ),
+
   defineHttpRouteContribution({
     id: "schedules.occurrence.session",
     ownerId: BOTVIS_EXTENSION_OWNER_ID,

@@ -789,6 +789,7 @@ type SchedulerService interface {
 	DeleteSchedule(ctx context.Context, scheduleID string) error
 	TriggerSchedule(ctx context.Context, scheduleID string, input TriggerScheduleInput) (TriggerScheduleResult, error)
 	ListScheduleOccurrences(ctx context.Context, scheduleID string, limit int) ([]ScheduleOccurrence, error)
+	DeleteScheduleOccurrence(ctx context.Context, occurrenceID string) error
 }
 
 // ExecutionService owns providers, accounts, usage, leases, runs, and cross-provider handoffs.

@@ -1125,6 +1125,24 @@ export class ScheduleStore {
     return row ? rowToOccurrence(row) : null;
   }
 
+  deleteScheduleOccurrence(occurrenceId: string): boolean {
+    const existing = this.getScheduleOccurrence(occurrenceId);
+    if (!existing) return false;
+    this.db.prepare("DELETE FROM schedule_occurrences WHERE id = ?").run(occurrenceId);
+    this.events.append(
+      "schedule",
+      existing.scheduleId,
+      "schedule.occurrence_deleted",
+      {
+        occurrenceId,
+        scheduleId: existing.scheduleId,
+        botId: existing.botId ?? null,
+      },
+      this.now().toISOString(),
+    );
+    return true;
+  }
+
   listScheduleOccurrences(scheduleId?: string, limit = 100): ScheduleOccurrence[] {
     const rows = (
       scheduleId

@@ -5,12 +5,15 @@ import type { BotRosterItem } from "../api.ts";
 import {
   buildScheduleChildConversationId,
   buildSidebarTasksModel,
+  buildTaskRunContextMenuItems,
   computeTaskRunCounts,
   extractRootTaskIdFromScheduleConversationId,
   filterScheduleGroups,
   filterTaskRuns,
   formatRunDuration,
+  getTaskRunActivityAt,
   groupTaskRunsByDate,
+  isTaskRunUnread,
 } from "./BotvisTasksSidebarSection.logic.ts";
 
 function makeBot(id: string, name: string): BotRosterItem {
@@ -141,6 +144,7 @@ describe("BotvisTasksSidebarSection.logic", () => {
     const counts = computeTaskRunCounts(allRuns, now);
     expect(counts).toEqual({
       total: 3,
+      needsApproval: 0,
       running: 0,
       failed: 2,
       completed: 1,
@@ -152,6 +156,62 @@ describe("BotvisTasksSidebarSection.logic", () => {
     expect(dateGroups.map((g) => g.kind)).toEqual(["today", "yesterday"]);
     expect(dateGroups[0]?.failedCount).toBe(2);
     expect(dateGroups[1]?.completedCount).toBe(1);
+  });
+
+  it("surfaces waiting-approval state from host thread shells and filters by waiting_approval", () => {
+    const now = new Date("2026-12-09T12:00:00.000Z");
+    const bots = [makeBot("bot-1", "小红书助手")];
+    const schedules = [makeSchedule({ id: "sched-1", name: "巡检任务", botId: "bot-1" })];
+    const occurrences = [
+      makeOccurrence({
+        id: "occ-approval",
+        scheduleId: "sched-1",
+        botId: "bot-1",
+        rootTaskId: "task-approval",
+        status: "running",
+        scheduledAt: "2026-12-09T11:30:00.000Z",
+      }),
+    ];
+    const conversations: Conversation[] = [
+      {
+        id: "conv_sched_task-approval",
+        title: "巡检任务 · 12-09 11:30",
+        scope: "bot",
+        botId: "bot-1",
+        projectId: null,
+        createdAt: "2026-12-09T11:30:00.000Z",
+        updatedAt: "2026-12-09T11:30:00.000Z",
+      },
+    ];
+    const { allRuns, scheduleGroups } = buildSidebarTasksModel({
+      schedules,
+      occurrences,
+      bots,
+      conversations,
+      threads: [
+        {
+          id: "botvis:conv:conv_sched_task-approval",
+          environmentId: "env-1",
+          hasPendingApprovals: true,
+          runtime: { status: "running", updatedAt: "2026-12-09T11:31:00.000Z" },
+        },
+      ],
+      now,
+    });
+
+    expect(allRuns[0]?.needsApproval).toBe(true);
+    expect(scheduleGroups[0]?.approvalCount).toBe(1);
+    expect(computeTaskRunCounts(allRuns, now)).toMatchObject({
+      needsApproval: 1,
+      running: 0,
+    });
+    expect(
+      filterTaskRuns(allRuns, {
+        statusFilter: "waiting_approval",
+        botIdFilter: null,
+        searchQuery: "",
+      }),
+    ).toHaveLength(1);
   });
 
   it("filters runs and schedule groups by status, bot, and search query", () => {
@@ -226,5 +286,59 @@ describe("BotvisTasksSidebarSection.logic", () => {
     );
     expect(extractRootTaskIdFromScheduleConversationId("conv_sched_task_123")).toBe("task_123");
     expect(extractRootTaskIdFromScheduleConversationId("conv-default")).toBeNull();
+  });
+
+  it("tracks read/unread state and builds context menu items for execution records", () => {
+    const run = {
+      source: "botvis" as const,
+      status: "failed" as const,
+      occurrenceId: "occ-1",
+      rootTaskId: "task-1",
+      conversationId: "conv_sched_task-1",
+      threadId: "botvis:conv:conv_sched_task-1",
+      error: "Provider timeout",
+      scheduledAt: "2026-12-11T08:00:00.000Z",
+      startedAt: "2026-12-11T08:00:01.000Z",
+      completedAt: "2026-12-11T08:01:00.000Z",
+      threadLastVisitedAt: null,
+    };
+
+    expect(getTaskRunActivityAt(run)).toBe("2026-12-11T08:01:00.000Z");
+    expect(isTaskRunUnread(run)).toBe(true);
+    expect(
+      isTaskRunUnread(run, {
+        localOverride: { mode: "read", readAt: "2026-12-11T08:02:00.000Z" },
+      }),
+    ).toBe(false);
+    expect(
+      isTaskRunUnread(run, {
+        localOverride: { mode: "unread", targetActivityAt: "2026-12-11T08:01:00.000Z" },
+        localThreadLastVisitedAt: "2026-12-11T08:05:00.000Z",
+      }),
+    ).toBe(true);
+    expect(isTaskRunUnread({ ...run, status: "running" })).toBe(false);
+
+    const t = (en: string) => en;
+    const unreadItems = buildTaskRunContextMenuItems({ run, isUnread: true, t });
+    expect(unreadItems.map((i) => i.id)).toEqual([
+      "open-session",
+      "mark-read",
+      "task-details",
+      "view-schedule",
+      "copy-session-id",
+      "copy",
+      "delete-record",
+    ]);
+    const copySubmenu = unreadItems.find((i) => i.id === "copy");
+    expect(copySubmenu?.children?.map((c) => c.id)).toEqual([
+      "copy-task-id",
+      "copy-record-id",
+      "copy-error",
+    ]);
+
+    const readItems = buildTaskRunContextMenuItems({ run, isUnread: false, t });
+    expect(readItems.map((i) => i.id)).toContain("mark-unread");
+    expect(readItems.find((i) => i.id === "delete-record")?.destructive).toBe(true);
+    expect(readItems.find((i) => i.id === "delete-record")?.disabled).toBe(false);
   });
 });

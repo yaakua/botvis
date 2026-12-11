@@ -344,15 +344,26 @@ export function hasProjectThreadOverlayContent(
 
 export function filterUnmigratedLegacyMessages(input: {
   readonly legacyMessages: ReadonlyArray<ConversationMessage>;
-  readonly serverMessages: ReadonlyArray<{ readonly id: string }>;
+  readonly serverMessages: ReadonlyArray<{
+    readonly id: string;
+    readonly role?: string | undefined;
+    readonly text?: string | undefined;
+  }>;
   readonly serverRuns?: ReadonlyArray<{ readonly id: string }> | undefined;
 }): ConversationMessage[] {
   if (input.legacyMessages.length === 0) return [];
 
   const serverMessageIds = new Set<string>();
+  const serverUserTexts = new Set<string>();
   for (const msg of input.serverMessages) {
     for (const candidate of normalizeBotvisMessageIdCandidates(msg.id)) {
       serverMessageIds.add(candidate);
+    }
+    if (msg.role === "user" && typeof msg.text === "string") {
+      const normalized = msg.text.trim();
+      if (normalized.length > 0) {
+        serverUserTexts.add(normalized);
+      }
     }
   }
 
@@ -381,6 +392,10 @@ export function filterUnmigratedLegacyMessages(input: {
     }
 
     const bodyText = (msg.content ?? msg.contentRef ?? "").trim();
+    if (msg.senderType === "user" && bodyText.length > 0 && serverUserTexts.has(bodyText)) {
+      return false;
+    }
+
     if (!bodyText && msg.senderType === "bot" && (status === "pending" || status === "running")) {
       return false;
     }

@@ -239,9 +239,12 @@ export function mergeBotsWithLiveThreads(
 
     const agg = getOrCreate(botId);
     const runtimeStatus = thread.runtime?.status ?? null;
-    const running = isThreadStatusRunning(runtimeStatus);
-    const waiting = !running && isThreadStatusWaiting(runtimeStatus);
-    const attention = thread.hasPendingApprovals || thread.hasPendingUserInput;
+    const attention =
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null;
+    const running = !attention && isThreadStatusRunning(runtimeStatus);
+    const waiting = !attention && !running && isThreadStatusWaiting(runtimeStatus);
 
     if (running) {
       agg.runningCount += 1;

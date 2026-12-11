@@ -18,6 +18,7 @@ func (s *Server) registerExecutionRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET "+botvisBasePath+"/schedules", s.handleListSchedules)
 	mux.HandleFunc("GET "+botvisBasePath+"/schedules/occurrences", s.handleListAllScheduleOccurrences)
+	mux.HandleFunc("DELETE "+botvisBasePath+"/schedules/occurrences/{occurrenceId}", s.handleDeleteScheduleOccurrence)
 	mux.HandleFunc("POST "+botvisBasePath+"/schedules/occurrences/{occurrenceId}/session", s.handleEnsureScheduleOccurrenceSession)
 	mux.HandleFunc("POST "+botvisBasePath+"/schedules", s.handleCreateSchedule)
 	mux.HandleFunc("PATCH "+botvisBasePath+"/schedules/{scheduleId}", s.handleUpdateSchedule)
@@ -460,6 +461,31 @@ func (s *Server) handleListAllScheduleOccurrences(w http.ResponseWriter, r *http
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"occurrences": nonNilSlice(occs),
+	})
+}
+
+func (s *Server) handleDeleteScheduleOccurrence(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
+	if !s.requireControlPlane(w) {
+		return
+	}
+	occurrenceID := strings.TrimSpace(r.PathValue("occurrenceId"))
+	if occurrenceID == "" {
+		writeDomainError(w, domain.NewValidationError("Missing route parameter ':occurrenceId'"))
+		return
+	}
+	s.runWithIdempotency(w, r, "schedule.occurrence.delete", func(ctx context.Context) (idempotentResult, error) {
+		if err := s.cp.DeleteScheduleOccurrence(ctx, occurrenceID); err != nil {
+			return idempotentResult{}, err
+		}
+		return idempotentResult{
+			Status:       http.StatusOK,
+			Body:         map[string]any{"deleted": true, "occurrenceId": occurrenceID},
+			ResourceType: "schedule_occurrence",
+			ResourceID:   occurrenceID,
+		}, nil
 	})
 }
 

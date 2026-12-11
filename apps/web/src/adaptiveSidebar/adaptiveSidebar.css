@@ -171,7 +171,9 @@
 }
 [data-sidebar-compact="false"]
   [data-app-sidebar]
-  [data-slot="scroll-area-viewport"]:has(> [data-botvis-bot-list-scroll-content]) {
+  [data-slot="scroll-area-viewport"]:has(
+    > :is([data-botvis-bot-list-scroll-content], [data-botvis-tasks-list-scroll-content])
+  ) {
   scroll-padding-bottom: var(--sidebar-scroll-bottom);
   mask-image: linear-gradient(
     to bottom,
