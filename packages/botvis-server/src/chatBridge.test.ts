@@ -22,6 +22,7 @@ import {
   ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
+import { ServerSettingsService } from "../../../apps/server/src/serverSettings.ts";
 import type { DomainEvent } from "@botvis/contracts";
 import {
   buildScheduleChildConversationId,
@@ -157,6 +158,45 @@ describe("Botvis chatBridge", () => {
     expect(resolved?.instanceId).toBe("claudeAgent");
     expect(resolved?.model).toBe("claude-sonnet-4-5");
     expect(resolved?.modelSelection.options).toEqual([{ id: "effort", value: "max" }]);
+  });
+
+  it("keeps a legacy Bot instance with its model and replaces both on provider fallback", () => {
+    const codex = makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]);
+    const gemini = makeFakeProvider("antigravity-custom", "antigravity", [
+      { slug: "gemini-4-neon", name: "Gemini" },
+    ]);
+    const bot = {
+      id: "topic-allocator",
+      name: "Allocator",
+      enabled: true,
+      defaultProvider: "antigravity-custom",
+      defaultModel: "gemini-4-neon",
+      defaultModelOptions: [{ id: "effort", value: "medium" }],
+    };
+    const system = {
+      instanceId: codex.instanceId,
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+
+    expect(resolveHostModelSelection([codex, gemini], {}, bot, system)?.modelSelection).toEqual({
+      instanceId: gemini.instanceId,
+      model: bot.defaultModel,
+      options: bot.defaultModelOptions,
+    });
+    expect(resolveHostModelSelection([codex], {}, bot, system)?.modelSelection).toEqual(system);
+    expect(
+      resolveHostModelSelection(
+        [codex],
+        {
+          instanceId: gemini.instanceId,
+          provider: "antigravity",
+          model: bot.defaultModel,
+          modelOptions: bot.defaultModelOptions,
+        },
+        null,
+      )?.modelSelection,
+    ).toEqual({ instanceId: codex.instanceId, model: "gpt-5.4" });
   });
 
   it.effect(
@@ -1770,7 +1810,20 @@ describe("Botvis chatBridge", () => {
         const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-sched-iso-"));
         const cp = new BotvisControlPlane({ dataDir: tmpDir });
         try {
-          const bot = cp.store.getBot("bot-default")!;
+          const bot = cp.updateBot("bot-default", {
+            defaultProvider: "antigravity-custom",
+            defaultModel: "gemini-4-neon",
+            defaultModelOptions: [{ id: "effort", value: "medium" }],
+          });
+          const systemSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          };
+          const settings = ServerSettingsService.layerTest({
+            defaultModelSelection: systemSelection,
+          });
+          const sentSelections: ModelSelection[] = [];
           const mainConv = cp.store.inbox.createConversation({
             title: bot.name,
             botId: bot.id,
@@ -1779,6 +1832,7 @@ describe("Botvis chatBridge", () => {
           const schedule = cp.store.schedules.createSchedule({
             name: "Daily Digest",
             botId: bot.id,
+            executorOverride: { inheritBotPermission: true },
             cron: "0 22 * * *",
             promptTemplate: "Run full evening check and summarize karma.",
             reportConversationId: mainConv.id,
@@ -1802,9 +1856,10 @@ describe("Botvis chatBridge", () => {
 
           const fakeProviders = Layer.mock(ProviderRegistry)({
             getProviders: Effect.succeed([
-              makeFakeProvider("claudeAgent", "claudeAgent", [
-                { slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              makeFakeProvider("antigravity-custom", "antigravity", [
+                { slug: "gemini-4-neon", name: "Gemini" },
               ]),
+              makeFakeProvider("codex", "codex", [{ slug: "gpt-5.4", name: "GPT-5.4" }]),
             ]),
           });
           const fakeProjects = Layer.mock(ProjectService)({
@@ -1817,10 +1872,12 @@ describe("Botvis chatBridge", () => {
           const fakeThreads = Layer.mock(ThreadManagementService)({
             hasReceipt: () => Effect.succeed(false),
             dispatch: () => Effect.succeed({ sequence: 1 } as never),
-            sendToThread: () =>
-              Effect.succeed({
+            sendToThread: (input) => {
+              if (input.modelSelection) sentSelections.push(input.modelSelection);
+              return Effect.succeed({
                 run: { id: runId, status: "running" },
-              } as never),
+              } as never);
+            },
             streamDomainEvents: Stream.empty,
             waitForThread: () =>
               Effect.succeed({
@@ -1850,11 +1907,14 @@ describe("Botvis chatBridge", () => {
             occurrence: triggered.occurrence,
             rootTask,
             childTasks: triggered.childTasks,
-          }).pipe(Effect.provide(Layer.mergeAll(fakeProviders, fakeProjects, fakeThreads)));
+          }).pipe(
+            Effect.provide(Layer.mergeAll(settings, fakeProviders, fakeProjects, fakeThreads)),
+          );
 
           expect(launched).toBe(true);
           yield* Deferred.await(taskDone);
           unsub();
+          expect(sentSelections).toEqual([systemSelection]);
 
           // Child conversation holds the full prompt and bot reply.
           const childConv = cp.store.inbox

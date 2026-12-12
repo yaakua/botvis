@@ -391,6 +391,7 @@ export interface BotvisChatTurnInput {
   readonly userContent: string;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly executorSpec: DynamicExecutorSpec;
+  readonly modelDefaults?: "bot" | "system";
   readonly assembledContext?: AssembledBotContext | null | undefined;
   readonly hintProjects?: ReadonlyArray<ProjectInstance> | undefined;
   readonly promptOverride?: string | undefined;
@@ -449,83 +450,47 @@ export function resolveHostModelSelection(
   const requestedModel = executorSpec.model?.trim();
   const hasExplicitRequest = Boolean(requestedInstanceId || requestedProvider || requestedModel);
 
-  const botInstanceId = bot?.defaultInstanceId?.trim() || undefined;
-  const botProvider = bot?.defaultProvider?.trim() || bot?.provider?.trim() || undefined;
-  const botModel = bot?.defaultModel?.trim() || bot?.model?.trim() || undefined;
-  const hasBotCustomDefault = Boolean(botInstanceId || botProvider || botModel);
-  const useSystemDefault = !hasExplicitRequest && !hasBotCustomDefault;
-
-  const effectiveInstanceId =
-    requestedInstanceId ||
-    (!hasExplicitRequest ? botInstanceId : undefined) ||
-    (useSystemDefault && systemDefaultSelection?.instanceId
-      ? String(systemDefaultSelection.instanceId).trim()
-      : undefined);
-  const effectiveProvider = requestedProvider || (!hasExplicitRequest ? botProvider : undefined);
-  const normalizedProvider = effectiveProvider ? normalizeProviderId(effectiveProvider) : null;
+  const defaults = hasExplicitRequest ? null : bot;
+  const effectiveInstanceId = requestedInstanceId || defaults?.defaultInstanceId?.trim();
+  const effectiveProvider =
+    requestedProvider || defaults?.defaultProvider?.trim() || defaults?.provider?.trim();
+  const preferredModel =
+    requestedModel || defaults?.defaultModel?.trim() || defaults?.model?.trim();
 
   let matched: ServerProvider | undefined;
   if (effectiveInstanceId) {
     matched = providers.find((p) => String(p.instanceId) === effectiveInstanceId);
   }
-  if (!matched && normalizedProvider) {
+  if (!matched && effectiveProvider) {
+    const driver = normalizeProviderId(effectiveProvider);
+    const sameDriver = (p: ServerProvider) => normalizeProviderId(String(p.driver)) === driver;
+    // Older Bot profiles stored the instance ID in the provider field.
     matched =
-      providers.find(
-        (p) => normalizeProviderId(String(p.driver)) === normalizedProvider && isProviderHealthy(p),
-      ) ?? providers.find((p) => normalizeProviderId(String(p.driver)) === normalizedProvider);
+      providers.find((p) => sameDriver(p) && isProviderHealthy(p)) ??
+      providers.find(sameDriver) ??
+      providers.find((p) => String(p.instanceId) === effectiveProvider);
   }
+
+  const lostTarget = !matched && Boolean(effectiveInstanceId || effectiveProvider);
   if (!matched && systemDefaultSelection?.instanceId) {
-    matched = providers.find(
-      (p) => String(p.instanceId) === String(systemDefaultSelection.instanceId),
-    );
+    matched = providers.find((p) => p.instanceId === systemDefaultSelection.instanceId);
   }
-  if (!matched) {
-    matched = providers.find(isProviderHealthy) ?? providers[0];
-  }
+  matched ??= providers.find(isProviderHealthy) ?? providers[0];
   if (!matched) return null;
 
-  const systemModel =
-    useSystemDefault &&
-    systemDefaultSelection?.model &&
-    String(matched.instanceId) === String(systemDefaultSelection.instanceId)
-      ? systemDefaultSelection.model.trim()
-      : undefined;
+  const system =
+    matched.instanceId === systemDefaultSelection?.instanceId ? systemDefaultSelection : null;
+  const usePreferred =
+    !lostTarget && Boolean(effectiveInstanceId || effectiveProvider || preferredModel);
   const matchedModel =
-    (requestedModel && matched.models.some((m) => m.slug === requestedModel)
-      ? requestedModel
-      : null) ??
-    requestedModel ??
-    (!hasExplicitRequest && botModel && matched.models.some((m) => m.slug === botModel)
-      ? botModel
-      : null) ??
-    (!hasExplicitRequest ? botModel : undefined) ??
-    (systemModel && matched.models.some((m) => m.slug === systemModel) ? systemModel : null) ??
-    systemModel ??
-    matched.models[0]?.slug ??
-    botModel;
-
+    (usePreferred ? preferredModel : system?.model.trim()) || matched.models[0]?.slug;
   if (!matchedModel) return null;
 
-  const botDefaultOptions =
-    !hasExplicitRequest &&
-    hasBotCustomDefault &&
-    bot?.defaultModelOptions &&
-    bot.defaultModelOptions.length > 0
-      ? bot.defaultModelOptions
-      : undefined;
-
-  const fallbackSystemOptions =
-    useSystemDefault &&
-    systemDefaultSelection?.options &&
-    systemDefaultSelection.options.length > 0 &&
-    String(matched.instanceId) === String(systemDefaultSelection.instanceId)
-      ? systemDefaultSelection.options
-      : undefined;
-
-  const rawOptions =
-    executorSpec.modelOptions && executorSpec.modelOptions.length > 0
+  const rawOptions = usePreferred
+    ? executorSpec.modelOptions?.length
       ? executorSpec.modelOptions
-      : (botDefaultOptions ?? fallbackSystemOptions);
+      : defaults?.defaultModelOptions
+    : system?.options;
 
   const options =
     rawOptions && rawOptions.length > 0
@@ -738,7 +703,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
   const resolved = resolveHostModelSelection(
     availableProviders,
     input.executorSpec,
-    input.bot,
+    input.modelDefaults === "system" ? null : input.bot,
     systemDefaultSelection,
   );
   if (!resolved) {
@@ -789,6 +754,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
         provider: resolved.providerId,
         instanceId: resolved.instanceId,
         model: resolved.model,
+        modelOptions: resolved.modelSelection.options,
       },
     },
   });
@@ -3665,6 +3631,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     bot,
     userContent: promptBody,
     hintProjects,
+    modelDefaults: "system",
     executorSpec: {
       ...executorSpec,
       runtimeMode: effectiveScheduleRuntimeMode,
