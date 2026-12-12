@@ -848,7 +848,11 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
                             </Text>
                           </View>
                           {attached ? (
-                            <StatusPill label={t("Added", "已附带")} tone="info" />
+                            <StatusPill
+                              label={t("Added", "已附带")}
+                              pillClassName="bg-primary/15"
+                              textClassName="text-primary-text"
+                            />
                           ) : null}
                         </Pressable>
                       );
