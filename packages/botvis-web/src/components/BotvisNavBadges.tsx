@@ -14,7 +14,12 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import type { BotMemoryEntry, MemoryProposal, OntologyContextHighlight } from "@botvis/contracts";
+import type {
+  BotMemoryEntry,
+  BotMemoryRecallMode,
+  MemoryProposal,
+  OntologyContextHighlight,
+} from "@botvis/contracts";
 import { ThreadId } from "@t3tools/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -43,6 +48,7 @@ import {
   useBotvisThreadContext,
 } from "./BotvisThreadIntegration.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
+import { MemoryRecallBadge, MemoryRecallField } from "./MemoryRecall.tsx";
 import { QuickCommandLogDrawer } from "./QuickCommandLogDrawer.tsx";
 import { ScheduleDetailDrawer } from "./ScheduleDetailDrawer.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
@@ -91,6 +97,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
   const [globalMemories, setGlobalMemories] = useState<ReadonlyArray<BotMemoryEntry>>([]);
   const [scopedMemories, setScopedMemories] = useState<ReadonlyArray<BotMemoryEntry>>([]);
   const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryRecallMode, setMemoryRecallMode] = useState<BotMemoryRecallMode>("auto");
   const [savingMemory, setSavingMemory] = useState(false);
   const [memoryScopeChoice, setMemoryScopeChoice] = useState<"scoped" | "global">(
     rawProjectId ? "scoped" : "global",
@@ -188,16 +195,18 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
           contentRef: trimmed,
           content: trimmed,
+          recallMode: memoryRecallMode,
         });
       } else {
         await api.createGlobalMemory({
           content: trimmed,
+          recallMode: memoryRecallMode,
           ...(resolvedBotId ? { sourceBotId: resolvedBotId } : {}),
         });
       }
       setMemoryDraft("");
+      setMemoryRecallMode("auto");
       bumpBotvisEventVersion();
-      await loadMemories();
     } finally {
       setSavingMemory(false);
     }
@@ -384,6 +393,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                 <Badge variant="secondary" size="sm">
                   {resolvedProjectId ? t("Project", "项目") : t("Bot", "Bot")}
                 </Badge>
+                <MemoryRecallBadge entry={mem} />
                 <span className="line-clamp-2 min-w-0 flex-1 text-[11px] text-foreground">
                   {mem.summary ?? mem.content ?? mem.contentRef}
                 </span>
@@ -397,6 +407,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                 <Badge variant="outline" size="sm">
                   {t("Global", "全局")}
                 </Badge>
+                <MemoryRecallBadge entry={mem} />
                 <span className="line-clamp-2 min-w-0 flex-1 text-[11px] text-foreground">
                   {mem.summary ?? mem.content ?? mem.contentRef}
                 </span>
@@ -446,6 +457,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
               {t("Global", "全局共享")}
             </button>
           </div>
+          <MemoryRecallField value={memoryRecallMode} onChange={setMemoryRecallMode} />
           <div className="flex items-center gap-1.5">
             <input
               type="text"

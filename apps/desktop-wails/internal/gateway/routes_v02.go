@@ -4,29 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 )
 
-func (s *Server) registerV02Routes(mux *http.ServeMux) {
-	// Bot-scoped Memories, Memory Proposals, Skills, Context Preview, and Conflict Resolution.
-	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/memories", s.handleListBotMemories)
-	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/memories", s.handleCreateBotMemory)
-	mux.HandleFunc("PATCH "+botvisBasePath+"/bots/{botId}/memories/{memoryId}", s.handleUpdateBotMemory)
-	mux.HandleFunc("DELETE "+botvisBasePath+"/bots/{botId}/memories/{memoryId}", s.handleDeleteBotMemory)
+func sharesChatMemory(cfg config.Config, upstreamMode string) bool {
+	return upstreamMode == "managed" && cfg.DBPath == filepath.Join(cfg.EffectiveDataDir(), config.DefaultStateDirName, config.DefaultDBFileName)
+}
 
-	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/memory-proposals", s.handleListMemoryProposals)
-	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/memory-proposals", s.handleCreateMemoryProposal)
-	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/memory-proposals/{proposalId}/resolve", s.handleResolveMemoryProposal)
+func (s *Server) registerV02Routes(mux *http.ServeMux) {
+	memoryRoute := func(pattern string, local http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if s.upstream != nil && sharesChatMemory(s.cfg, s.upstream.Status().Mode) && s.proxyToUpstreamWithAuth(w, r) {
+				return
+			}
+			local(w, r)
+		})
+	}
+	memoryRoute("GET "+botvisBasePath+"/bots/{botId}/memories", s.handleListBotMemories)
+	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/memories", s.handleCreateBotMemory)
+	memoryRoute("PATCH "+botvisBasePath+"/bots/{botId}/memories/{memoryId}", s.handleUpdateBotMemory)
+	memoryRoute("DELETE "+botvisBasePath+"/bots/{botId}/memories/{memoryId}", s.handleDeleteBotMemory)
+	memoryRoute("GET "+botvisBasePath+"/bots/{botId}/memory-proposals", s.handleListMemoryProposals)
+	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/memory-proposals", s.handleCreateMemoryProposal)
+	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/memory-proposals/{proposalId}/resolve", s.handleResolveMemoryProposal)
+	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/context/preview", s.handlePreviewBotContext)
+	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/conflicts/resolve", s.handleResolveBotConflict)
 
 	mux.HandleFunc("GET "+botvisBasePath+"/bots/{botId}/skills", s.handleListBotSkills)
 	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/skills", s.handleCreateBotSkill)
 	mux.HandleFunc("PATCH "+botvisBasePath+"/bots/{botId}/skills/{skillId}", s.handleUpdateBotSkill)
 	mux.HandleFunc("DELETE "+botvisBasePath+"/bots/{botId}/skills/{skillId}", s.handleDeleteBotSkill)
-
-	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/context/preview", s.handlePreviewBotContext)
-	mux.HandleFunc("POST "+botvisBasePath+"/bots/{botId}/conflicts/resolve", s.handleResolveBotConflict)
 
 	// Independent Encrypted Secret Vault.
 	mux.HandleFunc("GET "+botvisBasePath+"/secrets", s.handleListSecrets)
@@ -109,9 +120,6 @@ func (s *Server) handleCreateBotMemory(w http.ResponseWriter, r *http.Request) {
 		input.Scope = "bot"
 	}
 	content := strings.TrimSpace(input.Content)
-	if strings.TrimSpace(input.ContentRef) == "" && content != "" {
-		input.ContentRef = "inline:mem"
-	}
 	if strings.TrimSpace(input.ContentRef) == "" && content == "" {
 		writeDomainError(w, domain.NewValidationError("Field 'content' or 'contentRef' is required"))
 		return

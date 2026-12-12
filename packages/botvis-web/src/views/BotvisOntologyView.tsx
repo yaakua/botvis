@@ -26,6 +26,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type {
   BotMemoryCategory,
   BotMemoryEntry,
+  BotMemoryRecallMode,
   BotMemoryStatus,
   Conversation,
   MemoryProposal,
@@ -46,6 +47,11 @@ import { Textarea } from "~/components/ui/textarea";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import {
+  MemoryCategoryBadge,
+  MemoryRecallBadge,
+  MemoryRecallField,
+} from "../components/MemoryRecall.tsx";
 import { OntologyGraphCanvas } from "../components/OntologyGraphCanvas.tsx";
 import type { OntologyFilterPreset } from "../components/ontologyGraph.logic.ts";
 import {
@@ -53,7 +59,7 @@ import {
   useBotvisApi,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
-import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
+import { BOTVIS_V02_LABELS, MEMORY_CATEGORY_LABELS, useBotvisText } from "../i18n.ts";
 import { formatShortTimestamp, parseCsvTokens } from "../sorting.ts";
 
 type WorkspaceViewMode = "graph" | "registry";
@@ -87,13 +93,6 @@ const RELATION_TYPES: ReadonlyArray<OntologyRelationType> = [
 ];
 
 const SESSION_LINK_TYPES = ["continues", "supersedes", "references"] as const;
-
-const CATEGORY_OPTIONS: ReadonlyArray<BotMemoryCategory> = [
-  "fact",
-  "preference",
-  "constraint",
-  "lesson",
-];
 
 const EMPTY_GRAPH: OntologyGraphSnapshot = {
   entities: [],
@@ -149,6 +148,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [newGlobalSummary, setNewGlobalSummary] = useState("");
   const [newGlobalContent, setNewGlobalContent] = useState("");
   const [newGlobalLocked, setNewGlobalLocked] = useState(false);
+  const [newGlobalRecallMode, setNewGlobalRecallMode] = useState<BotMemoryRecallMode>("auto");
   const [newGlobalEntityId, setNewGlobalEntityId] = useState("");
 
   // New entity / relation quick form
@@ -180,11 +180,13 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [inspectorMemSummary, setInspectorMemSummary] = useState("");
   const [inspectorMemContent, setInspectorMemContent] = useState("");
   const [inspectorMemLocked, setInspectorMemLocked] = useState(false);
+  const [inspectorRecallMode, setInspectorRecallMode] = useState<BotMemoryRecallMode>("auto");
 
   // Memory inline edit state
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
   const [editMemorySummary, setEditMemorySummary] = useState("");
   const [editMemoryContent, setEditMemoryContent] = useState("");
+  const [editRecallMode, setEditRecallMode] = useState<BotMemoryRecallMode>("auto");
   const [linkingMemoryId, setLinkingMemoryId] = useState<string | null>(null);
   const [linkMemoryTargetEntityId, setLinkMemoryTargetEntityId] = useState("");
 
@@ -407,6 +409,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.createGlobalMemory({
         category: newGlobalCategory,
+        recallMode: newGlobalRecallMode,
         summary: newGlobalSummary.trim() || undefined,
         content: newGlobalContent.trim(),
         userLocked: newGlobalLocked,
@@ -416,10 +419,10 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setNewGlobalSummary("");
       setNewGlobalContent("");
       setNewGlobalLocked(false);
+      setNewGlobalRecallMode("auto");
       setNewGlobalEntityId("");
       setQuickPanel("none");
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(
         err instanceof Error
@@ -544,6 +547,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
           scope: "project",
           projectId: entity.refId,
           category: inspectorMemCategory,
+          recallMode: inspectorRecallMode,
           summary: inspectorMemSummary.trim() || undefined,
           content: inspectorMemContent.trim(),
           userLocked: inspectorMemLocked,
@@ -553,6 +557,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       } else {
         await api.createGlobalMemory({
           category: inspectorMemCategory,
+          recallMode: inspectorRecallMode,
           summary: inspectorMemSummary.trim() || undefined,
           content: inspectorMemContent.trim(),
           userLocked: inspectorMemLocked,
@@ -563,9 +568,9 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setInspectorMemSummary("");
       setInspectorMemContent("");
       setInspectorMemLocked(false);
+      setInspectorRecallMode("auto");
       setInspectorShowAddMem(false);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to add memory", "添加记忆失败"));
     } finally {
@@ -611,10 +616,10 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       await api.updateMemory(memoryId, {
         summary: editMemorySummary.trim() || undefined,
         content: editMemoryContent.trim(),
+        recallMode: editRecallMode,
       });
       setEditingMemoryId(null);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to update memory", "更新记忆失败"));
     } finally {
@@ -741,11 +746,8 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                   ? t("Project Shared · Cross-Bot", "项目共享 · 跨 Bot")
                   : entry.scope}
             </Badge>
-            {entry.category ? (
-              <Badge size="sm" variant="secondary">
-                {entry.category}
-              </Badge>
-            ) : null}
+            <MemoryCategoryBadge category={entry.category} />
+            <MemoryRecallBadge entry={entry} />
             {projectName ? (
               <Badge size="sm" variant="outline">
                 {projectName}
@@ -785,6 +787,12 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               rows={2}
               value={editMemoryContent}
               onChange={(e) => setEditMemoryContent(e.target.value)}
+            />
+            <MemoryRecallField
+              value={editRecallMode}
+              onChange={setEditRecallMode}
+              category={entry.category}
+              userLocked={entry.userLocked}
             />
             <div className="flex items-center gap-1.5">
               <Button
@@ -879,6 +887,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                     setEditingMemoryId(entry.id);
                     setEditMemorySummary(entry.summary ?? "");
                     setEditMemoryContent(entry.content ?? entry.contentRef);
+                    setEditRecallMode(entry.recallMode ?? "auto");
                   }}
                 >
                   <Edit3Icon className="size-3" />
@@ -1225,9 +1234,9 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                       value={inspectorMemCategory}
                       onChange={(e) => setInspectorMemCategory(e.target.value as BotMemoryCategory)}
                     >
-                      {CATEGORY_OPTIONS.map((cat) => (
+                      {Object.entries(MEMORY_CATEGORY_LABELS).map(([cat, label]) => (
                         <option key={cat} value={cat}>
-                          {cat}
+                          {t(...label)}
                         </option>
                       ))}
                     </select>
@@ -1244,6 +1253,12 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                     value={inspectorMemContent}
                     onChange={(e) => setInspectorMemContent(e.target.value)}
                     placeholder={t("Fact, convention, or constraint...", "事实、约定或约束...")}
+                  />
+                  <MemoryRecallField
+                    value={inspectorRecallMode}
+                    onChange={setInspectorRecallMode}
+                    category={inspectorMemCategory}
+                    userLocked={inspectorMemLocked}
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -1644,9 +1659,9 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               value={newGlobalCategory}
               onChange={(e) => setNewGlobalCategory(e.target.value as BotMemoryCategory)}
             >
-              {CATEGORY_OPTIONS.map((cat) => (
+              {Object.entries(MEMORY_CATEGORY_LABELS).map(([cat, label]) => (
                 <option key={cat} value={cat}>
-                  {cat}
+                  {t(...label)}
                 </option>
               ))}
             </select>
@@ -1696,14 +1711,19 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             />
           </label>
 
+          <div className="sm:col-span-3">
+            <MemoryRecallField
+              value={newGlobalRecallMode}
+              onChange={setNewGlobalRecallMode}
+              category={newGlobalCategory}
+              userLocked={newGlobalLocked}
+            />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
             <div className="flex items-center gap-2">
               <Switch size="sm" checked={newGlobalLocked} onCheckedChange={setNewGlobalLocked} />
               <span className="text-muted-foreground">
-                {t(
-                  "Lock as guardrail (cannot be auto-overwritten)",
-                  "锁定为全局护栏（不可被自动覆盖）",
-                )}
+                {t("Lock memory to prevent automatic changes", "锁定记忆，防止自动更改")}
               </span>
             </div>
             <div className="flex items-center gap-1.5">

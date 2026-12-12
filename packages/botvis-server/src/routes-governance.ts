@@ -5,6 +5,7 @@ import {
   BOTVIS_HTTP_ROUTES,
   type ApprovalDecision,
   type BotMemoryCategory,
+  type BotMemoryRecallMode,
   type BotMemoryScope,
   type BotMemoryStatus,
   type ConflictResolutionChoice,
@@ -244,6 +245,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         botId?: string | null;
         sourceBotId?: string | null;
         scope?: BotMemoryScope;
+        recallMode?: BotMemoryRecallMode;
         projectId?: string | null;
         taskId?: string | null;
         conversationId?: string | null;
@@ -272,6 +274,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           botId,
           sourceBotId: body.sourceBotId ?? body.botId ?? null,
           scope,
+          recallMode: body.recallMode,
           projectId: scope === "global" ? null : (body.projectId ?? null),
           taskId: body.taskId ?? null,
           conversationId: body.conversationId ?? null,
@@ -327,6 +330,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       taskId?: string | null;
       conversationId?: string | null;
       category?: BotMemoryCategory;
+      recallMode?: BotMemoryRecallMode;
       summary?: string;
       sourceRef?: string;
       contentRef?: string;
@@ -351,6 +355,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         taskId: body.taskId ?? null,
         conversationId: body.conversationId ?? null,
         category: body.category,
+        recallMode: body.recallMode,
         summary: body.summary,
         sourceRef: body.sourceRef?.trim() || "manual",
         contentRef,
@@ -385,6 +390,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         content?: string;
         summary?: string;
         category?: BotMemoryCategory;
+        recallMode?: BotMemoryRecallMode;
         userLocked?: boolean;
         status?: BotMemoryStatus;
       }>();
@@ -630,6 +636,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       }>();
       const context = cp.contextAssembler.assemble({
         bot,
+        allowedProjectIds: new Set(cp.store.resolveBotManagedProjects(bot).map((p) => p.id)),
         projectId: body.projectId ?? null,
         conversationId: body.conversationId ?? null,
         taskId: body.taskId ?? null,

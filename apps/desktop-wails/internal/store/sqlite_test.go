@@ -525,9 +525,9 @@ func TestV1ToV2PreUpgradeBackupAndMigration(t *testing.T) {
 	}
 
 	// Verify legacy memory migrated and 'bot' scope is now accepted.
-	var legacyContent string
-	if err := st.DB().QueryRowContext(ctx, "SELECT content FROM bot_memories WHERE id = 'mem-v1'").Scan(&legacyContent); err != nil || legacyContent != "Always use pnpm" {
-		t.Fatalf("legacy memory lost after migration: content=%q err=%v", legacyContent, err)
+	var legacyContent, recallMode string
+	if err := st.DB().QueryRowContext(ctx, "SELECT content, recall_mode FROM bot_memories WHERE id = 'mem-v1'").Scan(&legacyContent, &recallMode); err != nil || legacyContent != "Always use pnpm" || recallMode != "auto" {
+		t.Fatalf("legacy memory lost after migration: content=%q recallMode=%q err=%v", legacyContent, recallMode, err)
 	}
 	if _, err := st.DB().ExecContext(ctx,
 		`INSERT INTO bot_memories (id, bot_id, scope, category, summary, source_ref, content_ref, content, created_by, status, created_at, updated_at)
@@ -567,6 +567,7 @@ func TestAssetMirrorSyncAndRebuildFromAssets(t *testing.T) {
 		BotID:      "bot-alpha",
 		Scope:      "bot",
 		Category:   "preference",
+		RecallMode: "on_demand",
 		Summary:    "Use pnpm",
 		SourceRef:  "chat",
 		ContentRef: "memory://mem-1",
@@ -612,6 +613,10 @@ func TestAssetMirrorSyncAndRebuildFromAssets(t *testing.T) {
 	// Both the mirrored default bot (bot-default) and custom bot (bot-alpha) are rebuilt from assets.
 	if rep.Bots != 2 || rep.Memories != 1 || rep.Skills != 1 {
 		t.Fatalf("unexpected rebuild counts: %+v", rep)
+	}
+	var mode string
+	if err := s2.DB().QueryRowContext(ctx, "SELECT recall_mode FROM bot_memories WHERE id = 'mem-1'").Scan(&mode); err != nil || mode != "on_demand" {
+		t.Fatalf("rebuilt memory lost recall mode: %q err=%v", mode, err)
 	}
 
 	var name string

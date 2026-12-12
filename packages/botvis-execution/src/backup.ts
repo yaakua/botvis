@@ -333,6 +333,7 @@ export async function restoreBackup(
         taskId: mem.taskId,
         conversationId: mem.conversationId,
         category: mem.category,
+        recallMode: mem.recallMode,
         summary: mem.summary,
         sourceRef: mem.sourceRef,
         contentRef: mem.contentRef,

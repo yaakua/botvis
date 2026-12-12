@@ -11,7 +11,10 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 4;
+export const PROJECTION_SCHEMA_VERSION = 5;
+
+const RECALL_MODE_COLUMN =
+  "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
 
 const PROJECTION_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -303,6 +306,7 @@ CREATE TABLE IF NOT EXISTS bot_memories (
   task_id TEXT,
   conversation_id TEXT,
   category TEXT NOT NULL DEFAULT 'fact',
+  recall_mode ${RECALL_MODE_COLUMN},
   summary TEXT,
   source_ref TEXT NOT NULL,
   content_ref TEXT NOT NULL,
@@ -382,6 +386,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_skills_bot ON bot_skills(bot_id, enabled);
 
 CREATE TABLE IF NOT EXISTS bot_memory_proposals (
   id TEXT PRIMARY KEY,
+  source_ref TEXT,
   bot_id TEXT NOT NULL,
   conversation_id TEXT,
   task_id TEXT,
@@ -707,6 +712,7 @@ export class BotvisDatabase {
         ? "COALESCE(source_bot_id, bot_id)"
         : "bot_id";
       const categoryExpr = colNames.has("category") ? "COALESCE(category, 'fact')" : "'fact'";
+      const recallExpr = colNames.has("recall_mode") ? "COALESCE(recall_mode, 'auto')" : "'auto'";
       const summaryExpr = colNames.has("summary") ? "summary" : "NULL";
       const statusExpr = colNames.has("status") ? "COALESCE(status, 'active')" : "'active'";
       const supersedesExpr = colNames.has("supersedes_memory_id") ? "supersedes_memory_id" : "NULL";
@@ -727,6 +733,7 @@ export class BotvisDatabase {
             task_id TEXT,
             conversation_id TEXT,
             category TEXT NOT NULL DEFAULT 'fact',
+            recall_mode ${RECALL_MODE_COLUMN},
             summary TEXT,
             source_ref TEXT NOT NULL,
             content_ref TEXT NOT NULL,
@@ -740,12 +747,12 @@ export class BotvisDatabase {
           );
           INSERT INTO bot_memories_v3 (
             id, bot_id, owner_id, source_bot_id, scope, project_id, task_id, conversation_id,
-            category, summary, source_ref, content_ref, content, created_by, user_locked,
+            category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked,
             status, supersedes_memory_id, created_at, updated_at
           )
           SELECT
             id, bot_id, ${ownerExpr}, ${sourceBotExpr}, ${scopeExpr}, project_id, task_id, conversation_id,
-            ${categoryExpr}, ${summaryExpr}, source_ref, content_ref, content, created_by, user_locked,
+            ${categoryExpr}, ${recallExpr}, ${summaryExpr}, source_ref, content_ref, content, created_by, user_locked,
             ${statusExpr}, ${supersedesExpr}, created_at, updated_at
           FROM bot_memories;
           DROP TABLE bot_memories;
@@ -756,6 +763,7 @@ export class BotvisDatabase {
       this.ensureColumn("bot_memories", "owner_id", "TEXT NOT NULL DEFAULT 'local'");
       this.ensureColumn("bot_memories", "source_bot_id", "TEXT");
       this.ensureColumn("bot_memories", "category", "TEXT NOT NULL DEFAULT 'fact'");
+      this.ensureColumn("bot_memories", "recall_mode", RECALL_MODE_COLUMN);
       this.ensureColumn("bot_memories", "summary", "TEXT");
       this.ensureColumn("bot_memories", "status", "TEXT NOT NULL DEFAULT 'active'");
       this.ensureColumn("bot_memories", "supersedes_memory_id", "TEXT");
@@ -767,7 +775,9 @@ export class BotvisDatabase {
         `);
       }
     }
+    this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.handle.exec(`
+      CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_source ON bot_memory_proposals(source_ref) WHERE source_ref IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_project_scope ON bot_memories(scope, project_id, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_owner_scope ON bot_memories(owner_id, scope, status);

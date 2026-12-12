@@ -1,5 +1,7 @@
 // @effect-diagnostics globalDate:off
 import type { GovernanceStore } from "./governance-store.ts";
+import { memoryRelevance } from "@botvis/contracts/memory-relevance";
+import { rankedMemories } from "./memory-recall.ts";
 import { id } from "./id.ts";
 import type { OntologyStore } from "./ontology-store.ts";
 import type {
@@ -130,16 +132,80 @@ function memoryText(memory: BotMemoryEntry): string {
   return `${memory.summary ?? ""}\n${memory.content ?? memory.contentRef}`.trim();
 }
 
-function formatMemoryLine(memory: BotMemoryEntry): string {
-  const lockedPrefix =
-    memory.scope === "global" && memory.userLocked && memory.category === "constraint"
-      ? "[LOCKED CONSTRAINT] "
-      : memory.userLocked
-        ? "[LOCKED] "
-        : "";
-  const category = memory.category ? `(${memory.category}) ` : "";
-  const body = (memory.content ?? memory.summary ?? memory.contentRef).trim();
-  return `- ${lockedPrefix}${category}${body}`;
+function renderContext(
+  context: AssembledBotContext,
+  ranked: ReturnType<typeof rankedMemories>,
+  maxChars: number,
+  preserveLocked = false,
+) {
+  const permanent: string[] = [];
+  const dynamic: string[] = [];
+  const included = new Set<string>();
+  const seen = new Set<string>();
+  const highlights: OntologyContextHighlight[] = [];
+  const suffix = "\n...[truncated]";
+  let remaining = maxChars - suffix.length;
+  let truncated = false;
+  let permanentOverflow = false;
+  let detailBudget = Math.min(1400, Math.floor(maxChars / 2));
+  let detailSlots = 4;
+  const add = (target: string[], line: string) => {
+    if (line.length + 2 > remaining) {
+      truncated = true;
+      return false;
+    }
+    target.push(line);
+    remaining -= line.length + 2;
+    return true;
+  };
+
+  for (const { entry, body, priority } of ranked) {
+    const key = body.normalize("NFKC").replace(/\s+/gu, " ");
+    if (seen.has(key)) continue;
+    const scope =
+      "sourceProjectName" in entry && "viaRelation" in entry
+        ? `via ${entry.viaRelation} -> ${entry.sourceProjectName}`
+        : entry.scope;
+    const lock = priority === 3 ? "[LOCKED CONSTRAINT] " : entry.userLocked ? "[LOCKED] " : "";
+    const line = `- ${lock}[${scope}/${entry.category ?? "fact"}] ${body}`;
+    const detailCost = line.length + (dynamic.length ? 1 : 0);
+    if (priority === 0 && (detailSlots < 1 || detailCost > detailBudget)) continue;
+    if (priority === 3 && preserveLocked) {
+      permanent.push(line);
+      remaining -= line.length + 2;
+    } else if (!add(priority ? permanent : dynamic, line)) {
+      if (priority) permanentOverflow = true;
+      continue;
+    }
+    if (!priority) {
+      detailBudget -= detailCost;
+      detailSlots--;
+    }
+    seen.add(key);
+    included.add(entry.id);
+  }
+  for (const h of context.ontologyHighlights) {
+    const desc = h.summary && h.summary !== h.entityName ? ": " + h.summary : "";
+    if (add(dynamic, `- [${h.entityKind} | ${h.relationType}] ${h.entityName}${desc}`))
+      highlights.push(h);
+  }
+  for (const skill of context.skills) {
+    add(
+      dynamic,
+      `- [Skill] ${skill.name}: ${(skill.description || skill.content).trim().slice(0, 220)}`,
+    );
+  }
+  for (const note of context.autoOverrideNotes) add(dynamic, "- " + note);
+  const stableText = permanent.join("\n");
+  const dynamicText = dynamic.join("\n") + (truncated ? suffix : "");
+  return {
+    stableText,
+    dynamicText,
+    permanentOverflow,
+    included,
+    highlights,
+    text: [stableText, dynamicText].filter(Boolean).join("\n\n"),
+  };
 }
 
 export function formatAssembledContextPrompt(
@@ -147,74 +213,16 @@ export function formatAssembledContextPrompt(
   options?: { maxChars?: number | undefined },
 ): string {
   const maxChars = Math.max(200, Math.floor(options?.maxChars ?? 6000));
-  const sections: string[] = [];
-
-  if (context.globalMemories.length > 0) {
-    const lockedConstraints = context.globalMemories.filter(
-      (m) => m.userLocked && m.category === "constraint",
-    );
-    const otherGlobal = context.globalMemories.filter(
-      (m) => !(m.userLocked && m.category === "constraint"),
-    );
-    const ordered = [...lockedConstraints, ...otherGlobal];
-    sections.push(
-      `## Global Guardrails & Shared Memory\n${ordered.map(formatMemoryLine).join("\n")}`,
-    );
-  }
-
-  if (context.projectMemories.length > 0) {
-    sections.push(
-      `## Current Project Memory\n${context.projectMemories.map(formatMemoryLine).join("\n")}`,
-    );
-  }
-
-  if (context.relatedProjectMemories.length > 0) {
-    const lines = context.relatedProjectMemories.map((m) => {
-      const body = (m.content ?? m.summary ?? m.contentRef).trim();
-      return `- [via ${m.viaRelation} -> ${m.sourceProjectName}] ${body}`;
-    });
-    sections.push(`## Related Project & Graph Memory\n${lines.join("\n")}`);
-  }
-
-  if (context.ontologyHighlights.length > 0) {
-    const lines = context.ontologyHighlights.map((h) => {
-      const desc = h.summary && h.summary !== h.entityName ? `: ${h.summary}` : "";
-      return `- [${h.entityKind} | ${h.relationType}] ${h.entityName}${desc}`;
-    });
-    sections.push(`## Ontology & Session Context\n${lines.join("\n")}`);
-  }
-
-  if (context.botMemories.length > 0) {
-    sections.push(`## Bot Memory\n${context.botMemories.map(formatMemoryLine).join("\n")}`);
-  }
-
-  const localMemories = [...context.conversationMemories, ...context.taskMemories];
-  if (localMemories.length > 0) {
-    sections.push(
-      `## Conversation & Task Memory\n${localMemories.map(formatMemoryLine).join("\n")}`,
-    );
-  }
-
-  if (context.skills.length > 0) {
-    const lines = context.skills.map((s) => {
-      const excerpt = (s.description || s.content).trim().slice(0, 220);
-      return `- ${s.name}: ${excerpt}`;
-    });
-    sections.push(`## Active Skills\n${lines.join("\n")}`);
-  }
-
-  if (context.autoOverrideNotes.length > 0) {
-    sections.push(
-      `## Auto-Resolved Overrides\n${context.autoOverrideNotes.map((n) => `- ${n}`).join("\n")}`,
-    );
-  }
-
-  if (sections.length === 0) return "";
-
-  const full = sections.join("\n\n");
-  if (full.length <= maxChars) return full;
-  const suffix = "\n...[truncated]";
-  return `${full.slice(0, Math.max(0, maxChars - suffix.length))}${suffix}`;
+  if (
+    context.renderedContextPrompt &&
+    (!options?.maxChars || context.renderedContextPrompt.length <= maxChars)
+  )
+    return context.renderedContextPrompt;
+  return renderContext(
+    context,
+    rankedMemories(context, () => 1),
+    maxChars,
+  ).text;
 }
 
 export interface AssembleContextInput {
@@ -223,6 +231,8 @@ export interface AssembleContextInput {
   readonly conversationId?: string | null | undefined;
   readonly taskId?: string | null | undefined;
   readonly userMessage?: string | undefined;
+  readonly maxChars?: number | undefined;
+  readonly allowedProjectIds?: ReadonlySet<string> | undefined;
   readonly includeMemories?: boolean | undefined;
   readonly includeSkills?: boolean | undefined;
 }
@@ -242,9 +252,8 @@ export class BotContextAssembler {
     this.ontology = ontology ?? null;
   }
 
-  assemble(input: AssembleContextInput): AssembledBotContext {
+  private candidates(input: AssembleContextInput) {
     const includeMemories = input.includeMemories ?? true;
-    const includeSkills = input.includeSkills ?? true;
     const inheritGlobal = input.bot.memoryPolicy?.inheritGlobalMemory !== false;
     const shareProject = input.bot.memoryPolicy?.shareProjectMemory !== false;
 
@@ -263,7 +272,9 @@ export class BotContextAssembler {
         })
       : [];
     const projectMemories =
-      includeMemories && input.projectId
+      includeMemories &&
+      input.projectId &&
+      (!input.allowedProjectIds || input.allowedProjectIds.has(input.projectId))
         ? this.governance.listBotMemories({
             botId: shareProject ? undefined : input.bot.id,
             scope: "project",
@@ -304,9 +315,52 @@ export class BotContextAssembler {
       ]),
     );
 
-    const allBotSkills = includeSkills
-      ? this.governance.listBotSkills(input.bot.id, { enabledOnly: true })
-      : [];
+    const entityHits = new Set(
+      ontologyHighlights.filter((h) => h.hop === 0).map((h) => h.entityId),
+    );
+    return {
+      globalMemories,
+      botMemories,
+      projectMemories,
+      conversationMemories,
+      taskMemories,
+      relatedProjectMemories,
+      ontologyHighlights,
+      entityHits,
+    };
+  }
+
+  search(input: AssembleContextInput) {
+    const relevance = memoryRelevance(input.userMessage ?? "");
+    const candidates = this.candidates(input);
+    return rankedMemories(candidates, relevance, true, candidates.entityHits)
+      .slice(0, 6)
+      .map(({ entry }) => entry);
+  }
+
+  assemble(input: AssembleContextInput): AssembledBotContext {
+    return this.assembleForTurn(input).context;
+  }
+
+  assembleForTurn(input: AssembleContextInput) {
+    const candidates = this.candidates(input);
+    const relevance = memoryRelevance(input.userMessage ?? "");
+    const ranked = rankedMemories(candidates, relevance, false, candidates.entityHits);
+    const matching = new Set(ranked.map(({ entry }) => entry.id));
+    const matched = (m: BotMemoryEntry) => matching.has(m.id);
+    const globalMemories = candidates.globalMemories.filter(matched);
+    const projectMemories = candidates.projectMemories.filter(matched);
+    const botMemories = candidates.botMemories.filter(matched);
+    const conversationMemories = candidates.conversationMemories.filter(matched);
+    const taskMemories = candidates.taskMemories.filter(matched);
+    const relatedProjectMemories = candidates.relatedProjectMemories.filter(matched);
+    const ontologyHighlights = candidates.ontologyHighlights
+      .filter((h) => h.hop === 0 || relevance(h.entityName + " " + h.summary) > 0)
+      .slice(0, 4);
+    const allBotSkills =
+      input.includeSkills !== false
+        ? this.governance.listBotSkills(input.bot.id, { enabledOnly: true })
+        : [];
     const skills =
       input.bot.skillIds && input.bot.skillIds.length > 0
         ? allBotSkills.filter((s) => input.bot.skillIds!.includes(s.id) || s.botId === input.bot.id)
@@ -448,7 +502,9 @@ export class BotContextAssembler {
         }
 
         // Check Tier 1 / Tier 3: Project Memory vs Skill
-        for (const mem of projectMemories) {
+        for (const mem of input.userMessage === undefined
+          ? candidates.projectMemories
+          : projectMemories) {
           const text = memoryText(mem);
           const memVals = extractDomainValues(text, domain);
           if (!isConflictingPair(memVals, skillVals)) continue;
@@ -610,12 +666,22 @@ export class BotContextAssembler {
       blockedByHighRiskConflict: conflicts.some((c) => c.blocking),
     };
 
-    const rendered = formatAssembledContextPrompt(assembled);
-    if (rendered) {
-      assembled.renderedContextPrompt = rendered;
-    }
-
-    return assembled;
+    const rendered = renderContext(assembled, ranked, input.maxChars ?? 6000, true);
+    const sent = (memory: BotMemoryEntry) => rendered.included.has(memory.id);
+    assembled.globalMemories = globalMemories.filter(sent);
+    assembled.botMemories = botMemories.filter(sent);
+    assembled.projectMemories = projectMemories.filter(sent);
+    assembled.relatedProjectMemories = relatedProjectMemories.filter(sent);
+    assembled.conversationMemories = conversationMemories.filter(sent);
+    assembled.taskMemories = taskMemories.filter(sent);
+    assembled.ontologyHighlights = rendered.highlights;
+    if (rendered.text) assembled.renderedContextPrompt = rendered.text;
+    return {
+      context: assembled,
+      stableText: rendered.stableText,
+      dynamicText: rendered.dynamicText,
+      permanentOverflow: rendered.permanentOverflow,
+    };
   }
 
   private assembleGraphContext(
@@ -627,22 +693,39 @@ export class BotContextAssembler {
     relatedProjectMemories: RelatedProjectMemoryEntry[];
     ontologyHighlights: OntologyContextHighlight[];
   } {
-    if (!this.ontology) {
+    if (!this.ontology || !includeMemories) {
       return { relatedProjectMemories: [], ontologyHighlights: [] };
     }
 
+    const accessible = (entity: OntologyEntity) => {
+      if (entity.kind === "bot") return false;
+      const projectId = entity.kind === "project" ? entity.refId : entity.metadata.projectId;
+      if (
+        typeof projectId === "string" &&
+        input.allowedProjectIds &&
+        !input.allowedProjectIds.has(projectId)
+      )
+        return false;
+      const botId = entity.metadata.botId;
+      return (
+        entity.kind !== "conversation" ||
+        !botId ||
+        botId === input.bot.id ||
+        entity.refId === input.conversationId
+      );
+    };
     const anchorEntities = new Map<string, OntologyEntity>();
     const messageMatchedIds = new Set<string>();
 
     if (input.projectId) {
       const projEnt = this.ontology.getEntityByRef("project", input.projectId);
-      if (projEnt && projEnt.status === "active") {
+      if (projEnt && projEnt.status === "active" && accessible(projEnt)) {
         anchorEntities.set(projEnt.id, projEnt);
       }
     }
     if (input.conversationId) {
       const convEnt = this.ontology.getEntityByRef("conversation", input.conversationId);
-      if (convEnt && convEnt.status === "active") {
+      if (convEnt && convEnt.status === "active" && accessible(convEnt)) {
         anchorEntities.set(convEnt.id, convEnt);
       }
     }
@@ -650,6 +733,7 @@ export class BotContextAssembler {
       const lowerMessage = input.userMessage.toLowerCase();
       const activeEntities = this.ontology.listEntities({ status: "active" });
       for (const entity of activeEntities) {
+        if (!accessible(entity)) continue;
         const trimmedName = entity.name.trim();
         if (trimmedName.length < 2) continue;
         if (lowerMessage.includes(trimmedName.toLowerCase())) {
@@ -673,7 +757,6 @@ export class BotContextAssembler {
       entity: OntologyEntity,
       viaRelation: OntologyRelationType,
     ): void => {
-      if (!includeMemories) return;
       if (entity.kind === "project" && entity.refId && entity.refId !== input.projectId) {
         const projMems = this.governance.listBotMemories({
           botId: shareProject ? undefined : input.bot.id,
@@ -692,20 +775,6 @@ export class BotContextAssembler {
             sourceProjectName: entity.name,
           });
         }
-      }
-
-      const links = this.ontology!.listMemoryEntityLinks({ entityId: entity.id });
-      for (const link of links) {
-        if (seenMemoryIds.has(link.memoryId)) continue;
-        const mem = this.governance.getBotMemory(link.memoryId);
-        if (!mem || (mem.status ?? "active") !== "active") continue;
-        seenMemoryIds.add(mem.id);
-        relatedProjectMemories.push({
-          ...mem,
-          viaRelation,
-          sourceProjectId: entity.refType === "project" ? entity.refId : null,
-          sourceProjectName: entity.name,
-        });
       }
     };
 
@@ -729,7 +798,7 @@ export class BotContextAssembler {
     const related = this.ontology.findRelatedEntities(Array.from(anchorEntities.keys()), 2);
     const hop1ConversationIds = new Set<string>(
       related
-        .filter((r) => r.hop === 1 && r.entity.kind === "conversation")
+        .filter((r) => r.hop === 1 && r.entity.kind === "conversation" && accessible(r.entity))
         .map((r) => r.entity.id),
     );
 
@@ -745,7 +814,7 @@ export class BotContextAssembler {
           continue;
         }
       }
-      if (rel.entity.kind === "bot") continue;
+      if (!accessible(rel.entity)) continue;
 
       if (!seenHighlights.has(rel.entity.id)) {
         seenHighlights.add(rel.entity.id);

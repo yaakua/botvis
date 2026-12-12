@@ -791,6 +791,20 @@ export type BotMemoryScope = "bot" | "global" | "project" | "task" | "conversati
 
 export type BotMemoryCategory = "preference" | "fact" | "constraint" | "lesson";
 
+export type BotMemoryRecallMode = "auto" | "always" | "on_demand";
+
+export function resolveMemoryRecallMode(memory: {
+  readonly category?: BotMemoryCategory | undefined;
+  readonly userLocked?: boolean | undefined;
+  readonly recallMode?: BotMemoryRecallMode | undefined;
+}): Exclude<BotMemoryRecallMode, "auto"> {
+  if (memory.userLocked && memory.category === "constraint") return "always";
+  if (memory.recallMode === "on_demand" || memory.recallMode === "always") return memory.recallMode;
+  return memory.userLocked || memory.category === "constraint" || memory.category === "preference"
+    ? "always"
+    : "on_demand";
+}
+
 export type BotMemoryStatus = "active" | "superseded" | "forgotten";
 
 export interface BotMemoryEntry {
@@ -799,6 +813,7 @@ export interface BotMemoryEntry {
   sourceBotId?: string | null | undefined;
   ownerId?: string | undefined;
   scope: BotMemoryScope;
+  recallMode?: BotMemoryRecallMode | undefined;
   projectId: string | null;
   taskId: string | null;
   conversationId?: string | null | undefined;
@@ -828,6 +843,7 @@ export type MemoryProposalTargetScope = "global" | "bot" | "project" | "conversa
 export type MemoryProposalStatus = "pending" | "accepted" | "rejected" | "edited";
 
 export interface MemoryProposal {
+  sourceRef?: string | null | undefined;
   id: string;
   botId: string;
   conversationId: string | null;

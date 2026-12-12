@@ -1117,12 +1117,22 @@ export class BotvisControlPlane {
     conversationId: string,
     input: Parameters<typeof dispatchConversationMessage>[3],
   ) {
-    return dispatchConversationMessage(
+    const result = dispatchConversationMessage(
       this.store,
       (a, i, t, p) => this.publishDomainEvent(a, i, t, p),
       conversationId,
       input,
     );
+    for (const memory of result.autoRecordedMemories) {
+      this.writeMemoryMirror(memory);
+      this.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
+    }
+    for (const proposal of result.memoryProposals) {
+      this.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", {
+        proposal,
+      });
+    }
+    return result;
   }
 
   routeTask(taskId: string, input: Parameters<typeof applyTaskRoute>[3]) {

@@ -18,6 +18,7 @@ import {
 import type {
   BotMemoryCategory,
   BotMemoryEntry,
+  BotMemoryRecallMode,
   BotMemoryScope,
   BotMemoryStatus,
   MemoryProposal,
@@ -34,12 +35,13 @@ import { Textarea } from "~/components/ui/textarea";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectIcon } from "./BotvisProjectIdentity.tsx";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
+import { MemoryCategoryBadge, MemoryRecallBadge, MemoryRecallField } from "./MemoryRecall.tsx";
 import {
   bumpBotvisEventVersion,
   useBotvisApi,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
-import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
+import { BOTVIS_V02_LABELS, MEMORY_CATEGORY_LABELS, useBotvisText } from "../i18n.ts";
 import { formatShortTimestamp } from "../sorting.ts";
 
 export interface BotMemoriesTabProps {
@@ -54,12 +56,6 @@ const SCOPE_OPTIONS: ReadonlyArray<BotMemoryScope> = [
   "project",
   "conversation",
   "task",
-];
-const CATEGORY_OPTIONS: ReadonlyArray<BotMemoryCategory> = [
-  "fact",
-  "preference",
-  "constraint",
-  "lesson",
 ];
 
 export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabProps) {
@@ -84,10 +80,12 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
   const [newSummary, setNewSummary] = useState("");
   const [newContent, setNewContent] = useState("");
   const [newLocked, setNewLocked] = useState(false);
+  const [newRecallMode, setNewRecallMode] = useState<BotMemoryRecallMode>("auto");
 
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
   const [editSummary, setEditSummary] = useState("");
   const [editContent, setEditContent] = useState("");
+  const [editRecallMode, setEditRecallMode] = useState<BotMemoryRecallMode>("auto");
 
   const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [proposalDraftContent, setProposalDraftContent] = useState("");
@@ -131,6 +129,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       if (newScope === "global") {
         await api.createGlobalMemory({
           category: newCategory,
+          recallMode: newRecallMode,
           summary: newSummary.trim() || undefined,
           content: newContent.trim(),
           userLocked: newLocked,
@@ -141,6 +140,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         await api.createBotMemory(botId, {
           scope: newScope,
           category: newCategory,
+          recallMode: newRecallMode,
           projectId: newScope === "project" ? newProjectId || null : null,
           summary: newSummary.trim() || undefined,
           content: newContent.trim(),
@@ -151,9 +151,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       setNewSummary("");
       setNewContent("");
       setNewLocked(false);
+      setNewRecallMode("auto");
       setShowAdd(false);
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to save memory", "保存记忆失败"));
     } finally {
@@ -168,6 +168,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       const patch = {
         summary: editSummary.trim() || undefined,
         content: editContent.trim(),
+        recallMode: editRecallMode,
       };
       if (entry.scope === "global" || entry.botId !== botId) {
         await api.updateMemory(entry.id, patch);
@@ -176,7 +177,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       }
       setEditingMemoryId(null);
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to update memory", "更新记忆失败"));
     } finally {
@@ -534,9 +534,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
               value={newCategory}
               onChange={(e) => setNewCategory(e.target.value as BotMemoryCategory)}
             >
-              {CATEGORY_OPTIONS.map((cat) => (
+              {Object.entries(MEMORY_CATEGORY_LABELS).map(([cat, label]) => (
                 <option key={cat} value={cat}>
-                  {cat}
+                  {t(...label)}
                 </option>
               ))}
             </select>
@@ -584,6 +584,14 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
             />
           </label>
 
+          <div className="sm:col-span-3">
+            <MemoryRecallField
+              value={newRecallMode}
+              onChange={setNewRecallMode}
+              category={newCategory}
+              userLocked={newLocked}
+            />
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-3">
             <div className="flex items-center gap-2">
               <Switch size="sm" checked={newLocked} onCheckedChange={setNewLocked} />
@@ -654,11 +662,8 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                     >
                       {sharingBadgeText}
                     </Badge>
-                    {entry.category ? (
-                      <Badge size="sm" variant="secondary">
-                        {entry.category}
-                      </Badge>
-                    ) : null}
+                    <MemoryCategoryBadge category={entry.category} />
+                    <MemoryRecallBadge entry={entry} />
                     {projectName ? (
                       <Badge size="sm" variant="outline" className="gap-1">
                         {linkedProject ? (
@@ -706,6 +711,12 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                       rows={2}
                       value={editContent}
                       onChange={(e) => setEditContent(e.target.value)}
+                    />
+                    <MemoryRecallField
+                      value={editRecallMode}
+                      onChange={setEditRecallMode}
+                      category={entry.category}
+                      userLocked={entry.userLocked}
                     />
                     <div className="flex items-center gap-1.5">
                       <Button
@@ -772,6 +783,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                             setEditingMemoryId(entry.id);
                             setEditSummary(entry.summary ?? "");
                             setEditContent(entry.content ?? entry.contentRef);
+                            setEditRecallMode(entry.recallMode ?? "auto");
                           }}
                         >
                           <Edit3Icon className="size-3" />

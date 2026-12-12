@@ -210,6 +210,17 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(proposals[0]?.status).toBe("pending");
     expect(proposals[0]?.proposedContent).toContain("统一用中文");
 
+    const scoped = await api(
+      fillRoute(BOTVIS_HTTP_ROUTES.conversationMessages, { conversationId: convId }),
+      {
+        method: "POST",
+        body: { content: "记住： @portal-web 通过 Windmill 生成地图", targetBotId: botA.id },
+      },
+    );
+    expect(scoped.json.autoRecordedMemories).toMatchObject([
+      { scope: "project", projectId: webProjectId },
+    ]);
+
     // Global memories list should still have 0 active memories, 1 pending global proposal
     const beforeAccept = await api(BOTVIS_HTTP_ROUTES.globalMemories);
     expect(beforeAccept.status).toBe(200);
@@ -305,6 +316,7 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
       method: "POST",
       body: {
         scope: "bot",
+        recallMode: "on_demand",
         category: "lesson",
         summary: "Always pin lockfiles",
         content: "Never commit floating dependency ranges in production repos.",
@@ -312,6 +324,15 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     });
     expect(privateRes.status).toBe(201);
     const privateMem = privateRes.json.memory as BotMemoryEntry;
+    expect(privateMem.recallMode).toBe("on_demand");
+    const botMemoryUrl = fillRoute(BOTVIS_HTTP_ROUTES.botMemoryById, {
+      botId: botA.id,
+      memoryId: privateMem.id,
+    });
+    const invalidPatch = await api(botMemoryUrl, { method: "PATCH", body: { recallMode: null } });
+    expect(invalidPatch.status).toBe(400);
+    const botPatch = await api(botMemoryUrl, { method: "PATCH", body: { recallMode: "always" } });
+    expect((botPatch.json.memory as BotMemoryEntry).recallMode).toBe("always");
 
     const promoteRes = await api(
       fillRoute(BOTVIS_HTTP_ROUTES.memoryPromote, { memoryId: privateMem.id }),
@@ -324,17 +345,19 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     const promoted = promoteRes.json.memory as BotMemoryEntry;
     expect(promoted.scope).toBe("global");
     expect(promoted.botId).toBeNull();
+    expect(promoted.recallMode).toBe("always");
 
     // Update and delete global memory via /memories/:memoryId
     const patchRes = await api(
       fillRoute(BOTVIS_HTTP_ROUTES.memoryById, { memoryId: promoted.id }),
       {
         method: "PATCH",
-        body: { summary: "Always pin lockfiles (verified)", userLocked: true },
+        body: { summary: "Always pin lockfiles (verified)", userLocked: true, recallMode: "auto" },
       },
     );
     expect(patchRes.status).toBe(200);
     expect((patchRes.json.memory as BotMemoryEntry).userLocked).toBe(true);
+    expect((patchRes.json.memory as BotMemoryEntry).recallMode).toBe("auto");
 
     const delRes = await api(fillRoute(BOTVIS_HTTP_ROUTES.memoryById, { memoryId: promoted.id }), {
       method: "DELETE",
@@ -405,10 +428,16 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     const relation = createRelRes.json.relation as OntologyRelation;
 
     // Create global memory & link to product line entity
+    const invalidMode = await api(BOTVIS_HTTP_ROUTES.globalMemories, {
+      method: "POST",
+      body: { content: "Core Platform", recallMode: "invalid" },
+    });
+    expect(invalidMode.status).toBe(400);
     const gMemRes = await api(BOTVIS_HTTP_ROUTES.globalMemories, {
       method: "POST",
       body: {
         summary: "Core Platform SLA",
+        recallMode: "always",
         content: "Core Platform services must keep p99 under 200ms.",
         category: "constraint",
         linkedEntityIds: [productLine.id],
@@ -416,6 +445,7 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     });
     expect(gMemRes.status).toBe(201);
     const gMem = gMemRes.json.memory as BotMemoryEntry;
+    expect(gMem.recallMode).toBe("always");
 
     // Also link explicitly via POST /ontology/memory-links to webEntity
     const linkRes = await api(BOTVIS_HTTP_ROUTES.ontologyMemoryLinks, {

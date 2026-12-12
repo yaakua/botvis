@@ -381,6 +381,11 @@ func TestBotOwnedScheduleInheritScopeAndContextSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateSkill: %v", err)
 	}
+	if _, err := govSvc.SaveMemory(ctx, domain.SaveMemoryInput{
+		BotID: bot.ID, Scope: "bot", Content: "Coffee orders arrive Monday",
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	nowISO := "2026-05-01T10:00:00Z"
 	insertProject := func(id, name, path, tagsJSON string) {
@@ -446,7 +451,7 @@ func TestBotOwnedScheduleInheritScopeAndContextSnapshot(t *testing.T) {
 	if len(res1.ResolvedProjectIDs) != 1 || res1.ResolvedProjectIDs[0] != "proj_fe_1" {
 		t.Fatalf("expected [proj_fe_1], got %+v", res1.ResolvedProjectIDs)
 	}
-	if res1.ContextSummary == nil || !strings.Contains(*res1.ContextSummary, "memories") || !strings.Contains(*res1.ContextSummary, "skills") {
+	if res1.ContextSummary == nil || !strings.Contains(*res1.ContextSummary, "1 memories") || !strings.Contains(*res1.ContextSummary, "skills") {
 		t.Fatalf("expected contextSummary with inherited memories & skills, got %v", res1.ContextSummary)
 	}
 	if res1.RootTask == nil || res1.RootTask.AssignedBotID == nil || *res1.RootTask.AssignedBotID != bot.ID {

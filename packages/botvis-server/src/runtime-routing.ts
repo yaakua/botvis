@@ -25,6 +25,7 @@ import {
   type TaskOrchestrator,
 } from "@botvis/execution";
 import { buildOnboardingConfirmedReply } from "./botOnboarding.ts";
+import { captureUserMemory } from "./memoryCapture.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { normalizeProviderId } from "./routes-accounts.ts";
 import { buildTaskTimeline } from "./runtime-helpers.ts";
@@ -40,34 +41,8 @@ export interface TaskDetailPayload {
   readonly timeline: TimelineEntry[];
 }
 
-const EXPLICIT_GLOBAL_MEMORY_RE =
-  /(?:全局记住|让所有\s*(?:bot|机器人|助手)\s*(?:都)?记住|所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|记住我(?:.*?(?:所有|全局|跨))|remember\s+globally|global\s+memory|for\s+all\s+bots|all\s+bots\s+(?:should\s+)?(?:know|remember))/i;
-
-const GLOBAL_MEMORY_PREFIX_RE =
-  /^(?:please\s+|请\s*)?(?:全局记住|让所有\s*(?:bot|机器人|助手)\s*(?:都)?记住|所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|remember\s+globally|global\s+memory|for\s+all\s+bots|all\s+bots\s+(?:should\s+)?(?:know|remember)(?:\s+that)?)\s*[:：,，]?\s*/i;
-
 const EXPLICIT_SESSION_DECISION_RE =
   /(?:决定|确定方案|最终采用|we\s+decided|decision\s*[:：]|架构决定)/i;
-
-const ROUTINE_MEMORY_STATEMENT_RE =
-  /^(?:please\s+)?(?:remember(?:\s+that)?|note(?:\s+that)?|always\s+use|i\s+prefer|we\s+prefer|请记住|记住|以后统一用|默认使用|我偏好)\s*[:：]?\s*(.+)$/i;
-
-function extractGlobalMemoryIntent(text: string): { content: string; summary: string } | null {
-  const trimmed = text.trim();
-  if (!trimmed || !EXPLICIT_GLOBAL_MEMORY_RE.test(trimmed)) return null;
-  const stripped = trimmed.replace(GLOBAL_MEMORY_PREFIX_RE, "").trim();
-  const content = stripped.length > 0 ? stripped : trimmed;
-  const firstLine = content.split(/\r?\n/)[0]?.trim() ?? content;
-  const summary = firstLine.length > 80 ? `${firstLine.slice(0, 77)}...` : firstLine;
-  return { content, summary };
-}
-
-function extractRoutineMemoryStatement(text: string): string | null {
-  const trimmed = text.trim();
-  const match = trimmed.match(ROUTINE_MEMORY_STATEMENT_RE);
-  if (!match?.[1]) return null;
-  return match[1].trim();
-}
 
 function buildAssembledContextSummary(ctx: AssembledBotContext | null) {
   if (!ctx) return null;
@@ -217,46 +192,27 @@ export function dispatchConversationMessage(
   const activeProjectId =
     routePlan.project?.id ?? referencedProjects[0]?.id ?? conv.projectId ?? null;
 
-  // 1. Explicit global memory proposal gate (never auto-save to global without user confirmation)
-  const globalMemoryIntent = resolvedBot ? extractGlobalMemoryIntent(input.content) : null;
-  if (resolvedBot && globalMemoryIntent) {
-    try {
-      const proposal = store.governance.createMemoryProposal({
-        botId: resolvedBot.id,
-        conversationId,
-        action: "add",
-        targetScope: "global",
-        proposedContent: globalMemoryIntent.content,
-        proposedSummary: globalMemoryIntent.summary,
-        category: "preference",
-        reason: "检测到跨 Bot 全局记忆意图，确认后将对所有 Bot 生效。",
-      });
-      memoryProposals.push(proposal);
-    } catch {
-      // Guard errors (e.g., secret-bearing statements) must not break chat dispatch.
-    }
-  } else if (resolvedBot) {
-    // 2. Silent routine memory recording / conflict proposal generation for bot/project scope
-    const routineStatement = extractRoutineMemoryStatement(input.content);
-    if (routineStatement) {
-      try {
-        const memScope = routePlan.project ? "project" : "bot";
-        const autoRes = store.governance.autoRecordRoutineMemory({
-          botId: resolvedBot.id,
-          scope: memScope,
-          projectId: routePlan.project?.id ?? null,
-          conversationId,
-          content: routineStatement,
-          category: "preference",
-          sourceRef: `conversation:${conversationId}:${userMessage.id}`,
-          memoryPolicy: resolvedBot.memoryPolicy,
-        });
-        if (autoRes.recorded) autoRecordedMemories.push(autoRes.recorded);
-        if (autoRes.proposal) memoryProposals.push(autoRes.proposal);
-      } catch {
-        // Secret-bearing statements are rejected silently by memory guard without breaking chat.
-      }
-    }
+  const allowedProjectIds = new Set(
+    resolvedBot ? store.resolveBotManagedProjects(resolvedBot).map((p) => p.id) : [],
+  );
+  const captureProjectId =
+    conv.projectId ??
+    input.projectId ??
+    routePlan.project?.id ??
+    (referencedProjects.length === 1 ? referencedProjects[0]!.id : null);
+  const unambiguous = captureProjectId
+    ? allowedProjectIds.has(captureProjectId)
+    : referencedProjects.length === 0 && !/(?:^|[\s:：])@/u.test(input.content);
+  if (unambiguous && (!input.senderId || input.senderId === "local-user")) {
+    const result = captureUserMemory(store, {
+      bot: resolvedBot,
+      projectId: captureProjectId,
+      conversationId,
+      sourceRef: `conversation:${conversationId}:${userMessage.id}`,
+      text: input.content,
+    });
+    if (result.recorded) autoRecordedMemories.push(result.recorded);
+    if (result.proposal) memoryProposals.push(result.proposal);
   }
 
   // 3. Session & project ontology hooks (non-blocking)
@@ -340,6 +296,7 @@ export function dispatchConversationMessage(
   const assembledContext = resolvedBot
     ? assembler.assemble({
         bot: resolvedBot,
+        allowedProjectIds,
         projectId: activeProjectId,
         conversationId,
         userMessage: input.content.trim(),

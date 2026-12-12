@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import { BOTVIS_HTTP_BASE_PATH, BOTVIS_HTTP_ROUTES, BOTVIS_RPC_NAMESPACE } from "@botvis/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { vi } from "vite-plus/test";
 import { HttpRouter } from "effect/http";
 import {
   ProjectStoreV2,
@@ -1024,6 +1025,11 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
         let handleRef: { dbPath: string; store: { database: { isOpen: () => boolean } } } | null =
           null;
         try {
+          // A desktop-launched test process can inherit the running application's data directory.
+          vi.stubEnv("BOTVIS_DATA_DIR", undefined);
+          expect(
+            process.argv.some((arg) => arg === "--data-dir" || arg.startsWith("--data-dir=")),
+          ).toBe(false);
           const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
           const mockConfigLayer = Layer.succeed(ServerConfig, {
             stateDir: tempDir,
@@ -1050,6 +1056,7 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
           expect(handleRef!.store.database.isOpen()).toBe(false);
           expect(NodeFS.existsSync(NodePath.join(tempDir, "state", "botvis.db"))).toBe(true);
         } finally {
+          vi.unstubAllEnvs();
           NodeFS.rmSync(tempDir, { recursive: true, force: true });
         }
       }),

@@ -1,52 +1,41 @@
 ---
-title: "5-Layer Memory & Knowledge Ontology"
-description: "Understand how Botvis isolates memory across five scopes, governs memory changes with interactive proposals, and maps cross-repo relationships in the Knowledge Ontology Graph."
+title: "Five memory scopes and the knowledge graph"
+description: "Save preferences and project knowledge, choose when Botvis recalls them, and review suggested memories."
 category: "guide"
 section: "core-concepts"
 tags: ["memory", "ontology", "knowledge-graph"]
 publishedAt: "2026-12-11"
-updatedAt: "2026-12-11"
+updatedAt: "2026-12-12"
 author: "Botvis Team"
 draft: false
 featured: false
 order: 50
 ---
 
-Single-file prompt notes do not scale across dozens of repositories and multiple Bots. Botvis structures long-term knowledge into a **5-layer memory model** paired with an automatically indexed **Knowledge Ontology Graph**.
+Select a Bot and open **Settings → Memories → Add Memory**. To have your reporting assistant write weekly reports in Chinese, choose **Bot** and **Preference**. To save a repository’s build command, choose **Project Shared** and select the project. Keep passwords and API keys out of memories.
 
-## The 5-Layer Memory Model
+## Choose a scope
 
-Every piece of knowledge lives at the narrowest scope where it belongs, preventing cross-project leakage while still letting Bots grow smarter over time:
+| Scope          | Where a memory applies                              |
+| -------------- | --------------------------------------------------- |
+| Global Shared  | Project chats and Bots that inherit global memories |
+| Bot            | Conversations with the same Bot                     |
+| Project Shared | Work on that project, shared across Bots by default |
+| Conversation   | A specific conversation                             |
+| Task           | A specific task                                     |
 
-| Layer | Scope | Typical Examples |
-| --- | --- | --- |
-| **1. Global Shared** | All Bots & projects | Personal coding style, preferred package manager, release conventions |
-| **2. Bot** | One specific Bot | That Bot's specialized SOPs, tone preferences, learned domain heuristics |
-| **3. Project Shared** | One repository (shared across Bots) | Build commands, deployment host, architecture decisions, known pitfalls |
-| **4. Conversation** | One active conversation | Ongoing discussion decisions, temporary constraints |
-| **5. Task** | One execution run | Ephemeral diagnostics, test output, patch notes |
+Open **Ontology & Memory** to explore links between projects, environments, and decisions. When you ask about a login API change, recorded dependencies can help a Bot find relevant memories from related projects. Check for dependencies the graph may have missed.
 
-### Governed Memory Evolution
+## Choose when to recall a memory
 
-Botvis avoids both extremes—silently corrupting your preferences and spamming you with confirmations:
+- **Auto** keeps preferences, constraints, and locked entries in context. Other facts and lessons load on demand.
+- **Always** gives the memory priority within its scope. Locked constraints always use this setting. Unlock them to change it.
+- **On demand** matches keywords and related terms in your question against saved memories. For example, asking about a release can bring up deployment notes.
 
-- **Routine facts** (for example, confirming a repo's test script) are captured quietly in the background.
-- **High-impact changes**—conflicting updates, forgetting an existing rule, or promoting a project-local rule to Global Shared—surface an **interactive evolution proposal** for your explicit approval before taking effect.
+Each turn has limited context space, so some entries may be omitted. You can ask the Bot to use its memory search tool, for example, “Search this project’s memories for database rollback steps.”
 
-## Knowledge Ontology Graph
+## Save and review memories in chat
 
-Beyond flat text notes, Botvis indexes your repositories and infrastructure configs (Docker, Kubernetes, Vercel, Cloudflare Workers, Fly.io, GitHub Actions, CNB CI) into a visual **Knowledge Ontology Graph**.
+With automatic recording enabled, try “I prefer weekly reports in Chinese” or “Remember that @portal uses pnpm for builds.” Botvis can save an explicit request for the current Bot or the relevant project. Ordinary chat messages stay in the conversation history.
 
-### Node Types
-- `product_line` · `project` · `environment` · `conversation` · `decision` · `bot` · `concept`
-
-### Typed Relations
-- `depends_on`: Repository A imports or relies on package/service B.
-- `deploys_to`: Project deploys to a specific staging/production environment.
-- `consumes_api`: Frontend or mobile app calls a specific backend service.
-- `shares_infra`: Multiple services share a database, queue, or reverse proxy.
-- `decided_in` / `supersedes`: Links architecture decisions back to the exact conversation where they were agreed—and tracks when newer decisions replace older ones.
-
-## Why This Matters in Practice
-
-When you ask a Bot *"If I change the `/api/v1/auth` response schema in `core-api`, what else breaks?"*, the Bot traverses the Ontology Graph to identify downstream web/mobile consumers and pulls their **Project Shared** memory automatically—without you having to remember every dependency yourself.
+“Remember globally” creates a proposal. Detected preference conflicts also require confirmation by default. A separate line in a final reply such as “Lesson learned: Check the health endpoint after switching versions” can only suggest a memory. Review proposals under **Settings → Memories**. You can accept, edit before accepting, or reject them. Only accepted changes take effect.

@@ -1,3 +1,4 @@
+import { memoryRelevance } from "@botvis/contracts/memory-relevance";
 import {
   IsoDateTime,
   MessageId,
@@ -255,27 +256,50 @@ export const botMemoryData = (value: unknown) => JSON.stringify(value).replaceAl
 
 const memoryRank = (entry: BotMemory) => (entry.owner === "user" ? 0 : 1);
 
-/**
- * The memories a bot turn sees: the user's, then the bot's, each newest first, and the ones
- * that fit the budget. A bot has one memory; an entry's `projectId` is no longer read. Server
- * and bot page both use it; an entry too large to fit is skipped, not the end of the selection.
- */
-export function botMemoryContext(memories: ReadonlyArray<BotMemory>) {
+const BOT_RECALL_LIMIT = 4;
+const BOT_RECALL_BUDGET = 1400;
+
+/** Without a question, settings and bot_memory show what a turn includes by default. */
+export function botMemoryContext(memories: ReadonlyArray<BotMemory>, query = "") {
   const entries = [...memories].sort(
     (a, b) =>
       memoryRank(a) - memoryRank(b) ||
       (a.updatedAt === b.updatedAt ? (a.id < b.id ? -1 : 1) : a.updatedAt < b.updatedAt ? 1 : -1),
   );
+  const relevance = memoryRelevance(query);
+  const matches = query.trim()
+    ? entries
+        .map((entry) => ({ entry, score: relevance(entry.text) }))
+        .filter(({ score }) => score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map(({ entry }) => entry)
+    : [];
   const selected: Array<BotMemory> = [];
   // The opening bracket, then each entry with the comma or closing bracket after it.
   let size = 1;
-  for (const entry of entries) {
+  let recallSize = 1;
+  let recalled = 0;
+  for (const entry of [
+    ...entries.filter((item) => item.owner === "user"),
+    ...matches.filter((item) => item.owner !== "user"),
+  ]) {
     const added = botMemoryData(botMemoryForModel(entry)).length + 1;
     if (size + added > BOT_MEMORY_CONTEXT_BUDGET) continue;
+    if (entry.owner !== "user") {
+      if (recalled >= BOT_RECALL_LIMIT) break;
+      if (recallSize + added > BOT_RECALL_BUDGET) continue;
+      recallSize += added;
+      recalled += 1;
+    }
     size += added;
     selected.push(entry);
   }
-  return { entries, selected, used: selected.length === 0 ? 0 : size };
+  return {
+    entries,
+    matches: query.trim() ? matches : entries,
+    selected,
+    used: selected.length === 0 ? 0 : size,
+  };
 }
 /** Suggested by a background task run; accepting writes `targetId` as an ordinary memory. */
 export const BotMemoryProposal = Schema.Struct({

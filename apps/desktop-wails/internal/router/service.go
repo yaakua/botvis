@@ -2081,10 +2081,7 @@ func (s *Service) loadBotConversations(ctx context.Context, botID string) ([]dom
 func (s *Service) loadBotMemories(ctx context.Context, botID string) ([]domain.BotMemoryEntry, error) {
 	rows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
-		        source_ref, content_ref, content, created_by, user_locked, status,
-		        supersedes_memory_id, created_at, updated_at
-		 FROM bot_memories WHERE bot_id = ? ORDER BY updated_at DESC`,
+		store.SelectBotMemories+" WHERE bot_id = ? ORDER BY updated_at DESC",
 		botID,
 	)
 	if err != nil {
@@ -2094,24 +2091,10 @@ func (s *Service) loadBotMemories(ctx context.Context, botID string) ([]domain.B
 
 	out := []domain.BotMemoryEntry{}
 	for rows.Next() {
-		var m domain.BotMemoryEntry
-		var pID, tID, cID, content, supID sql.NullString
-		var userLocked int
-		if err := rows.Scan(
-			&m.ID, &m.BotID, &m.Scope, &pID, &tID, &cID, &m.Category, &m.Summary,
-			&m.SourceRef, &m.ContentRef, &content, &m.CreatedBy, &userLocked, &m.Status,
-			&supID, &m.CreatedAt, &m.UpdatedAt,
-		); err != nil {
+		m, err := store.ScanBotMemory(rows)
+		if err != nil {
 			return nil, err
 		}
-		m.ProjectID = nullStrPtr(pID)
-		m.TaskID = nullStrPtr(tID)
-		m.ConversationID = nullStrPtr(cID)
-		m.SupersedesMemoryID = nullStrPtr(supID)
-		if content.Valid {
-			m.Content = content.String
-		}
-		m.UserLocked = userLocked != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()

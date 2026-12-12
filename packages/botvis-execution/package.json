@@ -60,6 +60,9 @@
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
+  "dependencies": {
+    "@botvis/contracts": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
     "vite-plus": "catalog:"

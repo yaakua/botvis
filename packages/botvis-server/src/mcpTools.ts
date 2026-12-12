@@ -39,6 +39,7 @@ import {
   safeTransitionTaskStatus,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
+import { searchThreadMemories } from "./turnContext.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 import {
   execOnSshHost,
@@ -2379,6 +2380,26 @@ const DISPATCH_BOT_TASK_SCHEMA: JsonSchema.JsonSchema = {
   },
 };
 
+const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
+  description:
+    "Look up saved facts and procedures relevant to this thread. Use a topic or @project and keywords. For long entries repeat the query with the returned id and offset.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["query"],
+    properties: {
+      query: { type: "string", minLength: 1, maxLength: 512 },
+      id: { type: "string" },
+      offset: { type: "integer", minimum: 0 },
+    },
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisListProjectsTool = Tool.dynamic("botvis_list_projects", {
   description:
     "Query available Botvis workspace projects on demand (supports keyword, tag, and Bot scope filtering). Call only when the task genuinely needs local project info.",
@@ -2612,6 +2633,7 @@ const BotvisSshWriteFileTool = Tool.dynamic("botvis_ssh_write_file", {
   .addDependency(BotvisControlPlaneService);
 
 export const BotvisMcpToolkit = Toolkit.make(
+  BotvisSearchMemoriesTool,
   BotvisListProjectsTool,
   BotvisDispatchProjectTaskTool,
   BotvisListBotsTool,
@@ -2633,6 +2655,41 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
     return {
+      botvis_search_memories: McpToolAccess.readsAsCaller((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const invocation = yield* McpInvocationContext;
+          const args = rawArgs as { query?: unknown; id?: unknown; offset?: unknown } | null;
+          const query = typeof args?.query === "string" ? args.query.trim().slice(0, 512) : "";
+          const offset =
+            typeof args?.offset === "number" && Number.isSafeInteger(args.offset) && args.offset > 0
+              ? args.offset
+              : 0;
+          const matches = yield* searchThreadMemories(
+            cp,
+            String(invocation.thread?.threadId ?? ""),
+            query,
+          );
+          const items = matches
+            .filter((m) => !args?.id || m.id === args.id)
+            .map((m) => {
+              const text = m.content ?? m.summary ?? m.contentRef;
+              const content = text.slice(offset, offset + 1000);
+              return {
+                id: m.id,
+                scope: m.scope,
+                category: m.category,
+                projectId: m.projectId,
+                content,
+                ...(offset + content.length < text.length
+                  ? { nextOffset: offset + content.length }
+                  : {}),
+              };
+            });
+          return new McpSchema.CallToolResult({
+            content: [{ type: "text", text: JSON.stringify({ items }) }],
+          });
+        }),
+      ),
       botvis_list_projects: McpToolAccess.reads((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;

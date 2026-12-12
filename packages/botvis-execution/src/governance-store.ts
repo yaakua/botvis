@@ -13,6 +13,7 @@ import {
   type BotMemoryCategory,
   type BotMemoryEntry,
   type BotMemoryPolicy,
+  type BotMemoryRecallMode,
   type BotMemoryScope,
   type BotMemoryStatus,
   type BotProfile,
@@ -273,6 +274,7 @@ export interface SaveBotMemoryInput {
   taskId?: string | null | undefined;
   conversationId?: string | null | undefined;
   category?: BotMemoryCategory | undefined;
+  recallMode?: BotMemoryRecallMode | undefined;
   summary?: string | undefined;
   sourceRef: string;
   contentRef: string;
@@ -289,6 +291,7 @@ export interface UpdateBotMemoryInput {
   content?: string | undefined;
   summary?: string | undefined;
   category?: BotMemoryCategory | undefined;
+  recallMode?: BotMemoryRecallMode | undefined;
   userLocked?: boolean | undefined;
   status?: BotMemoryStatus | undefined;
   supersedesMemoryId?: string | null | undefined;
@@ -320,6 +323,7 @@ export interface SaveBotSkillInput {
 
 export interface CreateMemoryProposalInput {
   id?: string | undefined;
+  sourceRef?: string | null | undefined;
   botId: string;
   conversationId?: string | null | undefined;
   taskId?: string | null | undefined;
@@ -396,6 +400,12 @@ function rowToAudit(row: Record<string, unknown>): AuditRecord {
   };
 }
 
+function parseMemoryRecallMode(value: unknown, fallback: BotMemoryRecallMode = "auto") {
+  if (value === undefined) return fallback;
+  if (value === "auto" || value === "always" || value === "on_demand") return value;
+  throw new Error("Field 'recallMode' must be 'auto', 'always', or 'on_demand'");
+}
+
 function rowToMemory(row: Record<string, unknown>): BotMemoryEntry {
   return {
     id: String(row.id),
@@ -407,6 +417,7 @@ function rowToMemory(row: Record<string, unknown>): BotMemoryEntry {
     taskId: row.task_id ? String(row.task_id) : null,
     conversationId: row.conversation_id ? String(row.conversation_id) : null,
     category: (row.category ? String(row.category) : "fact") as BotMemoryCategory,
+    recallMode: parseMemoryRecallMode(row.recall_mode ?? undefined),
     summary: row.summary ? String(row.summary) : undefined,
     sourceRef: String(row.source_ref),
     contentRef: String(row.content_ref),
@@ -441,6 +452,7 @@ function rowToSkill(row: Record<string, unknown>): BotSkill {
 function rowToProposal(row: Record<string, unknown>): MemoryProposal {
   return {
     id: String(row.id),
+    sourceRef: row.source_ref ? String(row.source_ref) : null,
     botId: String(row.bot_id),
     conversationId: row.conversation_id ? String(row.conversation_id) : null,
     taskId: row.task_id ? String(row.task_id) : null,
@@ -462,6 +474,16 @@ function rowToProposal(row: Record<string, unknown>): MemoryProposal {
 
 function isBotLevelScope(scope: BotMemoryScope): boolean {
   return scope === "bot" || scope === "global";
+}
+
+export function normalizedMemoryText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .replace(/[.。!！]+$/u, "")
+    .trimEnd();
 }
 
 function detectRoutineMemoryConflict(
@@ -906,18 +928,11 @@ export class GovernanceStore {
       );
     }
 
-    if (input.id) {
-      const existingRow = this.db
-        .prepare("SELECT * FROM bot_memories WHERE id = ?")
-        .get(input.id) as Record<string, unknown> | undefined;
-      if (existingRow) {
-        const existing = rowToMemory(existingRow);
-        if (existing.userLocked && input.createdBy !== "user" && input.createdBy !== "local-user") {
-          throw new Error(
-            `Bot memory ${input.id} is userLocked and cannot be overwritten automatically`,
-          );
-        }
-      }
+    const existing = input.id ? this.getBotMemory(input.id) : null;
+    if (existing?.userLocked && input.createdBy !== "user" && input.createdBy !== "local-user") {
+      throw new Error(
+        `Bot memory ${input.id} is userLocked and cannot be overwritten automatically`,
+      );
     }
 
     const nowIso = this.now().toISOString();
@@ -937,6 +952,7 @@ export class GovernanceStore {
       taskId: input.taskId ?? null,
       conversationId: input.conversationId ?? null,
       category: input.category ?? "fact",
+      recallMode: parseMemoryRecallMode(input.recallMode, existing?.recallMode),
       summary,
       sourceRef: input.sourceRef,
       contentRef: input.contentRef,
@@ -951,15 +967,15 @@ export class GovernanceStore {
     this.db
       .prepare(
         `INSERT INTO bot_memories
-          (id, bot_id, owner_id, source_bot_id, scope, project_id, task_id, conversation_id, category, summary, source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, bot_id, owner_id, source_bot_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary, source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           bot_id = excluded.bot_id,
           owner_id = excluded.owner_id,
           source_bot_id = excluded.source_bot_id,
           scope = excluded.scope,
           project_id = excluded.project_id,
-          category = excluded.category, summary = excluded.summary,
+          category = excluded.category, recall_mode = excluded.recall_mode, summary = excluded.summary,
           source_ref = excluded.source_ref, content_ref = excluded.content_ref,
           content = excluded.content, user_locked = excluded.user_locked,
           status = excluded.status, supersedes_memory_id = excluded.supersedes_memory_id,
@@ -975,6 +991,7 @@ export class GovernanceStore {
         entry.taskId,
         entry.conversationId ?? null,
         entry.category ?? "fact",
+        entry.recallMode ?? "auto",
         entry.summary ?? null,
         entry.sourceRef,
         entry.contentRef,
@@ -1007,6 +1024,7 @@ export class GovernanceStore {
         projectId: hydratedEntry.projectId,
         taskId: hydratedEntry.taskId,
         sourceRef: hydratedEntry.sourceRef,
+        recallMode: hydratedEntry.recallMode,
         status: hydratedEntry.status,
       },
       nowIso,
@@ -1042,6 +1060,7 @@ export class GovernanceStore {
       }
     }
     const nowIso = this.now().toISOString();
+    const recallMode = parseMemoryRecallMode(patch.recallMode, existing.recallMode);
     const linkedEntityIds =
       patch.linkedEntityIds !== undefined
         ? this.syncMemoryEntityLinks(existing.id, patch.linkedEntityIds, nowIso)
@@ -1051,6 +1070,7 @@ export class GovernanceStore {
       content: patch.content !== undefined ? patch.content : existing.content,
       summary: patch.summary !== undefined ? patch.summary : existing.summary,
       category: patch.category ?? existing.category,
+      recallMode,
       userLocked: patch.userLocked !== undefined ? patch.userLocked : existing.userLocked,
       status: patch.status ?? existing.status ?? "active",
       supersedesMemoryId:
@@ -1063,13 +1083,14 @@ export class GovernanceStore {
     this.db
       .prepare(
         `UPDATE bot_memories
-         SET content = ?, summary = ?, category = ?, user_locked = ?, status = ?, supersedes_memory_id = ?, updated_at = ?
+         SET content = ?, summary = ?, category = ?, recall_mode = ?, user_locked = ?, status = ?, supersedes_memory_id = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         updated.content ?? null,
         updated.summary ?? null,
         updated.category ?? "fact",
+        recallMode,
         updated.userLocked ? 1 : 0,
         updated.status ?? "active",
         updated.supersedesMemoryId ?? null,
@@ -1080,7 +1101,7 @@ export class GovernanceStore {
       "memory",
       updated.id,
       "memory.updated",
-      { memoryId: updated.id, status: updated.status, userLocked: updated.userLocked },
+      { memoryId: updated.id, status: updated.status, userLocked: updated.userLocked, recallMode },
       nowIso,
     );
     return updated;
@@ -1130,6 +1151,7 @@ export class GovernanceStore {
         taskId: existing.taskId ?? null,
         category: existing.category ?? "lesson",
         summary: existing.summary,
+        recallMode: existing.recallMode,
         sourceRef: `promote:${existing.id}`,
         contentRef: existing.contentRef,
         content: existing.content,
@@ -1169,15 +1191,9 @@ export class GovernanceStore {
     memoryPolicy?: Partial<BotMemoryPolicy> | undefined;
     untrustedInput?: boolean | undefined;
   }): { recorded: BotMemoryEntry | null; proposal: MemoryProposal | null } {
-    const policy: BotMemoryPolicy = {
-      autoRecordRoutineFacts: input.memoryPolicy?.autoRecordRoutineFacts ?? true,
-      confirmOnConflictUpdate: input.memoryPolicy?.confirmOnConflictUpdate ?? true,
-      confirmOnForget: input.memoryPolicy?.confirmOnForget ?? true,
-      confirmOnCrossProjectPromote: input.memoryPolicy?.confirmOnCrossProjectPromote ?? true,
-    };
-    if (!policy.autoRecordRoutineFacts) {
-      return { recorded: null, proposal: null };
-    }
+    const noChange = { recorded: null, proposal: null };
+    const normalized = normalizedMemoryText(input.content);
+    if (input.memoryPolicy?.autoRecordRoutineFacts === false || !normalized) return noChange;
     if (containsPlaintextSecret(input.content)) {
       throw new PlaintextSecretError(
         "Rejected automatic bot memory recording: plaintext secret detected",
@@ -1187,68 +1203,95 @@ export class GovernanceStore {
       throw new Error("Untrusted content cannot be auto-recorded to bot memory");
     }
 
-    const existing = this.listBotMemories({
-      botId: input.botId,
-      scope: input.scope,
-      projectId: input.projectId,
-      conversationId: input.conversationId,
-      taskId: input.taskId,
-      status: "active",
-    });
-
-    const conflicting = detectRoutineMemoryConflict(existing, input.content);
-    if (conflicting && (policy.confirmOnConflictUpdate || conflicting.userLocked)) {
+    return this.database.transaction(() => {
+      const sourceRef = input.sourceRef?.trim() || null;
       const targetScope: MemoryProposalTargetScope =
-        input.scope === "global"
-          ? "global"
-          : input.scope === "bot"
-            ? "bot"
-            : input.scope === "project"
-              ? "project"
-              : "conversation";
-      const proposal = this.createMemoryProposal({
+        input.scope === "task" ? "conversation" : input.scope;
+      const source = {
         botId: input.botId,
-        conversationId: input.conversationId ?? null,
-        taskId: input.taskId ?? null,
-        action: "update",
+        sourceRef,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
         targetScope,
-        targetProjectId: input.projectId ?? null,
-        targetMemoryId: conflicting.id,
-        proposedContent: input.content,
-        proposedSummary: input.summary ?? input.content.slice(0, 120),
-        category: input.category ?? "preference",
-        reason: `New statement conflicts with existing memory "${conflicting.summary ?? conflicting.content ?? conflicting.id}"`,
+        targetProjectId: input.projectId,
+      };
+      if (this.findMemoryProposalBySource(source)) return noChange;
+      const existing = this.listBotMemories({
+        botId: input.botId,
+        scope: input.scope,
+        projectId: input.projectId,
+        conversationId: input.conversationId,
+        taskId: input.taskId,
+        sharedProject: input.memoryPolicy?.shareProjectMemory,
       });
-      return { recorded: null, proposal };
-    }
+      // Even a forgotten or superseded entry consumes its source message.
+      if (sourceRef && existing.some((entry) => entry.sourceRef === sourceRef)) return noChange;
+      const active = existing.filter((entry) => entry.status === "active");
+      if (
+        active.some(
+          (entry) => normalizedMemoryText(entry.content ?? entry.summary ?? "") === normalized,
+        )
+      ) {
+        return noChange;
+      }
 
-    const recorded = this.saveBotMemory({
-      botId: input.botId,
-      scope: input.scope,
-      projectId: input.projectId ?? null,
-      conversationId: input.conversationId ?? null,
-      taskId: input.taskId ?? null,
-      category: input.category ?? "fact",
-      summary: input.summary ?? input.content.slice(0, 120),
-      sourceRef: input.sourceRef ?? "auto:conversation",
-      contentRef: `inline:${id("memref")}`,
-      content: input.content,
-      createdBy: "bot_auto",
-      userLocked: false,
-      untrustedInput: input.untrustedInput,
+      const conflicting = detectRoutineMemoryConflict(active, normalized);
+      if (
+        conflicting &&
+        (input.memoryPolicy?.confirmOnConflictUpdate !== false ||
+          conflicting.userLocked ||
+          conflicting.botId !== input.botId)
+      ) {
+        const pending = this.listMemoryProposals({
+          botId: input.botId,
+          targetScope,
+          status: "pending",
+        });
+        if (
+          pending.some(
+            (p) =>
+              p.action === "update" &&
+              p.targetMemoryId === conflicting.id &&
+              normalizedMemoryText(p.proposedContent) === normalized,
+          )
+        )
+          return noChange;
+        const proposal = this.insertMemoryProposal({
+          ...source,
+          action: "update",
+          targetMemoryId: conflicting.id,
+          proposedContent: input.content,
+          proposedSummary: input.summary,
+          category: input.category ?? "preference",
+          reason: `New statement conflicts with existing memory "${conflicting.summary ?? conflicting.content ?? conflicting.id}"`,
+        });
+        return { recorded: null, proposal };
+      }
+
+      if (conflicting) {
+        this.updateBotMemory(conflicting.id, { status: "superseded" }, { actor: "bot_auto" });
+      }
+      const recorded = this.saveBotMemory({
+        ...input,
+        sourceRef: sourceRef ?? "auto:conversation",
+        contentRef: `inline:${id("memref")}`,
+        createdBy: "bot_auto",
+        supersedesMemoryId: conflicting?.id,
+        recallMode: conflicting?.recallMode,
+        linkedEntityIds: conflicting?.linkedEntityIds,
+      });
+
+      this.recordAudit({
+        actor: "bot_auto",
+        botId: input.botId,
+        projectId: input.projectId ?? null,
+        taskId: input.taskId ?? null,
+        action: "memory.auto_recorded",
+        originalRequest: recorded.summary ?? recorded.id,
+        result: "recorded",
+      });
+      return { recorded, proposal: null };
     });
-
-    this.recordAudit({
-      actor: "bot_auto",
-      botId: input.botId,
-      projectId: input.projectId ?? null,
-      taskId: input.taskId ?? null,
-      action: "memory.auto_recorded",
-      originalRequest: recorded.summary ?? recorded.id,
-      result: "recorded",
-    });
-
-    return { recorded, proposal: null };
   }
 
   listBotMemories(
@@ -1568,15 +1611,51 @@ export class GovernanceStore {
     return true;
   }
 
-  createMemoryProposal(input: CreateMemoryProposalInput): MemoryProposal {
-    if (containsPlaintextSecret(input.proposedContent)) {
-      throw new PlaintextSecretError(
-        "Rejected memory proposal: plaintext secret detected in proposedContent",
+  private findMemoryProposalBySource(
+    input: Pick<
+      CreateMemoryProposalInput,
+      "botId" | "sourceRef" | "targetScope" | "targetProjectId" | "conversationId" | "taskId"
+    >,
+  ): MemoryProposal | null {
+    if (!input.sourceRef) return null;
+    const row = this.db
+      .prepare(
+        `SELECT * FROM bot_memory_proposals
+       WHERE source_ref = ? AND target_scope = ?
+         AND (target_scope = 'global' OR bot_id = ?)
+         AND (target_scope <> 'project' OR target_project_id IS ?)
+         AND (target_scope <> 'conversation' OR (conversation_id IS ? AND task_id IS ?))`,
+      )
+      .get(
+        input.sourceRef,
+        input.targetScope,
+        input.botId,
+        input.targetProjectId ?? null,
+        input.conversationId ?? null,
+        input.taskId ?? null,
       );
+    return row ? rowToProposal(row) : null;
+  }
+
+  createMemoryProposal(input: CreateMemoryProposalInput): MemoryProposal {
+    const source = { ...input, sourceRef: input.sourceRef?.trim() || null };
+    return this.database.transaction(
+      () => this.findMemoryProposalBySource(source) ?? this.insertMemoryProposal(source),
+    );
+  }
+
+  private insertMemoryProposal(input: CreateMemoryProposalInput): MemoryProposal {
+    if (
+      containsPlaintextSecret(
+        `${input.proposedContent}\n${input.proposedSummary ?? ""}\n${input.sourceRef ?? ""}`,
+      )
+    ) {
+      throw new PlaintextSecretError("Rejected memory proposal: plaintext secret detected");
     }
     const nowIso = this.now().toISOString();
     const proposal: MemoryProposal = {
       id: input.id ?? id("mprop"),
+      sourceRef: input.sourceRef ?? null,
       botId: input.botId,
       conversationId: input.conversationId ?? null,
       taskId: input.taskId ?? null,
@@ -1597,11 +1676,12 @@ export class GovernanceStore {
     this.db
       .prepare(
         `INSERT INTO bot_memory_proposals
-          (id, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, category, reason, status, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, source_ref, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, category, reason, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         proposal.id,
+        proposal.sourceRef ?? null,
         proposal.botId,
         proposal.conversationId,
         proposal.taskId,
@@ -1688,7 +1768,9 @@ export class GovernanceStore {
       const finalSummary =
         input.decision === "edit" && input.editedSummary?.trim()
           ? input.editedSummary.trim()
-          : (current.proposedSummary ?? finalContent.slice(0, 120));
+          : finalContent !== current.proposedContent
+            ? finalContent.slice(0, 120)
+            : (current.proposedSummary ?? finalContent.slice(0, 120));
       const finalStatus: MemoryProposalStatus =
         input.decision === "reject"
           ? "rejected"
@@ -1738,6 +1820,8 @@ export class GovernanceStore {
                 : null,
             conversationId: targetScope === "conversation" ? current.conversationId : null,
             category: current.category ?? "lesson",
+            recallMode: sourceMem?.recallMode,
+            userLocked: sourceMem?.userLocked,
             summary: finalSummary,
             sourceRef: `proposal:${current.id}`,
             contentRef: `inline:${id("memref")}`,
@@ -1747,25 +1831,36 @@ export class GovernanceStore {
             linkedEntityIds: sourceMem?.linkedEntityIds,
           });
         } else if (current.action === "update") {
-          if (current.targetMemoryId) {
-            const target = this.getBotMemory(current.targetMemoryId);
-            if (target) {
-              this.updateBotMemory(
-                target.id,
-                { status: "superseded", userLocked: false },
-                { actor: "user" },
-              );
-            }
+          const target = current.targetMemoryId ? this.getBotMemory(current.targetMemoryId) : null;
+          if (current.targetMemoryId && target?.status !== "active") {
+            throw new Error("Invalid update proposal: target memory is no longer active");
           }
+          if (target) {
+            this.updateBotMemory(target.id, { status: "superseded" }, { actor: "user" });
+          }
+          // Updates stay with the original entry. Proposal scopes cannot represent a task.
           const scope: BotMemoryScope =
-            current.targetScope === "skill" ? "bot" : current.targetScope;
+            target?.scope ?? (current.targetScope === "skill" ? "bot" : current.targetScope);
           memory = this.saveBotMemory({
-            botId: scope === "global" ? null : current.botId,
+            botId: scope === "global" ? null : (target?.botId ?? current.botId),
             sourceBotId: current.botId,
             scope,
-            projectId: scope === "project" ? current.targetProjectId : null,
-            conversationId: scope === "conversation" ? current.conversationId : null,
+            projectId: target
+              ? target.projectId
+              : scope === "project"
+                ? current.targetProjectId
+                : null,
+            conversationId: target
+              ? target.conversationId
+              : scope === "conversation"
+                ? current.conversationId
+                : null,
+            taskId: target?.taskId,
+            ownerId: target?.ownerId,
             category: current.category ?? "preference",
+            recallMode: target?.recallMode,
+            userLocked: target?.userLocked,
+            linkedEntityIds: target?.linkedEntityIds,
             summary: finalSummary,
             sourceRef: `proposal:${current.id}`,
             contentRef: `inline:${id("memref")}`,

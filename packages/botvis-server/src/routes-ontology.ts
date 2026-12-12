@@ -2,6 +2,7 @@
 import {
   BOTVIS_HTTP_ROUTES,
   type BotMemoryCategory,
+  type BotMemoryRecallMode,
   type BotMemoryStatus,
   type MemoryEntityLinkRole,
   type MemoryProposalStatus,
@@ -75,6 +76,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         sourceBotId?: string | null;
         botId?: string | null;
         category?: BotMemoryCategory;
+        recallMode?: BotMemoryRecallMode;
         summary?: string;
         sourceRef?: string;
         contentRef?: string;
@@ -98,6 +100,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           taskId: null,
           conversationId: null,
           category: body.category,
+          recallMode: body.recallMode,
           summary: body.summary,
           sourceRef: body.sourceRef?.trim() || "manual",
           contentRef,
@@ -133,6 +136,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         content?: string;
         summary?: string;
         category?: BotMemoryCategory;
+        recallMode?: BotMemoryRecallMode;
         userLocked?: boolean;
         status?: BotMemoryStatus;
         linkedEntityIds?: string[];
@@ -144,6 +148,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             content: body.content,
             summary: body.summary,
             category: body.category,
+            recallMode: body.recallMode,
             userLocked: body.userLocked,
             status: body.status,
           },

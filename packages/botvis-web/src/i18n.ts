@@ -1,4 +1,5 @@
 import { useLocale } from "gt-react";
+import type { BotMemoryCategory } from "@botvis/contracts";
 
 export type BotvisLocale = "en" | "zh";
 
@@ -123,6 +124,13 @@ export function localizeBotvisError(
   return trimmed;
 }
 
+export const MEMORY_CATEGORY_LABELS: Record<BotMemoryCategory, readonly [string, string]> = {
+  fact: ["Fact", "事实"],
+  preference: ["Preference", "偏好"],
+  constraint: ["Constraint", "约束"],
+  lesson: ["Lesson", "经验"],
+};
+
 export const BOTVIS_V02_LABELS = {
   hub: {
     emptyTitle: ["Create your first Bot", "创建你的第一个 Bot"] as const,
@@ -152,6 +160,10 @@ export const BOTVIS_V02_LABELS = {
     project: ["Project Shared", "项目共享"] as const,
     conversation: ["Conversation", "会话级"] as const,
     task: ["Task", "任务级"] as const,
+  },
+  memoryRecall: {
+    always: ["Always", "常驻"],
+    on_demand: ["On demand", "按需"],
   },
   proposalActions: {
     add: ["Add Memory", "新增记忆"] as const,

@@ -207,7 +207,7 @@ describe("@botvis/execution: QuickCommandStore & QuickCommandRunner", () => {
       backupsDir: NodePath.join(dir, "backups"),
       now: () => new Date(FIXED_NOW.getTime() + (tick += 1000)),
     });
-    expect(store.database.getSchemaVersion()).toBe(4);
+    expect(store.database.getSchemaVersion()).toBe(5);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
 
     const p1Test = store.quickCommands.createCommand({

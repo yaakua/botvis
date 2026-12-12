@@ -78,6 +78,7 @@ import {
   type BotChatProcessSummary,
 } from "./chatProcess.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
+import { inheritedSchedulePolicy, proposeCompletionMemory } from "./memoryCapture.ts";
 import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
 const BOTVIS_CHAT_PROJECT_FOLDER = "botvis-chat";
@@ -1148,16 +1149,19 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       return;
     }
 
-    const hostAssistantMessage = [
-      ...runMessages,
-      ...(fallbackAssistant ? [fallbackAssistant] : []),
-    ].at(-1);
+    const hostAssistantMessage = runMessages.at(-1) ?? fallbackAssistant;
     const completion = finalizeBotAssistantCompletion({
       cp: input.cp,
       bot: input.bot,
       conversationId: input.conversationId,
       threadId: String(threadId),
-      projectId: null,
+      projectId:
+        input.cp.store.inbox.listConversations().find((c) => c.id === input.conversationId)
+          ?.projectId ?? null,
+      memoryText:
+        finalRun?.status === "completed"
+          ? (runMessages.at(-1)?.text ?? lastStreamedText)
+          : undefined,
       replyMessageId: input.replyMessageId,
       quickCommandMessageId: input.replyMessageId,
       enrichmentMessageId: hostAssistantMessage?.id
@@ -2875,6 +2879,8 @@ export const launchBotvisTaskSession = Effect.fn("BotvisChatBridge.launchTaskSes
         patchTaskMetadata(input.cp, input.task.id, { resultSummary: summary });
       }
       safeTransitionTaskStatus(input.cp, input.task.id, "done");
+      if (finalRun?.status === "completed")
+        suggestTaskMemory(input.cp, input.task, runMessages.at(-1));
     }
 
     if (input.task.parentTaskId) {
@@ -4024,7 +4030,52 @@ export const stopAllActiveBotvisScheduleRuns = Effect.fn(
   };
 });
 
+function suggestReplyMemory(
+  cp: BotvisControlPlane,
+  input: {
+    bot: BotProfile | null;
+    task: Task | null;
+    conversationId: string | null;
+    projectId: string | null;
+    text: string;
+    sourceRef: string;
+  },
+) {
+  const { bot, task, conversationId } = input;
+  if (!bot || !input.text.trim() || (task?.assignedBotId && task.assignedBotId !== bot.id))
+    return null;
+  if (!inheritedSchedulePolicy(cp.store, task, conversationId).includeMemories) return null;
+  const ids = task?.metadata?.resolvedProjectIds;
+  const projectId =
+    task?.primaryProjectId ??
+    input.projectId ??
+    (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string" ? ids[0] : null);
+  if (projectId && !cp.store.resolveBotManagedProjects(bot).some((p) => p.id === projectId))
+    return null;
+  const proposal = proposeCompletionMemory(cp.store, { ...input, projectId, taskId: task?.id });
+  if (proposal)
+    cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", { proposal });
+  return proposal;
+}
+
+function suggestTaskMemory(
+  cp: BotvisControlPlane,
+  task: Task,
+  reply: { id: string; text: string } | undefined,
+) {
+  if (!task.assignedBotId || !reply) return;
+  suggestReplyMemory(cp, {
+    bot: cp.store.getBot(task.assignedBotId),
+    task,
+    conversationId: task.sourceConversationId,
+    projectId: task.primaryProjectId,
+    text: reply.text,
+    sourceRef: `reply:botvis:task:${task.id}:${reply.id}`,
+  });
+}
+
 function finalizeBotAssistantCompletion(input: {
+  readonly memoryText: string | undefined;
   readonly cp: BotvisControlPlane;
   readonly bot: BotProfile | null;
   readonly conversationId: string;
@@ -4108,13 +4159,36 @@ function finalizeBotAssistantCompletion(input: {
     ...(resolvedQuickCommandProposal ? { quickCommandProposal: resolvedQuickCommandProposal } : {}),
   };
 
-  if (proposedPlanMarkdown || choiceCard || resolvedProjectAction || resolvedQuickCommandProposal) {
+  const taskId =
+    input.cp.store.inbox.getConversationMessage(input.replyMessageId)?.taskId ??
+    (input.conversationId.startsWith("conv_sched_")
+      ? input.conversationId.slice("conv_sched_".length)
+      : null);
+  const proposal =
+    !proposedPlanMarkdown && input.memoryText
+      ? suggestReplyMemory(input.cp, {
+          bot: input.bot,
+          conversationId: input.conversationId,
+          projectId: input.projectId,
+          task: taskId ? input.cp.store.inbox.getTask(taskId) : null,
+          sourceRef: `reply:${input.threadId}:${input.enrichmentMessageId}`,
+          text: input.memoryText,
+        })
+      : null;
+  if (
+    proposal ||
+    proposedPlanMarkdown ||
+    choiceCard ||
+    resolvedProjectAction ||
+    resolvedQuickCommandProposal
+  ) {
     input.cp.store.inbox.upsertThreadTurnContext({
       threadId: input.threadId,
       messageId: input.enrichmentMessageId,
       botId: input.bot?.id ?? null,
       projectId: input.projectId,
       patch: {
+        ...(proposal ? { memoryProposalIds: [proposal.id] } : {}),
         ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
         ...(choiceCard ? { choiceCard } : {}),
         ...(resolvedProjectAction ? { projectAction: resolvedProjectAction } : {}),
@@ -4434,6 +4508,7 @@ const syncWatchedBotvisTaskRunEvent = Effect.fn("BotvisChatBridge.syncWatchedTas
         ...(summary ? { resultSummary: summary } : {}),
         error: null,
       });
+      suggestTaskMemory(cp, task, runMessages.at(-1));
       safeTransitionTaskStatus(cp, task.id, "done");
       if (task.parentTaskId) {
         syncParentPortfolioTaskStatus(cp, task.parentTaskId);
@@ -4703,6 +4778,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
           conversationId: convId,
           threadId: threadIdStr,
           projectId: conv.projectId ?? null,
+          memoryText: runMessages.at(-1)?.text ?? runState.lastText,
           replyMessageId: runState.replyMessageId,
           enrichmentMessageId: hostAssistantMsgId
             ? String(hostAssistantMsgId)

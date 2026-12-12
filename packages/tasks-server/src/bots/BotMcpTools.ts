@@ -70,7 +70,11 @@ const handlers = McpToolAccess.toLayer(
         result(
           Effect.gen(function* () {
             const { bot } = yield* caller(false);
-            return yield* bots.memoryPage(bot.agent.id, input.offset ?? 0);
+            return yield* bots.memoryPage(
+              bot.agent.id,
+              input.offset ?? 0,
+              input.query ?? undefined,
+            );
           }),
         ),
       ),

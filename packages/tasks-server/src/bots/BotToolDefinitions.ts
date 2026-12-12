@@ -11,8 +11,9 @@ const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000)
 export const BotToolkit = Toolkit.make(
   Tool.make("bot_memory", {
     description:
-      "Read this bot's memories, a bounded page at a time, in the order the turn context selects them. inContext marks entries the context snapshot shows. Pass nextOffset as offset for the next page.",
+      "Search this bot's saved facts by query, or omit query to list all. inContext estimates inclusion for that query, or by default if omitted. Keep the same query and pass nextOffset as offset for the next page.",
     parameters: Schema.Struct({
+      query: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(200)))),
       offset: Schema.optional(Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
     }),
     success: McpSchema.CallToolResult,

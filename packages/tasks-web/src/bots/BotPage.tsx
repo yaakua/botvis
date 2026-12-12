@@ -930,7 +930,7 @@ function MemorySections({
   const modes: Record<BotMemoryMode, { label: string; description: string }> = {
     upcomputer: {
       label: gt("Botvis memory"),
-      description: gt("Botvis saves facts and gives them to the bot in every chat."),
+      description: gt("Your facts come first. The bot recalls its own notes when relevant."),
     },
     agent: {
       label: gt("Managed by the agent"),
@@ -973,7 +973,7 @@ function MemorySections({
       setError(cause);
     }
   };
-  // The same selection the server makes for the bot's chat, so the marks match its context.
+  // Settings has no current question, so this preview shows the default selection.
   const context = botMemoryContext(entries ?? []);
   const inContext = new Set(context.selected.map((entry) => entry.id));
   return (
@@ -1026,13 +1026,7 @@ function MemorySections({
         ) : null
       ) : context.selected.length < context.entries.length ? (
         <p className="px-3 pt-3 pb-1 text-xs text-muted-foreground sm:px-4">
-          {gt(
-            "{outside} of {count, plural, one {# fact} other {# facts}} {outside, plural, one {doesn't fit the chat's context. The bot can still look it up.} other {don't fit the chat's context. The bot can still look them up.}}",
-            {
-              outside: context.entries.length - context.selected.length,
-              count: context.entries.length,
-            },
-          )}
+          {gt("Dimmed facts are available on demand. The bot can search all saved facts.")}
         </p>
       ) : null}
       {context.entries.map((entry) => (
@@ -1092,7 +1086,7 @@ function MemoryEntry({
   onDelete,
 }: {
   readonly entry: BotMemory;
-  /** Facts past the context budget reach the bot only when it looks them up. */
+  /** Included by default, before matching any notes to the current question. */
   readonly inContext: boolean;
   readonly disabled: boolean;
   readonly onSave: (text: string) => void;

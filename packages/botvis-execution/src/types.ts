@@ -828,6 +828,7 @@ export interface AuditRecord {
 
 export type BotMemoryScope = "bot" | "global" | "project" | "task" | "conversation";
 export type BotMemoryCategory = "preference" | "fact" | "constraint" | "lesson";
+export type BotMemoryRecallMode = "auto" | "always" | "on_demand";
 export type BotMemoryStatus = "active" | "superseded" | "forgotten";
 
 export interface BotMemoryEntry {
@@ -840,6 +841,7 @@ export interface BotMemoryEntry {
   taskId: string | null;
   conversationId?: string | null | undefined;
   category?: BotMemoryCategory | undefined;
+  recallMode?: BotMemoryRecallMode | undefined;
   summary?: string | undefined;
   sourceRef: string;
   contentRef: string;
@@ -865,6 +867,7 @@ export type MemoryProposalStatus = "pending" | "accepted" | "rejected" | "edited
 
 export interface MemoryProposal {
   id: string;
+  sourceRef?: string | null | undefined;
   botId: string;
   conversationId: string | null;
   taskId: string | null;

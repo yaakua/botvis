@@ -4,11 +4,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";
 import type { DomainEvent } from "@botvis/contracts";
-import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { describe, expect } from "vite-plus/test";
+import { ThreadManagementService } from "../../../apps/server/src/extensionApi.ts";
 import {
   turnContextFor,
   type TurnContextInput,
@@ -17,6 +18,7 @@ import {
   BotvisTurnContextLive,
   isBotvisTurnContextRegistered,
   resolveBotvisTurnContext,
+  searchThreadMemories,
   type TurnContextProjectStoreLike,
   type TurnContextThreadsLike,
 } from "./turnContext.ts";
@@ -223,6 +225,208 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
   );
 
   effectIt.effect(
+    "uses the task's scope and respects scheduled memory opt-out without learning from prompts",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupHarness();
+        try {
+          const bot = cp.store.saveBot({ id: "sched-bot", name: "Recurring", enabled: true });
+          const schedule = cp.store.schedules.createSchedule({
+            botId: bot.id,
+            name: "Checks",
+            cron: "10 9 * * *",
+            timezone: "UTC",
+            enabled: false,
+            promptTemplate: "记住：所有任务都要重试",
+            inheritBotMemory: false,
+          });
+          const task = cp.store.inbox.createTask({
+            title: "Run checks",
+            scope: "project",
+            primaryProjectId: alpha.id,
+            assignedBotId: bot.id,
+            scheduleId: schedule.id,
+            source: "schedule",
+          });
+          const conv = cp.store.inbox.createConversation({
+            id: `conv_sched_${task.id}`,
+            botId: bot.id,
+            title: "Run checks",
+          });
+          cp.store.governance.saveBotMemory({
+            scope: "task",
+            taskId: task.id,
+            botId: bot.id,
+            category: "constraint",
+            content: "Run task checks",
+            sourceRef: "manual",
+            contentRef: "inline:task",
+          });
+          cp.store.governance.saveBotMemory({
+            scope: "project",
+            projectId: alpha.id,
+            botId: bot.id,
+            category: "constraint",
+            content: "Read project checks",
+            sourceRef: "manual",
+            contentRef: "inline:proj",
+          });
+          const delegated = cp.store.inbox.createTask({
+            title: "Check one project",
+            scope: "project",
+            primaryProjectId: alpha.id,
+            assignedBotId: bot.id,
+            sourceConversationId: conv.id,
+            source: "chat",
+          });
+          const child = cp.store.inbox.createTask({
+            title: "Verify",
+            scope: "project",
+            primaryProjectId: alpha.id,
+            assignedBotId: bot.id,
+            parentTaskId: delegated.id,
+            source: "chat",
+          });
+          for (const id of [
+            `botvis:conv:${conv.id}`,
+            `botvis:task:${task.id}`,
+            `botvis:task:${child.id}`,
+          ]) {
+            const input = makeTurnInput({
+              threadId: ThreadId.make(id),
+              text: schedule.promptTemplate,
+            });
+            cp.store.schedules.updateSchedule(schedule.id, { inheritBotMemory: false });
+            const off = yield* resolveBotvisTurnContext(cp, input);
+            expect(off.text).not.toContain("Run task checks");
+            expect(off.text).not.toContain("Read project checks");
+            expect(yield* searchThreadMemories(cp, id, "checks")).toHaveLength(0);
+            cp.store.schedules.updateSchedule(schedule.id, { inheritBotMemory: true });
+            const on = yield* resolveBotvisTurnContext(cp, input);
+            expect(on.text.includes("Run task checks")).toBe(!id.endsWith(child.id));
+            expect(on.text).toContain("Read project checks");
+          }
+          const other = cp.store.inbox.createConversation({
+            botId: bot.id,
+            title: "Existing thread",
+          });
+          const reply = cp.store.inbox.addConversationMessage({
+            conversationId: other.id,
+            senderType: "bot",
+            senderId: bot.id,
+            taskId: child.id,
+            kind: "text",
+            content: "",
+          });
+          const activeRunId = RunId.make("run:delegate");
+          const mock = Layer.mock(ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId } as never),
+            getThreadRecords: () =>
+              Effect.succeed({
+                runs: [{ id: activeRunId, userMessageId: `botvis:msg:${reply.id}` }],
+              } as never),
+          });
+          const search = searchThreadMemories(cp, `botvis:conv:${other.id}`, "checks").pipe(
+            Effect.provide(mock),
+          );
+          expect(yield* search).toMatchObject([{ content: "Read project checks" }]);
+          cp.store.schedules.updateSchedule(schedule.id, { inheritBotMemory: false });
+          expect(yield* search).toEqual([]);
+          expect(cp.store.governance.listBotMemories({ includeAll: true })).toHaveLength(2);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  effectIt.effect(
+    "records only explicit user requests and recalls scoped knowledge when relevant",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupHarness();
+        try {
+          const bot = cp.store.saveBot({ id: "ops", name: "Ops", enabled: true });
+          const open = () =>
+            cp.store.inbox.createConversation({ botId: bot.id, title: "Ops", scope: "bot" });
+          const first = open();
+          const next = open();
+          const ask = (id: string, text: string, conversationId = first.id) =>
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${conversationId}`),
+              messageId: MessageId.make(id),
+              text,
+            });
+          const explicit = ask("pref", "我偏好用中文写周报");
+          yield* resolveBotvisTurnContext(cp, explicit);
+          yield* resolveBotvisTurnContext(cp, explicit);
+          yield* resolveBotvisTurnContext(cp, {
+            ...ask("agent", "记住：来自其他代理"),
+            createdBy: "agent",
+          });
+          yield* resolveBotvisTurnContext(
+            cp,
+            ask("question", "你还记得我说过全局记住是什么意思吗？"),
+          );
+          yield* resolveBotvisTurnContext(cp, ask("negation", "不要全局记住这些内容"));
+          yield* resolveBotvisTurnContext(cp, ask("no", "记住了吗？"));
+          yield* resolveBotvisTurnContext(cp, ask("botvis:msg:generated", "请记住：系统调度"));
+          yield* resolveBotvisTurnContext(cp, ask("scheduled-task-message:id", "记住：定时任务"));
+          yield* resolveBotvisTurnContext(cp, ask("ambiguous", "记住：@Unknown 需要单独部署"));
+          expect(cp.store.governance.listMemoryProposals()).toHaveLength(0);
+          expect(cp.store.governance.listBotMemories({ botId: bot.id })).toMatchObject([
+            { category: "preference", content: "用中文写周报" },
+          ]);
+          yield* resolveBotvisTurnContext(cp, ask("fact", "记住：部署使用蓝绿切换"));
+          const plain = yield* resolveBotvisTurnContext(cp, ask("plain", "你好", next.id));
+          expect(plain.text).toContain("用中文写周报");
+          expect(plain.text).not.toContain("蓝绿切换");
+          const match = yield* resolveBotvisTurnContext(cp, {
+            ...ask("query", "帮我发布版本", next.id),
+            deliveredMarker: plain.marker!,
+          });
+          expect(match.update).toContain("蓝绿切换");
+          expect(match.update).not.toContain("用中文写周报");
+          const cleared = yield* resolveBotvisTurnContext(cp, {
+            ...ask("clear", "你好", next.id),
+            deliveredMarker: match.marker!,
+          });
+          expect(cleared.update).toContain("No additional");
+          expect(cleared.text).not.toContain("蓝绿切换");
+          const citations = cp.store.inbox.listThreadTurnContexts(`botvis:conv:${next.id}`);
+          expect(
+            citations.find((row) => row.messageId === "plain")?.citations?.map((c) => c.content),
+          ).toEqual(["用中文写周报"]);
+          yield* resolveBotvisTurnContext(
+            cp,
+            ask("proj", `记住：@${alpha.name} 通过 Windmill 生成地图`),
+          );
+          expect(
+            cp.store.governance.listBotMemories({ scope: "project", projectId: alpha.id }),
+          ).toHaveLength(1);
+          const threadId = `botvis:conv:${next.id}`;
+          cp.store.governance.saveBotMemory({
+            botId: "private",
+            scope: "bot",
+            content: "Windmill private",
+            sourceRef: "private",
+            contentRef: "inline:private",
+          });
+          const scoped = yield* searchThreadMemories(cp, threadId, `@${alpha.name} Windmill`);
+          expect(scoped.map((m) => m.content)).toEqual([`@${alpha.name} 通过 Windmill 生成地图`]);
+          expect(yield* searchThreadMemories(cp, "botvis:conv:missing", "Windmill")).toEqual([]);
+          const global = ask("global", "全局记住：默认使用中文");
+          yield* resolveBotvisTurnContext(cp, global);
+          yield* resolveBotvisTurnContext(cp, global);
+          expect(cp.store.governance.listMemoryProposals()).toHaveLength(1);
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  effectIt.effect(
     "assembles Project View context with botId=null, matches by normalized workspaceRoot, emits hash marker & update='' on unchanged follow-ups",
     () =>
       Effect.gen(function* () {
@@ -285,7 +489,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
               threadId,
               projectId: externalProjectId,
               messageId: MessageId.make("proj-msg-1"),
-              text: `remember globally: use pnpm test when checking @${beta.name}`,
+              text: `remember globally: check Astro with pnpm test when checking @${beta.name}`,
             }),
             projectStoreOpt,
             threadsOpt,
@@ -323,7 +527,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
               threadId,
               projectId: externalProjectId,
               messageId: MessageId.make("proj-msg-2"),
-              text: `follow up @${beta.name}`,
+              text: `follow up on Astro @${beta.name}`,
               deliveredMarker: first.marker,
             }),
             projectStoreOpt,

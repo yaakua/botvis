@@ -719,25 +719,49 @@ type AuditRecord struct {
 	CreatedAt       string   `json:"createdAt"`
 }
 
+type RecallMode string
+
+func (m *RecallMode) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	switch value {
+	case "auto", "always", "on_demand":
+		*m = RecallMode(value)
+		return nil
+	default:
+		return NewValidationError("recallMode must be auto, always or on_demand")
+	}
+}
+
+func (m RecallMode) OrAuto() RecallMode {
+	if m == "" {
+		return "auto"
+	}
+	return m
+}
+
 // BotMemoryEntry stores scoped persistent memory for a bot across 4 tiers.
 type BotMemoryEntry struct {
-	ID                 string  `json:"id"`
-	BotID              string  `json:"botId"`
-	Scope              string  `json:"scope"`
-	ProjectID          *string `json:"projectId"`
-	TaskID             *string `json:"taskId"`
-	ConversationID     *string `json:"conversationId,omitempty"`
-	Category           string  `json:"category,omitempty"`
-	Summary            string  `json:"summary,omitempty"`
-	SourceRef          string  `json:"sourceRef"`
-	ContentRef         string  `json:"contentRef"`
-	Content            string  `json:"content,omitempty"`
-	CreatedBy          string  `json:"createdBy,omitempty"`
-	UserLocked         bool    `json:"userLocked"`
-	Status             string  `json:"status,omitempty"`
-	SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-	CreatedAt          string  `json:"createdAt"`
-	UpdatedAt          string  `json:"updatedAt"`
+	ID                 string     `json:"id"`
+	BotID              string     `json:"botId"`
+	Scope              string     `json:"scope"`
+	ProjectID          *string    `json:"projectId"`
+	TaskID             *string    `json:"taskId"`
+	ConversationID     *string    `json:"conversationId,omitempty"`
+	Category           string     `json:"category,omitempty"`
+	RecallMode         RecallMode `json:"recallMode,omitempty"`
+	Summary            string     `json:"summary,omitempty"`
+	SourceRef          string     `json:"sourceRef"`
+	ContentRef         string     `json:"contentRef"`
+	Content            string     `json:"content,omitempty"`
+	CreatedBy          string     `json:"createdBy,omitempty"`
+	UserLocked         bool       `json:"userLocked"`
+	Status             string     `json:"status,omitempty"`
+	SupersedesMemoryID *string    `json:"supersedesMemoryId,omitempty"`
+	CreatedAt          string     `json:"createdAt"`
+	UpdatedAt          string     `json:"updatedAt"`
 }
 
 // MemoryProposal represents a pending or resolved confirmation card for high-impact memory evolution.

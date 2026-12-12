@@ -1531,23 +1531,22 @@ func buildBotContextSnapshotTx(ctx context.Context, tx *sql.Tx, sched domain.Sch
 	skillNames := []string{}
 
 	if sched.InheritBotMemory {
-		if rows, err := tx.QueryContext(
-			ctx,
-			`SELECT COALESCE(NULLIF(summary, ''), content, '') FROM bot_memories
-			 WHERE bot_id = ? AND scope IN ('bot', 'global') AND status = 'active'
-			 ORDER BY updated_at DESC LIMIT 20`,
-			sched.BotID,
-		); err == nil {
-			for rows.Next() {
-				var sum string
-				if rows.Scan(&sum) == nil {
-					memCount++
-					if strings.TrimSpace(sum) != "" && len(memSummaries) < 5 {
-						memSummaries = append(memSummaries, strings.TrimSpace(sum))
-					}
+		if memories, err := store.RecallMemories(ctx, tx, domain.AssembleContextInput{
+			BotID: sched.BotID, UserMessage: sched.PromptTemplate,
+		}); err == nil {
+			memCount = len(memories)
+			for _, m := range memories {
+				if len(memSummaries) == 5 {
+					break
+				}
+				summary := strings.TrimSpace(m.Summary)
+				if summary == "" {
+					summary = strings.TrimSpace(m.Content)
+				}
+				if summary != "" {
+					memSummaries = append(memSummaries, summary)
 				}
 			}
-			rows.Close()
 		}
 	}
 

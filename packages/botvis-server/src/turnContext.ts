@@ -8,11 +8,12 @@ import type {
   Conversation,
   ProjectInstance,
   Schedule,
+  Task,
   ThreadMemoryCitation,
   ThreadProjectHint,
 } from "@botvis/contracts";
 import { parseMentionsAndPaths } from "@botvis/discovery";
-import { formatAssembledContextPrompt, normalizeWorkspacePath } from "@botvis/execution";
+import { normalizeWorkspacePath } from "@botvis/execution";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +28,7 @@ import type {
   TurnContextInput,
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
+import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 
 export type TurnContextProjectStoreLike = {
@@ -52,6 +54,7 @@ export type TurnContextThreadsLike = {
 export type ResolvedBotvisThreadTarget =
   | {
       readonly kind: "bot";
+      readonly task?: Task | null;
       readonly bot: BotProfile | null;
       readonly conversation: Conversation | null;
       readonly project: ProjectInstance | null;
@@ -70,30 +73,11 @@ const HOST_THREAD_TAG_PREFIX = "host-thread:";
 const BOTVIS_CHAT_HOST_PROJECT_ID = "botvis-chat-project";
 const SYNTHETIC_PROJECT_THREAD_BOT_ID = "__botvis_project_thread__";
 
-const EXPLICIT_GLOBAL_MEMORY_RE =
-  /(?:全局记住|让所有\s*(?:bot|机器人|助手)\s*(?:都)?记住|所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|记住我(?:.*?(?:所有|全局|跨))|remember\s+globally|global\s+memory|for\s+all\s+bots|all\s+bots\s+(?:should\s+)?(?:know|remember))/i;
-
-const GLOBAL_MEMORY_PREFIX_RE =
-  /^(?:please\s+|请\s*)?(?:全局记住|让所有\s*(?:bot|机器人|助手)\s*(?:都)?记住|所有\s*(?:bot|机器人|助手)\s*(?:都)?(?:要)?记住|跨\s*bot\s*记住|remember\s+globally|global\s+memory|for\s+all\s+bots|all\s+bots\s+(?:should\s+)?(?:know|remember)(?:\s+that)?)\s*[:：,，]?\s*/i;
-
 let registeredResolverCount = 0;
 
 /** Returns whether `BotvisTurnContextLive` is currently registered with TurnContext. */
 export function isBotvisTurnContextRegistered(): boolean {
   return registeredResolverCount > 0;
-}
-
-/** Detects explicit user requests to persist a preference across all Bots. */
-export function extractGlobalMemoryIntent(
-  text: string,
-): { readonly content: string; readonly summary: string } | null {
-  const trimmed = text.trim();
-  if (!trimmed || !EXPLICIT_GLOBAL_MEMORY_RE.test(trimmed)) return null;
-  const stripped = trimmed.replace(GLOBAL_MEMORY_PREFIX_RE, "").trim();
-  const content = stripped.length > 0 ? stripped : trimmed;
-  const firstLine = content.split(/\r?\n/)[0]?.trim() ?? content;
-  const summary = firstLine.length > 80 ? `${firstLine.slice(0, 77)}...` : firstLine;
-  return { content, summary };
 }
 
 function safeNormalizePath(rawPath: string | null | undefined): string | null {
@@ -130,9 +114,29 @@ function resolveDeltaUpdate(
   const [prevStable, prevDynamic] = previous;
   const nextStable = hashText(stableText);
   const nextDynamic = hashText(dynamicText);
-  if (prevStable !== nextStable) return undefined;
+  if (prevStable !== nextStable)
+    return [
+      "[Botvis] Replace previous instructions and memories from Botvis with this context.",
+      stableText,
+      dynamicText,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   if (prevDynamic === nextDynamic) return "";
-  return dynamicText;
+  return dynamicText || "[Botvis] No additional task-specific context applies to this turn.";
+}
+
+function memoryOverflowNotice(overflow: boolean) {
+  return overflow
+    ? {
+        notice: {
+          code: "botvis_memory_budget",
+          title: "Some saved memories did not fit",
+          message:
+            "Locked constraints were kept. Shorten other always-loaded entries or change their loading mode to on demand.",
+        },
+      }
+    : {};
 }
 
 function normalizeToken(value: string): string {
@@ -334,9 +338,20 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
   fallbackProjectId?: string | null,
   projectStoreOpt: Option.Option<TurnContextProjectStoreLike> = Option.none(),
   threadsOpt: Option.Option<TurnContextThreadsLike> = Option.none(),
-) {
+): Effect.fn.Return<ResolvedBotvisThreadTarget> {
   const threadId = rawThreadId.trim();
-  if (!threadId || threadId.startsWith("botvis:task:")) {
+  if (threadId.startsWith("botvis:task:")) {
+    const task = cp.store.inbox.getTask(threadId.slice("botvis:task:".length));
+    if (!task) return { kind: "none" } satisfies ResolvedBotvisThreadTarget;
+    return {
+      kind: "bot",
+      task,
+      bot: task.assignedBotId ? cp.store.getBot(task.assignedBotId) : null,
+      conversation: null,
+      project: task.primaryProjectId ? cp.store.getProject(task.primaryProjectId) : null,
+    } satisfies ResolvedBotvisThreadTarget;
+  }
+  if (!threadId) {
     return { kind: "none" } satisfies ResolvedBotvisThreadTarget;
   }
 
@@ -349,6 +364,7 @@ export const resolveBotvisThreadTarget = Effect.fn("BotvisTurnContext.resolveTar
     const colonIdx = rest.indexOf(":");
     const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
     const conversation = conversations.find((conv) => conv.id === convId) ?? null;
+    if (!conversation) return { kind: "none" } satisfies ResolvedBotvisThreadTarget;
     const bot = conversation?.botId ? cp.store.getBot(conversation.botId) : null;
     const boundProject = conversation?.projectId
       ? (allProjects.find((p) => p.id === conversation.projectId) ?? null)
@@ -559,39 +575,141 @@ function persistAndBroadcastTurnEnrichment(
   });
 }
 
-function tryCreateGlobalMemoryProposal(
+function recordTurnMemory(
   cp: BotvisControlPlane,
-  input: {
-    readonly turnInput: TurnContextInput;
-    readonly botId: string;
-    readonly conversationId: string | null;
-    readonly projectId: string | null;
-  },
-): string[] {
-  if (input.turnInput.createdBy !== "user") return [];
-  const intent = extractGlobalMemoryIntent(input.turnInput.text);
-  if (!intent) return [];
-  try {
-    const proposal = cp.store.governance.createMemoryProposal({
-      botId: input.botId,
-      conversationId: input.conversationId,
-      taskId: null,
-      action: "add",
-      targetScope: "global",
-      targetProjectId: input.projectId,
-      proposedContent: intent.content,
-      proposedSummary: intent.summary,
-      category: "preference",
-      reason: "Detected explicit global memory request in conversation.",
-    });
-    cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", {
-      proposal,
-    });
-    return [proposal.id];
-  } catch {
+  input: TurnContextInput,
+  bot: BotProfile | null,
+  conversationId: string | null,
+  projectId: string | null,
+) {
+  // The bridge submits scheduled, delegated and already-captured HTTP messages as user turns.
+  if (
+    input.createdBy !== "user" ||
+    input.interactionMode === "plan" ||
+    /^(?:botvis:|scheduled-task-message:)/u.test(String(input.messageId)) ||
+    String(input.threadId).startsWith("botvis:task:")
+  )
     return [];
+  if (
+    bot?.tags?.includes("source:tasks-bot") &&
+    !String(input.threadId).startsWith("botvis:conv:") &&
+    /^remember\s*:/iu.test(input.text.trim())
+  )
+    return [];
+  const { recorded, proposal } = captureUserMemory(cp.store, {
+    bot,
+    projectId,
+    conversationId,
+    text: input.text,
+    sourceRef: `turn:${input.threadId}:${input.messageId}`,
+  });
+  if (recorded) {
+    cp.writeMemoryMirror(recorded);
+    cp.publishDomainEvent("memory", recorded.id, "memory.saved", { memory: recorded });
   }
+  if (!proposal) return [];
+  cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", { proposal });
+  return [proposal.id];
 }
+
+function resolveBotMemoryScope(
+  cp: BotvisControlPlane,
+  target: Extract<ResolvedBotvisThreadTarget, { kind: "bot" }>,
+  query: string,
+  messageId?: string,
+) {
+  const bot = target.bot;
+  const managedProjects = bot
+    ? cp.store.resolveBotManagedProjects(bot)
+    : cp.store.listProjects("active");
+  const hintProjects = extractProjectHintsFromText(query, cp.store.listBots(), managedProjects);
+  const conversationId = target.conversation?.id ?? null;
+  const reply = messageId?.startsWith("botvis:msg:")
+    ? cp.store.inbox.getConversationMessage(
+        messageId.slice("botvis:msg:".length).replace(/:attempt:\d+$/u, ""),
+      )
+    : null;
+  const taskId =
+    target.task?.id ??
+    (reply?.conversationId === conversationId ? reply?.taskId : null) ??
+    (conversationId?.startsWith("conv_sched_") ? conversationId.slice("conv_sched_".length) : null);
+  const candidate = taskId ? cp.store.inbox.getTask(taskId) : null;
+  const task =
+    candidate && (candidate.assignedBotId ?? null) === (bot?.id ?? null) ? candidate : null;
+  const { scheduled, includeMemories, includeSkills } = inheritedSchedulePolicy(
+    cp.store,
+    task,
+    conversationId,
+  );
+  const resolvedIds = task?.metadata?.resolvedProjectIds;
+  const explicitProject =
+    task?.primaryProjectId ??
+    target.project?.id ??
+    target.conversation?.projectId ??
+    (Array.isArray(resolvedIds) && resolvedIds.length === 1 && typeof resolvedIds[0] === "string"
+      ? resolvedIds[0]
+      : null) ??
+    (hintProjects.length === 1 ? hintProjects[0]!.id : null);
+  const allowedProjectIds = new Set(managedProjects.map((p) => p.id));
+  const selected =
+    explicitProject ?? (!scheduled && managedProjects.length === 1 ? managedProjects[0]!.id : null);
+  const projectId = selected && allowedProjectIds.has(selected) ? selected : null;
+  return {
+    managedProjects,
+    hintProjects,
+    scheduled,
+    ambiguousProject:
+      !!(explicitProject && !projectId) ||
+      (!explicitProject &&
+        (hintProjects.length > 1 || extractInlineMentionTokens(query).length > 0)),
+    captureProjectId: explicitProject ? projectId : null,
+    scope: {
+      bot: bot ?? makeSyntheticProjectThreadBot(),
+      projectId,
+      conversationId,
+      taskId: task?.id ?? null,
+      userMessage: query,
+      allowedProjectIds,
+      includeMemories,
+      includeSkills: !!bot && includeSkills,
+    },
+  };
+}
+
+export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories")(function* (
+  cp: BotvisControlPlane,
+  threadId: string,
+  query: string,
+) {
+  const projects = yield* Effect.serviceOption(ProjectStoreV2);
+  const threads = yield* Effect.serviceOption(ThreadManagementService);
+  const target = yield* resolveBotvisThreadTarget(cp, threadId, null, projects, threads);
+  if (target.kind === "none" || !query.trim()) return [];
+  // A Bot conversation can temporarily run a delegated task with stricter memory settings.
+  let messageId: string | undefined;
+  if (target.kind === "bot" && target.conversation && Option.isSome(threads)) {
+    const id = ThreadId.make(threadId);
+    const shell = yield* threads.value.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
+    if (!shell) return [];
+    if (shell.activeRunId) {
+      const records = yield* threads.value
+        .getThreadRecords(id, ["runs"], { runIds: [shell.activeRunId] })
+        .pipe(Effect.orElseSucceed(() => null));
+      messageId = records?.runs.find((run) => run.id === shell.activeRunId)?.userMessageId;
+      if (!messageId) return [];
+    }
+  }
+  const input =
+    target.kind === "bot"
+      ? resolveBotMemoryScope(cp, target, query, messageId).scope
+      : {
+          bot: makeSyntheticProjectThreadBot(),
+          projectId: target.project?.id,
+          userMessage: query,
+          allowedProjectIds: new Set(target.project ? [target.project.id] : []),
+        };
+  return cp.contextAssembler.search(input);
+});
 
 /**
  * Resolves turn context for Botvis Bot threads and Project View threads.
@@ -621,10 +739,8 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
 
   if (target.kind === "bot") {
     const activeProjects = allProjects.filter((p) => p.status === "active");
-    const managedProjects = target.bot
-      ? cp.store.resolveBotManagedProjects(target.bot)
-      : activeProjects;
-    const hintProjects = extractProjectHintsFromText(input.text, allBots, activeProjects);
+    const { scope, scheduled, ambiguousProject, captureProjectId, managedProjects, hintProjects } =
+      resolveBotMemoryScope(cp, target, input.text, String(input.messageId));
     const mentionedBots = extractBotHintsFromText(
       input.text,
       allBots,
@@ -633,31 +749,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     );
     const botSchedules = target.bot ? cp.store.schedules.listSchedules(target.bot.id) : [];
     const mentionedSchedules = extractScheduleHintsFromText(input.text, botSchedules);
-    const activeProjectId =
-      target.project?.id ??
-      target.conversation?.projectId ??
-      (hintProjects.length === 1 ? hintProjects[0]!.id : null) ??
-      (managedProjects.length === 1 ? managedProjects[0]!.id : null);
-
-    const assembledBot = target.bot ?? makeSyntheticProjectThreadBot();
-    const rawAssembled = cp.contextAssembler.assemble({
-      bot: assembledBot,
-      projectId: activeProjectId,
-      conversationId: target.conversation?.id ?? null,
-      userMessage: input.text,
-      includeMemories: true,
-      includeSkills: target.bot !== null,
-    });
-    const assembled: AssembledBotContext = target.bot
-      ? rawAssembled
-      : { ...rawAssembled, botMemories: [], skills: [] };
-
-    const proposalIds = tryCreateGlobalMemoryProposal(cp, {
-      turnInput: input,
-      botId: target.bot?.id ?? target.conversation?.botId ?? "global",
-      conversationId: target.conversation?.id ?? null,
-      projectId: activeProjectId,
-    });
+    const activeProjectId = scope.projectId;
+    const proposalIds =
+      scheduled || ambiguousProject
+        ? []
+        : recordTurnMemory(cp, input, target.bot, scope.conversationId, captureProjectId);
+    const rendered = cp.contextAssembler.assembleForTurn(scope);
+    const assembled = rendered.context;
 
     persistAndBroadcastTurnEnrichment(cp, {
       threadId,
@@ -680,11 +778,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       stableSections.push(baseGuidance);
     }
 
+    if (rendered.stableText) stableSections.push(rendered.stableText);
     const dynamicSections: string[] = [];
-    const formattedMemory = formatAssembledContextPrompt(assembled, { maxChars: 6000 }).trim();
-    if (formattedMemory) {
-      dynamicSections.push(formattedMemory);
-    }
+    if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
     const activeHints = hintProjects.filter((p) => p.status === "active").slice(0, 5);
     if (activeHints.length > 0) {
       const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
@@ -702,15 +798,14 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const stableText = stableSections.join("\n\n");
     const dynamicText = dynamicSections.join("\n\n");
     const text = [stableText, dynamicText].filter((s) => s.length > 0).join("\n\n");
-    if (!text) {
-      return { text: "" };
-    }
+    if (!text && !input.deliveredMarker) return { text: "" };
 
     const marker = composeMarker(stableText, dynamicText);
     const update = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
     return {
       text,
       marker,
+      ...memoryOverflowNotice(rendered.permanentOverflow),
       ...(update !== undefined ? { update } : {}),
     };
   }
@@ -723,26 +818,16 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   );
   const mentionedBots = extractBotHintsFromText(input.text, allBots, activeProjects);
 
-  const rawAssembled = cp.contextAssembler.assemble({
+  const proposalIds = recordTurnMemory(cp, input, null, null, activeProjectId);
+  const rendered = cp.contextAssembler.assembleForTurn({
     bot: makeSyntheticProjectThreadBot(),
     projectId: activeProjectId,
     userMessage: input.text,
-    includeMemories: true,
     includeSkills: false,
+    maxChars: 3000,
+    allowedProjectIds: new Set(activeProjectId ? [activeProjectId] : []),
   });
-  const assembled: AssembledBotContext = {
-    ...rawAssembled,
-    botId: "",
-    botMemories: [],
-    skills: [],
-  };
-
-  const proposalIds = tryCreateGlobalMemoryProposal(cp, {
-    turnInput: input,
-    botId: "global",
-    conversationId: null,
-    projectId: activeProjectId,
-  });
+  const assembled = rendered.context;
 
   persistAndBroadcastTurnEnrichment(cp, {
     threadId,
@@ -755,17 +840,15 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     proposalIds,
   });
 
-  const stableText = buildProjectViewBasePrompt({
+  const baseText = buildProjectViewBasePrompt({
     project: target.project,
     projectId: target.projectId,
     workspaceRoot: target.workspaceRoot,
   });
 
+  const stableText = [baseText, rendered.stableText].filter(Boolean).join("\n\n");
   const dynamicSections: string[] = [];
-  const formattedMemory = formatAssembledContextPrompt(assembled, { maxChars: 3000 }).trim();
-  if (formattedMemory) {
-    dynamicSections.push(formattedMemory);
-  }
+  if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
   const activeHints = hintProjects.slice(0, 5);
   if (activeHints.length > 0) {
     const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
@@ -783,6 +866,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   return {
     text,
     marker,
+    ...memoryOverflowNotice(rendered.permanentOverflow),
     ...(update !== undefined ? { update } : {}),
   };
 });

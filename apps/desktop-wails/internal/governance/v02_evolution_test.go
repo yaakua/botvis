@@ -64,9 +64,10 @@ func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 
 	// 1. Silent auto-record of a routine low-risk fact.
 	mem1, prop1, err := svc.AutoRecordRoutineMemory(ctx, bot, domain.SaveMemoryInput{
-		Scope:    "bot",
-		Category: "preference",
-		Content:  "Always use pnpm for JavaScript repositories",
+		Scope:      "bot",
+		Category:   "preference",
+		RecallMode: "on_demand",
+		Content:    "Always use pnpm for JavaScript repositories",
 	})
 	if err != nil || mem1 == nil || prop1 != nil {
 		t.Fatalf("expected silent auto-record without proposal, got mem=%+v prop=%+v err=%v", mem1, prop1, err)
@@ -95,7 +96,7 @@ func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 	if err != nil || resUpd.Memory == nil {
 		t.Fatalf("ResolveMemoryProposal accept failed: %+v err=%v", resUpd, err)
 	}
-	if resUpd.Memory.SupersedesMemoryID == nil || *resUpd.Memory.SupersedesMemoryID != mem1.ID {
+	if resUpd.Memory.SupersedesMemoryID == nil || *resUpd.Memory.SupersedesMemoryID != mem1.ID || resUpd.Memory.RecallMode != "on_demand" {
 		t.Fatalf("expected supersedesMemoryId=%s, got %+v", mem1.ID, resUpd.Memory)
 	}
 	activeMems, err := svc.ListMemories(ctx, domain.MemoryFilter{BotID: "bot-evo", Scope: "bot", Status: "active"})
@@ -253,6 +254,85 @@ func TestContextAssemblerPrecedenceAndThreeTierConflicts(t *testing.T) {
 	}
 	if !assembledHR.BlockedByHighRiskConflict {
 		t.Fatalf("expected BlockedByHighRiskConflict=true, conflicts=%+v", assembledHR.Conflicts)
+	}
+}
+
+func TestMemoryRecallIgnoresUnrelatedFactsAndRetainsRules(t *testing.T) {
+	ctx := context.Background()
+	_, svc, _ := setupV02GovernanceEnv(t)
+	for _, entry := range []domain.SaveMemoryInput{
+		{Category: "preference", Content: "Prefer concise replies"},
+		{Category: "constraint", Content: "Do not edit release notes"},
+		{Category: "constraint", Content: "Never delete backups", UserLocked: true, RecallMode: "on_demand"},
+		{Category: "fact", Content: "Old reminder", UserLocked: true, RecallMode: "on_demand"},
+		{Category: "fact", UserLocked: true, Content: "Locked fact"},
+		{Category: "fact", Content: "缓存目录设在临时盘"},
+		{Category: "lesson", Content: "Use sandbox for Stripe integration"},
+		{Category: "fact", Content: "Other context", ConversationID: new("other"), Scope: "conversation", RecallMode: "always"},
+	} {
+		entry.BotID = "bot-evo"
+		if _, err := svc.SaveMemory(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ message, match string }{
+		{"", ""},
+		{"where are the docs?", ""},
+		{"如何清理缓存？", "缓存目录设在临时盘"},
+		{"check STRIPE logs", "Use sandbox for Stripe integration"},
+	} {
+		assembled, err := svc.AssembleBotContext(ctx, "bot-evo", domain.AssembleContextInput{
+			ConversationID: new("current"),
+			UserMessage:    tc.message,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(assembled.BotMemories) == 0 || assembled.BotMemories[0].Content != "Never delete backups" {
+			t.Fatalf("locked constraint must come first: %+v", assembled.BotMemories)
+		}
+		want := map[string]bool{"Prefer concise replies": true, "Do not edit release notes": true, "Locked fact": true, "Never delete backups": true}
+		if tc.match != "" {
+			want[tc.match] = true
+		}
+		for _, m := range assembled.BotMemories {
+			if !want[m.Content] {
+				t.Fatalf("unexpected memory %q for %q", m.Content, tc.message)
+			}
+			delete(want, m.Content)
+		}
+		if len(want) != 0 || len(assembled.ConversationMemories) != 0 {
+			t.Fatalf("missing memories %v or mismatched conversation for %q: %+v", want, tc.message, assembled)
+		}
+	}
+	for _, suffix := range []string{"A", "B", "C", "D", "E", strings.Repeat("长", 1400)} {
+		if _, err := svc.SaveMemory(ctx, domain.SaveMemoryInput{BotID: "bot-evo", Content: "Billing " + suffix}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limited, err := svc.AssembleBotContext(ctx, "bot-evo", domain.AssembleContextInput{UserMessage: "Billing"})
+	if err != nil || len(limited.BotMemories) != 8 {
+		t.Fatalf("expected four always and four relevant memories, got %d, err=%v", len(limited.BotMemories), err)
+	}
+	for _, m := range limited.BotMemories {
+		if strings.Contains(m.Content, "长") {
+			t.Fatal("oversized memory displaced a matching short fact")
+		}
+	}
+	for _, word := range []string{"甲", "乙"} {
+		_, err := svc.SaveMemory(ctx, domain.SaveMemoryInput{
+			BotID: "bot-evo", Scope: "conversation", ConversationID: new("current"),
+			Content: "路线图" + strings.Repeat(word, 700),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	scoped, err := svc.AssembleBotContext(ctx, "bot-evo", domain.AssembleContextInput{
+		ConversationID: new("current"), UserMessage: "路线图",
+	})
+	if err != nil || len(scoped.ConversationMemories) != 1 {
+		t.Fatalf("expected one matching conversation memory within budget, got %d, err=%v", len(scoped.ConversationMemories), err)
 	}
 }
 

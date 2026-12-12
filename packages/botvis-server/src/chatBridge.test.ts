@@ -2914,6 +2914,7 @@ describe("Botvis chatBridge", () => {
 
           const completionResponseText = [
             "Here are the recommended quick commands and choices:",
+            "经验教训：更新 uptime 脚本后需要重载监控配置。",
             "```botvis-quick-command",
             JSON.stringify({
               reason: "Useful scripts",
@@ -3053,6 +3054,16 @@ describe("Botvis chatBridge", () => {
           expect(enrichments[0]?.messageId).toBe(String(assistantHostMsgId));
           expect(enrichments[0]?.choiceCard?.question).toBe("Proceed with release?");
           expect(enrichments[0]?.quickCommandProposal?.items[0]?.name).toBe("Host Check");
+          const suggestions = cp.store.governance.listMemoryProposals({ botId: bot.id });
+          expect(suggestions).toMatchObject([
+            {
+              status: "pending",
+              category: "lesson",
+              proposedContent: "更新 uptime 脚本后需要重载监控配置。",
+            },
+          ]);
+          expect(enrichments[0]?.memoryProposalIds).toEqual([suggestions[0]!.id]);
+          expect(cp.store.governance.listBotMemories({ botId: bot.id })).toHaveLength(0);
           expect(cp.store.quickCommands.listProposals({ threadId: String(threadId) })).toHaveLength(
             1,
           );
@@ -3325,6 +3336,7 @@ describe("Botvis chatBridge", () => {
         const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-task-watch-"));
         const cp = new BotvisControlPlane({ dataDir: tmpDir });
         try {
+          const bot = cp.store.saveBot({ id: "task-owner", name: "Owner", enabled: true });
           const parentTask = cp.store.inbox.createTask({
             title: "Parent portfolio task",
             scope: "portfolio",
@@ -3333,6 +3345,7 @@ describe("Botvis chatBridge", () => {
           });
           const task = cp.store.inbox.createTask({
             title: "Dispatched project task",
+            assignedBotId: bot.id,
             scope: "project",
             parentTaskId: parentTask.id,
             source: "chat",
@@ -3371,7 +3384,7 @@ describe("Botvis chatBridge", () => {
                     id: MessageId.make("msg:task-watch-a1"),
                     role: "assistant",
                     runId: run1Id,
-                    text: "Implemented requested change.",
+                    text: "Verified fact: Local caches expire after one hour.",
                     streaming: false,
                   },
                 ],
@@ -3429,8 +3442,18 @@ describe("Botvis chatBridge", () => {
           yield* Deferred.await(run1DoneSeen);
           const afterRun1 = cp.store.inbox.getTask(task.id);
           expect(afterRun1?.status).toBe("done");
-          expect(afterRun1?.metadata?.resultSummary).toBe("Implemented requested change.");
+          expect(afterRun1?.metadata?.resultSummary).toBe(
+            "Verified fact: Local caches expire after one hour.",
+          );
           expect(cp.store.inbox.getTask(parentTask.id)?.status).toBe("done");
+          expect(cp.store.governance.listMemoryProposals({ botId: bot.id })).toMatchObject([
+            {
+              status: "pending",
+              category: "fact",
+              taskId: task.id,
+              proposedContent: "Local caches expire after one hour.",
+            },
+          ]);
 
           // Follow-up turn in Project View reopens the task and syncs cancellation
           yield* Queue.offer(eventQueue, {

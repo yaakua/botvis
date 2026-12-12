@@ -17,6 +17,8 @@ import (
 
 const currentSchemaVersion = 2
 
+const memoryRecallColumn = "recall_mode TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))"
+
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
@@ -365,6 +367,7 @@ CREATE TABLE IF NOT EXISTS bot_memories (
   task_id TEXT,
   conversation_id TEXT,
   category TEXT NOT NULL DEFAULT 'fact',
+  ` + memoryRecallColumn + `,
   summary TEXT NOT NULL DEFAULT '',
   source_ref TEXT NOT NULL,
   content_ref TEXT NOT NULL,
@@ -878,6 +881,15 @@ func migrate(ctx context.Context, db *sql.DB, dbPath, assetsDir, backupsDir stri
 	if existingVer > 0 && existingVer < 2 {
 		if err := migrateV1ToV2(ctx, db); err != nil {
 			return fmt.Errorf("migrate v1->v2: %w", err)
+		}
+	}
+
+	// The desktop and Node share this table but maintain different schema versions.
+	if hasMode, err := tableHasColumn(ctx, db, "bot_memories", "recall_mode"); err != nil {
+		return err
+	} else if !hasMode {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE bot_memories ADD COLUMN "+memoryRecallColumn); err != nil {
+			return fmt.Errorf("add memory recall mode: %w", err)
 		}
 	}
 

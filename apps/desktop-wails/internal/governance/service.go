@@ -743,10 +743,7 @@ func (s *Service) ListMemories(ctx context.Context, filter domain.MemoryFilter) 
 		clauses = append(clauses, "("+strings.Join(visible, " OR ")+")")
 	}
 
-	q := `SELECT id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
-		source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id,
-		created_at, updated_at
-		FROM bot_memories`
+	q := store.SelectBotMemories
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
@@ -760,7 +757,7 @@ func (s *Service) ListMemories(ctx context.Context, filter domain.MemoryFilter) 
 
 	out := []domain.BotMemoryEntry{}
 	for rows.Next() {
-		m, err := scanBotMemory(rows)
+		m, err := store.ScanBotMemory(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -849,6 +846,7 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 		TaskID:             input.TaskID,
 		ConversationID:     input.ConversationID,
 		Category:           category,
+		RecallMode:         input.RecallMode.OrAuto(),
 		Summary:            summary,
 		SourceRef:          sourceRef,
 		ContentRef:         contentRef,
@@ -865,9 +863,10 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 	err := s.st.InTx(ctx, func(tx *sql.Tx) error {
 		var existingID string
 		var existingLocked int
+		var existingMode domain.RecallMode
 		lockErr := tx.QueryRowContext(
 			ctx,
-			`SELECT id, user_locked FROM bot_memories
+			`SELECT id, user_locked, recall_mode FROM bot_memories
 			 WHERE bot_id = ? AND scope = ?
 			   AND COALESCE(project_id, '') = COALESCE(?, '')
 			   AND COALESCE(task_id, '') = COALESCE(?, '')
@@ -876,12 +875,15 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 			 LIMIT 1`,
 			entry.BotID, entry.Scope, nullStrPtr(entry.ProjectID), nullStrPtr(entry.TaskID),
 			nullStrPtr(entry.ConversationID), entry.ContentRef,
-		).Scan(&existingID, &existingLocked)
+		).Scan(&existingID, &existingLocked, &existingMode)
 		if lockErr == nil {
 			if existingLocked == 1 && createdBy != "user" && createdBy != defaultUserID && createdBy != "proposal_accepted" {
 				return domain.NewForbiddenError("bot memory %q is userLocked and cannot be overwritten automatically", existingID)
 			}
 			entry.ID = existingID
+			if input.RecallMode == "" {
+				entry.RecallMode = existingMode
+			}
 		} else if !errors.Is(lockErr, sql.ErrNoRows) {
 			return lockErr
 		}
@@ -891,13 +893,14 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 		}
 		var appendErr error
 		ev, appendErr = s.st.Events().AppendTx(ctx, tx, "memory", entry.ID, "memory.saved", map[string]any{
-			"botId":     entry.BotID,
-			"scope":     entry.Scope,
-			"category":  entry.Category,
-			"status":    entry.Status,
-			"projectId": entry.ProjectID,
-			"taskId":    entry.TaskID,
-			"sourceRef": entry.SourceRef,
+			"botId":      entry.BotID,
+			"scope":      entry.Scope,
+			"category":   entry.Category,
+			"recallMode": entry.RecallMode,
+			"status":     entry.Status,
+			"projectId":  entry.ProjectID,
+			"taskId":     entry.TaskID,
+			"sourceRef":  entry.SourceRef,
 		}, nowTS)
 		return appendErr
 	})
@@ -1894,13 +1897,14 @@ func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m domain.BotMemoryEntry)
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO bot_memories (
-			id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
+			id, bot_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
 			source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			scope = excluded.scope,
 			category = excluded.category,
+			recall_mode = excluded.recall_mode,
 			summary = excluded.summary,
 			source_ref = excluded.source_ref,
 			content_ref = excluded.content_ref,
@@ -1910,7 +1914,7 @@ func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m domain.BotMemoryEntry)
 			supersedes_memory_id = excluded.supersedes_memory_id,
 			updated_at = excluded.updated_at`,
 		m.ID, m.BotID, m.Scope, nullStrPtr(m.ProjectID), nullStrPtr(m.TaskID),
-		nullStrPtr(m.ConversationID), category, m.Summary, m.SourceRef, m.ContentRef, content,
+		nullStrPtr(m.ConversationID), category, m.RecallMode.OrAuto(), m.Summary, m.SourceRef, m.ContentRef, content,
 		createdBy, boolInt(m.UserLocked), status, nullStrPtr(m.SupersedesMemoryID),
 		m.CreatedAt, m.UpdatedAt,
 	)
@@ -2849,37 +2853,6 @@ func scanAuditRecord(row rowScanner) (domain.AuditRecord, error) {
 		_ = json.Unmarshal([]byte(toolsRaw.String), &r.ToolCalls)
 	}
 	return r, nil
-}
-
-func scanBotMemory(row rowScanner) (domain.BotMemoryEntry, error) {
-	var m domain.BotMemoryEntry
-	var projID, taskID, convID, content, createdBy, supID sql.NullString
-	var locked int
-	if err := row.Scan(
-		&m.ID, &m.BotID, &m.Scope, &projID, &taskID, &convID, &m.Category, &m.Summary,
-		&m.SourceRef, &m.ContentRef, &content, &createdBy, &locked, &m.Status, &supID,
-		&m.CreatedAt, &m.UpdatedAt,
-	); err != nil {
-		return domain.BotMemoryEntry{}, err
-	}
-	m.ProjectID = scanNullStr(projID)
-	m.TaskID = scanNullStr(taskID)
-	m.ConversationID = scanNullStr(convID)
-	m.SupersedesMemoryID = scanNullStr(supID)
-	if content.Valid {
-		m.Content = content.String
-	}
-	if createdBy.Valid {
-		m.CreatedBy = createdBy.String
-	}
-	if m.Category == "" {
-		m.Category = "fact"
-	}
-	if m.Status == "" {
-		m.Status = "active"
-	}
-	m.UserLocked = locked == 1
-	return m, nil
 }
 
 func scanTask(row rowScanner) (domain.Task, error) {

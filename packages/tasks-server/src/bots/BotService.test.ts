@@ -456,6 +456,10 @@ it.effect("only a person's message that starts with remember and a colon saves m
       yield* bots.context(turn(botThread, "remember the deploy failing yesterday?"));
       yield* bots.context(turn(botThread, "Remember: agent fact", "agent"));
       yield* bots.context(turn(botThread, "Remember: system fact", "system"));
+      yield* bots.context({
+        ...turn(botThread, "Remember: scheduled fact", "user"),
+        messageId: MessageId.make("scheduled-task-message:weekly-report"),
+      });
       assert.deepStrictEqual(yield* saved, []);
       yield* bots.context(turn(botThread, "remember: user likes tea"));
       assert.deepStrictEqual(yield* saved, ["user likes tea"]);
@@ -872,9 +876,12 @@ const seedMemory = (
 /** Ten entries for the working project and global, about 2000 characters each for most. */
 const overfill = Effect.gen(function* () {
   yield* seedBot;
-  yield* seedMemory("user-fact", "The user prefers short answers", { minute: 0, owner: "user" });
+  yield* seedMemory("user-fact", "The user prefers short answers", { minute: 49, owner: "user" });
   for (let index = 10; index < 18; index += 1)
-    yield* seedMemory(`big-${index}`, `${index} `.repeat(633).trim(), { minute: index });
+    yield* seedMemory(`big-${index}`, `${index} `.repeat(649).trim(), {
+      minute: index,
+      owner: "user",
+    });
   yield* seedMemory("global-fact", "A small global fact", { minute: 50, projectId: null });
   yield* seedMemory("elsewhere", "Another project's fact", {
     minute: 51,
@@ -897,11 +904,8 @@ it.effect("the snapshot says how much memory it shows, the user's entries first"
       const line = dataLine(text, "upcomputer_bot");
       const shown: ReadonlyArray<{ id: string; owner: string }> = JSON.parse(line);
       assert.isAtMost(line.length, BOT_MEMORY_CONTEXT_BUDGET);
-      // One memory: an entry filed under another project before counts like any other.
       assert.deepStrictEqual(ids(shown), [
         "user-fact",
-        "elsewhere",
-        "global-fact",
         "big-17",
         "big-16",
         "big-15",
@@ -911,10 +915,60 @@ it.effect("the snapshot says how much memory it shows, the user's entries first"
       assert.deepStrictEqual(shown[0], { ...shown[0]!, owner: "user" });
       assert.include(
         text,
-        `Showing 8 of 11 memories (${line.length} of ${BOT_MEMORY_CONTEXT_BUDGET} characters). The rest is available through bot_memory.`,
+        `Showing 6 of 11 memories (${line.length} of ${BOT_MEMORY_CONTEXT_BUDGET} characters). The rest is available through bot_memory.`,
       );
       // The bot page marks entries with the same selection.
       assert.deepStrictEqual(ids(botMemoryContext(yield* bots.memory(botId)).selected), ids(shown));
+    }),
+  ),
+);
+
+it.effect("only relevant bot notes enter snapshots and updates, within both limits", () =>
+  runRecorded(() =>
+    Effect.gen(function* () {
+      const bots = yield* BotService;
+      yield* seedBot;
+      yield* seedMemory("user", "Use short answers", { minute: 0, owner: "user" });
+      for (let index = 1; index <= 6; index += 1) {
+        yield* seedMemory(`release-${index}`, `Release note ${index}`, { minute: index });
+        yield* seedMemory(`backup-${index}`, `Backup ${"details ".repeat(60)}${index}`, {
+          minute: index,
+        });
+      }
+      yield* seedMemory("large", "Release ".repeat(220), { minute: 8 });
+      const first = yield* bots.context(turn(botThread, "如何部署？"));
+      const firstSnapshot = JSON.parse(dataLine(first.text, "upcomputer_bot"));
+      assert.deepStrictEqual(ids(firstSnapshot), [
+        "user",
+        "release-6",
+        "release-5",
+        "release-4",
+        "release-3",
+      ]);
+      const followUp = (query: string, marker: string) =>
+        bots.context({ ...turn(botThread, query), deliveredMarker: marker });
+      yield* bots.remember(
+        {
+          agentId: botId,
+          id: "auth",
+          projectId: project,
+          text: "Login via SSO",
+          source: "chat:bot",
+        },
+        "bot",
+      );
+      const unchanged = yield* followUp("release", first.marker!);
+      assert.equal(unchanged.update, "");
+      const next = yield* followUp("backup", unchanged.marker!);
+      const changes = JSON.parse(dataLine(next.update!, "memory_update"));
+      assert.deepStrictEqual(ids(changes.updated), ["backup-6", "backup-5"]);
+      assert.isAtMost(JSON.stringify(changes.updated).length, 1400);
+      assert.notInclude(next.update!, "Login via SSO");
+      yield* bots.forget(botId, "backup-6", "bot");
+      const forgotten = yield* followUp("backup", next.marker!);
+      const delta = JSON.parse(dataLine(forgotten.update!, "memory_update"));
+      assert.deepStrictEqual(delta.removed, ["backup-6"]);
+      assert.deepStrictEqual(ids(delta.updated), ["backup-4"]);
     }),
   ),
 );
@@ -937,7 +991,7 @@ it.effect("an entry the budget left out reaches the model once it fits", () =>
         JSON.parse(dataLine(second.update!, "memory_update"));
       assert.deepStrictEqual(changes.removed, ["big-17"]);
       assert.deepStrictEqual(ids(changes.updated), ["big-12"]);
-      assert.include(second.update!, "A fresh snapshot would now show 8 of 10 memories");
+      assert.include(second.update!, "A fresh snapshot would now show 6 of 10 memories");
       yield* TestClock.adjust("1 second");
       const third = yield* bots.context({
         ...turn(botThread, "Again"),
@@ -968,6 +1022,13 @@ it.effect("bot_memory pages are bounded and cover every entry once", () =>
       }
       assert.isAbove(pages, 1);
       assert.deepStrictEqual(seen, ids(botMemoryContext(yield* bots.memory(botId)).entries));
+      const matches = yield* bots.memoryPage(botId, 0, "fact");
+      assert.equal(matches.total, 22);
+      assert.equal(matches.inContext, 4);
+      assert.includeMembers(ids(matches.entries), ["elsewhere", "global-fact"]);
+      assert.deepStrictEqual(ids((yield* bots.memoryPage(botId, 0, "short")).entries), [
+        "user-fact",
+      ]);
       const first = yield* bots.memoryPage(botId, 0);
       assert.deepStrictEqual(
         first.entries.filter((entry) => entry.inContext).map((entry) => entry.id),

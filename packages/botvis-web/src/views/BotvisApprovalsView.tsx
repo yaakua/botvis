@@ -18,6 +18,7 @@ import type {
   AuditRecord,
   BackupBundle,
   BotMemoryEntry,
+  BotMemoryRecallMode,
   BotMemoryScope,
   RestoreReport,
   RiskLevel,
@@ -39,6 +40,7 @@ import { Textarea } from "~/components/ui/textarea";
 import type { ProjectionsRebuildResponse } from "../api.ts";
 import { BotvisLanguageSettingCard } from "../components/BotvisLanguageSettingCard.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import { MemoryRecallBadge, MemoryRecallField } from "../components/MemoryRecall.tsx";
 import { ApprovalStatusBadge, RiskLevelBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
@@ -89,6 +91,7 @@ export function BotvisApprovalsAndOpsContent({
   const [memoryContentRef, setMemoryContentRef] = useState("");
   const [memoryContent, setMemoryContent] = useState("");
   const [memoryLocked, setMemoryLocked] = useState(false);
+  const [memoryRecallMode, setMemoryRecallMode] = useState<BotMemoryRecallMode>("auto");
 
   const [rebuildResult, setRebuildResult] = useState<ProjectionsRebuildResponse | null>(null);
   const [exportedBundle, setExportedBundle] = useState<BackupBundle | null>(null);
@@ -151,12 +154,13 @@ export function BotvisApprovalsAndOpsContent({
         contentRef: memoryContentRef.trim() || `inline:${Date.now()}`,
         content: memoryContent.trim() || undefined,
         userLocked: memoryLocked,
+        recallMode: memoryRecallMode,
       });
       setMemoryContentRef("");
       setMemoryContent("");
       setMemoryLocked(false);
+      setMemoryRecallMode("auto");
       bumpBotvisEventVersion();
-      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save bot memory entry");
     } finally {
@@ -657,6 +661,13 @@ export function BotvisApprovalsAndOpsContent({
                 />
               </label>
 
+              <div className="sm:col-span-3">
+                <MemoryRecallField
+                  value={memoryRecallMode}
+                  onChange={setMemoryRecallMode}
+                  userLocked={memoryLocked}
+                />
+              </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 sm:col-span-3">
                 <div className="flex items-center gap-2 text-muted-foreground">
                   <Switch
@@ -737,6 +748,7 @@ export function BotvisApprovalsAndOpsContent({
                         <span className="rounded border border-border bg-card px-1.5 py-px font-mono text-[10.5px] text-foreground">
                           {formatMemoryScope(entry.scope)}
                         </span>
+                        <MemoryRecallBadge entry={entry} />
                         <span className="font-mono text-[11px] font-medium text-foreground">
                           {entry.botId} · {entry.contentRef}
                         </span>

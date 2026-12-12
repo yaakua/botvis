@@ -91,11 +91,12 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       backupsDir: layout.backupsDir,
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(4);
+    expect(store.database.getSchemaVersion()).toBe(5);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
     expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
     expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
     expect(store.governance.getBotMemory("mem_v1")?.botId).toBe("bot_1");
+    expect(store.governance.getBotMemory("mem_v1")?.recallMode).toBe("auto");
 
     // Upgraded DB preserves v1 'global' memory and now accepts 'bot' scope as alias
     const memV2 = store.governance.saveBotMemory({
@@ -104,6 +105,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       sourceRef: "manual",
       contentRef: "inline:v2",
       content: "Use pnpm across all projects",
+      recallMode: "on_demand",
       createdBy: "user",
     });
     const botLevelMemories = store.governance.listBotMemories({ botId: "bot_1", scope: "bot" });
@@ -130,7 +132,15 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     const readBack = mirror.readAllMirroredAssets();
     expect(readBack.bots.map((b) => b.id)).toEqual(["bot_1"]);
     expect(readBack.memories.map((m) => m.id)).toEqual([memV2.id]);
+    expect(readBack.memories[0]?.recallMode).toBe("on_demand");
     expect(readBack.skills.map((s) => s.id)).toEqual([skill.id]);
+    store.governance.updateBotMemory(memV2.id, { summary: "Preferred package manager" });
+    expect(store.governance.getBotMemory(memV2.id)?.recallMode).toBe("on_demand");
+    store.governance.updateBotMemory(memV2.id, { recallMode: "always" });
+    const restored = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    restored.importMigrationBundle(store.exportMigrationBundle(layout.dataDir), new Set());
+    expect(restored.governance.getBotMemory(memV2.id)?.recallMode).toBe("always");
+    restored.close();
     store.close();
   });
 
@@ -158,6 +168,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(first.recorded).not.toBeNull();
     expect(first.recorded?.createdBy).toBe("bot_auto");
     expect(first.proposal).toBeNull();
+    store.governance.updateBotMemory(first.recorded!.id, { recallMode: "on_demand" });
 
     // Plaintext secret is still rejected during auto-record
     expect(() =>
@@ -174,11 +185,20 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       botId: bot.id,
       scope: "bot",
       content: "Switch to pnpm across all web repos",
+      sourceRef: "turn:change-manager",
       memoryPolicy: bot.memoryPolicy,
     });
     expect(conflicting.recorded).toBeNull();
     expect(conflicting.proposal?.action).toBe("update");
     expect(conflicting.proposal?.targetMemoryId).toBe(first.recorded!.id);
+    const replay = () =>
+      store.governance.autoRecordRoutineMemory({
+        botId: bot.id,
+        scope: "bot",
+        content: "Switch to pnpm across all web repos",
+        sourceRef: "turn:change-manager",
+      });
+    expect(replay()).toEqual({ recorded: null, proposal: null });
 
     const resolvedUpdate = store.governance.resolveMemoryProposal(conflicting.proposal!.id, {
       decision: "edit",
@@ -186,6 +206,9 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     });
     expect(resolvedUpdate.proposal.status).toBe("edited");
     expect(resolvedUpdate.memory?.content).toBe("Always use pnpm v10 for all web repos");
+    expect(resolvedUpdate.memory?.recallMode).toBe("on_demand");
+    expect(resolvedUpdate.memory?.summary).toBe(resolvedUpdate.memory?.content);
+    expect(replay()).toEqual({ recorded: null, proposal: null });
     expect(store.governance.getBotMemory(first.recorded!.id)?.status).toBe("superseded");
 
     // 3. promote_memory (project -> bot) & promote_to_skill & forget
@@ -232,6 +255,97 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     const forgotten = store.governance.resolveMemoryProposal(forgetProp.id, { decision: "accept" });
     expect(forgotten.memory?.status).toBe("forgotten");
 
+    store.close();
+  });
+
+  it("deduplicates routine facts per scope and never replays forgotten or rejected writes", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const governance = store.governance;
+    const first = {
+      scope: "project",
+      projectId: "web",
+      botId: "a",
+      content: "Use pnpm.",
+      sourceRef: "message:1",
+    } as const;
+    const memory = governance.autoRecordRoutineMemory(first).recorded!;
+    const noChange = { recorded: null, proposal: null };
+    expect(governance.autoRecordRoutineMemory({ ...first, content: "Use npm" })).toEqual(noChange);
+    expect(
+      governance.autoRecordRoutineMemory({
+        ...first,
+        content: "  use   PNPM。 ",
+        sourceRef: "message:2",
+      }),
+    ).toEqual(noChange);
+    expect(
+      governance.autoRecordRoutineMemory({ ...first, projectId: "api" }).recorded,
+    ).toBeTruthy();
+    governance.updateBotMemory(memory.id, { userLocked: true });
+    const change = {
+      ...first,
+      content: "Use npm",
+      sourceRef: "message:3",
+      memoryPolicy: { confirmOnConflictUpdate: false },
+    };
+    const pending = governance.autoRecordRoutineMemory(change).proposal!;
+    expect(pending.targetMemoryId).toBe(memory.id);
+    expect(
+      governance.autoRecordRoutineMemory({
+        ...change,
+        sourceRef: "message:3b",
+        content: "Use  NPM!",
+      }),
+    ).toEqual(noChange);
+    governance.resolveMemoryProposal(pending.id, { decision: "reject" });
+    const stale = governance.autoRecordRoutineMemory({ ...change, sourceRef: "message:3c" });
+    governance.updateBotMemory(memory.id, { status: "forgotten" });
+    expect(() =>
+      governance.resolveMemoryProposal(stale.proposal!.id, { decision: "accept" }),
+    ).toThrow(/no longer active/);
+    expect(governance.autoRecordRoutineMemory(change)).toEqual(noChange);
+    expect(governance.autoRecordRoutineMemory(first)).toEqual(noChange);
+    expect(
+      governance.autoRecordRoutineMemory({ ...first, sourceRef: "message:4" }).recorded,
+    ).toBeTruthy();
+    const task = { ...first, scope: "task", taskId: "task-1" } as const;
+    const original = governance.autoRecordRoutineMemory(task).recorded!;
+    const conflict = { ...task, content: "Use npm", sourceRef: "message:3" };
+    const proposal = governance.autoRecordRoutineMemory(conflict).proposal!;
+    const accepted = governance.resolveMemoryProposal(proposal.id, { decision: "accept" });
+    expect(accepted.memory).toMatchObject({
+      scope: "task",
+      projectId: task.projectId,
+      taskId: task.taskId,
+      supersedesMemoryId: original.id,
+    });
+    expect(governance.autoRecordRoutineMemory(conflict)).toEqual(noChange);
+    store.close();
+  });
+
+  it("supersedes an auto-recorded preference atomically when confirmation is disabled", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const governance = store.governance;
+    const input = {
+      botId: "a",
+      scope: "bot",
+      content: "Use Vitest",
+      memoryPolicy: { confirmOnConflictUpdate: false },
+    } as const;
+    const first = governance.autoRecordRoutineMemory(input).recorded!;
+    governance.updateBotMemory(first.id, { recallMode: "always" });
+    expect(() =>
+      governance.autoRecordRoutineMemory({
+        ...input,
+        content: "Use Jest",
+        summary: "Use token sk-ant-api03-1234567890abcdefghijklmnop",
+      }),
+    ).toThrow(PlaintextSecretError);
+    expect(governance.getBotMemory(first.id)?.status).toBe("active");
+    const update = governance.autoRecordRoutineMemory({ ...input, content: "Use Jest" });
+    expect(update.recorded?.supersedesMemoryId).toBe(first.id);
+    expect(update.recorded?.recallMode).toBe("always");
+    expect(governance.getBotMemory(first.id)?.status).toBe("superseded");
     store.close();
   });
 

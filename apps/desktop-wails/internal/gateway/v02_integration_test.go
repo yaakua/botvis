@@ -88,6 +88,43 @@ func newRealTestGateway(t *testing.T) (*Server, *store.Store, string) {
 	return srv, st, authSvc.CurrentBootstrapToken()
 }
 
+func TestMemoryRoutesUseOnlyTheManagedSharedDatabase(t *testing.T) {
+	cfg := config.Config{DataDir: t.TempDir()}
+	cfg.FillDerivedPaths()
+	if !sharesChatMemory(cfg, "managed") || sharesChatMemory(cfg, "external") || sharesChatMemory(cfg, "standalone") {
+		t.Fatal("only the managed Node process shares desktop memory")
+	}
+	cfg.DBPath += ".custom"
+	if sharesChatMemory(cfg, "managed") {
+		t.Fatal("an explicit desktop DB override must keep memory requests local")
+	}
+}
+
+func TestStandaloneMemoryCaptureCategories(t *testing.T) {
+	srv, _, tok := newRealTestGateway(t)
+	for _, tc := range []struct{ message, category string }{
+		{"记住：绿茶放在茶水间", "fact"},
+		{"我偏好使用中文写周报", "preference"},
+		{"Remember that never edit protected files", "constraint"},
+		{"你记住刚才的内容了吗？", ""},
+		{"记住了吗", ""},
+		{"记住：", ""},
+	} {
+		res := doJSONReq(t, srv.Handler(), http.MethodPost, botvisBasePath+"/conversations/conv-default/messages", tok, map[string]any{"content": tc.message})
+		var result domain.SendMessageResult
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || res.Code != http.StatusCreated {
+			t.Fatalf("send message: %s", res.Body.String())
+		}
+		entries := result.AutoRecordedMemories
+		if tc.category == "" && len(entries) == 0 {
+			continue
+		}
+		if len(entries) != 1 || entries[0].Category != tc.category {
+			t.Fatalf("unexpected automatic memory for %q: %+v", tc.message, entries)
+		}
+	}
+}
+
 func TestGatewayV02FullStackFlow(t *testing.T) {
 	srv, _, tok := newRealTestGateway(t)
 	h := srv.Handler()
@@ -190,13 +227,26 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 
 	// 3. Memory + Proposal promote_to_skill + Context Preview.
 	rMem := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/memories", tok, map[string]any{
-		"scope":    "bot",
-		"category": "preference",
-		"summary":  "Always use conventional commits",
-		"content":  "Always use conventional commit prefixes in changelogs.",
+		"scope":      "bot",
+		"category":   "fact",
+		"recallMode": "always",
+		"summary":    "Always use conventional commits",
+		"content":    "Always use conventional commit prefixes in changelogs.",
 	})
 	if rMem.Code != http.StatusCreated {
 		t.Fatalf("POST /bots/{id}/memories failed: %d %s", rMem.Code, rMem.Body.String())
+	}
+	var saved struct {
+		Memory domain.BotMemoryEntry `json:"memory"`
+	}
+	if err := json.Unmarshal(rMem.Body.Bytes(), &saved); err != nil || saved.Memory.RecallMode != "always" {
+		t.Fatalf("expected explicit recall mode: %s", rMem.Body.String())
+	}
+	other := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/memories", tok, map[string]any{
+		"scope": "bot", "content": "Keep a local backup",
+	})
+	if other.Code != http.StatusCreated || strings.Contains(other.Body.String(), saved.Memory.ID) {
+		t.Fatalf("separate inline memories must retain their own modes: %s", other.Body.String())
 	}
 
 	rProp := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/memory-proposals", tok, map[string]any{
@@ -238,6 +288,21 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 	_ = json.Unmarshal(rPreview.Body.Bytes(), &prevResp)
 	if len(prevResp.Context.PrecedenceOrder) != 5 || len(prevResp.Context.BotMemories) != 1 || len(prevResp.Context.Skills) != 1 {
 		t.Fatalf("unexpected assembled context: %+v", prevResp.Context)
+	}
+	memoryPath := botvisBasePath + "/bots/" + botID + "/memories/" + saved.Memory.ID
+	rPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, map[string]any{"recallMode": "on_demand", "category": "preference"})
+	if rPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH memory failed: %s", rPatch.Body.String())
+	}
+	rPreview = doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/context/preview", tok, map[string]any{"userMessage": "Prepare the release checklist"})
+	if err := json.Unmarshal(rPreview.Body.Bytes(), &prevResp); err != nil || len(prevResp.Context.BotMemories) != 0 {
+		t.Fatalf("on-demand preference leaked into unrelated preview: %s", rPreview.Body.String())
+	}
+	for _, invalid := range []any{"unknown", nil} {
+		badPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, map[string]any{"recallMode": invalid})
+		if badPatch.Code != http.StatusBadRequest {
+			t.Fatalf("invalid recall mode accepted: %s", badPatch.Body.String())
+		}
 	}
 
 	// 4. Bot-owned schedule creation & trigger.
@@ -327,8 +392,12 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 		Report domain.MigrationImportReport `json:"report"`
 	}
 	_ = json.Unmarshal(rMigImp.Body.Bytes(), &migImpResp)
-	if migImpResp.Report.BotsImported != 1 || migImpResp.Report.SkillsImported != 1 || migImpResp.Report.MemoriesImported != 1 || migImpResp.Report.SchedulesImported != 1 {
+	if migImpResp.Report.BotsImported != 1 || migImpResp.Report.SkillsImported != 1 || migImpResp.Report.MemoriesImported != 2 || migImpResp.Report.SchedulesImported != 1 {
 		t.Fatalf("unexpected migration import report: %+v", migImpResp.Report)
+	}
+	restored := doJSONReq(t, srv2.Handler(), http.MethodGet, botvisBasePath+"/bots/"+botID+"/memories", tok2, nil)
+	if restored.Code != http.StatusOK || !strings.Contains(restored.Body.String(), `"recallMode":"on_demand"`) || !strings.Contains(restored.Body.String(), `"recallMode":"auto"`) {
+		t.Fatalf("migration lost memory recall settings: %s", restored.Body.String())
 	}
 	if len(migImpResp.Report.MissingSecretRefs) != 1 {
 		t.Fatalf("expected 1 missingSecretRef before vault import, got %+v", migImpResp.Report.MissingSecretRefs)

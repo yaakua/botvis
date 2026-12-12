@@ -454,6 +454,7 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     source.governance.saveBotMemory({
       id: "mem_global_backup",
       scope: "global",
+      recallMode: "on_demand",
       sourceBotId: "bot_1",
       sourceRef: "manual",
       contentRef: "inline:global",
@@ -484,6 +485,7 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(restoredGlobalMem?.scope).toBe("global");
     expect(restoredGlobalMem?.botId).toBeNull();
     expect(restoredGlobalMem?.sourceBotId).toBe("bot_1");
+    expect(restoredGlobalMem?.recallMode).toBe("on_demand");
 
     source.close();
     target.close();

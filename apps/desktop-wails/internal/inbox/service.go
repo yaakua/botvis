@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
@@ -334,7 +335,33 @@ func (s *Service) CreateConversation(ctx context.Context, input domain.CreateCon
 	return conv, nil
 }
 
-var routineMemoryCueRe = regexp.MustCompile(`(?i)(?:\b(?:remember|prefer|always use|default to|note that|we use)\b|记住|默认使用|偏好|以后用|统一使用|注意)`)
+var (
+	routineMemoryCueRe = regexp.MustCompile(`(?i)^(?:please\s+|请\s*)?(记住|我偏好|以后统一用|默认使用|remember(?:\s+that)?\b|note that\b|always use\b|(?:i|we) prefer\b)\s*[:：,，]?\s*(.*)$`)
+	nonStatementCueRe  = regexp.MustCompile(`(?i)^(?:了吗|了没|吗|么|没有|什么|如何|怎么|whether\b|globally\b)`)
+	constraintCueRe    = regexp.MustCompile(`(?i)^(?:必须|禁止|不得|绝不|务必|严禁|never\b|must\b|do not\b)`)
+	preferenceCueRe    = regexp.MustCompile(`(?i)^(?:我偏好|默认|以后|始终|优先|一律|(?:i|we) prefer\b|always\b|prefer\b)`)
+)
+
+func routineMemory(content string) (string, string) {
+	if strings.HasSuffix(content, "?") || strings.HasSuffix(content, "？") || strings.ContainsAny(content, "\r\n") || utf8.RuneCountInString(content) > 2000 {
+		return "", ""
+	}
+	match := routineMemoryCueRe.FindStringSubmatch(content)
+	if match == nil {
+		return "", ""
+	}
+	body := strings.TrimSpace(match[2])
+	if body == "" || nonStatementCueRe.MatchString(body) {
+		return "", ""
+	}
+	if constraintCueRe.MatchString(body) {
+		return body, "constraint"
+	}
+	if preferenceCueRe.MatchString(match[1]) || preferenceCueRe.MatchString(body) {
+		return body, "preference"
+	}
+	return body, "fact"
+}
 
 // SendConversationMessage persists a user message, resolves routing via RouterService,
 // supports unbound Bot chat without forcing a project picker, creates single or portfolio
@@ -452,7 +479,7 @@ func (s *Service) SendConversationMessage(
 		} else if routerSvc != nil {
 			botObj, _ = routerSvc.GetBot(ctx, assignedBotID)
 		}
-		if botObj != nil && routineMemoryCueRe.MatchString(content) {
+		if text, category := routineMemory(content); botObj != nil && text != "" {
 			memScope := "bot"
 			var memProjID *string
 			if routePlan.Project != nil {
@@ -468,9 +495,9 @@ func (s *Service) SendConversationMessage(
 				Scope:          memScope,
 				ProjectID:      memProjID,
 				ConversationID: &conversationID,
-				Category:       "preference",
+				Category:       category,
 				SourceRef:      "conversation:" + conversationID,
-				Content:        content,
+				Content:        text,
 				CreatedBy:      "bot_auto",
 			})
 			if recErr == nil {

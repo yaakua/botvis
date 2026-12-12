@@ -11,6 +11,10 @@
       "types": "./src/brand.ts",
       "import": "./src/brand.ts"
     },
+    "./memory-relevance": {
+      "types": "./src/memory-relevance.ts",
+      "import": "./src/memory-relevance.ts"
+    },
     "./domain": {
       "types": "./src/domain.ts",
       "import": "./src/domain.ts"

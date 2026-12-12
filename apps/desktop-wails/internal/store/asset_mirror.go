@@ -108,12 +108,13 @@ func (m *AssetMirror) SyncMemory(mem domain.BotMemoryEntry) error {
 	if err := writeFileAtomic(base+".json", append(raw, '\n'), 0o600); err != nil {
 		return err
 	}
-	md := fmt.Sprintf("# %s\n\n- id: %s\n- botId: %s\n- scope: %s\n- category: %s\n- status: %s\n- userLocked: %v\n- updatedAt: %s\n\n%s\n",
+	md := fmt.Sprintf("# %s\n\n- id: %s\n- botId: %s\n- scope: %s\n- category: %s\n- recallMode: %s\n- status: %s\n- userLocked: %v\n- updatedAt: %s\n\n%s\n",
 		nonEmptyStr(mem.Summary, mem.ID),
 		mem.ID,
 		mem.BotID,
 		mem.Scope,
 		nonEmptyStr(mem.Category, "fact"),
+		mem.RecallMode.OrAuto(),
 		nonEmptyStr(mem.Status, "active"),
 		mem.UserLocked,
 		mem.UpdatedAt,
@@ -316,13 +317,14 @@ func upsertMemoryFromAssetTx(ctx context.Context, tx *sql.Tx, m domain.BotMemory
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO bot_memories (
-			id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
+			id, bot_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
 			source_ref, content_ref, content, created_by, user_locked, status,
 			supersedes_memory_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			scope = excluded.scope,
 			category = excluded.category,
+			recall_mode = excluded.recall_mode,
 			summary = excluded.summary,
 			content = excluded.content,
 			user_locked = excluded.user_locked,
@@ -330,7 +332,7 @@ func upsertMemoryFromAssetTx(ctx context.Context, tx *sql.Tx, m domain.BotMemory
 			supersedes_memory_id = excluded.supersedes_memory_id,
 			updated_at = excluded.updated_at`,
 		m.ID, m.BotID, m.Scope, nullStr(m.ProjectID), nullStr(m.TaskID), nullStr(m.ConversationID),
-		category, m.Summary, nonEmptyStr(m.SourceRef, "asset-rebuild"), nonEmptyStr(m.ContentRef, "memory://"+m.ID),
+		category, m.RecallMode.OrAuto(), m.Summary, nonEmptyStr(m.SourceRef, "asset-rebuild"), nonEmptyStr(m.ContentRef, "memory://"+m.ID),
 		m.Content, nonEmptyStr(m.CreatedBy, "user"), boolToInt(m.UserLocked), status,
 		nullStr(m.SupersedesMemoryID), createdAt, updatedAt,
 	)

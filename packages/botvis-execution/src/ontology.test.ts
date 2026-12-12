@@ -13,6 +13,7 @@ import {
   formatAssembledContextPrompt,
   resolveExternalDataDir,
   type ProjectInstance,
+  type BotMemoryEntry,
 } from "./index.ts";
 
 const FIXED_NOW = new Date("2026-12-05T10:00:00.000Z");
@@ -73,6 +74,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
         task_id TEXT,
         conversation_id TEXT,
         category TEXT NOT NULL DEFAULT 'fact',
+        recall_mode TEXT NOT NULL DEFAULT 'on_demand',
         summary TEXT,
         source_ref TEXT NOT NULL,
         content_ref TEXT NOT NULL,
@@ -94,7 +96,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       backupsDir: NodePath.join(dir, "backups"),
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(4);
+    expect(store.database.getSchemaVersion()).toBe(5);
 
     // Legacy bot-owned 'global' row is now 'bot' scope and keeps bot_a ownership
     const migrated = store.governance.getBotMemory("mem_legacy_v2");
@@ -102,6 +104,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(migrated?.botId).toBe("bot_a");
     expect(migrated?.ownerId).toBe("local");
     expect(migrated?.sourceBotId).toBe("bot_a");
+    expect(migrated?.recallMode).toBe("on_demand");
 
     // True global memory can now be saved with bot_id = NULL
     const trueGlobal = store.governance.saveBotMemory({
@@ -238,11 +241,21 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
 
     // BotContextAssembler honors inheritGlobalMemory & shareProjectMemory
     const assembler = new BotContextAssembler(store.governance, store.ontology);
-    const ctxB = assembler.assemble({ bot: botB, projectId: "proj_api" });
+    const idle = assembler.assemble({ bot: botB, projectId: "proj_api", userMessage: "Hello" });
+    expect(idle.projectMemories).toEqual([]);
+    const ctxB = assembler.assemble({
+      bot: botB,
+      projectId: "proj_api",
+      userMessage: "Check Redis",
+    });
     expect(ctxB.globalMemories.map((m) => m.id)).toEqual([globalMem.id]);
     expect(ctxB.projectMemories.map((m) => m.id)).toEqual([projMemByA.id]);
 
-    const ctxIsolated = assembler.assemble({ bot: botIsolated, projectId: "proj_api" });
+    const ctxIsolated = assembler.assemble({
+      bot: botIsolated,
+      projectId: "proj_api",
+      userMessage: "Check Redis",
+    });
     expect(ctxIsolated.globalMemories).toHaveLength(0);
     expect(ctxIsolated.projectMemories).toHaveLength(0);
 
@@ -267,6 +280,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       sourceRef: "chat:1",
       contentRef: "inline:pm_promote",
       content: "Never commit .env files to git",
+      recallMode: "always",
       category: "constraint",
     });
 
@@ -279,6 +293,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(directGlobal.memory?.scope).toBe("global");
     expect(directGlobal.memory?.botId).toBeNull();
     expect(directGlobal.memory?.sourceBotId).toBe("bot_1");
+    expect(directGlobal.memory?.recallMode).toBe("always");
     expect(directGlobal.memory?.supersedesMemoryId).toBe(projMem.id);
 
     // Proposal-gated promote to project
@@ -288,6 +303,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       sourceRef: "chat:2",
       contentRef: "inline:bm_promote",
       content: "Run database migrations before deploying API",
+      recallMode: "on_demand",
       category: "lesson",
     });
     const propPromote = store.governance.promoteBotMemory(botMem.id, {
@@ -309,12 +325,14 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(resolvedProjectPromote.memory?.scope).toBe("project");
     expect(resolvedProjectPromote.memory?.projectId).toBe("proj_api");
     expect(resolvedProjectPromote.memory?.sourceBotId).toBe("bot_1");
+    expect(resolvedProjectPromote.memory?.recallMode).toBe("on_demand");
 
     // Global add proposal -> accepting creates global memory with botId: null
     const globalAddProp = store.governance.createMemoryProposal({
       botId: "bot_2",
       action: "add",
       targetScope: "global",
+      sourceRef: "thread:123:message:4",
       proposedContent: "Respond in concise bullet points by default",
       category: "preference",
       reason: "Explicit user request for all bots",
@@ -331,6 +349,14 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(resolvedGlobalAdd.memory?.scope).toBe("global");
     expect(resolvedGlobalAdd.memory?.botId).toBeNull();
     expect(resolvedGlobalAdd.memory?.sourceBotId).toBe("bot_2");
+    const replay = store.governance.createMemoryProposal({
+      botId: "bot_2",
+      action: "add",
+      targetScope: "global",
+      sourceRef: "thread:123:message:4",
+      proposedContent: "Follow-up after retry",
+    });
+    expect(replay).toEqual(resolvedGlobalAdd.proposal);
 
     // Global update proposal -> supersedes previous global memory and keeps botId: null
     const globalUpdateProp = store.governance.createMemoryProposal({
@@ -523,12 +549,99 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(truncated.length).toBeLessThanOrEqual(220);
     expect(truncated.endsWith("...[truncated]")).toBe(true);
 
+    const privateMemory = store.governance.saveBotMemory({
+      botId: "someone-else",
+      scope: "bot",
+      category: "preference",
+      sourceRef: "manual",
+      contentRef: "inline:other",
+      content: "Private registry credentials policy",
+      linkedEntityIds: [env1.id],
+    });
+    const linked = assembler.assemble({
+      bot,
+      projectId: projWeb.id,
+      userMessage: "Check CNB Registry",
+    });
+    expect(linked.relatedProjectMemories.map((m) => m.id)).not.toContain(privateMemory.id);
+    const idle = assembler.assemble({ bot, projectId: projWeb.id, userMessage: "你好" });
+    expect(idle.renderedContextPrompt ?? "").not.toContain("Idempotency-Key");
+    expect(idle.renderedContextPrompt ?? "").not.toContain("OAuth PKCE");
+
+    const denied = assembler.assemble({
+      bot,
+      projectId: projApi.id,
+      userMessage: "checkout-api Idempotency-Key",
+      allowedProjectIds: new Set([projWeb.id]),
+    });
+    expect(denied.projectMemories).toHaveLength(0);
+    expect(denied.relatedProjectMemories).toHaveLength(0);
+    expect(denied.ontologyHighlights.some((h) => h.entityId === apiEnt.id)).toBe(false);
+    const linkedOnly = store.governance.saveBotMemory({
+      scope: "bot",
+      botId: bot.id,
+      content: "Signing scheme Ed25519",
+      sourceRef: "manual",
+      contentRef: "inline:signing",
+      linkedEntityIds: [env1.id],
+    });
+    expect(assembler.search({ bot, userMessage: "CNB Registry" }).map((m) => m.id)).toContain(
+      linkedOnly.id,
+    );
+    expect(assembler.search({ bot, userMessage: "CNB Registry", includeMemories: false })).toEqual(
+      [],
+    );
+
     // Delete entity cascades relations & memory links
     expect(store.ontology.deleteEntity(env1.id)).toBe(true);
     expect(store.ontology.listMemoryEntityLinks({ entityId: env1.id })).toHaveLength(0);
     expect(store.ontology.listRelations({ entityId: env1.id })).toHaveLength(0);
 
     store.close();
+  });
+
+  it("keeps locked rules intact and only cites matching whole entries within the recall budget", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const bot = store.saveBot({ id: "recall", name: "Ops", enabled: true });
+      const save = (
+        content: string,
+        options: Partial<Pick<BotMemoryEntry, "category" | "recallMode" | "userLocked">> = {},
+      ) =>
+        store.governance.saveBotMemory({
+          botId: bot.id,
+          scope: "bot",
+          sourceRef: "manual",
+          contentRef: "inline:" + content.slice(-12),
+          content,
+          ...options,
+        });
+      const rule = "Never publish " + "x".repeat(240);
+      save(rule, { category: "constraint", recallMode: "on_demand", userLocked: true });
+      save("Concise proofreading", { category: "preference", recallMode: "on_demand" });
+      save("Use UTC", { category: "fact", recallMode: "always" });
+      for (let i = 0; i < 8; i++) save("部署流程 " + i);
+      const long = save("发布文档 " + "y".repeat(1800));
+      const assembler = new BotContextAssembler(store.governance, store.ontology);
+      const plain = assembler.assembleForTurn({ bot, userMessage: "你好" });
+      expect(plain.stableText).toContain("Use UTC");
+      expect(plain.stableText).toContain(rule);
+      expect(plain.dynamicText).toBe("");
+      const related = assembler.assembleForTurn({ bot, userMessage: "release" });
+      expect(related.stableText).toBe(plain.stableText);
+      expect(related.context.botMemories).toHaveLength(6);
+      expect(related.dynamicText.split("\n")).toHaveLength(4);
+      expect(related.dynamicText.length).toBeLessThanOrEqual(1400);
+      expect(related.context.botMemories.some((m) => m.id === long.id)).toBe(false);
+      expect(assembler.search({ bot, userMessage: "发布文档" }).map((m) => m.id)).toContain(
+        long.id,
+      );
+      const tiny = assembler.assembleForTurn({ bot, userMessage: "proofreading", maxChars: 200 });
+      expect(tiny.stableText).toContain(rule);
+      expect(tiny.permanentOverflow).toBe(true);
+    } finally {
+      store.close();
+    }
   });
 
   it("treats locked global constraint memories as high-risk guardrails against conflicting skills and instructions", () => {

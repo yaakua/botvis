@@ -13,6 +13,7 @@ import (
 
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/execution"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
 )
 
 const (
@@ -113,6 +114,9 @@ func (s *Service) UpdateMemory(ctx context.Context, botID string, memoryID strin
 	if input.UserLocked != nil {
 		updated.UserLocked = *input.UserLocked
 	}
+	if input.RecallMode != "" {
+		updated.RecallMode = input.RecallMode
+	}
 	if input.Status != nil {
 		st := strings.TrimSpace(*input.Status)
 		if !validMemoryStatuses[st] {
@@ -135,6 +139,7 @@ func (s *Service) UpdateMemory(ctx context.Context, botID string, memoryID strin
 			"memoryId":   updated.ID,
 			"status":     updated.Status,
 			"userLocked": updated.UserLocked,
+			"recallMode": updated.RecallMode,
 		}, nowTS)
 		return evErr
 	})
@@ -479,12 +484,17 @@ func (s *Service) ResolveMemoryProposal(
 			resultingMemory = &mem
 
 		case "update":
+			var mode domain.RecallMode
 			if prop.TargetMemoryID != nil && *prop.TargetMemoryID != "" {
 				sup := "superseded"
-				_, _ = s.UpdateMemory(ctx, prop.BotID, *prop.TargetMemoryID, domain.UpdateMemoryInput{
+				previous, err := s.UpdateMemory(ctx, prop.BotID, *prop.TargetMemoryID, domain.UpdateMemoryInput{
 					Status: &sup,
 					Actor:  "proposal_accepted",
 				})
+				if err != nil {
+					return domain.ResolveMemoryProposalResult{}, err
+				}
+				mode = previous.RecallMode
 			}
 			mem, saveErr := s.SaveMemory(ctx, domain.SaveMemoryInput{
 				BotID:              prop.BotID,
@@ -493,6 +503,7 @@ func (s *Service) ResolveMemoryProposal(
 				ConversationID:     prop.ConversationID,
 				TaskID:             prop.TaskID,
 				Category:           prop.Category,
+				RecallMode:         mode,
 				Summary:            effectiveSummary,
 				SourceRef:          "proposal:" + prop.ID,
 				Content:            effectiveContent,
@@ -817,11 +828,8 @@ func (s *Service) AssembleBotContext(ctx context.Context, botID string, input do
 	taskMemories := []domain.BotMemoryEntry{}
 
 	if includeMemory {
-		allMems, memErr := s.ListMemories(ctx, domain.MemoryFilter{
-			BotID:      bid,
-			Status:     "active",
-			IncludeAll: true,
-		})
+		input.BotID = bid
+		allMems, memErr := store.RecallMemories(ctx, s.st.DB(), input)
 		if memErr != nil {
 			return domain.AssembledBotContext{}, memErr
 		}
@@ -830,17 +838,11 @@ func (s *Service) AssembleBotContext(ctx context.Context, botID string, input do
 			case "bot", "global":
 				botMemories = append(botMemories, m)
 			case "project":
-				if input.ProjectID != nil && *input.ProjectID != "" && m.ProjectID != nil && *m.ProjectID == *input.ProjectID {
-					projectMemories = append(projectMemories, m)
-				}
+				projectMemories = append(projectMemories, m)
 			case "conversation":
-				if input.ConversationID != nil && *input.ConversationID != "" && m.ConversationID != nil && *m.ConversationID == *input.ConversationID {
-					convMemories = append(convMemories, m)
-				}
+				convMemories = append(convMemories, m)
 			case "task":
-				if input.TaskID != nil && *input.TaskID != "" && m.TaskID != nil && *m.TaskID == *input.TaskID {
-					taskMemories = append(taskMemories, m)
-				}
+				taskMemories = append(taskMemories, m)
 			}
 		}
 	}
@@ -1440,23 +1442,17 @@ func (s *Service) getMemoryByID(ctx context.Context, botID, memoryID string) (*d
 	if strings.TrimSpace(botID) != "" {
 		row = s.st.DB().QueryRowContext(
 			ctx,
-			`SELECT id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
-			        source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id,
-			        created_at, updated_at
-			 FROM bot_memories WHERE id = ? AND bot_id = ?`,
+			store.SelectBotMemories+" WHERE id = ? AND bot_id = ?",
 			memoryID, botID,
 		)
 	} else {
 		row = s.st.DB().QueryRowContext(
 			ctx,
-			`SELECT id, bot_id, scope, project_id, task_id, conversation_id, category, summary,
-			        source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id,
-			        created_at, updated_at
-			 FROM bot_memories WHERE id = ?`,
+			store.SelectBotMemories+" WHERE id = ?",
 			memoryID,
 		)
 	}
-	m, err := scanBotMemory(row)
+	m, err := store.ScanBotMemory(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
