@@ -4,6 +4,7 @@ import { normalizeMemoryTopics } from "@botvis/contracts/memory-topics";
 import { id } from "./id.ts";
 import type { InboxStore } from "./inbox-store.ts";
 import { containsPlaintextSecret, PlaintextSecretError } from "./keychain.ts";
+import { normalizedMemoryText } from "./memory-history.ts";
 import { parseJson, type BotvisDatabase, type EventLogStore } from "./projection-db.ts";
 import {
   RISK_ACTIONS,
@@ -328,6 +329,7 @@ export interface SaveBotSkillInput {
 export interface CreateMemoryProposalInput {
   id?: string | undefined;
   sourceRef?: string | null | undefined;
+  linkedEntityIds?: string[] | undefined;
   botId: string;
   conversationId?: string | null | undefined;
   taskId?: string | null | undefined;
@@ -469,6 +471,7 @@ function rowToProposal(row: Record<string, unknown>): MemoryProposal {
   return {
     id: String(row.id),
     sourceRef: row.source_ref ? String(row.source_ref) : null,
+    linkedEntityIds: parseJson<string[]>(row.linked_entity_ids, []),
     botId: String(row.bot_id),
     conversationId: row.conversation_id ? String(row.conversation_id) : null,
     taskId: row.task_id ? String(row.task_id) : null,
@@ -492,15 +495,7 @@ function isBotLevelScope(scope: BotMemoryScope): boolean {
   return scope === "bot" || scope === "global";
 }
 
-export function normalizedMemoryText(text: string): string {
-  return text
-    .normalize("NFKC")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/gu, " ")
-    .replace(/[.。!！]+$/u, "")
-    .trimEnd();
-}
+export { normalizedMemoryText };
 
 function detectRoutineMemoryConflict(
   existing: BotMemoryEntry[],
@@ -886,6 +881,10 @@ export class GovernanceStore {
     return rows.map(rowToAudit);
   }
 
+  memoryHistoryGuard() {
+    return this.database.memoryHistory.guard();
+  }
+
   private hydrateMemoryLinks(entries: BotMemoryEntry[]): BotMemoryEntry[] {
     if (entries.length === 0) return entries;
     const active = new Map<string, BotMemoryEntry>();
@@ -956,7 +955,7 @@ export class GovernanceStore {
           if (!ids.delete(String(row.entity_id))) remove.run(entry.id, row.entity_id!);
         }
         const getEntity = this.db
-          .prepare(`SELECT e.status, e.owner_id, previous.role FROM ontology_entities e
+          .prepare(`SELECT e.status, e.owner_id, e.kind, previous.role FROM ontology_entities e
           LEFT JOIN memory_entity_links previous ON previous.entity_id = e.id AND previous.memory_id = ?
           WHERE e.id = ?`);
         const insert = this.db.prepare(
@@ -972,13 +971,14 @@ export class GovernanceStore {
           insert.run(
             entry.id,
             entityId,
-            restored?.role ?? entity.role ?? "subject",
+            restored?.role ?? entity.role ?? (entity.kind === "decision" ? "decision" : "subject"),
             restored?.createdAt ?? entry.updatedAt,
           );
         }
       }
     }
     const result = this.hydrateMemoryLinks([entry])[0]!;
+    this.database.memoryHistory.remember(result);
     this.database.memoryChanged(result);
     return result;
   }
@@ -1021,6 +1021,7 @@ export class GovernanceStore {
         `Bot memory ${input.id} is userLocked and cannot be overwritten automatically`,
       );
     }
+    if (existing) this.database.memoryHistory.remember(existing);
 
     const nowIso = this.now().toISOString();
     const summary =
@@ -1193,6 +1194,7 @@ export class GovernanceStore {
           : existing.supersedesMemoryId,
       updatedAt: nowIso,
     };
+    this.database.memoryHistory.remember(existing);
     this.db
       .prepare(
         `UPDATE bot_memories
@@ -1572,6 +1574,7 @@ export class GovernanceStore {
       const mem = this.getBotMemory(memoryId);
       if (!mem) return false;
       if (mem.userLocked && !options.force) throw new Error(`Bot memory ${memoryId} is userLocked`);
+      this.database.memoryHistory.remember(mem);
       this.clearMemoryLinks(memoryId);
       this.db.prepare("DELETE FROM bot_memories WHERE id = ?").run(memoryId);
       const updatedAt = this.now().toISOString();
@@ -1776,6 +1779,7 @@ export class GovernanceStore {
     const proposal: MemoryProposal = {
       id: input.id ?? id("mprop"),
       sourceRef: input.sourceRef ?? null,
+      linkedEntityIds: [...new Set(input.linkedEntityIds ?? [])],
       botId: input.botId,
       conversationId: input.conversationId ?? null,
       taskId: input.taskId ?? null,
@@ -1796,12 +1800,13 @@ export class GovernanceStore {
     this.db
       .prepare(
         `INSERT INTO bot_memory_proposals
-          (id, source_ref, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, category, reason, status, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, source_ref, linked_entity_ids, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, category, reason, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         proposal.id,
         proposal.sourceRef ?? null,
+        JSON.stringify(proposal.linkedEntityIds),
         proposal.botId,
         proposal.conversationId,
         proposal.taskId,
@@ -1819,6 +1824,7 @@ export class GovernanceStore {
         proposal.createdAt,
         proposal.resolvedAt,
       );
+    this.database.memoryHistory.rememberProposal(proposal);
     this.events.append(
       "memory_proposal",
       proposal.id,
@@ -1902,6 +1908,9 @@ export class GovernanceStore {
       let skill: BotSkill | null = null;
 
       if (finalStatus !== "rejected") {
+        const sourceRef = current.sourceRef ?? `proposal:${current.id}`;
+        const sourceBotId =
+          current.botId === "global" && current.targetScope === "project" ? null : current.botId;
         if (current.action === "forget") {
           if (current.targetMemoryId) {
             memory = this.updateBotMemory(
@@ -1931,8 +1940,8 @@ export class GovernanceStore {
             ? this.getBotMemory(current.targetMemoryId)
             : null;
           memory = this.saveBotMemory({
-            botId: targetScope === "global" ? null : current.botId,
-            sourceBotId: current.botId,
+            botId: targetScope === "global" ? null : sourceBotId,
+            sourceBotId,
             scope: targetScope,
             projectId:
               targetScope === "project"
@@ -1943,7 +1952,7 @@ export class GovernanceStore {
             recallMode: sourceMem?.recallMode,
             userLocked: sourceMem?.userLocked,
             summary: finalSummary,
-            sourceRef: `proposal:${current.id}`,
+            sourceRef,
             contentRef: `inline:${id("memref")}`,
             content: finalContent,
             createdBy: "proposal_accepted",
@@ -1961,8 +1970,8 @@ export class GovernanceStore {
           const scope: BotMemoryScope =
             target?.scope ?? (current.targetScope === "skill" ? "bot" : current.targetScope);
           memory = this.saveBotMemory({
-            botId: scope === "global" ? null : (target?.botId ?? current.botId),
-            sourceBotId: current.botId,
+            botId: target ? target.botId : scope === "global" ? null : sourceBotId,
+            sourceBotId,
             scope,
             projectId: target
               ? target.projectId
@@ -1982,7 +1991,7 @@ export class GovernanceStore {
             topics: target?.topics,
             linkedEntityIds: target?.linkedEntityIds,
             summary: finalSummary,
-            sourceRef: `proposal:${current.id}`,
+            sourceRef,
             contentRef: `inline:${id("memref")}`,
             content: finalContent,
             createdBy: "proposal_accepted",
@@ -1995,15 +2004,23 @@ export class GovernanceStore {
           // action === "add"
           const scope: BotMemoryScope =
             current.targetScope === "skill" ? "bot" : current.targetScope;
+          const linkedEntityIds = current.linkedEntityIds?.filter((id) =>
+            this.db
+              .prepare(
+                "SELECT 1 FROM ontology_entities WHERE id = ? AND status = 'active' AND owner_id = 'local'",
+              )
+              .get(id),
+          );
           memory = this.saveBotMemory({
-            botId: scope === "global" ? null : current.botId,
-            sourceBotId: current.botId,
+            botId: scope === "global" ? null : sourceBotId,
+            sourceBotId,
+            linkedEntityIds,
             scope,
             projectId: scope === "project" ? current.targetProjectId : null,
             conversationId: scope === "conversation" ? current.conversationId : null,
             category: current.category ?? "fact",
             summary: finalSummary,
-            sourceRef: `proposal:${current.id}`,
+            sourceRef,
             contentRef: `inline:${id("memref")}`,
             content: finalContent,
             createdBy: "proposal_accepted",
@@ -2018,6 +2035,7 @@ export class GovernanceStore {
         status: finalStatus,
         resolvedAt: nowIso,
       };
+      this.database.memoryHistory.rememberProposal(current);
       this.db
         .prepare(
           `UPDATE bot_memory_proposals

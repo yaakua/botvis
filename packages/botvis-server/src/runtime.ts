@@ -85,6 +85,7 @@ import {
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
 import { syncExternalBotsToBotvis } from "./tasksBotSync.ts";
+import { makeMemoryHistory } from "./memoryHistory.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import {
   confirmProjectCandidate,
@@ -152,6 +153,7 @@ export class BotvisControlPlane {
   readonly dbPath: string;
   readonly botWorkspaceFallbackDir: string;
   readonly store: BotvisProjectionsStore;
+  readonly memoryHistory: ReturnType<typeof makeMemoryHistory>;
   readonly quickCommandRunner: QuickCommandRunner;
   readonly assetMirror: AssetFileMirror;
   private readonly stopMemoryMirror: () => void;
@@ -188,6 +190,7 @@ export class BotvisControlPlane {
       backupsDir: this.dataDirLayout.backupsDir,
       now: options.now,
     });
+    this.memoryHistory = makeMemoryHistory(this.store, this.now);
     this.quickCommandRunner = new QuickCommandRunner({
       logsDir: NodePath.join(artifactsDir, "quick-command-runs"),
       store: this.store.quickCommands,

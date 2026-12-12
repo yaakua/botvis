@@ -57,7 +57,7 @@ const ROUTINE_PREFIX =
 const PREFERENCE = /^(?:我偏好|默认|以后|始终|优先|一律|(?:i|we)\s+prefer\b|always\b|prefer\b)/iu;
 const CONSTRAINT = /必须|禁止|不得|绝不|务必|严禁|\b(?:never|must|do not)\b/iu;
 
-function statement(text: string) {
+export function userMemoryStatement(text: string) {
   const trimmed = text.trim();
   if (trimmed.length > 2000 || /[?？]$/u.test(trimmed)) return null;
   const global = GLOBAL_PREFIX.exec(trimmed);
@@ -74,7 +74,7 @@ function statement(text: string) {
       ? "preference"
       : "fact";
   const instruction = /^(?:默认使用|以后统一用|always use)$/iu.test(prefix[1] ?? "");
-  return { global: !!global, content: instruction ? trimmed : content, category };
+  return { global: !!global, content: instruction ? trimmed : content, category, body: content };
 }
 
 interface CaptureInput {
@@ -93,7 +93,7 @@ export function captureUserMemory(
   proposal: MemoryProposal | null;
 } {
   const empty = { recorded: null, proposal: null };
-  const intent = statement(input.text);
+  const intent = userMemoryStatement(input.text);
   if (!intent) return empty;
   const { content, category } = intent;
   const { bot, projectId, conversationId, sourceRef } = input;
@@ -131,14 +131,11 @@ export function captureUserMemory(
   }
 }
 
-// A completed reply is model output. Only propose a short, explicitly labelled finding for review.
-export function proposeCompletionMemory(
-  store: BotvisProjectionsStore,
-  input: CaptureInput & { taskId?: string | null | undefined },
-) {
-  const { bot, projectId, conversationId, sourceRef } = input;
-  if (!bot || bot.memoryPolicy?.autoRecordRoutineFacts === false) return null;
-  const text = input.text.replace(/(?:^```|^~~~)[\s\S]*?(?:^```|^~~~|$(?![\s\S]))/gmu, "");
+export function completionMemoryStatement(raw: string) {
+  const text = raw.replace(
+    /(?:^[ \t]*```|^[ \t]*~~~)[\s\S]*?(?:^[ \t]*```|^[ \t]*~~~|$(?![\s\S]))/gmu,
+    "",
+  );
   const match =
     /^(?:[-*] )?(?:\*\*)?(经验教训|复盘结论|已验证事实|项目事实|最终决策|lesson learned|verified fact|project fact|final decision)(?:\*\*)?[ \t]*[:：](?:\*\*)?[ \t]*([^\r\n]{5,480})$/imu.exec(
       text,
@@ -146,6 +143,23 @@ export function proposeCompletionMemory(
   if (!match) return null;
   const content = match[2]!.trim();
   if (!content || /[?？]$/u.test(content)) return null;
+  return {
+    global: false,
+    content,
+    category: /经验|复盘|lesson/iu.test(match[1]!) ? "lesson" : "fact",
+  } as const;
+}
+
+// A completed reply is model output. Only propose a short, explicitly labelled finding for review.
+export function proposeCompletionMemory(
+  store: BotvisProjectionsStore,
+  input: CaptureInput & { taskId?: string | null | undefined },
+) {
+  const { bot, projectId, conversationId, sourceRef } = input;
+  if (!bot || bot.memoryPolicy?.autoRecordRoutineFacts === false) return null;
+  const intent = completionMemoryStatement(input.text);
+  if (!intent) return null;
+  const { content, category } = intent;
   const scope = projectId ? "project" : "bot";
   const key = normalizedMemoryText(content);
   if (!key) return null;
@@ -177,7 +191,7 @@ export function proposeCompletionMemory(
       targetProjectId: projectId,
       proposedContent: content,
       proposedSummary: content.slice(0, 120),
-      category: /经验|复盘|lesson/iu.test(match[1]!) ? "lesson" : "fact",
+      category,
       reason: "Suggested from a completed reply. Review before saving.",
     });
   } catch (error) {

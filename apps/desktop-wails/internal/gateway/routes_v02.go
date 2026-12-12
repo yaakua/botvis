@@ -24,6 +24,14 @@ func (s *Server) registerV02Routes(mux *http.ServeMux) {
 			local(w, r)
 		})
 	}
+	// History cleanup must never target an external upstream with a separate database.
+	historyUnavailable := func(w http.ResponseWriter, _ *http.Request) {
+		writeErrorJSON(w, http.StatusNotFound, "NOT_FOUND", "shared memory history unavailable")
+	}
+	memoryRoute("GET "+botvisBasePath+"/memories/history-optimization", historyUnavailable)
+	memoryRoute("POST "+botvisBasePath+"/memories/history-optimization", historyUnavailable)
+	memoryRoute("GET "+botvisBasePath+"/memory-proposals", s.handleFallback)
+	memoryRoute("POST "+botvisBasePath+"/memory-proposals/{proposalId}/resolve", s.handleFallback)
 	memoryRoute("GET "+botvisBasePath+"/memories", s.handleListMemories)
 	memoryRoute("POST "+botvisBasePath+"/memories", s.handleSaveMemory)
 	memoryRoute("GET "+botvisBasePath+"/bots/{botId}/memories", s.handleListBotMemories)

@@ -1026,6 +1026,73 @@ export class InboxStore {
     });
   }
 
+  getConversationOwner(id: string) {
+    return this.db
+      .prepare("SELECT bot_id AS botId, project_id AS projectId FROM conversations WHERE id = ?")
+      .get(id) as { botId: string | null; projectId: string | null } | undefined;
+  }
+
+  listMemoryHistoryPage(input: {
+    cutoff: string;
+    cursor: { createdAt: string; messageId: string } | null;
+    limit: number;
+  }) {
+    const { cutoff, cursor, limit } = input;
+    const before = cursor && cursor.createdAt <= cutoff ? cursor : null;
+    const rows = this.db
+      .prepare(`
+      SELECT id, created_at, conversation_id, sender_type, sender_id, target_bot_id,
+        CASE WHEN length(content) <= 16384 THEN content END AS content,
+        CASE WHEN length(metadata) <= 16384 THEN metadata END AS metadata
+      FROM conversation_messages
+      WHERE ${before ? "(created_at, id) < (?, ?)" : "created_at <= ?"}
+        AND kind = 'text' AND task_id IS NULL AND run_id IS NULL AND handoff_id IS NULL AND approval_id IS NULL
+        AND source_conversation_id IS NULL AND linked_subconversation_id IS NULL
+        AND (sender_type = 'bot' OR (sender_type = 'user' AND sender_id = 'local-user'))
+      ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .all(...(before ? [before.createdAt, before.messageId] : [cutoff]), limit);
+    const last = rows.at(-1);
+    const messages = rows.flatMap((row) => {
+      const meta = parseJson<Record<string, unknown> | null>(row.metadata, null);
+      if (
+        !row.content ||
+        !meta ||
+        meta.hostMessageId ||
+        meta.runId ||
+        meta.threadId ||
+        meta.scheduleId ||
+        meta.source === "schedule" ||
+        meta.proposedPlanMarkdown ||
+        meta.interactionMode === "plan" ||
+        meta.sourcePlanRef ||
+        (row.sender_type === "bot" && meta.status !== "completed")
+      )
+        return [];
+      return [
+        {
+          messageId: String(row.id),
+          createdAt: String(row.created_at),
+          conversationId: String(row.conversation_id),
+          botId:
+            row.sender_type === "bot"
+              ? String(row.sender_id)
+              : row.target_bot_id
+                ? String(row.target_bot_id)
+                : null,
+          role: row.sender_type === "user" ? ("user" as const) : ("assistant" as const),
+          text: String(row.content),
+        },
+      ];
+    });
+    return {
+      messages,
+      nextCursor:
+        last && rows.length === limit
+          ? { createdAt: String(last.created_at), messageId: String(last.id) }
+          : null,
+    };
+  }
+
   listConversationMessages(conversationId: string, limit = 500): ConversationMessage[] {
     const rows = this.db
       .prepare(

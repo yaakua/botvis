@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
+import { MemoryHistory } from "./memory-history.ts";
 import {
   SqliteExecutionPersistence,
   type BotMemoryEntry,
@@ -16,7 +17,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 6;
+export const PROJECTION_SCHEMA_VERSION = 7;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -175,6 +176,7 @@ CREATE TABLE IF NOT EXISTS conversation_messages (
   UNIQUE(conversation_id, sequence),
   FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_conversation_messages_history ON conversation_messages(created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
@@ -397,6 +399,10 @@ CREATE TABLE IF NOT EXISTS bot_skills (
 );
 CREATE INDEX IF NOT EXISTS idx_bot_skills_bot ON bot_skills(bot_id, enabled);
 
+CREATE TABLE IF NOT EXISTS memory_history_keys (
+  key TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS bot_memory_proposals (
   id TEXT PRIMARY KEY,
   source_ref TEXT,
@@ -408,6 +414,7 @@ CREATE TABLE IF NOT EXISTS bot_memory_proposals (
   target_project_id TEXT,
   target_memory_id TEXT,
   target_skill_id TEXT,
+  linked_entity_ids TEXT NOT NULL DEFAULT '[]',
   proposed_content TEXT NOT NULL,
   proposed_summary TEXT,
   proposed_skill_name TEXT,
@@ -593,6 +600,7 @@ export function parseJson<T>(raw: unknown, fallback: T): T {
 export class BotvisDatabase {
   readonly dbPath: string;
   readonly handle: NodeSqlite.DatabaseSync;
+  readonly memoryHistory: MemoryHistory;
   readonly backupsDir: string | null;
   lastPreUpgradeBackupDir: string | null = null;
   private closed = false;
@@ -612,6 +620,7 @@ export class BotvisDatabase {
       enableForeignKeyConstraints: true,
       readOnly: options.readOnly ?? false,
     });
+    this.memoryHistory = new MemoryHistory(this.handle);
     this.handle.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))};`);
     this.handle.exec("PRAGMA foreign_keys = ON;");
     if (!options.readOnly && dbPath !== ":memory:") {
@@ -797,11 +806,15 @@ export class BotvisDatabase {
       `);
     }
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
+    this.ensureColumn("bot_memory_proposals", "linked_entity_ids", "TEXT NOT NULL DEFAULT '[]'");
+    if (priorVersion < 7) this.transaction(() => this.memoryHistory.migrate());
     this.handle.exec(`
       CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_source ON bot_memory_proposals(source_ref) WHERE source_ref IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_project_scope ON bot_memories(scope, project_id, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_owner_scope ON bot_memories(owner_id, scope, status);
+      CREATE INDEX IF NOT EXISTS idx_bot_memories_history_rules ON bot_memories(scope, project_id, bot_id)
+        WHERE status = 'active' AND (category IN ('preference', 'constraint') OR user_locked = 1);
     `);
 
     const nowIso = new Date().toISOString();

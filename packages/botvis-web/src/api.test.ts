@@ -277,6 +277,47 @@ describe("Botvis API client Idempotency-Key & route mapping", () => {
     });
   });
 
+  it("hides unavailable history optimization and preserves errors and action results", async () => {
+    const calls: Array<{ method: string; body: unknown }> = [];
+    const result = {
+      status: "failed",
+      scanned: 9,
+      saved: 2,
+      proposed: 1,
+      skipped: 6,
+      canRollback: true,
+    };
+    const api = createBotvisApiClient({
+      baseUrl: "http://127.0.0.1:3773",
+      fetchImpl: async (input, init) => {
+        expect(input).toBe(`http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.memoryHistoryOptimization}`);
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+        calls.push({ method: init?.method ?? "GET", body });
+        if (calls.length === 1) return new Response(null, { status: 404 });
+        if (calls.length === 2) return new Response(null, { status: 503 });
+        if (body?.action === "rollback")
+          return Response.json({ ...result, status: "rolled_back", canRollback: false });
+        return Response.json(body?.action === "resume" ? { ...result, status: "running" } : result);
+      },
+    });
+
+    await expect(api.getMemoryHistoryOptimization()).resolves.toBeNull();
+    await expect(api.getMemoryHistoryOptimization()).rejects.toMatchObject({ status: 503 });
+    await expect(api.getMemoryHistoryOptimization()).resolves.toEqual(result);
+    await expect(api.updateMemoryHistoryOptimization("resume")).resolves.toMatchObject({
+      status: "running",
+    });
+    await expect(api.updateMemoryHistoryOptimization("rollback")).resolves.toMatchObject({
+      status: "rolled_back",
+      canRollback: false,
+    });
+    expect(calls.slice(2)).toEqual([
+      { method: "GET", body: null },
+      { method: "POST", body: { action: "resume" } },
+      { method: "POST", body: { action: "rollback" } },
+    ]);
+  });
+
   it("maps global memory, memory promotion, and ontology graph API endpoints", async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const mockFetch: typeof fetch = async (input, init) => {

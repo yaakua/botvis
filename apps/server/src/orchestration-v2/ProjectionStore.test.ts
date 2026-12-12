@@ -3694,6 +3694,170 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("pages memory history without synthetic turns or partial replies", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const cutoff = "2026-01-05T00:00:00.000Z";
+    const later = "2026-01-05T00:00:00.001Z";
+    yield* sql`
+      INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES ('p', 'Project', '/tmp/project', '[]', ${cutoff}, ${cutoff})
+    `;
+    const human = { createdBy: "user", creationSource: "web" };
+    const cases: ReadonlyArray<{
+      id: string;
+      thread?: object;
+      prompt?: object;
+      run?: object;
+      userId?: string;
+      status?: string;
+    }> = [
+      { id: "archived" },
+      { id: "botvis:conv:real", prompt: { creationSource: "mobile" } },
+      { id: "botvis:conv:conv_sched_daily" },
+      { id: "botvis:task:child" },
+      { id: "bot-chat:personal" },
+      { id: "former-bot", prompt: { text: "remember: deleted preference" } },
+      { id: "bridge", userId: "botvis:msg:inbox" },
+      { id: "scheduled", userId: "scheduled-task-message:daily" },
+      { id: "task", prompt: { scheduledTaskId: "task" } },
+      { id: "agent", prompt: { createdBy: "agent" } },
+      { id: "mcp", prompt: { creationSource: "mcp" } },
+      { id: "linked", prompt: { linkedSender: { threadId: "x" } } },
+      { id: "forward", prompt: { senderThreadId: "x" } },
+      { id: "notification", prompt: { notification: {} } },
+      { id: "workflow", prompt: { workflowScript: true } },
+      {
+        id: "injected",
+        prompt: {
+          text: "\n[Botvis Project Memory, Ontology & Cross-Project Dispatch]\nUser message:\ncontent",
+        },
+      },
+      { id: "long", prompt: { text: "长".repeat(16_385) } },
+      { id: "child", thread: { lineage: { relationshipToParent: "subagent" } } },
+      { id: "hidden", thread: { sidebarHidden: true } },
+      { id: "planned", run: { sourcePlanRef: { planId: "plan" } } },
+      { id: "plan" },
+      { id: "deleted" },
+      { id: "future" },
+      { id: "failed", status: "failed" },
+      { id: "rolled-back", status: "rolled_back" },
+      { id: "commentary" },
+    ];
+    for (const { id, thread, prompt, run, status = "completed", userId = `u:${id}` } of cases) {
+      const at = id === "future" ? later : cutoff;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, archived_at, deleted_at, payload_json
+        ) VALUES (
+          ${id}, 'p', ${id}, 'codex', 'full-access', ${id === "plan" ? "plan" : "default"},
+          ${at}, ${at}, ${id === "archived" ? at : null}, ${id === "deleted" ? at : null},
+          ${JSON.stringify({ ...human, ...thread })}
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+        ) VALUES (
+          ${id}, ${id}, 1, 'codex', ${status}, ${at}, ${at},
+          ${JSON.stringify({ userMessageId: userId, ...run })}
+        )
+      `;
+      for (const [ordinal, messageId, role, payload] of [
+        [1, userId, "user", { ...human, text: "Raw question", ...prompt }],
+        [
+          2,
+          `first:${id}`,
+          "assistant",
+          { createdBy: "agent", creationSource: "provider", text: "In progress" },
+        ],
+        [
+          3,
+          `a:${id}`,
+          "assistant",
+          { createdBy: "agent", creationSource: "provider", text: "Final answer" },
+        ],
+      ] as const) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json, search_text
+          ) VALUES (
+            ${messageId}, ${id}, ${role === "user" ? null : id}, ${role}, 0, ${at}, ${at},
+            ${JSON.stringify(payload)}, 'search text'
+          )
+        `;
+        const phase =
+          id === "commentary" ? "commentary" : id === "archived" ? "final_answer" : undefined;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES (
+            ${messageId}, ${id}, ${id}, ${ordinal}, ${`${role}_message`}, 'completed', ${at},
+            ${JSON.stringify({ messageId, phase })}
+          )
+        `;
+      }
+    }
+
+    const marker = JSON.stringify({ fingerprint: "old", snapshot: [] });
+    yield* sql`
+        INSERT INTO orchestration_v2_projection_run_attempts (
+          attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id,
+          status, payload_json
+        ) VALUES (
+          'attempt', 'former-bot', 'former-bot', 1, 'node', 'codex', 'session', 'completed',
+          ${JSON.stringify({ turnContextMarker: `composite:${JSON.stringify({ 0: marker })}` })}
+        )
+      `;
+    const all = yield* store.listMemoryHistoryPage({ cutoff });
+    assert.isNull(all.nextCursor);
+    assert.deepEqual(
+      all.messages.map((row) => row.messageId),
+      [
+        "u:failed",
+        "u:commentary",
+        "u:botvis:conv:real",
+        "u:archived",
+        "a:botvis:conv:real",
+        "a:archived",
+      ],
+    );
+    assert.deepEqual(all.messages.at(-1), {
+      threadId: "archived",
+      messageId: "a:archived",
+      projectId: "p",
+      workspaceRoot: "/tmp/project",
+      createdAt: cutoff,
+      role: "assistant",
+      text: "Final answer",
+    });
+    assert.strictEqual(all.messages[0]?.text, "Raw question");
+    let page = yield* store.listMemoryHistoryPage({ cutoff, limit: 1 });
+    assert.deepEqual(page, {
+      messages: [],
+      nextCursor: { createdAt: cutoff, messageId: "u:workflow" },
+    });
+    const paged = [...page.messages];
+    for (let i = 0; page.nextCursor && i < cases.length; i++) {
+      page = yield* store.listMemoryHistoryPage({ cutoff, cursor: page.nextCursor, limit: 4 });
+      paged.push(...page.messages);
+    }
+    assert.isNull(page.nextCursor);
+    assert.deepEqual(paged, all.messages);
+    yield* sql`CREATE TABLE bots (thread_id TEXT UNIQUE, adopted INTEGER, memory_mode TEXT)`;
+    yield* sql`INSERT INTO bots VALUES ('archived', 1, 'agent'), ('failed', 1, 'upcomputer')`;
+    yield* sql`CREATE TABLE task_agent_runs (thread_id TEXT)`;
+    yield* sql`INSERT INTO task_agent_runs VALUES ('commentary')`;
+    const withTasks = yield* store.listMemoryHistoryPage({ cutoff });
+    assert.deepEqual(
+      withTasks.messages.map((row) => row.messageId),
+      ["u:botvis:conv:real", "a:botvis:conv:real"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lists only active subagent IDs without loading shell data", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;

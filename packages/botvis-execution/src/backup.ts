@@ -323,6 +323,11 @@ export async function restoreBackup(
   for (const approval of bundle.approvals ?? []) store.governance.upsertApprovalRow(approval);
   for (const audit of bundle.auditRecords ?? []) store.governance.insertAuditImmutable(audit);
   store.restoreMemoryEntries(bundle.botMemories ?? [], bundle, warnings);
+  if (!bundle.memoryHistoryKeys) {
+    store.database.transaction(() =>
+      store.database.memoryHistory.recoverEvents(bundle.events ?? []),
+    );
+  }
   for (const artifact of bundle.artifacts ?? []) {
     store.sqliteHandle
       .prepare(

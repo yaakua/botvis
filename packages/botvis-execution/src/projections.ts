@@ -837,7 +837,11 @@ export class BotvisProjectionsStore {
     const memoryEntityLinks = this.ontology.listMemoryEntityLinks();
     const ids = new Set(memoryEntityLinks.map((link) => link.entityId));
     const memoryEntities = this.ontology.listEntities().filter((entity) => ids.has(entity.id));
-    return { memoryEntities, memoryEntityLinks };
+    return {
+      memoryEntities,
+      memoryEntityLinks,
+      memoryHistoryKeys: this.database.memoryHistory.exportKeys(),
+    };
   }
 
   restoreMemoryEntries(
@@ -847,6 +851,7 @@ export class BotvisProjectionsStore {
     migration = false,
   ): void {
     this.database.transaction(() => {
+      this.database.memoryHistory.importKeys(archive.memoryHistoryKeys ?? []);
       const refs = new Map<string, string>();
       for (const entity of archive.memoryEntities ?? []) {
         const found =
@@ -936,6 +941,12 @@ export class BotvisProjectionsStore {
       this.governance.saveBotSkill(skill);
     }
     this.restoreMemoryEntries(bundle.memories ?? [], bundle, warnings, true);
+    if (!bundle.memoryHistoryKeys) {
+      this.database.transaction(() => {
+        for (const proposal of bundle.memoryProposals ?? [])
+          this.database.memoryHistory.rememberProposal(proposal);
+      });
+    }
     for (const schedule of bundle.schedules ?? []) {
       this.schedules.upsertScheduleRow(schedule);
     }

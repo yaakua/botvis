@@ -468,6 +468,14 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     });
 
     source.ontology.linkMemoryToEntity("mem_global_backup", product.id, "constraint");
+    const removed = source.governance.saveBotMemory({
+      botId: "bot_1",
+      scope: "bot",
+      sourceRef: "turn:removed",
+      contentRef: "inline:a",
+      content: "No longer wanted",
+    });
+    source.governance.deleteBotMemory(removed.id);
     source.ontology.updateEntity(product.id, { status: "archived" });
     source.ontology.upsertEntity({ name: "Not referenced", kind: "concept" });
     const sqliteCopyPath = NodePath.join(tmpDir, "backup.sqlite");
@@ -497,6 +505,16 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(restoredGlobalMem?.linkedEntityIds).toEqual([product.id]);
     expect(target.ontology.getEntity(product.id)?.name).toBe(product.name);
     expect(target.ontology.listMemoryEntityLinks()).toMatchObject([{ role: "constraint" }]);
+    expect(
+      target.governance.memoryHistoryGuard()({
+        botId: "bot_1",
+        scope: "bot",
+        projectId: null,
+        sourceRefs: ["turn:other"],
+        content: "No longer wanted",
+        category: "fact",
+      }),
+    ).toBe("skip");
 
     source.close();
     target.close();

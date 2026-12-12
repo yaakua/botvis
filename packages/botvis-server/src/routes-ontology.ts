@@ -51,6 +51,28 @@ const VALID_SESSION_RELATION_TYPES = new Set<string>(["continues", "supersedes",
 
 export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   defineBotvisRoute(
+    "memories.history.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.memoryHistoryOptimization,
+    ({ cp }) => jsonResponse(cp.memoryHistory.status()),
+  ),
+  defineBotvisRoute(
+    "memories.history.control",
+    "POST",
+    BOTVIS_HTTP_ROUTES.memoryHistoryOptimization,
+    async (ctx) => {
+      const { action } = ctx.readBody<{ action?: unknown }>();
+      if (action !== "resume" && action !== "rollback")
+        throw new ValidationError("Invalid history action");
+      return runWithIdempotency(ctx, "memory_history." + action, async () => ({
+        body: ctx.cp.memoryHistory.control(action),
+        status: 200,
+        resourceType: "memory_history",
+        resourceId: "v1",
+      }));
+    },
+  ),
+  defineBotvisRoute(
     "memories.global.list",
     "GET",
     BOTVIS_HTTP_ROUTES.globalMemories,

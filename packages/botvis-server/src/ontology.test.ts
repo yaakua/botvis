@@ -178,6 +178,21 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     else process.env.BOTVIS_KEYCHAIN_MODE = prevKeychainMode;
   });
 
+  it("exposes only history counters and refuses invalid or premature history commands", async () => {
+    const path = BOTVIS_HTTP_ROUTES.memoryHistoryOptimization;
+    const pending = await api(path);
+    expect(pending.json).toEqual({
+      status: "pending",
+      scanned: 0,
+      saved: 0,
+      proposed: 0,
+      skipped: 0,
+      canRollback: false,
+    });
+    expect((await api(path, { method: "POST", body: { action: "reset" } })).status).toBe(400);
+    expect((await api(path, { method: "POST", body: { action: "rollback" } })).status).toBe(409);
+  });
+
   it("gates explicit global memory phrases behind a pending MemoryProposal and shares globally after acceptance", async () => {
     const convRes = await api(BOTVIS_HTTP_ROUTES.conversations, {
       method: "POST",

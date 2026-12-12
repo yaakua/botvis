@@ -123,7 +123,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       backupsDir: layout.backupsDir,
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(6);
+    expect(store.database.getSchemaVersion()).toBe(7);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
     expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
     expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
@@ -251,6 +251,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       editedContent: "Always use pnpm v10 for all web repos",
     });
     expect(resolvedUpdate.proposal.status).toBe("edited");
+    expect(resolvedUpdate.memory?.sourceRef).toBe("turn:change-manager");
     expect(resolvedUpdate.memory?.content).toBe("Always use pnpm v10 for all web repos");
     expect(resolvedUpdate.memory?.recallMode).toBe("on_demand");
     expect(resolvedUpdate.memory?.topics).toEqual(["Build/web"]);
@@ -371,6 +372,243 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       supersedesMemoryId: original.id,
     });
     expect(governance.autoRecordRoutineMemory(conflict)).toEqual(noChange);
+    store.close();
+  });
+
+  it("preserves the source and ontology when reviewing an ordinary project history proposal", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const { governance, ontology } = store;
+    const project = ontology.upsertEntity({ name: "Release", kind: "project" });
+    const decision = ontology.upsertEntity({ name: "Staging", kind: "decision" });
+    const proposal = governance.createMemoryProposal({
+      botId: "global",
+      action: "add",
+      targetScope: "project",
+      targetProjectId: "web",
+      proposedContent: "Use staging",
+      sourceRef: "turn:project:1",
+      linkedEntityIds: [project.id, decision.id],
+    });
+    expect(governance.listMemoryProposals({ status: "pending", targetScope: "project" })).toEqual([
+      proposal,
+    ]);
+    const { memory } = governance.resolveMemoryProposal(proposal.id, { decision: "accept" });
+    expect(memory).toMatchObject({
+      botId: null,
+      sourceBotId: null,
+      scope: "project",
+      projectId: "web",
+      sourceRef: "turn:project:1",
+      linkedEntityIds: [project.id, decision.id],
+    });
+    expect(governance.listBotMemories({ scope: "global" })).toEqual([]);
+    expect(
+      ontology.listMemoryEntityLinks({ memoryId: memory!.id, entityId: decision.id }),
+    ).toMatchObject([{ role: "decision" }]);
+    const stale = governance.createMemoryProposal({
+      botId: "global",
+      action: "add",
+      targetScope: "project",
+      targetProjectId: "web",
+      proposedContent: "Keep the project",
+      linkedEntityIds: [project.id, decision.id],
+    });
+    ontology.updateEntity(decision.id, { status: "archived" });
+    expect(
+      governance.resolveMemoryProposal(stale.id, { decision: "accept" }).memory?.linkedEntityIds,
+    ).toEqual([project.id]);
+    store.close();
+  });
+
+  it("suppresses historical sources and old content after edits, rejection, deletion and migration", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const { governance } = store;
+    const guard = governance.memoryHistoryGuard();
+    const candidate = {
+      botId: "a",
+      scope: "project",
+      projectId: "web",
+      category: "fact",
+      content: "Original content",
+      sourceRefs: ["turn:thread:1"],
+    } as const;
+    expect(guard(candidate)).toBe("allow");
+    expect(guard({ ...candidate, sourceRefs: [] })).toBe("review");
+    expect(() =>
+      store.database.transaction(() => {
+        governance.saveBotMemory({
+          ...candidate,
+          sourceRef: "turn:thread:1",
+          contentRef: "inline:f",
+        });
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(guard(candidate)).toBe("allow");
+    const entry = governance.saveBotMemory({
+      ...candidate,
+      sourceRef: "turn:thread:1",
+      contentRef: "inline:f",
+    });
+    governance.updateBotMemory(entry.id, { content: "Edited content", category: "constraint" });
+    const next = { ...candidate, sourceRefs: ["turn:thread:2"], content: "A new preference" };
+    expect(guard({ ...next, category: "preference" })).toBe("review");
+    expect(guard({ ...next, category: "constraint", projectId: "api" })).toBe("allow");
+    governance.deleteBotMemory(entry.id);
+    const proposal = {
+      botId: "global",
+      action: "add",
+      targetScope: "project",
+      targetProjectId: "web",
+      proposedContent: "Rejected content",
+      sourceRef: "turn:thread:3",
+      category: "constraint",
+    } as const;
+    const rejected = governance.createMemoryProposal(proposal);
+    expect(guard(next)).toBe("allow");
+    expect(guard({ ...next, content: proposal.proposedContent })).toBe("skip");
+    governance.resolveMemoryProposal(rejected.id, { decision: "reject" });
+    const history = store.database.memoryHistory;
+    const pending = governance.createMemoryProposal({
+      ...proposal,
+      id: "history_v1_proposal_pending",
+      sourceRef: "turn:pending",
+      proposedContent: "Pending backfill",
+    });
+    const unrelated = governance.createMemoryProposal({
+      ...proposal,
+      id: "ordinary_proposal",
+      sourceRef: "turn:other",
+      proposedContent: "Pending manual approval",
+    });
+    expect(history.hasPendingProposals()).toBe(true);
+    const edited = governance.createMemoryProposal({
+      ...proposal,
+      id: "history_v1_proposal_edited",
+      proposedContent: "Old proposal",
+      sourceRef: "turn:thread:4",
+    });
+    governance.resolveMemoryProposal(edited.id, {
+      decision: "edit",
+      editedContent: "Changed proposal",
+    });
+    history.removePendingProposals();
+    expect(history.hasPendingProposals()).toBe(false);
+    expect(governance.getMemoryProposal(pending.id)).toBeNull();
+    expect(governance.getMemoryProposal(edited.id)?.status).toBe("edited");
+    expect(governance.getMemoryProposal(unrelated.id)?.status).toBe("pending");
+    expect(guard({ ...next, sourceRefs: ["turn:pending"] })).toBe("skip");
+    for (const status of ["forgotten", "superseded"] as const) {
+      const saved = governance.saveBotMemory({
+        ...candidate,
+        sourceRef: `turn:thread:${status}`,
+        content: status,
+        contentRef: "inline:m",
+      });
+      governance.updateBotMemory(saved.id, { status });
+    }
+    for (const sourceRef of [
+      "manual",
+      "conversation:legacy",
+      "import:legacy",
+      "conversation:legacy:m1",
+      "reply:botvis:conv:c1:m2",
+    ]) {
+      governance.saveBotMemory({
+        botId: "a",
+        scope: "bot",
+        sourceRef,
+        content: "Old wording",
+        contentRef: "inline:legacy",
+      });
+    }
+    const restored = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const bundle = store.exportMigrationBundle("/unused");
+    expect(bundle.memoryHistoryKeys?.every((key) => /^[0-9a-f]{64}$/.test(key))).toBe(true);
+    restored.importMigrationBundle(bundle, new Set());
+    for (const check of [guard, restored.governance.memoryHistoryGuard()]) {
+      for (const content of [
+        " original    CONTENT。",
+        "Edited content",
+        "Rejected content",
+        "Old proposal",
+        "Changed proposal",
+        "forgotten",
+        "superseded",
+      ]) {
+        expect(check({ ...next, content })).toBe("skip");
+      }
+      expect(check({ ...next, sourceRefs: ["alias", "turn:thread:1"] })).toBe("skip");
+      expect(check({ ...next, sourceRefs: ["turn:thread:3"] })).toBe("skip");
+      expect(check({ ...candidate, projectId: "api" })).toBe("skip");
+      expect(check({ ...candidate, scope: "bot", projectId: null })).toBe("skip");
+      expect(check({ ...candidate, scope: "global", projectId: null })).toBe("skip");
+      expect(check({ ...next, scope: "bot", projectId: null, sourceRefs: ["turn:thread:3"] })).toBe(
+        "skip",
+      );
+      for (const alias of ["conversation:legacy:m1", "reply:botvis:conv:c1:m2"]) {
+        expect(check({ ...next, sourceRefs: ["turn:thread:2", alias] })).toBe("skip");
+      }
+      expect(check({ ...candidate, sourceRefs: ["turn:thread:2"], projectId: "api" })).toBe(
+        "allow",
+      );
+      expect(
+        check({
+          ...next,
+          projectId: "api",
+          sourceRefs: ["turn:thread:2", "manual", "conversation:legacy", "import:legacy"],
+        }),
+      ).toBe("allow");
+    }
+    restored.close();
+    store.close();
+  });
+
+  it("recovers pre-v7 deleted sources and original proposals from historical events", () => {
+    const root = makeTempDir("botvis-history-upgrade-");
+    const options = { dbPath: NodePath.join(root, "v6.sqlite"), backupsDir: root };
+    const legacy = new BotvisProjectionsStore(options);
+    legacy.events.append("memory", "removed", "memory.saved", {
+      scope: "bot",
+      botId: "first",
+      sourceRef: "turn:removed",
+    });
+    legacy.events.append("memory", "removed", "memory.deleted", { memoryId: "removed" });
+    legacy.events.append("memory", "opaque", "memory.saved", {
+      scope: "bot",
+      botId: "second",
+      sourceRef: "manual",
+    });
+    legacy.events.append("memory", "opaque", "memory.deleted", { memoryId: "opaque" });
+    legacy.events.append("memory", "edited", "memory.saved", {
+      memory: { scope: "bot", botId: "fourth", sourceRef: "auto:conversation" },
+    });
+    legacy.events.append("memory", "edited", "memory.updated", { memoryId: "edited" });
+    legacy.events.append("memory_proposal", "edited", "memory_proposal.created", {
+      proposal: { botId: "first", targetScope: "bot", proposedContent: "Discarded wording" },
+    });
+    legacy.sqliteHandle.exec(
+      "DROP TABLE IF EXISTS memory_history_keys; DELETE FROM schema_migrations WHERE version >= 7",
+    );
+    legacy.close();
+    const store = new BotvisProjectionsStore(options);
+    expect(store.database.lastPreUpgradeBackupDir).toContain("pre-upgrade-v6-to-v7");
+    const guard = store.governance.memoryHistoryGuard();
+    const input = {
+      botId: "first",
+      scope: "bot",
+      projectId: null,
+      category: "fact",
+      sourceRefs: ["turn:removed"],
+      content: "Original",
+    } as const;
+    expect(guard(input)).toBe("skip");
+    expect(guard({ ...input, botId: "second" })).toBe("review");
+    expect(guard({ ...input, botId: "third" })).toBe("allow");
+    expect(guard({ ...input, botId: "fourth" })).toBe("review");
+    expect(guard({ ...input, sourceRefs: ["turn:alias"], content: "Discarded wording" })).toBe(
+      "skip",
+    );
     store.close();
   });
 

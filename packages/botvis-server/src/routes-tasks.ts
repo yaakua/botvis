@@ -1319,6 +1319,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         }
         if (mode === "bot" && bot) {
           for (const proposal of cp.store.governance.listMemoryProposals({ botId: bot.id })) {
+            if (proposal.id.startsWith("history_v1_proposal_")) continue;
             if (proposal.conversationId === conversationId || proposal.conversationId === null) {
               memoryProposalsById.set(proposal.id, proposal);
             }

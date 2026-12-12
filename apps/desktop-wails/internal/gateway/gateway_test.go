@@ -1034,6 +1034,9 @@ func TestGatewayRemoteAuthPairingRelayHealthAndUpstreamFederation(t *testing.T) 
 		case "/api/extensions/botvis.core/providers":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"providers":[{"id":"claude","name":"Claude Code","available":true,"authenticated":true,"installed":true,"models":["claude-sonnet-4-5"]}]}`))
+		case botvisBasePath + "/memories/history-optimization":
+			t.Error("local history operation escaped to an unrelated external database")
+			w.WriteHeader(http.StatusOK)
 		case "/oauth/token":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"access_token":"up-access-admin","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600,"scope":"access:write orchestration:operate orchestration:read"}`))
@@ -1144,6 +1147,12 @@ func TestGatewayRemoteAuthPairingRelayHealthAndUpstreamFederation(t *testing.T) 
 	wellKnown := doJSONReq(t, h, http.MethodGet, "/.well-known/t3/environment", "", nil)
 	if wellKnown.Code != http.StatusOK || !strings.Contains(wellKnown.Body.String(), "env-up-1") {
 		t.Fatalf("proxied /.well-known/t3/environment got %d: %s", wellKnown.Code, wellKnown.Body.String())
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		rr := doJSONReq(t, h, method, botvisBasePath+"/memories/history-optimization", adminTok, map[string]string{"action": "rollback"})
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("external history %s returned %d", method, rr.Code)
+		}
 	}
 	provs := doJSONReq(t, h, http.MethodGet, botvisBasePath+"/providers", adminTok, nil)
 	if provs.Code != http.StatusOK || !strings.Contains(provs.Body.String(), `"claude"`) || !strings.Contains(provs.Body.String(), `"local"`) {

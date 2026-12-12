@@ -5,6 +5,7 @@ import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
   forkParked,
+  ThreadManagementService,
 } from "../../../apps/server/src/extensionApi.ts";
 import { watchBotvisHostThreads, watchCoreProjectMetadataUpdates } from "./chatBridge.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
@@ -21,6 +22,12 @@ const BotvisTurnContextFeatureLive = BotvisTurnContextLive.pipe(
 const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
+    const threads = yield* Effect.serviceOption(ThreadManagementService);
+    if (threads._tag === "Some") {
+      yield* forkParked(
+        cp.memoryHistory.watch((input) => threads.value.listMemoryHistoryPage(input)),
+      );
+    }
     yield* forkParked(
       watchBotvisHostThreads(cp).pipe(
         Effect.catch((cause) => Effect.logError("Botvis host thread watcher failed", { cause })),

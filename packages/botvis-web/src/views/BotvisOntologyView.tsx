@@ -3,7 +3,6 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   BrainIcon,
-  CheckIcon,
   Edit3Icon,
   EyeOffIcon,
   GitBranchIcon,
@@ -29,6 +28,7 @@ import type {
   BotMemoryRecallMode,
   BotMemoryStatus,
   Conversation,
+  MemoryHistoryOptimizationStatus,
   MemoryProposal,
   OntologyEntity,
   OntologyEntityDetail,
@@ -44,6 +44,11 @@ import { Input } from "~/components/ui/input";
 import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
+import { MemoryHistoryPanel } from "../components/MemoryHistoryPanel.tsx";
+import {
+  isHistoryMemoryProposal,
+  MemoryProposalReview,
+} from "../components/MemoryProposalReview.tsx";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
@@ -122,7 +127,8 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
 
   const [graph, setGraph] = useState<OntologyGraphSnapshot>(EMPTY_GRAPH);
   const [globalMemories, setGlobalMemories] = useState<BotMemoryEntry[]>([]);
-  const [globalProposals, setGlobalProposals] = useState<MemoryProposal[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<MemoryHistoryOptimizationStatus | null>(null);
+  const [pendingProposals, setPendingProposals] = useState<MemoryProposal[]>([]);
   const [projects, setProjects] = useState<ProjectInstance[]>([]);
   const [bots, setBots] = useState<BotRosterItem[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -144,11 +150,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Proposal edit state
-  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
-  const [proposalDraftContent, setProposalDraftContent] = useState("");
-  const [proposalDraftSummary, setProposalDraftSummary] = useState("");
 
   // New global memory form
   const [newGlobalCategory, setNewGlobalCategory] = useState<BotMemoryCategory>("preference");
@@ -246,27 +247,31 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     setLoading(true);
     setError(null);
     try {
-      const [graphSnap, globalData, allProposals, projectList, botList, convList] =
+      const [graphSnap, globalData, allProposals, projectList, botList, convList, history] =
         await Promise.all([
           api.getOntologyGraph().catch(() => null),
           api.listGlobalMemories(globalStatusFilter || undefined).catch(() => null),
-          api
-            .listAllMemoryProposals({ status: "pending", targetScope: "global" })
-            .catch(() => null),
+          api.listAllMemoryProposals({ status: "pending" }).catch(() => null),
           api.searchProjects().catch(() => null),
           api.listBots().catch(() => null),
           api.listConversations().catch(() => null),
+          api.getMemoryHistoryOptimization().catch(() => null),
         ]);
 
       if (version !== workspaceVersion.current) return;
       if (graphSnap !== null) setGraph(graphSnap);
-      if (globalData !== null) {
-        setGlobalMemories(globalData.memories);
-        if (allProposals === null) {
-          setGlobalProposals(globalData.proposals);
-        }
+      if (globalData !== null) setGlobalMemories(globalData.memories);
+      setHistoryStatus(history);
+      const proposals = allProposals ?? globalData?.proposals;
+      if (proposals) {
+        setPendingProposals(
+          proposals.filter(
+            (proposal) =>
+              proposal.status === "pending" &&
+              (proposal.targetScope === "global" || isHistoryMemoryProposal(proposal)),
+          ),
+        );
       }
-      if (allProposals !== null) setGlobalProposals(allProposals);
       if (projectList !== null) setProjects(projectList);
       if (botList !== null) setBots(botList);
       if (convList !== null) setConversations(convList);
@@ -401,35 +406,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Ontology discovery failed", "自动发现项目关系失败"),
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleResolveGlobalProposal = async (
-    proposal: MemoryProposal,
-    decision: "accept" | "reject" | "edit",
-  ) => {
-    setBusyKey(`proposal:${proposal.id}`);
-    setError(null);
-    try {
-      await api.resolveGlobalMemoryProposal(proposal.id, {
-        decision,
-        ...(decision === "edit"
-          ? {
-              editedContent: proposalDraftContent.trim() || proposal.proposedContent,
-              editedSummary: proposalDraftSummary.trim() || undefined,
-            }
-          : {}),
-      });
-      setEditingProposalId(null);
-      bumpBotvisEventVersion();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("Failed to resolve global memory proposal", "处理全局记忆提案失败"),
       );
     } finally {
       setBusyKey(null);
@@ -1442,147 +1418,33 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         <div className="rounded-xl border border-border bg-card p-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-muted-foreground">
-              {t("Pending Global Proposals", "待确认全局提案")}
+              {t("Pending Memory Proposals", "待确认记忆提案")}
             </span>
-            {globalProposals.length > 0 ? (
+            {pendingProposals.length > 0 ? (
               <Badge size="sm" variant="warning">
                 {t("Action needed", "待确认")}
               </Badge>
             ) : null}
           </div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
-            {globalProposals.length}
+            {pendingProposals.length}
           </div>
         </div>
       </div>
 
-      {/* Pending Global Memory Proposals Banner */}
-      {globalProposals.length > 0 ? (
-        <div className="space-y-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-foreground">
-              <GlobeIcon className="size-4 text-warning-foreground" />
-              <span>
-                {t(
-                  `Pending Global Shared Memory Proposals (${globalProposals.length})`,
-                  `待确认全局共享记忆提案（${globalProposals.length}）`,
-                )}
-              </span>
-            </div>
-            <span className="text-[11px] text-muted-foreground">
-              {t(
-                "Once approved, all Bots will read these memories.",
-                "确认后将写入全局共享记忆，所有 Bot 均可读取。",
-              )}
-            </span>
-          </div>
-
-          <div className="grid gap-2 md:grid-cols-2">
-            {globalProposals.map((proposal) => {
-              const isEditing = editingProposalId === proposal.id;
-              const busy = busyKey === `proposal:${proposal.id}`;
-              const fromBot = botNameFor(proposal.botId);
-              return (
-                <div
-                  key={proposal.id}
-                  className="space-y-2 rounded-lg border border-border bg-card p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge size="sm" variant="warning">
-                        {t("Global Shared", "全局共享")}
-                      </Badge>
-                      {fromBot ? (
-                        <Badge size="sm" variant="outline">
-                          {fromBot}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {formatShortTimestamp(proposal.createdAt)}
-                    </span>
-                  </div>
-
-                  {proposal.reason ? (
-                    <p className="text-muted-foreground">{proposal.reason}</p>
-                  ) : null}
-
-                  {isEditing ? (
-                    <div className="space-y-2">
-                      <Input
-                        size="sm"
-                        value={proposalDraftSummary}
-                        onChange={(e) => setProposalDraftSummary(e.target.value)}
-                        placeholder={t("Summary (optional)", "摘要（可选）")}
-                      />
-                      <Textarea
-                        rows={3}
-                        value={proposalDraftContent}
-                        onChange={(e) => setProposalDraftContent(e.target.value)}
-                      />
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => void handleResolveGlobalProposal(proposal, "edit")}
-                        >
-                          <CheckIcon className="size-3" />
-                          {t("Save & Apply", "保存并应用")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setEditingProposalId(null)}
-                        >
-                          {t("Cancel", "取消")}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rounded-md border border-border bg-background p-2 whitespace-pre-wrap text-foreground">
-                        {proposal.proposedContent}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => void handleResolveGlobalProposal(proposal, "accept")}
-                        >
-                          <CheckIcon className="size-3" />
-                          {t("Accept Globally", "确认并全局生效")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => {
-                            setEditingProposalId(proposal.id);
-                            setProposalDraftContent(proposal.proposedContent);
-                            setProposalDraftSummary(proposal.proposedSummary ?? "");
-                          }}
-                        >
-                          <Edit3Icon className="size-3" />
-                          {t("Edit", "编辑")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive-outline"
-                          disabled={busy}
-                          onClick={() => void handleResolveGlobalProposal(proposal, "reject")}
-                        >
-                          <XIcon className="size-3" />
-                          {t("Reject", "拒绝")}
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
+      {historyStatus && (
+        <MemoryHistoryPanel
+          key={historyStatus.status}
+          history={historyStatus}
+          onUpdate={setHistoryStatus}
+        />
+      )}
+      <MemoryProposalReview
+        proposals={pendingProposals}
+        projects={projects}
+        bots={bots}
+        conversations={conversations}
+      />
 
       {/* Main Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-card p-3">

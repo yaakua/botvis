@@ -1,6 +1,15 @@
 export const BOTVIS_EXTENSION_OWNER_ID = "botvis.core" as const;
 export const BOTVIS_HTTP_BASE_PATH = `/api/extensions/${BOTVIS_EXTENSION_OWNER_ID}` as const;
 
+export interface MemoryHistoryOptimizationStatus {
+  status: "pending" | "running" | "completed" | "failed" | "rolled_back";
+  scanned: number;
+  saved: number;
+  proposed: number;
+  skipped: number;
+  canRollback: boolean;
+}
+
 export const BOTVIS_HTTP_ROUTES = {
   // Project Discovery & Registry (Section 14.1)
   rootGroups: `${BOTVIS_HTTP_BASE_PATH}/project-root-groups`,
@@ -80,6 +89,7 @@ export const BOTVIS_HTTP_ROUTES = {
   audit: `${BOTVIS_HTTP_BASE_PATH}/audit`,
   memories: `${BOTVIS_HTTP_BASE_PATH}/memories`,
   globalMemories: `${BOTVIS_HTTP_BASE_PATH}/memories/global`,
+  memoryHistoryOptimization: `${BOTVIS_HTTP_BASE_PATH}/memories/history-optimization`,
   memoryById: `${BOTVIS_HTTP_BASE_PATH}/memories/:memoryId`,
   memoryPromote: `${BOTVIS_HTTP_BASE_PATH}/memories/:memoryId/promote`,
   memoryProposalsAll: `${BOTVIS_HTTP_BASE_PATH}/memory-proposals`,

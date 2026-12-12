@@ -36,6 +36,7 @@ import type {
   InboxTaskPriority,
   MemoryEntityLink,
   MemoryEntityLinkRole,
+  MemoryHistoryOptimizationStatus,
   MemoryProposal,
   MemoryProposalAction,
   MemoryProposalStatus,
@@ -2559,6 +2560,27 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
       return (raw.memory ?? raw) as BotMemoryEntry;
+    },
+
+    async getMemoryHistoryOptimization(): Promise<MemoryHistoryOptimizationStatus | null> {
+      try {
+        return await request<MemoryHistoryOptimizationStatus>(
+          BOTVIS_HTTP_ROUTES.memoryHistoryOptimization,
+        );
+      } catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 404) return null;
+        throw error;
+      }
+    },
+
+    async updateMemoryHistoryOptimization(action: "rollback" | "resume") {
+      return request<MemoryHistoryOptimizationStatus>(
+        BOTVIS_HTTP_ROUTES.memoryHistoryOptimization,
+        {
+          method: "POST",
+          body: { action },
+        },
+      );
     },
 
     async listGlobalMemories(status?: BotMemoryStatus | ""): Promise<GlobalMemoriesResponse> {

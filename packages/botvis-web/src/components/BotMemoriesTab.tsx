@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   BrainIcon,
-  CheckIcon,
   Edit3Icon,
   EyeOffIcon,
   GlobeIcon,
@@ -10,7 +9,6 @@ import {
   NetworkIcon,
   PlusIcon,
   RotateCcwIcon,
-  SparklesIcon,
   Trash2Icon,
   UnlockIcon,
   XIcon,
@@ -41,6 +39,7 @@ import {
   useMemoryOrganization,
   useMemoryTopicFilter,
 } from "./MemoryTopics.tsx";
+import { MemoryProposalReview } from "./MemoryProposalReview.tsx";
 import { MemoryCategoryBadge, MemoryRecallBadge, MemoryRecallField } from "./MemoryRecall.tsx";
 import {
   bumpBotvisEventVersion,
@@ -96,10 +95,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
   const [editContent, setEditContent] = useState("");
   const [editRecallMode, setEditRecallMode] = useState<BotMemoryRecallMode>("auto");
 
-  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
-  const [proposalDraftContent, setProposalDraftContent] = useState("");
-  const [proposalDraftSkillName, setProposalDraftSkillName] = useState("");
-
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const entitiesById = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
 
@@ -121,7 +116,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       ]);
       if (version !== loadVersion.current) return;
       setMemories(memList);
-      setProposals(propList);
+      setProposals(
+        propList.filter((proposal) => proposal.status === "pending" && proposal.botId === botId),
+      );
       setEntities(entityList);
     } catch (err) {
       if (version !== loadVersion.current) return;
@@ -280,43 +277,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
     }
   };
 
-  const handleResolveProposal = async (
-    proposal: MemoryProposal,
-    decision: "accept" | "reject" | "edit",
-  ) => {
-    setBusyKey(`proposal:${proposal.id}`);
-    setError(null);
-    try {
-      await api.resolveBotMemoryProposal(botId, proposal.id, {
-        decision,
-        ...(decision === "edit"
-          ? {
-              editedContent: proposalDraftContent.trim() || proposal.proposedContent,
-              editedSkillName: proposalDraftSkillName.trim() || undefined,
-            }
-          : {}),
-      });
-      setEditingProposalId(null);
-      bumpBotvisEventVersion();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("Failed to resolve memory proposal", "处理记忆提案失败"),
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const scopeLabel = (scope: BotMemoryScope) => {
     const pair = BOTVIS_V02_LABELS.memoryScopes[scope];
     return pair ? t(pair[0], pair[1]) : scope;
-  };
-
-  const proposalActionLabel = (action: MemoryProposal["action"]) => {
-    const pair = BOTVIS_V02_LABELS.proposalActions[action];
-    return pair ? t(pair[0], pair[1]) : action;
   };
 
   return (
@@ -336,134 +299,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         </div>
       ) : null}
 
-      {/* Pending Proposals Banner */}
-      {proposals.length > 0 ? (
-        <div className="space-y-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-foreground">
-              <SparklesIcon className="size-3.5 text-warning-foreground" />
-              <span>
-                {t(
-                  `Pending Memory Proposals (${proposals.length})`,
-                  `待确认记忆提案（${proposals.length}）`,
-                )}
-              </span>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            {proposals.map((proposal) => {
-              const isEditing = editingProposalId === proposal.id;
-              const busy = busyKey === `proposal:${proposal.id}`;
-              return (
-                <div
-                  key={proposal.id}
-                  className="space-y-2 rounded-lg border border-border bg-card p-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge size="sm" variant="warning">
-                        {proposalActionLabel(proposal.action)}
-                      </Badge>
-                      <Badge
-                        size="sm"
-                        variant={proposal.targetScope === "global" ? "success" : "outline"}
-                      >
-                        {proposal.targetScope === "global"
-                          ? t("Global Shared · All Bots", "全局共享 · 全部 Bot 可见")
-                          : proposal.targetScope}
-                      </Badge>
-                      {proposal.proposedSkillName ? (
-                        <Badge size="sm" variant="info">
-                          {proposal.proposedSkillName}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <span className="text-[11px] text-muted-foreground">
-                      {formatShortTimestamp(proposal.createdAt)}
-                    </span>
-                  </div>
-
-                  <p className="text-muted-foreground">{proposal.reason}</p>
-
-                  {isEditing ? (
-                    <div className="space-y-2">
-                      {proposal.action === "promote_to_skill" ? (
-                        <Input
-                          size="sm"
-                          value={proposalDraftSkillName}
-                          onChange={(e) => setProposalDraftSkillName(e.target.value)}
-                          placeholder={t("Skill name", "Skill 名称")}
-                        />
-                      ) : null}
-                      <Textarea
-                        rows={3}
-                        value={proposalDraftContent}
-                        onChange={(e) => setProposalDraftContent(e.target.value)}
-                      />
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => void handleResolveProposal(proposal, "edit")}
-                        >
-                          <CheckIcon className="size-3" />
-                          {t("Save & Apply", "保存并应用")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setEditingProposalId(null)}
-                        >
-                          {t("Cancel", "取消")}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="rounded-md border border-border bg-background p-2 whitespace-pre-wrap text-foreground">
-                        {proposal.proposedContent}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => void handleResolveProposal(proposal, "accept")}
-                        >
-                          <CheckIcon className="size-3" />
-                          {t("Accept", "确认应用")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => {
-                            setEditingProposalId(proposal.id);
-                            setProposalDraftContent(proposal.proposedContent);
-                            setProposalDraftSkillName(proposal.proposedSkillName ?? "");
-                          }}
-                        >
-                          <Edit3Icon className="size-3" />
-                          {t("Edit", "编辑后应用")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive-outline"
-                          disabled={busy}
-                          onClick={() => void handleResolveProposal(proposal, "reject")}
-                        >
-                          <XIcon className="size-3" />
-                          {t("Reject", "拒绝")}
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
+      <MemoryProposalReview proposals={proposals} projects={projects} bots={bots} botId={botId} />
 
       {/* Filter Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">

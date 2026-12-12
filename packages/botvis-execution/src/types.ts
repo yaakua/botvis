@@ -870,6 +870,7 @@ export type MemoryProposalStatus = "pending" | "accepted" | "rejected" | "edited
 export interface MemoryProposal {
   id: string;
   sourceRef?: string | null | undefined;
+  linkedEntityIds?: string[] | undefined;
   botId: string;
   conversationId: string | null;
   taskId: string | null;
@@ -1174,6 +1175,7 @@ export interface ExternalDataDirStatus {
 }
 
 export interface MemoryLinkArchive {
+  memoryHistoryKeys?: string[] | undefined;
   memoryEntities?: OntologyEntity[] | undefined;
   memoryEntityLinks?: MemoryEntityLink[] | undefined;
 }

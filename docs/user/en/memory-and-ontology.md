@@ -32,7 +32,7 @@ Leave **Topics** blank to let Botvis assign topics based on the category, summar
 
 Under **Linked entities**, select one or more projects, environments, or decisions. In **Ontology & Memory**, you can also connect a project to an environment with the **deploys to** relation, then link rollback steps to that environment. When you ask about a release, the Bot can follow that relation to find the steps. Linking preserves the memory’s scope.
 
-On the web and on desktop with the bundled server, open `assets/memories` in the data directory to browse each scope. Start with `TOPICS.md`, then open a topic’s `TOPIC.md` for summaries and links to the full entries. `CORE.md` lists the always-loaded memories. Edit a memory once in Botvis to update all its topic listings. Botvis maintains these files automatically.
+On the web and on desktop with the bundled server, open `assets/memories` in the data directory to browse each scope. Start with `TOPICS.md`, then open the topic’s `topics/…/TOPIC.md` for summaries and links to the full entries. `CORE.md` lists the always-loaded memories. Edit a memory once in Botvis to update all its topic listings. Botvis maintains these files automatically.
 
 ## Choose when to recall a memory
 
@@ -56,3 +56,11 @@ Subsequent lookups reflect saved edits and changes to links. Unlinking an entity
 With automatic recording enabled, try “I prefer weekly reports in Chinese” or “Remember that @portal uses pnpm for builds.” Botvis can save an explicit request for the current Bot or the relevant project. Ordinary chat messages stay in the conversation history.
 
 “Remember globally” creates a proposal. Detected preference conflicts also require confirmation by default. A separate line in a final reply such as “Lesson learned: Check the health endpoint after switching versions” can only suggest a memory. Review proposals under **Settings → Memories**. You can accept, edit before accepting, or reject them. Only accepted changes take effect.
+
+## Review memories from past conversations
+
+By default, Botvis scans past Bot and project conversations locally once per version of the history import. It makes no AI calls and leaves the original messages and each provider’s native context unchanged. Only clear, low-risk Bot preferences such as “I prefer replies in English” are saved automatically. Conflicting preferences, facts, rules and assistant conclusions go to review.
+
+Open **Ontology & Memory** to see the import totals and pending proposals. Check the source and scope on each card, then accept, edit before accepting, or reject it. Each memory stays with the original Bot or project unless the original request explicitly asked for global sharing and you accept the global proposal. You can also review a Bot’s proposals in **Settings → Memories**.
+
+If the import fails, choose **Retry** to continue. After a completed or failed import, **Undo import** removes its untouched automatic memories and pending proposals. Entries you edited or reviewed stay in place. The same import will not run again after you undo it.
