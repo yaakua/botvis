@@ -1524,9 +1524,7 @@ async function performOpenLatestOrCreateBotConversation(
     conversation = cachedSelection.conversation;
     threadId = cachedSelection.cachedThread.id;
   } else {
-    const existing = sortConversationsNewestFirst(
-      await botvisMobileApi.listConversations(environmentId, { botId: bot.id, limit: 20 }),
-    );
+    const existing = await botvisMobileApi.listConversations(environmentId, { botId: bot.id });
     const preferred = selectPreferredBotConversation({
       environmentId,
       conversations: existing,

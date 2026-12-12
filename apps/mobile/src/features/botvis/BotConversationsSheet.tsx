@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
@@ -15,10 +14,10 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { StatusPill } from "../../components/StatusPill";
 import { cn } from "../../lib/cn";
-import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useThreadShells } from "../../state/entities";
 import { botvisMobileApi } from "./api";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
-import { extractBotConversationIdFromThreadId } from "./projectIdentity";
+import { botConversationsByActivity, isThreadStatusRunning } from "./botsList.logic";
 import { useBotvisWorkspaceSnapshot } from "./state";
 import type { Conversation } from "./types";
 
@@ -33,19 +32,10 @@ export interface BotConversationsSheetProps {
   readonly onNewConversation: () => void | Promise<void>;
 }
 
-function conversationSortMs(conversation: Conversation): number {
-  const parsed = Date.parse(conversation.updatedAt || conversation.createdAt || "0");
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function isThreadRunning(thread: EnvironmentThreadShell | undefined): boolean {
-  const status = thread?.runtime?.status;
-  return status === "running" || status === "starting" || status === "preparing";
-}
-
 function ConversationRowCard(props: {
   readonly conversation: Conversation;
-  readonly thread: EnvironmentThreadShell | undefined;
+  readonly thread: EnvironmentThreadShell | null;
+  readonly activityAt: string;
   readonly isActive: boolean;
   readonly isBusy: boolean;
   readonly locale: "zh" | "en";
@@ -53,7 +43,7 @@ function ConversationRowCard(props: {
 }) {
   const t = useBotvisMobileText();
   const { conversation, thread, isActive, isBusy } = props;
-  const running = isThreadRunning(thread);
+  const running = isThreadStatusRunning(thread?.runtime?.status);
   const previewText =
     thread?.source.latestVisibleMessage?.text?.trim() ||
     (thread?.title && thread.title !== conversation.title ? thread.title : "") ||
@@ -62,10 +52,7 @@ function ConversationRowCard(props: {
       : conversation.scope === "project"
         ? t("Project-scoped Bot session", "单项目关联对话")
         : t("Bot conversation", "Bot 独立对话"));
-  const timestamp = formatRelativeTime(
-    thread?.updatedAt ?? conversation.updatedAt ?? conversation.createdAt,
-    props.locale,
-  );
+  const timestamp = formatRelativeTime(props.activityAt, props.locale);
 
   return (
     <Pressable
@@ -136,7 +123,7 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
   const locale = useBotvisMobileLocale();
   const t = useBotvisMobileText();
   const snapshot = useBotvisWorkspaceSnapshot(props.visible ? props.environmentId : null);
-  const threadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const threadShells = useThreadShells();
 
   const [fetchedConversations, setFetchedConversations] = useState<Conversation[] | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -186,23 +173,8 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     };
   }, [props.botId, props.environmentId, props.visible]);
 
-  const threadByConversationId = useMemo(() => {
-    const map = new Map<string, EnvironmentThreadShell>();
-    for (const thread of threadShells) {
-      if (props.environmentId && thread.environmentId !== props.environmentId) continue;
-      if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-      const convId = extractBotConversationIdFromThreadId(thread.id);
-      if (!convId) continue;
-      const existing = map.get(convId);
-      if (!existing || thread.updatedAt.localeCompare(existing.updatedAt) > 0) {
-        map.set(convId, thread);
-      }
-    }
-    return map;
-  }, [props.environmentId, threadShells]);
-
   const conversations = useMemo(() => {
-    if (!props.botId) return [];
+    if (!props.visible || !props.botId || !props.environmentId) return [];
     const byId = new Map<string, Conversation>();
     for (const conv of snapshot.conversations) {
       if (conv.botId === props.botId) byId.set(conv.id, conv);
@@ -210,12 +182,19 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
     for (const conv of fetchedConversations ?? []) {
       if (conv.botId === props.botId) byId.set(conv.id, conv);
     }
-    return [...byId.values()].sort((a, b) => {
-      const diff = conversationSortMs(b) - conversationSortMs(a);
-      if (diff !== 0) return diff;
-      return a.id.localeCompare(b.id);
+    return botConversationsByActivity({
+      environmentId: props.environmentId,
+      conversations: [...byId.values()],
+      threads: threadShells,
     });
-  }, [fetchedConversations, props.botId, snapshot.conversations]);
+  }, [
+    fetchedConversations,
+    props.botId,
+    props.environmentId,
+    props.visible,
+    snapshot.conversations,
+    threadShells,
+  ]);
 
   const handleSelectConversation = async (conversation: Conversation) => {
     if (busyId || creatingNew) return;
@@ -280,11 +259,12 @@ export function BotConversationsSheet(props: BotConversationsSheetProps) {
                   )}
                 />
               ) : (
-                conversations.map((conversation) => (
+                conversations.map(({ conversation, cachedThread, activityAt }) => (
                   <ConversationRowCard
                     key={conversation.id}
                     conversation={conversation}
-                    thread={threadByConversationId.get(conversation.id)}
+                    thread={cachedThread}
+                    activityAt={activityAt}
                     isActive={conversation.id === props.currentConversationId}
                     isBusy={busyId === conversation.id || creatingNew}
                     locale={locale}

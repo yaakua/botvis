@@ -3,6 +3,7 @@ import type {
   ThreadStructureTurnItem,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 
 import type { BotMobileCharacterState } from "./BotvisMobileBotAvatar";
 import { extractBotConversationIdFromThreadId } from "./projectIdentity";
@@ -1160,28 +1161,32 @@ export function findCachedHostThreadForConversation(input: {
   return best;
 }
 
-export interface PreferredBotConversationSelection<TConv extends Pick<Conversation, "id">> {
-  readonly conversation: TConv;
-  readonly cachedThread: EnvironmentThreadShell | null;
+type BotConversationSummary = Pick<Conversation, "id" | "updatedAt" | "createdAt">;
+
+interface BotConversationInput<T extends BotConversationSummary> {
+  readonly environmentId: EnvironmentId;
+  readonly conversations: ReadonlyArray<T>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
 }
 
-/**
- * Selects which conversation to open when tapping a Bot:
- * 1. Any conversation whose live host thread has pending approvals or user input.
- * 2. Any conversation whose live host thread is currently running.
- * 3. Otherwise the newest conversation in `conversations`.
- */
-export function selectPreferredBotConversation<
-  TConv extends Pick<Conversation, "id" | "updatedAt" | "createdAt">,
->(input: {
-  readonly environmentId: EnvironmentId;
-  readonly conversations: ReadonlyArray<TConv>;
-  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
-}): PreferredBotConversationSelection<TConv> | null {
-  if (input.conversations.length === 0) {
-    return null;
-  }
+function conversationActivityAt(
+  conversation: BotConversationSummary,
+  thread: EnvironmentThreadShell | null,
+) {
+  const message = thread?.source.latestVisibleMessage;
+  if (message) return DateTime.formatIso(message.updatedAt);
+  // Shells can omit the message preview. A title edit can also bump updatedAt after a reply.
+  return (
+    thread?.latestRun?.completedAt ??
+    thread?.updatedAt ??
+    (conversation.updatedAt || conversation.createdAt)
+  );
+}
 
+export function botConversationsByActivity<T extends BotConversationSummary>(
+  input: BotConversationInput<T>,
+) {
+  if (input.conversations.length === 0) return [];
   const threadByConvId = new Map<string, EnvironmentThreadShell>();
   for (const thread of input.threads) {
     if (thread.environmentId !== input.environmentId) continue;
@@ -1194,32 +1199,36 @@ export function selectPreferredBotConversation<
     }
   }
 
-  const sorted = [...input.conversations].sort((a, b) => {
-    const aMs = parseTimestampMs(a.updatedAt || a.createdAt);
-    const bMs = parseTimestampMs(b.updatedAt || b.createdAt);
-    const safeA = Number.isNaN(aMs) ? 0 : aMs;
-    const safeB = Number.isNaN(bMs) ? 0 : bMs;
-    if (safeA !== safeB) return safeB - safeA;
-    return a.id.localeCompare(b.id);
-  });
+  return input.conversations
+    .map((conversation) => {
+      const cachedThread = threadByConvId.get(conversation.id) ?? null;
+      const activityAt = conversationActivityAt(conversation, cachedThread);
+      return { conversation, cachedThread, activityAt };
+    })
+    .sort((a, b) => {
+      const diff = (parseTimestampMs(b.activityAt) || 0) - (parseTimestampMs(a.activityAt) || 0);
+      return diff || a.conversation.id.localeCompare(b.conversation.id);
+    });
+}
 
-  for (const conversation of sorted) {
-    const thread = threadByConvId.get(conversation.id) ?? null;
-    if (thread && (thread.hasPendingApprovals || thread.hasPendingUserInput)) {
-      return { conversation, cachedThread: thread };
-    }
+export function selectPreferredBotConversation<T extends BotConversationSummary>(
+  input: BotConversationInput<T>,
+) {
+  const sorted = botConversationsByActivity(input);
+  const newest = sorted[0];
+  if (!newest) return null;
+  const thread = newest.cachedThread;
+  if (
+    thread?.source.latestVisibleMessage?.role === "assistant" ||
+    (thread?.latestRun?.status === "completed" && thread.latestRun.completedAt)
+  ) {
+    return newest;
   }
-
-  for (const conversation of sorted) {
-    const thread = threadByConvId.get(conversation.id) ?? null;
-    if (thread && isThreadStatusRunning(thread.runtime?.status)) {
-      return { conversation, cachedThread: thread };
-    }
-  }
-
-  const newest = sorted[0]!;
-  return {
-    conversation: newest,
-    cachedThread: threadByConvId.get(newest.id) ?? null,
-  };
+  return (
+    sorted.find(
+      ({ cachedThread }) => cachedThread?.hasPendingApprovals || cachedThread?.hasPendingUserInput,
+    ) ??
+    sorted.find(({ cachedThread }) => isThreadStatusRunning(cachedThread?.runtime?.status)) ??
+    newest
+  );
 }

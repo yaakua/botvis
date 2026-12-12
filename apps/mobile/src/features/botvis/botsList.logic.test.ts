@@ -3,6 +3,7 @@ import type {
   ThreadStructureTurnItem,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -281,7 +282,7 @@ function makeBotThread(
               id: "msg-1",
               role: latestMessageRole ?? "assistant",
               text: latestMessageText,
-              updatedAt: "2026-12-08T01:05:00.000Z",
+              updatedAt: DateTime.makeUnsafe(rest.updatedAt ?? "2026-12-08T01:05:00.000Z"),
             },
     } as unknown as EnvironmentThreadShell["source"],
     ...rest,
@@ -617,6 +618,54 @@ describe("live Bot preview resolution", () => {
 
 describe("selectPreferredBotConversation & findCachedHostThreadForConversation", () => {
   const envId = "env-1" as EnvironmentId;
+
+  it("opens the latest reply even when its conversation record is older", () => {
+    const createdAt = "2026-12-09T12:00:00.000Z";
+    const old = { id: "old", createdAt, updatedAt: "2026-12-09T21:44:00.000Z" };
+    const recent = { id: "recent", createdAt, updatedAt: createdAt };
+    const replyAt = "2026-12-10T17:03:00.000Z";
+    const oldThread = makeBotThread({
+      id: "botvis:conv:old",
+      title: "Old",
+      updatedAt: old.updatedAt,
+    });
+    const recentThread = makeBotThread({
+      id: "botvis:conv:recent:r2",
+      title: "Recent",
+      updatedAt: replyAt,
+    });
+    const select = (threads: EnvironmentThreadShell[]) =>
+      selectPreferredBotConversation({
+        environmentId: envId,
+        conversations: [old, recent],
+        threads,
+      });
+
+    expect(select([])?.conversation.id).toBe("old");
+    expect(select([oldThread, recentThread])?.cachedThread?.id).toBe(recentThread.id);
+    const completedRun = (completedAt: string) =>
+      ({ status: "completed", completedAt }) as EnvironmentThreadShell["latestRun"];
+    const touched = {
+      ...oldThread,
+      updatedAt: "2026-12-10T17:40:00.000Z",
+      latestRun: completedRun(old.updatedAt),
+    };
+    const reply = makeBotThread({
+      id: recentThread.id,
+      title: "Recent",
+      updatedAt: replyAt,
+      latestMessageText: "Done",
+    });
+    expect(select([touched, reply])?.conversation.id).toBe("recent");
+
+    const running = {
+      ...oldThread,
+      runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+    };
+    expect(select([running, reply])?.conversation.id).toBe("recent");
+    const completed = { ...recentThread, latestRun: completedRun(replyAt) };
+    expect(select([running, completed])?.conversation.id).toBe("recent");
+  });
 
   it("prefers a conversation whose live host thread has pending approvals or user input over a newer idle conversation", () => {
     const convNew = {
