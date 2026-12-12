@@ -3,6 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
 import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { McpServer } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,6 +13,7 @@ import { ProjectStoreV2, ThreadManagementService } from "../../../apps/server/sr
 
 import { buildChatTurnPrompt, buildProjectTaskPrompt } from "./chatBridge.ts";
 import {
+  BotvisMcpToolsLive,
   createBotvisSchedule,
   deleteBotvisSchedule,
   dispatchBotvisBotTask,
@@ -24,7 +26,7 @@ import {
   resolveCallerContext,
   updateBotvisSchedule,
 } from "./mcpTools.ts";
-import { BotvisControlPlane } from "./runtime.ts";
+import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
 
 function setupControlPlaneWithProjects() {
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-mcp-tools-"));
@@ -46,6 +48,28 @@ function setupControlPlaneWithProjects() {
 }
 
 describe("botvis MCP tools & clean prompt builders", () => {
+  it.effect("registers the thread memory tools during server startup", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      expect(server.tools.map(({ tool }) => tool.name)).toEqual(
+        expect.arrayContaining([
+          "botvis_list_memory_topics",
+          "botvis_get_memory_topic",
+          "botvis_read_memory",
+          "botvis_related_memories",
+          "botvis_search_memories",
+        ]),
+      );
+    }).pipe(
+      Effect.provide(
+        BotvisMcpToolsLive.pipe(
+          Layer.provideMerge(McpServer.McpServer.layer),
+          Layer.provide(Layer.mock(BotvisControlPlaneService)({})),
+        ),
+      ),
+    ),
+  );
+
   it("queries projects on demand with keyword, tag, and Bot scope filters", () => {
     const { tmpDir, cp, alpha } = setupControlPlaneWithProjects();
     try {

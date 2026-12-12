@@ -33,6 +33,7 @@ import {
   McpToolAccess,
   ProjectStoreV2,
   ThreadManagementService,
+  hiddenFromOutsideClients,
   resultToolkitRegistration,
 } from "../../../apps/server/src/extensionApi.ts";
 import {
@@ -2409,6 +2410,7 @@ function memoryTool<const Name extends string>(
     success: McpSchema.CallToolResult,
     failure: OrchestratorMcpFailure,
   })
+    .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients)
     .annotate(Tool.Readonly, true)
     .addDependency(McpInvocationContext)
     .addDependency(BotvisControlPlaneService);
@@ -2483,6 +2485,7 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
 })
+  .annotate(McpSchema.EnabledWhen, hiddenFromOutsideClients)
   .annotate(Tool.Readonly, true)
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
