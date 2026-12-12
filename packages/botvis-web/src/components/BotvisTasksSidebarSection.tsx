@@ -1,6 +1,15 @@
-import { useCallback, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { Schedule, ScheduleOccurrence, ScheduleOccurrenceStatus } from "@botvis/contracts";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import {
   ArrowUpRightIcon,
@@ -77,6 +86,7 @@ import {
   TASKS_SIDEBAR_LIST_MODE_STORAGE_KEY,
   type SidebarScheduleGroup,
   type SidebarTaskRunItem,
+  type TaskRunDateGroup,
   type TaskRunIndicatorKind,
   type TasksSidebarListMode,
   type TasksSidebarStatusFilter,
@@ -243,6 +253,47 @@ function getRunStatusLabel(
   }
 }
 
+function localDayStart() {
+  return new Date(`${minuteTick.getSnapshot()}Z`).setHours(0, 0, 0, 0);
+}
+
+function RunDateSection({
+  group,
+  children,
+}: {
+  readonly group: TaskRunDateGroup;
+  readonly children: (run: SidebarTaskRunItem) => ReactNode;
+}) {
+  const locale = useBotvisLocale();
+  const [expanded, setExpanded] = useState(group.kind === "today");
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="flex items-center gap-1">
+          <Chevron aria-hidden="true" className="size-3" />
+          {formatDateGroupLabel(group, locale)}
+        </span>
+        <span className="flex items-center gap-1.5 font-mono tabular-nums">
+          <span>{locale === "zh" ? `${group.totalCount} 次` : group.totalCount}</span>
+          {group.failedCount > 0 ? (
+            <span className="text-[#D9381E] dark:text-[#FF785A]">
+              {locale === "zh" ? `${group.failedCount} 失败` : `${group.failedCount} failed`}
+            </span>
+          ) : null}
+        </span>
+      </button>
+      {expanded ? <div className="space-y-0.5">{group.runs.map(children)}</div> : null}
+    </>
+  );
+}
+
 export function BotvisTasksSidebarSection() {
   const api = useBotvisApi();
   const navigate = useNavigate();
@@ -363,7 +414,8 @@ export function BotvisTasksSidebarSection() {
     return initial;
   }, [scheduleGroups]);
 
-  const counts = useMemo(() => computeTaskRunCounts(allRuns), [allRuns]);
+  const today = useSyncExternalStore(minuteTick.subscribe, localDayStart, localDayStart);
+  const counts = useMemo(() => computeTaskRunCounts(allRuns, new Date(today)), [allRuns, today]);
 
   const filterableBots = useMemo(() => {
     const botIdsWithSchedules = new Set<string>();
@@ -391,7 +443,10 @@ export function BotvisTasksSidebarSection() {
     [activeBotFilter?.id, allRuns, searchQuery, statusFilter],
   );
 
-  const dateGroups = useMemo(() => groupTaskRunsByDate(filteredRuns), [filteredRuns]);
+  const dateGroups = useMemo(
+    () => groupTaskRunsByDate(filteredRuns, new Date(today)),
+    [filteredRuns, today],
+  );
 
   const filteredScheduleGroups = useMemo(
     () =>
@@ -1363,24 +1418,8 @@ export function BotvisTasksSidebarSection() {
               <div className="space-y-2.5" data-testid="tasks-sidebar-runs-list">
                 {dateGroups.map((group) => (
                   <section key={group.dateKey} className="space-y-0.5">
-                    <div className="flex items-center justify-between gap-2 px-1.5 py-1 text-[10.5px] font-medium text-sidebar-muted-foreground">
-                      <span>{formatDateGroupLabel(group, locale)}</span>
-                      <span className="flex items-center gap-1.5 font-mono tabular-nums">
-                        <span>
-                          {locale === "zh" ? `${group.totalCount} 次` : `${group.totalCount}`}
-                        </span>
-                        {group.failedCount > 0 ? (
-                          <span className="text-[#D9381E] dark:text-[#FF785A]">
-                            {locale === "zh"
-                              ? `${group.failedCount} 失败`
-                              : `${group.failedCount} failed`}
-                          </span>
-                        ) : null}
-                      </span>
-                    </div>
-
-                    <div className="space-y-0.5">
-                      {group.runs.map((run) => {
+                    <RunDateSection key={group.kind} group={group}>
+                      {(run) => {
                         const active = isRunActive(run);
                         const unread = isRunUnread(run);
                         const duration = formatRunDuration(run.startedAt, run.completedAt);
@@ -1543,8 +1582,8 @@ export function BotvisTasksSidebarSection() {
                             </div>
                           </div>
                         );
-                      })}
-                    </div>
+                      }}
+                    </RunDateSection>
                   </section>
                 ))}
               </div>
