@@ -289,7 +289,7 @@ jobs:
           echo "Using signing identity: $SIGN_ID"
 
       - name: Build Wails desktop bundle
-        run: node scripts/build-wails-desktop.mjs --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --version "${{ needs.prepare.outputs.version }}" --backend-url "https://api.botvis.dev"
+        run: node scripts/build-wails-desktop.mjs --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}" --version "${{ needs.prepare.outputs.version }}"
 
       - name: Package macOS DMG, notarize, staple, and archive ZIP
         if: matrix.platform == 'mac'
@@ -940,7 +940,6 @@ jobs:
           VERSION="${{ needs.prepare.outputs.version }}"
           CHANNEL="${{ needs.prepare.outputs.channel }}"
           TAG="${{ needs.prepare.outputs.tag }}"
-          API_URL="${BOTVIS_RELEASE_API_URL:-https://api.botvis.dev}"
           R2_BASE="${R2_PUBLIC_BASE_URL%/}"
           R2_VERSION_BASE="${R2_BASE}/v${VERSION}"
           GITHUB_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
@@ -995,7 +994,6 @@ jobs:
             --r2-base-url "${R2_BASE}" \
             --ios-app-store-url "${IOS_APP_STORE_URL}" \
             --ios-testflight-url "${IOS_TESTFLIGHT_URL}" \
-            --api-url "${API_URL}" \
             --output-manifest "${MANIFEST_FILE}" \
             --skip-api
 
@@ -1027,7 +1025,6 @@ jobs:
             exit 0
           fi
 
-          API_URL="${BOTVIS_RELEASE_API_URL:-https://api.botvis.dev}"
           TAG="${{ needs.prepare.outputs.tag }}"
           RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           if [ "${{ steps.upload-r2.outputs.uploaded }}" = "true" ] && [ -n "${{ steps.upload-r2.outputs.base_download_url }}" ]; then
@@ -1043,7 +1040,6 @@ jobs:
             --notes-file "release-notes.md"
             --artifacts-dir "release-artifacts"
             --base-download-url "${BASE_DOWNLOAD_URL}"
-            --api-url "${API_URL}"
           )
           if [ "${{ needs.prepare.outputs.mandatory }}" = "true" ]; then
             ARGS+=(--mandatory)

@@ -1,6 +1,6 @@
 # Botvis Desktop Release Pipeline
 
-This guide covers the open-source automated release flow for `apps/desktop-wails` (Botvis Desktop) targeting **macOS** (`darwin-arm64`, `darwin-x64`) and **Windows** (`win32-x64`), plus its integration with the auto-updater at `https://api.botvis.dev`.
+This guide covers the open-source automated release flow for `apps/desktop-wails` (Botvis Desktop) targeting **macOS** (`darwin-arm64`, `darwin-x64`) and **Windows** (`win32-x64`), plus its integration with the auto-updater at `https://botvis.dev`.
 
 ## How It Works
 
@@ -10,7 +10,7 @@ This guide covers the open-source automated release flow for `apps/desktop-wails
    - `darwin-arm64` (Apple Silicon): signed & notarized `Botvis-<version>-darwin-arm64.dmg` + stapled `Botvis-<version>-darwin-arm64.zip`
    - `darwin-x64` (Intel): signed & notarized `Botvis-<version>-darwin-x64.dmg` + stapled `Botvis-<version>-darwin-x64.zip`
    - `win32-x64`: `Botvis-<version>-win32-x64-setup.exe` NSIS installer (signed via SignPath Foundation or PFX when configured; otherwise packaged cleanly unsigned)
-4. Each desktop binary embeds the release version and default backend URL (`https://api.botvis.dev`) via Go `-ldflags` (`main.appVersion`, `main.defaultBackendURL`), and macOS bundles stamp `Info.plist` with the release version.
+4. Each desktop binary embeds the release version and default backend URL (`https://botvis.dev`) via Go `-ldflags` (`main.appVersion`, `main.defaultBackendURL`), and macOS bundles stamp `Info.plist` with the release version.
 5. When `dry_run` is false, the `release` job generates `SHA256SUMS.txt`, creates the GitHub Release (marked as prerelease for `nightly`), and runs `scripts/publish-release-manifest.mjs` to publish release metadata and SHA-256 digests to `POST /api/v1/releases/publish` (prioritizing `.dmg` for macOS and `.exe`/`.msi`/`.zip` for Windows).
 6. Running Botvis Desktop installs check `GET /api/v1/updates/latest`, download the platform package, verify its SHA-256 checksum, and open the installer.
 
@@ -34,8 +34,8 @@ Configure these in GitHub Settings -> Secrets and variables -> Actions:
 
 ### Release API
 
-- `BOTVIS_RELEASE_API_TOKEN` (required for automatic manifest publishing): Bearer token matching `RELEASE_API_TOKEN` on the Botvis backend (`api.botvis.dev`).
-- `BOTVIS_RELEASE_API_URL` (optional): Override the release API base URL. Defaults to `https://api.botvis.dev`.
+- `BOTVIS_RELEASE_API_TOKEN` (required for automatic manifest publishing): Bearer token matching `RELEASE_API_TOKEN` on the Botvis backend (`botvis.dev`).
+- `BOTVIS_RELEASE_API_URL` (optional): Override the release API base URL. Defaults to `https://botvis.dev`.
 
 ### macOS Signing & Apple Notarization
 
@@ -68,7 +68,7 @@ node scripts/build-wails-desktop.mjs \
   --dmg \
   --sign-identity "Developer ID Application: Guangzhou Youyidian Intelligence Technology Co.,Ltd (YGTQGCDN2W)" \
   --version 0.2.0 \
-  --backend-url https://api.botvis.dev
+  --backend-url https://botvis.dev
 ```
 
 Preview the exact release manifest payload without posting (`--dry-run` does not require a token):
