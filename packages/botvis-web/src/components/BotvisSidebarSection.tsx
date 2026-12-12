@@ -1354,7 +1354,7 @@ function BotvisBotsSidebarSection() {
             {group.collapsed && hasRunning ? (
               <span
                 aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-emerald-500 motion-safe:animate-pulse"
+                className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse"
               />
             ) : group.collapsed && hasWaiting ? (
               <span
@@ -1601,14 +1601,14 @@ function BotvisBotsSidebarSection() {
                       <span
                         className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
                           status.kind === "running"
-                            ? "text-emerald-600 dark:text-emerald-400"
+                            ? "text-sky-700 dark:text-sky-400"
                             : "text-amber-600 dark:text-amber-400"
                         }`}
                       >
                         <span
                           aria-hidden="true"
                           className={`size-1.5 shrink-0 rounded-full motion-safe:animate-pulse ${
-                            status.kind === "running" ? "bg-emerald-500" : "bg-amber-500"
+                            status.kind === "running" ? "bg-sky-500" : "bg-amber-500"
                           }`}
                         />
                         <span className="truncate">{status.compactLabel}</span>
