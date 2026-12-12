@@ -91,6 +91,8 @@ export const ProviderAdapterV2Event = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("provider_session.updated"),
+    /** A shared runtime can report MCP health for just one attached thread. */
+    threadId: Schema.optional(ThreadId),
     driver: ProviderDriverKind,
     providerSession: OrchestrationV2ProviderSession,
   }),

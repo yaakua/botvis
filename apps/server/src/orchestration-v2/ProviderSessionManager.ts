@@ -2608,7 +2608,10 @@ export const layerWithOptions = (
         };
       };
 
-      const reportedMcp = new WeakMap<LiveSessionEntry, OrchestrationV2ProviderMcpStatus>();
+      const reportedMcp = new WeakMap<
+        LiveSessionEntry,
+        Map<ThreadId | undefined, OrchestrationV2ProviderMcpStatus>
+      >();
       const persistProviderSessionUpdate = Effect.fn(
         "ProviderSessionManager.persistProviderSessionUpdate",
       )(
@@ -2625,19 +2628,30 @@ export const layerWithOptions = (
           if (current?.runtime !== entry.runtime) {
             return;
           }
+          if (event.threadId !== undefined && !current.attachedThreadIds.has(event.threadId))
+            return;
           yield* writeProviderSessionEvents({
             runtime: entry.runtime,
-            threadIds: current.attachedThreadIds,
+            threadIds: event.threadId === undefined ? current.attachedThreadIds : [event.threadId],
             type: "provider-session.updated",
             payload: event.providerSession,
           });
           const mcp = event.providerSession.mcp;
+          if (mcp === undefined) return;
+          const reports =
+            reportedMcp.get(entry) ??
+            new Map<ThreadId | undefined, OrchestrationV2ProviderMcpStatus>();
           yield* Effect.forEach(
-            ProviderTelemetry.mcpAttachEvents(entry.runtime.driver, reportedMcp.get(entry), mcp),
+            ProviderTelemetry.mcpAttachEvents(
+              entry.runtime.driver,
+              reports.get(event.threadId),
+              mcp,
+            ),
             (properties) => readinessAnalytics.record("provider.mcp.attach", properties),
             { discard: true },
           );
-          if (mcp !== undefined) reportedMcp.set(entry, mcp);
+          reports.set(event.threadId, mcp);
+          reportedMcp.set(entry, reports);
         },
         (effect, entry, _event) =>
           effect.pipe(

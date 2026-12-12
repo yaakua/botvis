@@ -755,6 +755,24 @@ describe("thread MCP status", () => {
       deriveThreadMcpStatus({ ...v2Projection, providerSessions: [session("stopped")] }),
     ).toBeNull();
   });
+
+  it("ignores an unrelated session of the same provider when switching threads", () => {
+    const active = ProviderThreadId.make("active");
+    const current = ProviderSessionId.make("current");
+    const projection = {
+      thread: { ...v2Projection.thread, activeProviderThreadId: active },
+      providerThreads: [
+        {
+          id: active,
+          providerInstanceId: v2Projection.thread.providerInstanceId,
+          providerSessionId: current,
+        },
+      ],
+      providerSessions: [{ ...session("ready"), id: current, mcp: undefined }, session("ready")],
+    };
+    expect(deriveThreadMcpStatus(projection)).toBeNull();
+    expect(deriveThreadMcpStatus({ ...projection, providerThreads: [] })).toBeNull();
+  });
 });
 
 describe("formatModelSelectionEffort", () => {

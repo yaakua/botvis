@@ -1234,15 +1234,25 @@ it.effect(
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const now = yield* DateTime.now;
         const threadId = ThreadId.make("thread-provider-session-manager-mcp");
+        const otherThreadId = ThreadId.make("other-mcp-thread");
         const providerSessionId = yield* idAllocator.allocate.providerSession({
           providerInstanceId: modelSelection.instanceId,
           threadId,
         });
         yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: otherThreadId, now }),
+          ],
         });
         const runtime = yield* manager.open({
           threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* manager.open({
+          threadId: otherThreadId,
           providerSessionId,
           modelSelection,
           runtimePolicy,
@@ -1263,6 +1273,7 @@ it.effect(
           yield* Queue.offer(events!, {
             type: "provider_session.updated",
             driver: CODEX_DRIVER,
+            threadId,
             providerSession: { ...runtime.providerSession, mcp },
           });
         }
@@ -1312,6 +1323,14 @@ it.effect(
           },
         ]);
         assert.notInclude(JSON.stringify(recorded), "acme-crm");
+        const eventStore = yield* EventStore.EventStoreV2;
+        const unrelatedUpdates = yield* eventStore
+          .read({ threadId: otherThreadId, eventType: "provider-session.updated" })
+          .pipe(Stream.runCollect);
+        assert.isEmpty(unrelatedUpdates);
+        const other = yield* projectionStore.getThreadProjection(otherThreadId);
+        assert.lengthOf(other.providerSessions, 1);
+        assert.isUndefined(other.providerSessions[0]?.mcp);
         const projection = yield* projectionStore.getThreadProjection(threadId);
         assert.deepEqual(
           projection.providerSessions.find((session) => session.id === providerSessionId)?.mcp,

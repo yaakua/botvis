@@ -70,6 +70,7 @@ import {
   OrchestrationV2ConversationMessageJson as OrchestrationV2ConversationMessageJsonSchema,
   OrchestrationV2ExecutionNodeJson as OrchestrationV2ExecutionNodeJsonSchema,
   OrchestrationV2PlanArtifact as OrchestrationV2PlanArtifactSchema,
+  OrchestrationV2ProviderMcpStatus,
   OrchestrationV2ProviderSessionJson as OrchestrationV2ProviderSessionJsonSchema,
   OrchestrationV2ProviderThreadJson as OrchestrationV2ProviderThreadJsonSchema,
   OrchestrationV2ProviderTurnJson as OrchestrationV2ProviderTurnJsonSchema,
@@ -1371,6 +1372,9 @@ const encodeNodePayload = Schema.encodeEffect(
 export const encodeSubagentPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2SubagentJsonSchema),
 );
+const encodeMcpStatus = Schema.encodeEffect(
+  Schema.fromJsonString(OrchestrationV2ProviderMcpStatus),
+);
 const encodeProviderSessionPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJsonSchema),
 );
@@ -2381,6 +2385,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
+    const boundSessionPayload = sql`CASE WHEN bindings.mcp_json IS NULL THEN sessions.payload_json
+      ELSE json_set(sessions.payload_json, '$.mcp', json(bindings.mcp_json)) END AS payload_json`;
+
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
       `(${DEFERRED_WORK_ITEM_TYPES.map((type) => `'${type}'`).join(", ")})`,
@@ -2831,7 +2838,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             }
             case "provider-session.attached":
             case "provider-session.updated": {
-              const payloadJson = yield* encodeProviderSessionPayload(event.payload);
+              const { mcp, ...session } = event.payload;
+              const payloadJson = yield* encodeProviderSessionPayload(session);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
               INSERT INTO orchestration_v2_projection_provider_sessions (
@@ -2864,14 +2872,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json
             `;
+              const mcpJson = mcp === undefined ? null : yield* encodeMcpStatus(mcp);
               if (event.type === "provider-session.attached") {
                 yield* sql`
-                INSERT OR IGNORE INTO orchestration_v2_projection_provider_session_bindings (
-                  provider_session_id,
-                  thread_id
-                )
-                VALUES (${event.payload.id}, ${event.threadId})
-              `;
+                  INSERT INTO orchestration_v2_projection_provider_session_bindings (
+                    provider_session_id, thread_id, mcp_json
+                  ) VALUES (${event.payload.id}, ${event.threadId}, ${mcpJson})
+                  ON CONFLICT(provider_session_id, thread_id) DO UPDATE SET mcp_json = excluded.mcp_json
+                `;
+              } else {
+                yield* sql`
+                  UPDATE orchestration_v2_projection_provider_session_bindings
+                  SET mcp_json = ${mcpJson}
+                  WHERE provider_session_id = ${event.payload.id} AND thread_id = ${event.threadId}
+                `;
               }
               break;
             }
@@ -4372,7 +4386,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ? Effect.succeed([])
             : window === undefined
               ? sql<PayloadRow>`
-            SELECT sessions.payload_json
+            SELECT ${boundSessionPayload}
             FROM orchestration_v2_projection_provider_sessions AS sessions
             INNER JOIN orchestration_v2_projection_provider_session_bindings AS bindings
               ON bindings.provider_session_id = sessions.provider_session_id
@@ -4380,7 +4394,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ORDER BY sessions.updated_at ASC, sessions.provider_session_id ASC
           `
               : sql<PayloadRow>`
-            SELECT DISTINCT sessions.payload_json
+            SELECT DISTINCT ${boundSessionPayload}
             FROM orchestration_v2_projection_provider_sessions AS sessions
             INNER JOIN orchestration_v2_projection_provider_session_bindings AS bindings
               ON bindings.provider_session_id = sessions.provider_session_id
@@ -5552,7 +5566,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ) ORDER BY ordinal ASC, turn_item_id ASC
             `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
             const providerSessions = yield* sql<PayloadRow>`
-              SELECT sessions.payload_json FROM orchestration_v2_projection_provider_sessions AS sessions
+              SELECT ${boundSessionPayload} FROM orchestration_v2_projection_provider_sessions AS sessions
               INNER JOIN orchestration_v2_projection_provider_session_bindings AS bindings
                 ON bindings.provider_session_id = sessions.provider_session_id
               WHERE bindings.thread_id = ${threadId}
@@ -6246,11 +6260,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           Effect.gen(function* () {
             const thread = yield* getThread(threadId);
             const sessionRows = yield* sql<PayloadRow>`
-          SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session
-          JOIN orchestration_v2_projection_provider_session_bindings AS binding
-            ON binding.provider_session_id = session.provider_session_id
-          WHERE binding.thread_id = ${threadId}
-          ORDER BY session.updated_at ASC, session.provider_session_id ASC
+          SELECT ${boundSessionPayload} FROM orchestration_v2_projection_provider_sessions AS sessions
+          JOIN orchestration_v2_projection_provider_session_bindings AS bindings
+            ON bindings.provider_session_id = sessions.provider_session_id
+          WHERE bindings.thread_id = ${threadId}
+          ORDER BY sessions.updated_at ASC, sessions.provider_session_id ASC
         `;
             const threadRows =
               targetInstanceId === undefined
@@ -6301,10 +6315,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               request.responseCapability.type !== "live"
                 ? []
                 : yield* sql<PayloadRow>`
-          SELECT session.payload_json FROM orchestration_v2_projection_provider_sessions AS session
-          JOIN orchestration_v2_projection_provider_session_bindings AS binding
-            ON binding.provider_session_id = session.provider_session_id
-          WHERE binding.thread_id = ${threadId} AND session.provider_session_id = ${request.responseCapability.providerSessionId}`;
+          SELECT ${boundSessionPayload} FROM orchestration_v2_projection_provider_sessions AS sessions
+          JOIN orchestration_v2_projection_provider_session_bindings AS bindings
+            ON bindings.provider_session_id = sessions.provider_session_id
+          WHERE bindings.thread_id = ${threadId} AND sessions.provider_session_id = ${request.responseCapability.providerSessionId}`;
             return {
               request,
               node:
@@ -6496,12 +6510,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             WHERE thread_id = ${threadId} AND ordinal > ${targetOrdinal}
               AND status IN ('completed', 'interrupted', 'failed', 'cancelled')
             ORDER BY ordinal ASC`,
-                sql<PayloadRow>`SELECT session.payload_json
-            FROM orchestration_v2_projection_provider_sessions AS session
-            JOIN orchestration_v2_projection_provider_session_bindings AS binding
-              ON binding.provider_session_id = session.provider_session_id
-            WHERE binding.thread_id = ${threadId}
-              AND session.provider_session_id = ${providerThread.providerSessionId}`,
+                sql<PayloadRow>`SELECT ${boundSessionPayload}
+            FROM orchestration_v2_projection_provider_sessions AS sessions
+            JOIN orchestration_v2_projection_provider_session_bindings AS bindings
+              ON bindings.provider_session_id = sessions.provider_session_id
+            WHERE bindings.thread_id = ${threadId}
+              AND sessions.provider_session_id = ${providerThread.providerSessionId}`,
                 sql<{ readonly id: RunAttemptId }>`SELECT attempt.attempt_id AS id
             FROM orchestration_v2_projection_run_attempts AS attempt
             JOIN orchestration_v2_projection_runs AS run ON run.run_id = attempt.run_id

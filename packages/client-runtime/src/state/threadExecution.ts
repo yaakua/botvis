@@ -63,37 +63,41 @@ const PROVIDER_STARTING_RUN_STATUSES = new Set(["starting", "running"]);
 const EMPTY_EXTENSION_STATUSES: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]> =
   [];
 
-/** Only the selected provider's current session can supply transient extension status. */
-export function deriveProviderExtensionStatuses(
-  projection:
-    | (Pick<ThreadStructure, "thread"> & {
-        readonly providerThreads: ReadonlyArray<
-          Pick<
-            ThreadStructure["providerThreads"][number],
-            "id" | "providerSessionId" | "providerInstanceId"
-          >
-        >;
-        readonly providerSessions: ReadonlyArray<
-          Pick<
-            OrchestrationV2ProviderSession,
-            "id" | "providerInstanceId" | "status" | "extensionStatuses"
-          >
-        >;
-      })
-    | null,
-) {
-  if (projection === null) return EMPTY_EXTENSION_STATUSES;
+type ProviderStatusProjection = Pick<ThreadStructure, "thread"> & {
+  readonly providerThreads: ReadonlyArray<
+    Pick<
+      ThreadStructure["providerThreads"][number],
+      "id" | "providerSessionId" | "providerInstanceId"
+    >
+  >;
+  readonly providerSessions: ReadonlyArray<
+    Pick<
+      OrchestrationV2ProviderSession,
+      "id" | "providerInstanceId" | "status" | "extensionStatuses" | "mcp"
+    >
+  >;
+};
+
+function currentProviderSession(projection: ProviderStatusProjection) {
   const instanceId = projection.thread.modelSelection.instanceId;
-  const activeThread = projection.providerThreads.find(
-    (thread) => thread.id === projection.thread.activeProviderThreadId,
-  );
-  if (activeThread !== undefined && activeThread.providerInstanceId !== instanceId)
-    return EMPTY_EXTENSION_STATUSES;
-  const session = projection.providerSessions.findLast(
+  const activeId = projection.thread.activeProviderThreadId;
+  if (activeId === null) {
+    return projection.providerSessions.findLast(
+      (session) => session.providerInstanceId === instanceId,
+    );
+  }
+  const activeThread = projection.providerThreads.find((thread) => thread.id === activeId);
+  if (activeThread?.providerInstanceId !== instanceId) return undefined;
+  return projection.providerSessions.find(
     (session) =>
-      session.providerInstanceId === instanceId &&
-      (activeThread === undefined || session.id === activeThread.providerSessionId),
+      session.providerInstanceId === instanceId && session.id === activeThread.providerSessionId,
   );
+}
+
+/** Only the selected provider's current session can supply transient extension status. */
+export function deriveProviderExtensionStatuses(projection: ProviderStatusProjection | null) {
+  if (projection === null) return EMPTY_EXTENSION_STATUSES;
+  const session = currentProviderSession(projection);
   return session === undefined || session.status === "stopped"
     ? EMPTY_EXTENSION_STATUSES
     : (session.extensionStatuses ?? EMPTY_EXTENSION_STATUSES);
@@ -324,11 +328,9 @@ export function formatProviderSubagentStatus(
  * status no longer applies.
  */
 export function deriveThreadMcpStatus(
-  projection: Pick<ThreadStructure, "providerSessions" | "thread">,
+  projection: ProviderStatusProjection,
 ): OrchestrationV2ProviderMcpStatus | null {
-  const providerSession = projection.providerSessions.findLast(
-    (session) => session.providerInstanceId === projection.thread.providerInstanceId,
-  );
+  const providerSession = currentProviderSession(projection);
   if (providerSession?.status === "stopped" || providerSession?.status === "error") return null;
   return providerSession?.mcp ?? null;
 }

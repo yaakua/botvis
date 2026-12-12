@@ -781,7 +781,7 @@ function codexReplayPreamble(input: {
         id: 1,
         method: "initialize",
         params: {
-          clientInfo: { name: "T3 Code", title: "T3 Code", version: packageJson.version },
+          clientInfo: { name: "Botvis", title: "Botvis", version: packageJson.version },
           capabilities: {
             experimentalApi: true,
             optOutNotificationMethods: ["turn/diff/updated"],
@@ -2754,13 +2754,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const nativeThreadId = "mcp-thread";
       const nativeTurnId = "mcp-turn";
       const prompt = "Make a task.";
-      const startupStatus = (name: string, status: string, error: string | null = null) =>
+      const startupStatus = (
+        name: string,
+        status: string,
+        error: string | null = null,
+        threadId: string | null = nativeThreadId,
+      ) =>
         ({
           type: "emit_inbound",
           label: "mcpServer/startupStatus/updated",
           frame: {
             method: "mcpServer/startupStatus/updated",
-            params: { threadId: nativeThreadId, name, status, error, failureReason: null },
+            params: { threadId, name, status, error, failureReason: null },
           },
         }) satisfies CodexReplay.CodexAppServerReplayEntry;
       const transcript = makeCodexReplayTranscript({
@@ -2771,6 +2776,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           startupStatus("my-notes", "starting"),
           startupStatus("t3-code", "ready"),
           startupStatus("my-notes", "failed", "spawn my-notes-server ENOENT"),
+          startupStatus("my-notes", "ready", null, "other-thread"),
+          startupStatus("other-server", "failed", null, "other-thread"),
+          startupStatus("unscoped", "failed", null, null),
           {
             type: "emit_inbound",
             label: "turn/completed",
@@ -2817,10 +2825,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ],
       });
       const updates: Array<OrchestrationV2ProviderMcpStatus> = [];
+      const recipients = new Set<ThreadId | undefined>();
       const dropped = yield* Deferred.make<void>();
       const harness = yield* makeCodexReplayHarness(transcript, (event) =>
         Effect.gen(function* () {
           if (event.type !== "provider_session.updated" || !event.providerSession.mcp) return;
+          recipients.add(event.threadId);
           updates.push(event.providerSession.mcp);
           if (event.providerSession.mcp.t3?.outcome === "disconnected") {
             yield* Deferred.succeed(dropped, undefined);
@@ -2838,6 +2848,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       yield* harness.firstTerminal;
       yield* Deferred.await(dropped);
+      assert.deepEqual([...recipients], [harness.threadId]);
       assert.deepEqual(updates, [
         { t3: { outcome: "attached" }, userServerCount: 0, failedUserServers: [] },
         { t3: { outcome: "attached" }, userServerCount: 1, failedUserServers: ["my-notes"] },

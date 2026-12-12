@@ -2604,31 +2604,50 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         // Setting a goal passes through cleared and paused states; publish only the result.
         const goalUpdatesHeld = new Set<string>();
-        // By server name across the session's native threads; the latest report wins.
-        const mcpServers = new Map<string, CodexMcpServerState>();
-        let reportedMcpStatus: OrchestrationV2ProviderMcpStatus | undefined;
-        const updateMcpServer = Effect.fnUntraced(function* (
-          name: string,
-          state: CodexMcpServerState,
+        // A single app-server hosts multiple threads, each with its own MCP clients.
+        const mcpByThread = new Map<
+          string,
+          {
+            servers: Map<string, CodexMcpServerState>;
+            reported?: OrchestrationV2ProviderMcpStatus;
+          }
+        >();
+        const reportThreadMcp = Effect.fn("CodexAdapterV2.reportThreadMcp")(function* (
+          nativeThreadId: string,
         ) {
-          // A late `starting` from another native thread must not hide a known outcome.
-          if (state.outcome === "starting" && mcpServers.has(name)) return;
-          mcpServers.set(name, state);
-          const next = codexMcpStatus(mcpServers);
+          const threadId = rootProviderThreads.get(nativeThreadId)?.appThreadId;
+          const state = mcpByThread.get(nativeThreadId);
+          if (threadId == null || state === undefined) return;
+          const next = codexMcpStatus(state.servers);
           if (next.t3 === undefined && next.userServerCount === 0) return;
-          if (providerMcpStatusEqual(reportedMcpStatus, next)) return;
-          reportedMcpStatus = next;
+          if (providerMcpStatusEqual(state.reported, next)) return;
+          state.reported = next;
           yield* emitProviderEvent({
             type: "provider_session.updated",
             driver: CODEX_PROVIDER,
+            threadId,
             providerSession: { ...session, mcp: next, updatedAt: yield* DateTime.now },
           });
+        });
+        const updateMcpServer = Effect.fn("CodexAdapterV2.updateMcpServer")(function* (
+          nativeThreadId: string,
+          name: string,
+          state: CodexMcpServerState,
+        ) {
+          if (state.outcome === "starting") return;
+          const mcp = mcpByThread.get(nativeThreadId) ?? {
+            servers: new Map<string, CodexMcpServerState>(),
+          };
+          mcp.servers.set(name, state);
+          mcpByThread.set(nativeThreadId, mcp);
+          yield* reportThreadMcp(nativeThreadId);
         });
         // Codex reports MCP startup only, so a t3-code server that drops mid-session
         // shows only in the thread's runtime status, read when each turn ends.
         const probeT3McpRuntime = Effect.fn("CodexAdapterV2.probeT3McpRuntime")(
           function* (nativeThreadId: string) {
-            if (mcpServers.get(CODEX_T3_MCP_SERVER)?.outcome !== "attached") return;
+            const mcp = mcpByThread.get(nativeThreadId);
+            if (mcp?.servers.get(CODEX_T3_MCP_SERVER)?.outcome !== "attached") return;
             const response = yield* client.request("mcpServerStatus/list", {
               threadId: nativeThreadId,
               serverName: CODEX_T3_MCP_SERVER,
@@ -2637,7 +2656,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const state = codexMcpRuntimeState(
               response.data.find((entry) => entry.name === CODEX_T3_MCP_SERVER)?.runtimeStatus,
             );
-            if (state !== undefined) yield* updateMcpServer(CODEX_T3_MCP_SERVER, state);
+            if (state !== undefined && mcpByThread.get(nativeThreadId) === mcp)
+              yield* updateMcpServer(nativeThreadId, CODEX_T3_MCP_SERVER, state);
           },
           (effect) =>
             effect.pipe(
@@ -2674,6 +2694,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
           if (nativeThreadId == null) return;
           rootProviderThreads.set(nativeThreadId, providerThread);
+          yield* reportThreadMcp(nativeThreadId);
           yield* emitGoalUpdate(nativeThreadId);
         });
 
@@ -5352,6 +5373,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("mcpServer/startupStatus/updated", (payload) =>
           Effect.gen(function* () {
             if (payload.threadId == null) return;
+            yield* updateMcpServer(payload.threadId, payload.name, codexMcpStartupState(payload));
             const failures = mcpStartupFailures.get(payload.threadId) ?? new Map<string, string>();
             if (payload.status === "failed") {
               failures.set(
@@ -5621,6 +5643,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // their command items, while the shared provider session stays alive.
         yield* client.handleServerNotification("thread/closed", (payload) =>
           Effect.gen(function* () {
+            mcpByThread.delete(payload.threadId);
+            mcpStartupFailures.delete(payload.threadId);
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
@@ -7406,10 +7430,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
           );
 
-        yield* client.handleServerNotification("mcpServer/startupStatus/updated", (payload) =>
-          updateMcpServer(payload.name, codexMcpStartupState(payload)),
-        );
-
         // A retry that ends on 429 is the same exhaustion responseTooManyFailedAttempts reports.
         const failStalledProviderRetry = Effect.fn("CodexAdapterV2.failStalledProviderRetry")(
           function* (
@@ -8311,6 +8331,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   thread: response.thread,
                 }),
               ),
+              Effect.tap(rememberRootProviderThread),
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterEnsureThreadError({
@@ -8369,6 +8390,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 updatedAt: codexTimestamp(response.thread.updatedAt),
               } satisfies OrchestrationV2ProviderThread;
               rootProviderThreads.set(nativeThreadId, resumed);
+              yield* reportThreadMcp(nativeThreadId);
               yield* releaseGoalUpdates(nativeThreadId);
               return rootProviderThreads.get(nativeThreadId) ?? resumed;
             },
@@ -8582,6 +8604,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
                 yield* client.request("thread/archive", { threadId: nativeThreadId });
+                mcpByThread.delete(nativeThreadId);
+                mcpStartupFailures.delete(nativeThreadId);
               } else {
                 // A resume may already wait on the pending entry; replacing it would strand that wait.
                 if (!threadClosings.has(nativeThreadId)) {
