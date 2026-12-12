@@ -1,0 +1,25 @@
+[Unit]
+Description=Botvis mobile update catalog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/opt/botvis-relay/ota/region.env
+Environment=RELAY_OTA_CATALOG_URL=https://downloads.botvis.dev/ota/mobile/latest.json
+Environment=RELAY_OTA_CATALOG_FILE=/opt/botvis-relay/ota/latest.json
+ExecStart=/opt/botvis-relay/ota/botvis-ota
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

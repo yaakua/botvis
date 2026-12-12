@@ -1,0 +1,181 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const script = NodePath.join(
+  import.meta.dirname,
+  "../../apps/mobile/scripts/build-relay-catalog.mjs",
+);
+
+function fixture(t) {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-ota-test-"));
+  t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+  const dir = NodePath.join(root, "export");
+  const output = NodePath.join(root, "latest.json");
+  function write(path, bytes) {
+    const file = NodePath.join(dir, path);
+    NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+    NodeFS.writeFileSync(file, bytes);
+  }
+  const ios = {
+    bundle: "_expo/static/js/ios/main.hbc",
+    assets: [{ path: "assets/icon", ext: "png" }],
+  };
+  const android = {
+    bundle: "_expo/static/js/android/main.hbc",
+    assets: [{ path: "assets/layout", ext: "xml" }],
+  };
+  const config = {
+    version: "1.1.11",
+    slug: "botvis",
+    runtimeVersion: { policy: "fingerprint" },
+    extra: { appVariant: "production" },
+  };
+  write(ios.bundle, "ios");
+  write(android.bundle, "android");
+  const icon = Buffer.from([0x89, 0x50, 0xff, 0x00]);
+  write("assets/icon", icon);
+  write("assets/layout", "<layout/>");
+  const options = {
+    dir,
+    output,
+    version: config.version,
+    "ios-runtime": "a".repeat(40),
+    "android-runtime": "b".repeat(40),
+    "created-at": "2026-12-12T07:22:43Z",
+  };
+  function run(overrides = {}) {
+    write(
+      "metadata.json",
+      JSON.stringify({ version: 0, bundler: "metro", fileMetadata: { ios, android } }),
+    );
+    write("expoConfig.json", JSON.stringify(config));
+    const args = Object.entries({ ...options, ...overrides }).flatMap(([key, value]) => [
+      "--" + key,
+      value,
+    ]);
+    return NodeChildProcess.spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  }
+  return { dir, output, config, ios, android, icon, run, write };
+}
+
+NodeTest.test(
+  "builds reproducible, fingerprint-specific manifests from the exported bytes",
+  (t) => {
+    const { config, output, run, icon, write } = fixture(t);
+    function build(overrides) {
+      const result = run(overrides);
+      NodeAssert.equal(result.status, 0, result.stderr);
+      const catalog = JSON.parse(NodeFS.readFileSync(output, "utf8"));
+      NodeAssert.equal(catalog.schemaVersion, 1);
+      NodeAssert.deepEqual(
+        catalog.releases.map(({ platform, releaseId }) => [platform, releaseId]),
+        [
+          ["ios", "1.1.11"],
+          ["android", "1.1.11"],
+        ],
+      );
+      return catalog.releases.map(({ manifest }) => manifest);
+    }
+    const [ios, android] = build();
+    NodeAssert.equal(ios.runtimeVersion, "a".repeat(40));
+    NodeAssert.equal(android.runtimeVersion, "b".repeat(40));
+    NodeAssert.equal(ios.createdAt, "2026-12-12T07:22:43.000Z");
+    NodeAssert.deepEqual(ios.extra, { expoClient: config });
+    NodeAssert.deepEqual(ios.metadata, {});
+    const prefix = "https://downloads.botvis.dev/ota/mobile/1.1.11/1.1.11/";
+    NodeAssert.equal(ios.launchAsset.url, prefix + "_expo/static/js/ios/main.hbc");
+    NodeAssert.equal(ios.launchAsset.contentType, "application/javascript");
+    NodeAssert.equal(ios.launchAsset.fileExtension, ".bundle");
+    NodeAssert.equal(android.assets[0].fileExtension, ".xml");
+    NodeAssert.deepEqual(ios.assets, [
+      {
+        url: prefix + "assets/icon",
+        fileExtension: ".png",
+        contentType: "image/png",
+        hash: NodeCrypto.createHash("sha256").update(icon).digest("base64url"),
+        key: NodeCrypto.createHash("md5").update(icon).digest("hex"),
+      },
+    ]);
+    NodeAssert.match(
+      ios.id,
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+    );
+    NodeAssert.notEqual(ios.id, android.id);
+    NodeAssert.equal(build({ "created-at": "2026-12-13T08:21:42.500Z" })[0].id, ios.id);
+    NodeAssert.notEqual(build({ "ios-runtime": "c".repeat(40) })[0].id, ios.id);
+    write("assets/icon", "updated bytes");
+    const [updated, unchanged] = build();
+    NodeAssert.notEqual(updated.id, ios.id);
+    NodeAssert.deepEqual(unchanged, android);
+  },
+);
+
+NodeTest.test(
+  "keeps the previous catalog intact for unsafe paths, invalid metadata or incomplete exports",
+  (t) => {
+    const { dir, output, config, ios, android, run, write } = fixture(t);
+    NodeFS.writeFileSync(output, "previous");
+    function reject(pattern, options) {
+      const result = run(options);
+      NodeAssert.equal(result.status, 1);
+      NodeAssert.match(result.stderr, pattern);
+      NodeAssert.equal(NodeFS.readFileSync(output, "utf8"), "previous");
+    }
+    reject(/ios-runtime/, { "ios-runtime": "1.1.11" });
+    reject(/android-runtime/, { "android-runtime": "z".repeat(40) });
+    reject(/created-at/, { "created-at": "2026-02-30T12:05:00Z" });
+    reject(/version/, { version: "1.1.10" });
+    reject(/version/, { version: "../1.1.11" });
+    config.extra.appVariant = "development";
+    reject(/production/);
+    config.extra.appVariant = "production";
+    const bundle = ios.bundle;
+    ios.bundle = android.bundle;
+    reject(/ios/);
+    ios.bundle = bundle;
+    const asset = android.assets[0];
+    asset.path = "assets/../../latest.json";
+    reject(/path/);
+    asset.path = "assets/missing";
+    reject(/ENOENT/);
+    NodeFS.symlinkSync(output, NodePath.join(dir, asset.path));
+    reject(/path/);
+    asset.path = "assets/layout";
+    write(android.bundle, "");
+    reject(/empty/);
+  },
+);
+
+NodeTest.test(
+  "only reuses native fingerprints for reviewed compatible production builds",
+  async () => {
+    const { verifiedRuntimes } =
+      await import("../../apps/mobile/scripts/verified-relay-runtimes.mjs");
+    const approved = verifiedRuntimes("1.1.12", [
+      "apps/mobile/src/App.tsx",
+      "apps/web/package.json",
+    ]);
+    NodeAssert.match(approved["ios-runtime"], /^[a-f0-9]{40}$/);
+    NodeAssert.match(approved["android-runtime"], /^[a-f0-9]{40}$/);
+    NodeAssert.notEqual(approved["ios-runtime"], approved["android-runtime"]);
+    for (const file of [
+      "apps/mobile/app.config.ts",
+      "apps/mobile/plugins/withNative.cjs",
+      "apps/mobile/deps/module.tgz",
+      "apps/mobile/modules/native/index.swift",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      "patches/react-native.patch",
+    ]) {
+      NodeAssert.throws(() => verifiedRuntimes("1.1.12", [file]), /review/i);
+    }
+    for (const version of ["2.0.0", "1.1.12-nightly.123", "1.1.6"]) {
+      NodeAssert.throws(() => verifiedRuntimes(version, []), /version/i);
+    }
+  },
+);

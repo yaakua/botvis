@@ -712,7 +712,23 @@ jobs:
           node scripts/publish-relay-ota.mjs \
             --out ../../ota-stage/mobile \
             --platform all \
-            --release "${{ needs.prepare.outputs.version }}"
+            --runtime-version "$T3CODE_MOBILE_VERSION" \
+            --release "$T3CODE_MOBILE_VERSION"
+
+      - name: Match stable mobile OTA to verified iOS and Android builds
+        if: needs.prepare.outputs.mobile_mode == 'ota' && needs.prepare.outputs.channel == 'latest'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test .github/scripts/build-relay-catalog.test.mjs
+          node apps/mobile/scripts/build-relay-catalog.mjs \
+            --use-verified-runtimes \
+            --dir "ota-stage/mobile/${VERSION}/${VERSION}" \
+            --version "${VERSION}" \
+            --created-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --output ota-stage/mobile-latest.json
 
       - name: Sync Desktop & Mobile OTA bundles to Cloudflare R2
         env:
@@ -761,6 +777,14 @@ jobs:
                 --content-type "text/plain; charset=utf-8" \
                 --cache-control "public, max-age=60, must-revalidate"
             done
+            # Switch both platforms together only after all immutable assets have uploaded.
+            if [ -f ota-stage/mobile-latest.json ]; then
+              aws s3 cp ota-stage/mobile-latest.json \
+                "s3://${R2_BUCKET}/ota/mobile/latest.json" \
+                --endpoint-url "${ENDPOINT}" \
+                --content-type "application/json; charset=utf-8" \
+                --cache-control "public, max-age=60, must-revalidate"
+            fi
           fi
 
       - name: Update bilingual changelog.json on Cloudflare R2 (OTA-only release)

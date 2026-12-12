@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-var validOTASegmentPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+var validOTASegmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 type expoExportMetadata struct {
 	Version      int                                   `json:"version"`
@@ -31,8 +31,8 @@ type expoExportMetadata struct {
 }
 
 type expoExportPlatformMetadata struct {
-	Bundle string                   `json:"bundle"`
-	Assets []expoExportAssetEntry   `json:"assets"`
+	Bundle string                 `json:"bundle"`
+	Assets []expoExportAssetEntry `json:"assets"`
 }
 
 type expoExportAssetEntry struct {
@@ -41,13 +41,13 @@ type expoExportAssetEntry struct {
 }
 
 type expoUpdateManifest struct {
-	ID             string                 `json:"id"`
-	CreatedAt      string                 `json:"createdAt"`
-	RuntimeVersion string                 `json:"runtimeVersion"`
-	LaunchAsset    expoUpdateAsset        `json:"launchAsset"`
-	Assets         []expoUpdateAsset      `json:"assets"`
-	Metadata       map[string]any         `json:"metadata"`
-	Extra          map[string]any         `json:"extra"`
+	ID             string            `json:"id"`
+	CreatedAt      string            `json:"createdAt"`
+	RuntimeVersion string            `json:"runtimeVersion"`
+	LaunchAsset    expoUpdateAsset   `json:"launchAsset"`
+	Assets         []expoUpdateAsset `json:"assets"`
+	Metadata       map[string]any    `json:"metadata"`
+	Extra          map[string]any    `json:"extra"`
 }
 
 type expoUpdateAsset struct {
@@ -73,30 +73,29 @@ type otaReleaseSummary struct {
 }
 
 func (s *Server) handleMobileUpdatesStatus(w http.ResponseWriter, r *http.Request) {
-	setPermissiveCORS(w)
-	rootDir := s.cfg.OTAUpdatesDir
-	if rootDir == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"enabled":  false,
-			"region":   s.cfg.Region,
-			"label":    s.cfg.Label,
-			"releases": []otaReleaseSummary{},
-		})
-		return
+	var releases []otaReleaseSummary
+	if s.cfg.OTAUpdatesDir != "" {
+		releases = collectOTAReleaseSummaries(s.cfg.OTAUpdatesDir)
 	}
+	writeOTAStatus(w, s.cfg, releases)
+}
 
-	summaries := collectOTAReleaseSummaries(rootDir)
+func writeOTAStatus(w http.ResponseWriter, cfg Config, releases []otaReleaseSummary) {
+	setPermissiveCORS(w)
+	enabled := releases != nil
+	if !enabled {
+		releases = []otaReleaseSummary{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
-		"enabled":  true,
-		"region":   s.cfg.Region,
-		"label":    s.cfg.Label,
-		"releases": summaries,
+		"enabled":  enabled,
+		"region":   cfg.Region,
+		"label":    cfg.Label,
+		"releases": releases,
 	})
 }
 
-func (s *Server) handleMobileUpdatesManifest(w http.ResponseWriter, r *http.Request) {
+func parseOTARequest(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	platform := strings.ToLower(strings.TrimSpace(firstNonEmpty(
 		r.Header.Get("expo-platform"),
 		r.URL.Query().Get("platform"),
@@ -105,7 +104,7 @@ func (s *Server) handleMobileUpdatesManifest(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error": "expo-platform header (or platform query) must be ios or android",
 		})
-		return
+		return "", "", false
 	}
 
 	runtimeVersion := strings.TrimSpace(firstNonEmpty(
@@ -117,9 +116,17 @@ func (s *Server) handleMobileUpdatesManifest(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"error": "invalid or missing expo-runtime-version",
 		})
-		return
+		return "", "", false
 	}
 
+	return platform, runtimeVersion, true
+}
+
+func (s *Server) handleMobileUpdatesManifest(w http.ResponseWriter, r *http.Request) {
+	platform, runtimeVersion, ok := parseOTARequest(w, r)
+	if !ok {
+		return
+	}
 	if s.cfg.OTAUpdatesDir == "" {
 		writeExpoNoUpdateDirective(w)
 		return
