@@ -142,6 +142,7 @@ export async function exportBackup(
     approvals: store.governance.listApprovals(),
     auditRecords: store.governance.listAuditRecords({ limit: 50_000 }),
     botMemories: store.governance.listBotMemories({ includeAll: true }),
+    ...store.exportMemoryLinks(),
     events: store.events.list(),
     accounts: safeAccounts,
     quotaSnapshots: store.execution.listQuotaSnapshots(),
@@ -321,33 +322,7 @@ export async function restoreBackup(
   }
   for (const approval of bundle.approvals ?? []) store.governance.upsertApprovalRow(approval);
   for (const audit of bundle.auditRecords ?? []) store.governance.insertAuditImmutable(audit);
-  for (const mem of bundle.botMemories ?? []) {
-    try {
-      store.governance.saveBotMemory({
-        id: mem.id,
-        botId: mem.botId,
-        sourceBotId: mem.sourceBotId,
-        ownerId: mem.ownerId,
-        scope: mem.scope,
-        projectId: mem.projectId,
-        taskId: mem.taskId,
-        conversationId: mem.conversationId,
-        category: mem.category,
-        recallMode: mem.recallMode,
-        summary: mem.summary,
-        sourceRef: mem.sourceRef,
-        contentRef: mem.contentRef,
-        content: mem.content,
-        createdBy: mem.createdBy,
-        userLocked: mem.userLocked,
-        status: mem.status,
-        supersedesMemoryId: mem.supersedesMemoryId,
-        linkedEntityIds: mem.linkedEntityIds,
-      });
-    } catch (error) {
-      warnings.push(`Skipped memory ${mem.id} during restore: ${(error as Error).message}`);
-    }
-  }
+  store.restoreMemoryEntries(bundle.botMemories ?? [], bundle, warnings);
   for (const artifact of bundle.artifacts ?? []) {
     store.sqliteHandle
       .prepare(

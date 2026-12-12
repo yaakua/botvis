@@ -769,6 +769,10 @@ func (s *Service) ListMemories(ctx context.Context, filter domain.MemoryFilter) 
 // SaveMemory persists a scoped bot memory after rejecting plaintext secrets, untrusted global/bot writes,
 // and automatic overwrites of userLocked entries, and mirrors it to assets/memories/.
 func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) (domain.BotMemoryEntry, error) {
+	return s.saveMemory(ctx, input, nil)
+}
+
+func (s *Service) saveMemory(ctx context.Context, input domain.SaveMemoryInput, proposal *domain.MemoryProposal) (domain.BotMemoryEntry, error) {
 	botID := strings.TrimSpace(input.BotID)
 	scope := strings.TrimSpace(input.Scope)
 	if scope == "" {
@@ -847,6 +851,8 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 		ConversationID:     input.ConversationID,
 		Category:           category,
 		RecallMode:         input.RecallMode.OrAuto(),
+		Topics:             input.Topics,
+		LinkedEntityIDs:    input.LinkedEntityIDs,
 		Summary:            summary,
 		SourceRef:          sourceRef,
 		ContentRef:         contentRef,
@@ -859,7 +865,8 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 		UpdatedAt:          nowISO,
 	}
 
-	var ev domain.DomainEvent
+	var ev, replacedEvent domain.DomainEvent
+	var replaced *domain.BotMemoryEntry
 	err := s.st.InTx(ctx, func(tx *sql.Tx) error {
 		var existingID string
 		var existingLocked int
@@ -888,10 +895,33 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 			return lockErr
 		}
 
-		if err := upsertBotMemoryTx(ctx, tx, entry); err != nil {
+		if proposal != nil && proposal.TargetMemoryID != nil && *proposal.TargetMemoryID != "" {
+			previous, err := store.ScanBotMemory(tx.QueryRowContext(ctx, store.SelectBotMemories+
+				" WHERE id = ? AND bot_id = ? AND status = 'active'", *proposal.TargetMemoryID, entry.BotID))
+			if errors.Is(err, sql.ErrNoRows) {
+				return domain.NewNotFoundError("active memory %q not found", *proposal.TargetMemoryID)
+			}
+			if err != nil {
+				return err
+			}
+			entry.RecallMode, entry.Topics, entry.LinkedEntityIDs = previous.RecallMode, previous.Topics, previous.LinkedEntityIDs
+			entry.OwnerID, entry.UserLocked = previous.OwnerID, previous.UserLocked
+			if proposal.Action == "update" {
+				entry.Scope, entry.ProjectID, entry.TaskID, entry.ConversationID = previous.Scope, previous.ProjectID, previous.TaskID, previous.ConversationID
+				replaced = &previous
+			}
+		}
+		if err := upsertBotMemoryTx(ctx, tx, &entry); err != nil {
 			return err
 		}
 		var appendErr error
+		if replaced != nil {
+			replaced.Status, replaced.UpdatedAt = "superseded", nowISO
+			replacedEvent, appendErr = s.updateMemoryTx(ctx, tx, replaced, nowTS)
+			if appendErr != nil {
+				return appendErr
+			}
+		}
 		ev, appendErr = s.st.Events().AppendTx(ctx, tx, "memory", entry.ID, "memory.saved", map[string]any{
 			"botId":      entry.BotID,
 			"scope":      entry.Scope,
@@ -908,7 +938,13 @@ func (s *Service) SaveMemory(ctx context.Context, input domain.SaveMemoryInput) 
 		return domain.BotMemoryEntry{}, err
 	}
 	if s.st.Assets() != nil {
+		if replaced != nil {
+			_ = s.st.Assets().SyncMemory(*replaced)
+		}
 		_ = s.st.Assets().SyncMemory(entry)
+	}
+	if replaced != nil {
+		s.st.Events().Publish(replacedEvent)
 	}
 	s.st.Events().Publish(ev)
 	return entry, nil
@@ -1147,6 +1183,10 @@ func (s *Service) ExportBackup(ctx context.Context) (domain.BackupBundle, error)
 	if err != nil {
 		return domain.BackupBundle{}, err
 	}
+	archive, err := s.exportMemoryLinks(ctx)
+	if err != nil {
+		return domain.BackupBundle{}, err
+	}
 	events, err := s.st.Events().List(ctx, domain.EventFilter{})
 	if err != nil {
 		return domain.BackupBundle{}, err
@@ -1178,6 +1218,7 @@ func (s *Service) ExportBackup(ctx context.Context) (domain.BackupBundle, error)
 	}
 
 	return domain.BackupBundle{
+		MemoryLinkArchive:    archive,
 		SchemaVersion:        backupSchemaVersion,
 		ExportedAt:           nowISO,
 		Format:               backupFormat,
@@ -1407,15 +1448,8 @@ func (s *Service) RestoreBackup(ctx context.Context, bundle domain.BackupBundle,
 				return err
 			}
 		}
-		for _, mem := range bundle.BotMemories {
-			toInspect := mem.Content + "\n" + mem.ContentRef + "\n" + mem.SourceRef
-			if execution.ContainsPlaintextSecret(toInspect) {
-				report.Warnings = append(report.Warnings, fmt.Sprintf("Skipped memory %s during restore: plaintext secret detected", mem.ID))
-				continue
-			}
-			if err := upsertBotMemoryTx(ctx, tx, mem); err != nil {
-				return err
-			}
+		if _, err := restoreMemoriesTx(ctx, tx, bundle.BotMemories, bundle.MemoryLinkArchive, &report.Warnings); err != nil {
+			return err
 		}
 		for _, art := range bundle.Artifacts {
 			metaRaw, _ := json.Marshal(nonNilMap(art.Metadata))
@@ -1877,7 +1911,7 @@ func insertAuditImmutableTxOrDB(ctx context.Context, db *sql.DB, r domain.AuditR
 	return err
 }
 
-func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m domain.BotMemoryEntry) error {
+func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m *domain.BotMemoryEntry) error {
 	var content any
 	if m.Content != "" {
 		content = m.Content
@@ -1897,10 +1931,10 @@ func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m domain.BotMemoryEntry)
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO bot_memories (
-			id, bot_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
+			id, bot_id, owner_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
 			source_ref, content_ref, content, created_by, user_locked, status, supersedes_memory_id,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			scope = excluded.scope,
 			category = excluded.category,
@@ -1913,12 +1947,21 @@ func upsertBotMemoryTx(ctx context.Context, tx *sql.Tx, m domain.BotMemoryEntry)
 			status = excluded.status,
 			supersedes_memory_id = excluded.supersedes_memory_id,
 			updated_at = excluded.updated_at`,
-		m.ID, m.BotID, m.Scope, nullStrPtr(m.ProjectID), nullStrPtr(m.TaskID),
+		m.ID, m.BotID, nonEmptyStr(m.OwnerID, "local"), m.Scope, nullStrPtr(m.ProjectID), nullStrPtr(m.TaskID),
 		nullStrPtr(m.ConversationID), category, m.RecallMode.OrAuto(), m.Summary, m.SourceRef, m.ContentRef, content,
 		createdBy, boolInt(m.UserLocked), status, nullStrPtr(m.SupersedesMemoryID),
 		m.CreatedAt, m.UpdatedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if err := store.SyncMemoryLinksTx(ctx, tx, m); err != nil {
+		return err
+	}
+	if execution.ContainsPlaintextSecret(strings.Join(m.Topics, "\n")) {
+		return &domain.PlaintextSecretError{Message: "Rejected memory topic: plaintext secret detected"}
+	}
+	return nil
 }
 
 func upsertProjectTx(ctx context.Context, tx *sql.Tx, p domain.ProjectInstance, fallbackNow string) error {

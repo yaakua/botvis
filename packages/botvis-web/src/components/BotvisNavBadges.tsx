@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftRightIcon,
@@ -48,6 +48,11 @@ import {
   useBotvisThreadContext,
 } from "./BotvisThreadIntegration.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
+import {
+  MemoryOrganizationFields,
+  MemoryTopicLabels,
+  useMemoryOrganization,
+} from "./MemoryTopics.tsx";
 import { MemoryRecallBadge, MemoryRecallField } from "./MemoryRecall.tsx";
 import { QuickCommandLogDrawer } from "./QuickCommandLogDrawer.tsx";
 import { ScheduleDetailDrawer } from "./ScheduleDetailDrawer.tsx";
@@ -98,6 +103,8 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
   const [scopedMemories, setScopedMemories] = useState<ReadonlyArray<BotMemoryEntry>>([]);
   const [memoryDraft, setMemoryDraft] = useState("");
   const [memoryRecallMode, setMemoryRecallMode] = useState<BotMemoryRecallMode>("auto");
+  const organization = useMemoryOrganization();
+  const [organizing, setOrganizing] = useState(false);
   const [savingMemory, setSavingMemory] = useState(false);
   const [memoryScopeChoice, setMemoryScopeChoice] = useState<"scoped" | "global">(
     rawProjectId ? "scoped" : "global",
@@ -113,7 +120,9 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
   const resolvedProjectId = context?.project?.id ?? rawProjectId;
   const resolvedBotId = context?.bot?.id ?? null;
 
+  const loadVersion = useRef(0);
   const loadMemories = useCallback(async () => {
+    const version = ++loadVersion.current;
     await ensureBotvisSnapshotSynced(api);
     const [globalRes, localRes] = await Promise.all([
       api.listGlobalMemories("active").catch(() => null),
@@ -123,6 +132,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           ? api.listBotMemories(resolvedBotId, { status: "active" }).catch(() => null)
           : Promise.resolve([] as BotMemoryEntry[]),
     ]);
+    if (version !== loadVersion.current) return;
     if (globalRes !== null) {
       setGlobalMemories(globalRes.memories);
     }
@@ -181,7 +191,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
 
   const handleSaveMemory = async () => {
     const trimmed = memoryDraft.trim();
-    if (!trimmed || savingMemory) return;
+    if (!trimmed || savingMemory || organization.invalid) return;
     setSavingMemory(true);
     try {
       const canSaveScoped =
@@ -193,19 +203,23 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           botId,
           scope: resolvedProjectId ? "project" : "bot",
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-          contentRef: trimmed,
+          contentRef: "inline:mem",
           content: trimmed,
           recallMode: memoryRecallMode,
+          ...organization.patch,
         });
       } else {
         await api.createGlobalMemory({
           content: trimmed,
           recallMode: memoryRecallMode,
+          ...organization.patch,
           ...(resolvedBotId ? { sourceBotId: resolvedBotId } : {}),
         });
       }
       setMemoryDraft("");
       setMemoryRecallMode("auto");
+      organization.reset();
+      setOrganizing(false);
       bumpBotvisEventVersion();
     } finally {
       setSavingMemory(false);
@@ -221,7 +235,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
         await api.resolveGlobalMemoryProposal(proposal.id, { decision });
       }
       bumpBotvisEventVersion();
-      await Promise.all([loadMemories(), refreshThreadContext()]);
+      await refreshThreadContext();
     } finally {
       setBusyProposalId(null);
     }
@@ -394,9 +408,12 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                   {resolvedProjectId ? t("Project", "项目") : t("Bot", "Bot")}
                 </Badge>
                 <MemoryRecallBadge entry={mem} />
-                <span className="line-clamp-2 min-w-0 flex-1 text-[11px] text-foreground">
-                  {mem.summary ?? mem.content ?? mem.contentRef}
-                </span>
+                <div className="min-w-0 flex-1 text-[11px] text-foreground">
+                  <span className="line-clamp-2">
+                    {mem.summary || mem.content || mem.contentRef}
+                  </span>
+                  <MemoryTopicLabels entry={mem} />
+                </div>
               </div>
             ))}
             {globalMemories.slice(0, 4).map((mem) => (
@@ -408,9 +425,12 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                   {t("Global", "全局")}
                 </Badge>
                 <MemoryRecallBadge entry={mem} />
-                <span className="line-clamp-2 min-w-0 flex-1 text-[11px] text-foreground">
-                  {mem.summary ?? mem.content ?? mem.contentRef}
-                </span>
+                <div className="min-w-0 flex-1 text-[11px] text-foreground">
+                  <span className="line-clamp-2">
+                    {mem.summary || mem.content || mem.contentRef}
+                  </span>
+                  <MemoryTopicLabels entry={mem} />
+                </div>
               </div>
             ))}
           </div>
@@ -456,7 +476,17 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
             >
               {t("Global", "全局共享")}
             </button>
+            <button
+              type="button"
+              aria-expanded={organizing}
+              disabled={organization.invalid}
+              onClick={() => setOrganizing(!organizing)}
+              className="ml-auto text-[11px] text-primary hover:underline"
+            >
+              {t("Topics & entities", "主题与实体")}
+            </button>
           </div>
+          {organizing ? <MemoryOrganizationFields draft={organization} /> : null}
           <MemoryRecallField value={memoryRecallMode} onChange={setMemoryRecallMode} />
           <div className="flex items-center gap-1.5">
             <input
@@ -477,7 +507,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
               type="button"
               size="xs"
               variant="outline"
-              disabled={!memoryDraft.trim() || savingMemory}
+              disabled={!memoryDraft.trim() || savingMemory || organization.invalid}
               aria-label={t("Save memory", "保存记忆")}
               onClick={() => void handleSaveMemory()}
             >

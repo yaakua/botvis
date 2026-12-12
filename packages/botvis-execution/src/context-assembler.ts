@@ -1,7 +1,11 @@
 // @effect-diagnostics globalDate:off
+import { memoryBrief } from "@botvis/contracts/memory-topics";
 import type { GovernanceStore } from "./governance-store.ts";
 import { memoryRelevance } from "@botvis/contracts/memory-relevance";
-import { rankedMemories } from "./memory-recall.ts";
+import { rankedMemories, memoryEntries } from "./memory-recall.ts";
+import { memoryGraph } from "./memory-graph.ts";
+import { lookupMemories, type MemoryLookup } from "./memory-directory.ts";
+export type { MemoryLookup } from "./memory-directory.ts";
 import { id } from "./id.ts";
 import type { OntologyStore } from "./ontology-store.ts";
 import type {
@@ -13,8 +17,6 @@ import type {
   ContextConflict,
   ContextPrecedenceLevel,
   OntologyContextHighlight,
-  OntologyEntity,
-  OntologyRelationType,
   RelatedProjectMemoryEntry,
 } from "./types.ts";
 
@@ -27,20 +29,6 @@ export const BOT_CONTEXT_PRECEDENCE: ReadonlyArray<ContextPrecedenceLevel> = [
   "bot_memory",
   "global_memory",
 ];
-
-const GRAPH_RETRIEVAL_RELATIONS = new Set<OntologyRelationType>([
-  "depends_on",
-  "belongs_to",
-  "deploys_to",
-  "consumes_api",
-  "shares_infra",
-  "continues",
-  "decided_in",
-  "supersedes",
-  "references",
-  "related_to",
-  "discusses",
-]);
 
 interface TopicDomain {
   readonly topic: string;
@@ -140,12 +128,12 @@ function renderContext(
 ) {
   const permanent: string[] = [];
   const dynamic: string[] = [];
-  const included = new Set<string>();
+  const included = new Map<string, string>();
   const seen = new Set<string>();
   const highlights: OntologyContextHighlight[] = [];
   const suffix = "\n...[truncated]";
   let remaining = maxChars - suffix.length;
-  let truncated = false;
+  let truncated = (context.renderedContextPrompt?.length ?? 0) > maxChars;
   let permanentOverflow = false;
   let detailBudget = Math.min(1400, Math.floor(maxChars / 2));
   let detailSlots = 4;
@@ -159,7 +147,7 @@ function renderContext(
     return true;
   };
 
-  for (const { entry, body, priority } of ranked) {
+  for (const { entry, body, priority, topic, reason } of ranked) {
     const key = body.normalize("NFKC").replace(/\s+/gu, " ");
     if (seen.has(key)) continue;
     const scope =
@@ -167,7 +155,10 @@ function renderContext(
         ? `via ${entry.viaRelation} -> ${entry.sourceProjectName}`
         : entry.scope;
     const lock = priority === 3 ? "[LOCKED CONSTRAINT] " : entry.userLocked ? "[LOCKED] " : "";
-    const line = `- ${lock}[${scope}/${entry.category ?? "fact"}] ${body}`;
+    const prefix = dynamic.length === 0 ? "[Memory summaries · botvis_read_memory(id)]\n" : "";
+    const line = priority
+      ? `- ${lock}[${scope}/${entry.category ?? "fact"}] ${body}`
+      : `${prefix}- [${topic} | ${entry.id}${reason.includes(" → ") && !reason.startsWith("topic") ? " | " + reason : ""}] ${memoryBrief(entry)}`;
     const detailCost = line.length + (dynamic.length ? 1 : 0);
     if (priority === 0 && (detailSlots < 1 || detailCost > detailBudget)) continue;
     if (priority === 3 && preserveLocked) {
@@ -182,12 +173,15 @@ function renderContext(
       detailSlots--;
     }
     seen.add(key);
-    included.add(entry.id);
+    included.set(entry.id, reason);
   }
   for (const h of context.ontologyHighlights) {
-    const desc = h.summary && h.summary !== h.entityName ? ": " + h.summary : "";
-    if (add(dynamic, `- [${h.entityKind} | ${h.relationType}] ${h.entityName}${desc}`))
+    const desc = h.summary && h.summary !== h.entityName ? ": " + h.summary.slice(0, 120) : "";
+    const line = `- [${h.entityKind} | ${h.relationType}] ${h.entityName}${desc}`;
+    if (line.length + 1 <= detailBudget && add(dynamic, line)) {
       highlights.push(h);
+      detailBudget -= line.length + 1;
+    }
   }
   for (const skill of context.skills) {
     add(
@@ -252,72 +246,99 @@ export class BotContextAssembler {
     this.ontology = ontology ?? null;
   }
 
-  private candidates(input: AssembleContextInput) {
+  private candidates(input: AssembleContextInput, summariesOnly = false, browse = false) {
     const includeMemories = input.includeMemories ?? true;
     const inheritGlobal = input.bot.memoryPolicy?.inheritGlobalMemory !== false;
     const shareProject = input.bot.memoryPolicy?.shareProjectMemory !== false;
 
-    const globalMemories =
-      includeMemories && inheritGlobal
-        ? this.governance.listBotMemories({
-            scope: "global",
-            status: "active",
-          })
-        : [];
+    const list = (query: Parameters<GovernanceStore["listBotMemories"]>[0]) =>
+      this.governance
+        .listBotMemories({ ...query, status: "active", summariesOnly })
+        .filter(
+          (entry) =>
+            !entry.projectId ||
+            !input.allowedProjectIds ||
+            input.allowedProjectIds.has(entry.projectId),
+        );
+
+    const globalMemories = includeMemories && inheritGlobal ? list({ scope: "global" }) : [];
     const botMemories = includeMemories
-      ? this.governance.listBotMemories({
+      ? list({
           botId: input.bot.id,
           scope: "bot",
-          status: "active",
         })
       : [];
     const projectMemories =
       includeMemories &&
       input.projectId &&
       (!input.allowedProjectIds || input.allowedProjectIds.has(input.projectId))
-        ? this.governance.listBotMemories({
+        ? list({
             botId: shareProject ? undefined : input.bot.id,
             scope: "project",
             projectId: input.projectId,
             sharedProject: shareProject,
-            status: "active",
           })
         : [];
     const conversationMemories =
       includeMemories && input.conversationId
-        ? this.governance.listBotMemories({
+        ? list({
             botId: input.bot.id,
             scope: "conversation",
             conversationId: input.conversationId,
-            status: "active",
           })
         : [];
     const taskMemories =
       includeMemories && input.taskId
-        ? this.governance.listBotMemories({
+        ? list({
             botId: input.bot.id,
             scope: "task",
             taskId: input.taskId,
-            status: "active",
           })
         : [];
 
-    const { relatedProjectMemories, ontologyHighlights } = this.assembleGraphContext(
-      input,
-      includeMemories,
-      shareProject,
-      new Set<string>([
-        ...globalMemories.map((m) => m.id),
-        ...botMemories.map((m) => m.id),
-        ...projectMemories.map((m) => m.id),
-        ...conversationMemories.map((m) => m.id),
-        ...taskMemories.map((m) => m.id),
-      ]),
-    );
-
-    const entityHits = new Set(
-      ontologyHighlights.filter((h) => h.hop === 0).map((h) => h.entityId),
-    );
+    const scoped = [
+      ...globalMemories,
+      ...botMemories,
+      ...projectMemories,
+      ...conversationMemories,
+      ...taskMemories,
+    ];
+    const graph = memoryGraph(this.ontology, input, scoped, browse);
+    const relatedProjectMemories: RelatedProjectMemoryEntry[] = [];
+    const ontologyHighlights: OntologyContextHighlight[] = [];
+    const seenProjects = new Set([input.projectId]);
+    for (const hit of graph.values()) {
+      if (hit.selected || hit.hop > 0)
+        ontologyHighlights.push({
+          entityId: hit.entityId,
+          entityName: hit.entityName,
+          entityKind: hit.entityKind,
+          relationType: hit.relationType,
+          summary: hit.summary,
+          hop: hit.hop,
+        });
+      const projectId = hit.entity.refId;
+      if (
+        (hit.hop === 0 && !hit.selected) ||
+        hit.entityKind !== "project" ||
+        !projectId ||
+        seenProjects.has(projectId)
+      )
+        continue;
+      seenProjects.add(projectId);
+      for (const memory of list({
+        botId: shareProject ? undefined : input.bot.id,
+        scope: "project",
+        projectId,
+        sharedProject: shareProject,
+      }))
+        relatedProjectMemories.push({
+          ...memory,
+          sourceProjectId: projectId,
+          sourceProjectName: hit.entityName,
+          viaRelation: hit.relationType === "anchor" ? "references" : hit.relationType,
+        });
+    }
     return {
       globalMemories,
       botMemories,
@@ -326,14 +347,33 @@ export class BotContextAssembler {
       taskMemories,
       relatedProjectMemories,
       ontologyHighlights,
-      entityHits,
+      graph,
     };
+  }
+
+  lookup(input: AssembleContextInput, request: MemoryLookup) {
+    const candidates = this.candidates(
+      input,
+      true,
+      request.kind === "topic" || request.kind === "related",
+    );
+    const entries = memoryEntries(candidates);
+    if (request.kind === "read") {
+      if (!entries.some((m) => m.id === request.id)) return { items: [] };
+      const detail = this.governance.getBotMemory(request.id);
+      return lookupMemories(detail?.status === "active" ? [detail] : [], candidates.graph, request);
+    }
+    return lookupMemories(entries, candidates.graph, request);
   }
 
   search(input: AssembleContextInput) {
     const relevance = memoryRelevance(input.userMessage ?? "");
     const candidates = this.candidates(input);
-    return rankedMemories(candidates, relevance, true, candidates.entityHits)
+    return rankedMemories(candidates, relevance, {
+      search: true,
+      graph: candidates.graph,
+      query: input.userMessage,
+    })
       .slice(0, 6)
       .map(({ entry }) => entry);
   }
@@ -343,9 +383,12 @@ export class BotContextAssembler {
   }
 
   assembleForTurn(input: AssembleContextInput) {
-    const candidates = this.candidates(input);
+    const candidates = this.candidates(input, input.userMessage !== undefined);
     const relevance = memoryRelevance(input.userMessage ?? "");
-    const ranked = rankedMemories(candidates, relevance, false, candidates.entityHits);
+    const ranked = rankedMemories(candidates, relevance, {
+      graph: candidates.graph,
+      query: input.userMessage,
+    });
     const matching = new Set(ranked.map(({ entry }) => entry.id));
     const matched = (m: BotMemoryEntry) => matching.has(m.id);
     const globalMemories = candidates.globalMemories.filter(matched);
@@ -355,7 +398,11 @@ export class BotContextAssembler {
     const taskMemories = candidates.taskMemories.filter(matched);
     const relatedProjectMemories = candidates.relatedProjectMemories.filter(matched);
     const ontologyHighlights = candidates.ontologyHighlights
-      .filter((h) => h.hop === 0 || relevance(h.entityName + " " + h.summary) > 0)
+      .filter(
+        (h) =>
+          candidates.graph.get(h.entityId)?.selected ||
+          relevance(h.entityName + " " + h.summary) > 0,
+      )
       .slice(0, 4);
     const allBotSkills =
       input.includeSkills !== false
@@ -667,7 +714,12 @@ export class BotContextAssembler {
     };
 
     const rendered = renderContext(assembled, ranked, input.maxChars ?? 6000, true);
-    const sent = (memory: BotMemoryEntry) => rendered.included.has(memory.id);
+    const sent = (memory: BotMemoryEntry) => {
+      const reason = rendered.included.get(memory.id);
+      if (!reason) return false;
+      memory.recallReason = reason;
+      return true;
+    };
     assembled.globalMemories = globalMemories.filter(sent);
     assembled.botMemories = botMemories.filter(sent);
     assembled.projectMemories = projectMemories.filter(sent);
@@ -682,156 +734,6 @@ export class BotContextAssembler {
       dynamicText: rendered.dynamicText,
       permanentOverflow: rendered.permanentOverflow,
     };
-  }
-
-  private assembleGraphContext(
-    input: AssembleContextInput,
-    includeMemories: boolean,
-    shareProject: boolean,
-    seenMemoryIds: Set<string>,
-  ): {
-    relatedProjectMemories: RelatedProjectMemoryEntry[];
-    ontologyHighlights: OntologyContextHighlight[];
-  } {
-    if (!this.ontology || !includeMemories) {
-      return { relatedProjectMemories: [], ontologyHighlights: [] };
-    }
-
-    const accessible = (entity: OntologyEntity) => {
-      if (entity.kind === "bot") return false;
-      const projectId = entity.kind === "project" ? entity.refId : entity.metadata.projectId;
-      if (
-        typeof projectId === "string" &&
-        input.allowedProjectIds &&
-        !input.allowedProjectIds.has(projectId)
-      )
-        return false;
-      const botId = entity.metadata.botId;
-      return (
-        entity.kind !== "conversation" ||
-        !botId ||
-        botId === input.bot.id ||
-        entity.refId === input.conversationId
-      );
-    };
-    const anchorEntities = new Map<string, OntologyEntity>();
-    const messageMatchedIds = new Set<string>();
-
-    if (input.projectId) {
-      const projEnt = this.ontology.getEntityByRef("project", input.projectId);
-      if (projEnt && projEnt.status === "active" && accessible(projEnt)) {
-        anchorEntities.set(projEnt.id, projEnt);
-      }
-    }
-    if (input.conversationId) {
-      const convEnt = this.ontology.getEntityByRef("conversation", input.conversationId);
-      if (convEnt && convEnt.status === "active" && accessible(convEnt)) {
-        anchorEntities.set(convEnt.id, convEnt);
-      }
-    }
-    if (input.userMessage?.trim()) {
-      const lowerMessage = input.userMessage.toLowerCase();
-      const activeEntities = this.ontology.listEntities({ status: "active" });
-      for (const entity of activeEntities) {
-        if (!accessible(entity)) continue;
-        const trimmedName = entity.name.trim();
-        if (trimmedName.length < 2) continue;
-        if (lowerMessage.includes(trimmedName.toLowerCase())) {
-          if (!anchorEntities.has(entity.id)) {
-            anchorEntities.set(entity.id, entity);
-            messageMatchedIds.add(entity.id);
-          }
-        }
-      }
-    }
-
-    if (anchorEntities.size === 0) {
-      return { relatedProjectMemories: [], ontologyHighlights: [] };
-    }
-
-    const ontologyHighlights: OntologyContextHighlight[] = [];
-    const seenHighlights = new Set<string>();
-    const relatedProjectMemories: RelatedProjectMemoryEntry[] = [];
-
-    const collectMemoriesForEntity = (
-      entity: OntologyEntity,
-      viaRelation: OntologyRelationType,
-    ): void => {
-      if (entity.kind === "project" && entity.refId && entity.refId !== input.projectId) {
-        const projMems = this.governance.listBotMemories({
-          botId: shareProject ? undefined : input.bot.id,
-          scope: "project",
-          projectId: entity.refId,
-          sharedProject: shareProject,
-          status: "active",
-        });
-        for (const mem of projMems) {
-          if (seenMemoryIds.has(mem.id)) continue;
-          seenMemoryIds.add(mem.id);
-          relatedProjectMemories.push({
-            ...mem,
-            viaRelation,
-            sourceProjectId: entity.refId,
-            sourceProjectName: entity.name,
-          });
-        }
-      }
-    };
-
-    for (const entityId of messageMatchedIds) {
-      const entity = anchorEntities.get(entityId);
-      if (!entity) continue;
-      if (!seenHighlights.has(entity.id)) {
-        seenHighlights.add(entity.id);
-        ontologyHighlights.push({
-          entityId: entity.id,
-          entityKind: entity.kind,
-          entityName: entity.name,
-          relationType: "anchor",
-          hop: 0,
-          summary: entity.summary || entity.name,
-        });
-      }
-      collectMemoriesForEntity(entity, "references");
-    }
-
-    const related = this.ontology.findRelatedEntities(Array.from(anchorEntities.keys()), 2);
-    const hop1ConversationIds = new Set<string>(
-      related
-        .filter((r) => r.hop === 1 && r.entity.kind === "conversation" && accessible(r.entity))
-        .map((r) => r.entity.id),
-    );
-
-    for (const rel of related) {
-      if (!GRAPH_RETRIEVAL_RELATIONS.has(rel.viaRelation)) continue;
-      if (rel.hop === 2) {
-        // Only follow hop-2 decisions decided in hop-1 linked sessions (continues/supersedes/references)
-        if (
-          rel.entity.kind !== "decision" ||
-          rel.viaRelation !== "decided_in" ||
-          !hop1ConversationIds.has(rel.fromEntityId)
-        ) {
-          continue;
-        }
-      }
-      if (!accessible(rel.entity)) continue;
-
-      if (!seenHighlights.has(rel.entity.id)) {
-        seenHighlights.add(rel.entity.id);
-        ontologyHighlights.push({
-          entityId: rel.entity.id,
-          entityKind: rel.entity.kind,
-          entityName: rel.entity.name,
-          relationType: rel.viaRelation,
-          hop: rel.hop,
-          summary: rel.entity.summary || rel.entity.name,
-        });
-      }
-
-      collectMemoriesForEntity(rel.entity, rel.viaRelation);
-    }
-
-    return { relatedProjectMemories, ontologyHighlights };
   }
 
   resolveConflict(input: {

@@ -1,3 +1,4 @@
+import { effectiveMemoryTopics } from "@botvis/contracts/memory-topics";
 import type {
   BotMemoryEntry,
   MemoryEntityLink,
@@ -124,9 +125,7 @@ export function countMemoriesByEntity(
     return set;
   };
 
-  for (const link of memoryLinks) {
-    ensure(link.entityId).add(link.memoryId);
-  }
+  const activeIds = new Set<string>();
 
   const projectEntityByRef = new Map<string, string>();
   const botEntityByRef = new Map<string, string>();
@@ -143,11 +142,12 @@ export function countMemoriesByEntity(
 
   for (const mem of memories) {
     if (mem.status === "forgotten" || mem.status === "superseded") continue;
-    if (mem.projectId) {
+    activeIds.add(mem.id);
+    if (mem.scope === "project" && mem.projectId) {
       const entityId = projectEntityByRef.get(mem.projectId);
       if (entityId) ensure(entityId).add(mem.id);
     }
-    if (mem.conversationId) {
+    if (mem.scope === "conversation" && mem.conversationId) {
       const entityId = convEntityByRef.get(mem.conversationId);
       if (entityId) ensure(entityId).add(mem.id);
     }
@@ -155,6 +155,10 @@ export function countMemoriesByEntity(
       const entityId = botEntityByRef.get(mem.botId);
       if (entityId) ensure(entityId).add(mem.id);
     }
+  }
+
+  for (const link of memoryLinks) {
+    if (activeIds.has(link.memoryId)) ensure(link.entityId).add(link.memoryId);
   }
 
   const counts = new Map<string, number>();
@@ -201,12 +205,23 @@ export function filterOntologySnapshot(
     };
   }
 
+  const matchingMemories = snapshot.memories.filter((memory) =>
+    [memory.summary, memory.content, ...effectiveMemoryTopics(memory)]
+      .join(" ")
+      .toLowerCase()
+      .includes(query),
+  );
+  const linkedMatches = countMemoriesByEntity(
+    presetEntities,
+    snapshot.memoryLinks,
+    matchingMemories,
+  );
   const matchedIds = new Set<string>();
   for (const entity of presetEntities) {
     const haystack = [entity.name, entity.summary, entity.kind, ...entity.tags]
       .join(" ")
       .toLowerCase();
-    if (haystack.includes(query)) {
+    if (linkedMatches.has(entity.id) || haystack.includes(query)) {
       matchedIds.add(entity.id);
     }
   }

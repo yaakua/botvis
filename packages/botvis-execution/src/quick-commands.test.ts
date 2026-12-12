@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { PROJECTION_SCHEMA_VERSION } from "./projection-db.ts";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -207,7 +208,7 @@ describe("@botvis/execution: QuickCommandStore & QuickCommandRunner", () => {
       backupsDir: NodePath.join(dir, "backups"),
       now: () => new Date(FIXED_NOW.getTime() + (tick += 1000)),
     });
-    expect(store.database.getSchemaVersion()).toBe(5);
+    expect(store.database.getSchemaVersion()).toBe(PROJECTION_SCHEMA_VERSION);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
 
     const p1Test = store.quickCommands.createCommand({

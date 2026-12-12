@@ -18,8 +18,6 @@ func (s *Server) registerGovernanceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+botvisBasePath+"/approvals", s.handleCreateApproval)
 	mux.HandleFunc("POST "+botvisBasePath+"/approvals/{approvalId}/decide", s.handleDecideApproval)
 	mux.HandleFunc("GET "+botvisBasePath+"/audit", s.handleListAuditRecords)
-	mux.HandleFunc("GET "+botvisBasePath+"/memories", s.handleListMemories)
-	mux.HandleFunc("POST "+botvisBasePath+"/memories", s.handleSaveMemory)
 	mux.HandleFunc("GET "+botvisBasePath+"/events", s.handleListEvents)
 	mux.HandleFunc("GET "+botvisBasePath+"/notifications", s.handleListNotifications)
 	mux.HandleFunc("POST "+botvisBasePath+"/projections/rebuild", s.handleRebuildProjections)

@@ -3,6 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { BotMemoryEntry, BotProfile, BotSkill, ExternalDataDirStatus } from "./types.ts";
+import type { BotvisProjectionsStore } from "./projections.ts";
+import { MemoryIndexFiles, writeMemoryFile } from "./memory-index-files.ts";
+import { effectiveMemoryTopics } from "@botvis/contracts/memory-topics";
 import { PROJECTION_SCHEMA_VERSION } from "./projection-db.ts";
 
 export interface ExternalDataDirLayout {
@@ -196,6 +199,7 @@ export function getExternalDataDirStatus(
 }
 
 function safeFileSlug(input: string): string {
+  if (input === "." || input === "..") return "item";
   return input.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "item";
 }
 
@@ -221,7 +225,44 @@ export class AssetFileMirror {
     if (NodeFS.existsSync(filePath)) NodeFS.rmSync(filePath, { force: true });
   }
 
-  writeMemory(memory: BotMemoryEntry): string {
+  bindMemoryStore(store: BotvisProjectionsStore) {
+    const indexes = new MemoryIndexFiles();
+    const sync = (entries: readonly BotMemoryEntry[]) => {
+      const roots = new Set<string>();
+      for (const entry of entries) {
+        try {
+          const detail = this.memoryDetailPath(entry);
+          roots.add(indexes.stage(entry, detail));
+          if (entry.status && entry.status !== "active") {
+            NodeFS.rmSync(detail, { force: true });
+            NodeFS.rmSync(detail.slice(0, -3) + ".json", { force: true });
+          } else this.writeMemory(entry);
+        } catch {
+          process.emitWarning(
+            "Botvis could not mirror a memory. The database remains authoritative.",
+          );
+        }
+      }
+      for (const root of roots) {
+        try {
+          indexes.flush(root);
+        } catch {
+          process.emitWarning(
+            "Botvis could not refresh a memory topic index. It will retry on startup.",
+          );
+        }
+      }
+    };
+    sync(store.governance.listBotMemories({ includeAll: true }));
+    try {
+      indexes.reconcileEmptyScopes(this.layout.memoriesAssetsDir);
+    } catch {
+      process.emitWarning("Botvis could not reconcile offline memory changes.");
+    }
+    return store.onMemoriesChanged(sync);
+  }
+
+  private memoryDetailPath(memory: BotMemoryEntry) {
     const scopeDir =
       memory.scope === "global" || !memory.botId
         ? memory.scope === "project" && memory.projectId
@@ -244,11 +285,13 @@ export class AssetFileMirror {
               safeFileSlug(memory.botId),
               safeFileSlug(memory.scope),
             );
-    NodeFS.mkdirSync(scopeDir, { recursive: true });
-    const baseName = safeFileSlug(memory.id);
-    const jsonPath = NodePath.join(scopeDir, `${baseName}.json`);
-    const mdPath = NodePath.join(scopeDir, `${baseName}.md`);
-    NodeFS.writeFileSync(jsonPath, JSON.stringify(memory, null, 2) + "\n", "utf8");
+    return NodePath.join(scopeDir, `${safeFileSlug(memory.id)}.md`);
+  }
+
+  writeMemory(memory: BotMemoryEntry): string {
+    const mdPath = this.memoryDetailPath(memory);
+    const jsonPath = mdPath.slice(0, -3) + ".json";
+    writeMemoryFile(jsonPath, JSON.stringify(memory, null, 2) + "\n");
     const mdLines = [
       "---",
       `id: ${memory.id}`,
@@ -257,6 +300,9 @@ export class AssetFileMirror {
       ...(memory.ownerId ? [`ownerId: ${memory.ownerId}`] : []),
       `scope: ${memory.scope}`,
       `category: ${memory.category ?? "fact"}`,
+      `recallMode: ${memory.recallMode ?? "auto"}`,
+      `topics: ${JSON.stringify(effectiveMemoryTopics(memory))}`,
+      `linkedEntityIds: ${JSON.stringify(memory.linkedEntityIds ?? [])}`,
       `status: ${memory.status ?? "active"}`,
       `userLocked: ${String(memory.userLocked)}`,
       ...(memory.projectId ? [`projectId: ${memory.projectId}`] : []),
@@ -269,7 +315,7 @@ export class AssetFileMirror {
       memory.content ?? memory.contentRef,
       "",
     ];
-    NodeFS.writeFileSync(mdPath, mdLines.join("\n"), "utf8");
+    writeMemoryFile(mdPath, mdLines.join("\n"));
     return mdPath;
   }
 

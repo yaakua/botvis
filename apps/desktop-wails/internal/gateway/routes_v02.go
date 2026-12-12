@@ -24,6 +24,8 @@ func (s *Server) registerV02Routes(mux *http.ServeMux) {
 			local(w, r)
 		})
 	}
+	memoryRoute("GET "+botvisBasePath+"/memories", s.handleListMemories)
+	memoryRoute("POST "+botvisBasePath+"/memories", s.handleSaveMemory)
 	memoryRoute("GET "+botvisBasePath+"/bots/{botId}/memories", s.handleListBotMemories)
 	memoryRoute("POST "+botvisBasePath+"/bots/{botId}/memories", s.handleCreateBotMemory)
 	memoryRoute("PATCH "+botvisBasePath+"/bots/{botId}/memories/{memoryId}", s.handleUpdateBotMemory)

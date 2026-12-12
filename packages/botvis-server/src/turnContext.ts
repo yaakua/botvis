@@ -13,7 +13,8 @@ import type {
   ThreadProjectHint,
 } from "@botvis/contracts";
 import { parseMentionsAndPaths } from "@botvis/discovery";
-import { normalizeWorkspacePath } from "@botvis/execution";
+import { normalizeWorkspacePath, type MemoryLookup } from "@botvis/execution";
+import { effectiveMemoryTopics, memoryBrief } from "@botvis/contracts/memory-topics";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -310,13 +311,20 @@ function collectCitations(assembled: AssembledBotContext | null): ThreadMemoryCi
   const deduped = new Map<string, ThreadMemoryCitation>();
   for (const mem of entries) {
     if (deduped.has(mem.id)) continue;
-    const content = (mem.content ?? mem.summary ?? mem.contentRef).trim();
+    const content =
+      mem.recallReason === "always"
+        ? (mem.content ?? mem.summary ?? mem.contentRef).trim()
+        : memoryBrief(mem);
     if (!content) continue;
     deduped.set(mem.id, {
       id: mem.id,
       scope: mem.scope,
+      topics: effectiveMemoryTopics(mem),
+      recallReason: mem.recallReason,
       ...(mem.category !== undefined ? { category: mem.category } : {}),
-      ...(mem.summary !== undefined ? { summary: mem.summary ?? null } : {}),
+      ...(mem.summary !== undefined
+        ? { summary: mem.recallReason === "always" ? (mem.summary ?? null) : content }
+        : {}),
       content,
       ...(mem.projectId !== undefined ? { projectId: mem.projectId ?? null } : {}),
     });
@@ -604,7 +612,6 @@ function recordTurnMemory(
     sourceRef: `turn:${input.threadId}:${input.messageId}`,
   });
   if (recorded) {
-    cp.writeMemoryMirror(recorded);
     cp.publishDomainEvent("memory", recorded.id, "memory.saved", { memory: recorded });
   }
   if (!proposal) return [];
@@ -676,7 +683,7 @@ function resolveBotMemoryScope(
   };
 }
 
-export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories")(function* (
+const threadMemoryScope = Effect.fn("BotvisTurnContext.memoryScope")(function* (
   cp: BotvisControlPlane,
   threadId: string,
   query: string,
@@ -684,31 +691,56 @@ export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories"
   const projects = yield* Effect.serviceOption(ProjectStoreV2);
   const threads = yield* Effect.serviceOption(ThreadManagementService);
   const target = yield* resolveBotvisThreadTarget(cp, threadId, null, projects, threads);
-  if (target.kind === "none" || !query.trim()) return [];
+  if (target.kind === "none") return null;
   // A Bot conversation can temporarily run a delegated task with stricter memory settings.
   let messageId: string | undefined;
   if (target.kind === "bot" && target.conversation && Option.isSome(threads)) {
     const id = ThreadId.make(threadId);
     const shell = yield* threads.value.getThreadShell(id).pipe(Effect.orElseSucceed(() => null));
-    if (!shell) return [];
+    if (!shell) return null;
     if (shell.activeRunId) {
       const records = yield* threads.value
         .getThreadRecords(id, ["runs"], { runIds: [shell.activeRunId] })
         .pipe(Effect.orElseSucceed(() => null));
       messageId = records?.runs.find((run) => run.id === shell.activeRunId)?.userMessageId;
-      if (!messageId) return [];
+      if (!messageId) return null;
     }
   }
-  const input =
-    target.kind === "bot"
-      ? resolveBotMemoryScope(cp, target, query, messageId).scope
-      : {
-          bot: makeSyntheticProjectThreadBot(),
-          projectId: target.project?.id,
-          userMessage: query,
-          allowedProjectIds: new Set(target.project ? [target.project.id] : []),
-        };
-  return cp.contextAssembler.search(input);
+  if (target.kind === "bot") {
+    const { scope, ambiguousProject } = resolveBotMemoryScope(cp, target, query, messageId);
+    // A read by ID can omit the @project that selected this turn's summary.
+    if (messageId && !scope.projectId && scope.includeMemories && !ambiguousProject) {
+      const projectId = cp.store.inbox.getThreadTurnProjectId(threadId, messageId);
+      if (projectId && scope.allowedProjectIds.has(projectId)) return { ...scope, projectId };
+    }
+    return scope;
+  }
+  return {
+    bot: makeSyntheticProjectThreadBot(),
+    projectId: target.project?.id,
+    userMessage: query,
+    allowedProjectIds: new Set(target.project ? [target.project.id] : []),
+  };
+});
+
+export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories")(function* (
+  cp: BotvisControlPlane,
+  threadId: string,
+  query: string,
+) {
+  if (!query.trim()) return [];
+  const scope = yield* threadMemoryScope(cp, threadId, query);
+  return scope ? cp.contextAssembler.search(scope) : [];
+});
+
+export const lookupThreadMemories = Effect.fn("BotvisTurnContext.lookupMemories")(function* (
+  cp: BotvisControlPlane,
+  threadId: string,
+  request: MemoryLookup,
+  query = "",
+) {
+  const scope = yield* threadMemoryScope(cp, threadId, query);
+  return scope ? cp.contextAssembler.lookup(scope, request) : { items: [] };
 });
 
 /**

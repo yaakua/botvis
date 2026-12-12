@@ -1,5 +1,6 @@
 // @effect-diagnostics globalDate:off extendsNativeError:off
 import type * as NodeSqlite from "node:sqlite";
+import { normalizeMemoryTopics } from "@botvis/contracts/memory-topics";
 import { id } from "./id.ts";
 import type { InboxStore } from "./inbox-store.ts";
 import { containsPlaintextSecret, PlaintextSecretError } from "./keychain.ts";
@@ -18,6 +19,7 @@ import {
   type BotMemoryStatus,
   type BotProfile,
   type BotSkill,
+  type MemoryEntityLink,
   type MemoryProposal,
   type MemoryProposalAction,
   type MemoryProposalStatus,
@@ -283,6 +285,7 @@ export interface SaveBotMemoryInput {
   userLocked?: boolean | undefined;
   status?: BotMemoryStatus | undefined;
   supersedesMemoryId?: string | null | undefined;
+  topics?: string[] | undefined;
   linkedEntityIds?: string[] | undefined;
   untrustedInput?: boolean | undefined;
 }
@@ -295,6 +298,7 @@ export interface UpdateBotMemoryInput {
   userLocked?: boolean | undefined;
   status?: BotMemoryStatus | undefined;
   supersedesMemoryId?: string | null | undefined;
+  topics?: string[] | undefined;
   linkedEntityIds?: string[] | undefined;
 }
 
@@ -405,6 +409,18 @@ function parseMemoryRecallMode(value: unknown, fallback: BotMemoryRecallMode = "
   if (value === "auto" || value === "always" || value === "on_demand") return value;
   throw new Error("Field 'recallMode' must be 'auto', 'always', or 'on_demand'");
 }
+
+// Mirror resolveMemoryRecallMode in SQL so ranking and directory reads never materialize
+// every on-demand body in JavaScript.
+const MEMORY_SUMMARY_COLUMNS = `
+  id, bot_id, source_bot_id, owner_id, scope, project_id, task_id, conversation_id, category,
+  recall_mode, summary, source_ref,
+  CASE WHEN content_ref = content THEN substr(content_ref,1,96) ELSE content_ref END AS content_ref,
+  created_by, user_locked, status,
+  supersedes_memory_id, created_at, updated_at,
+  CASE WHEN (user_locked = 1 AND category = 'constraint') OR recall_mode = 'always'
+    OR (recall_mode = 'auto' AND (user_locked = 1 OR category IN ('constraint', 'preference')))
+    THEN content ELSE substr(content, 1, 96) END AS content`;
 
 function rowToMemory(row: Record<string, unknown>): BotMemoryEntry {
   return {
@@ -870,45 +886,114 @@ export class GovernanceStore {
     return rows.map(rowToAudit);
   }
 
-  private hydrateLinkedEntityIds(entries: BotMemoryEntry[]): BotMemoryEntry[] {
+  private hydrateMemoryLinks(entries: BotMemoryEntry[]): BotMemoryEntry[] {
     if (entries.length === 0) return entries;
-    const placeholders = entries.map(() => "?").join(", ");
-    const rows = this.db
-      .prepare(
-        `SELECT memory_id, entity_id FROM memory_entity_links
-         WHERE memory_id IN (${placeholders})
-         ORDER BY created_at ASC`,
-      )
-      .all(...entries.map((e) => e.id)) as Array<{ memory_id?: string; entity_id?: string }>;
-    const byMemory = new Map<string, string[]>();
-    for (const row of rows) {
-      if (!row.memory_id || !row.entity_id) continue;
-      const list = byMemory.get(row.memory_id) ?? [];
-      list.push(String(row.entity_id));
-      byMemory.set(row.memory_id, list);
+    const active = new Map<string, BotMemoryEntry>();
+    for (const entry of entries) {
+      entry.topics = [];
+      entry.linkedEntityIds = [];
+      if (entry.status === "active") active.set(entry.id, entry);
     }
-    return entries.map((entry) => ({
-      ...entry,
-      linkedEntityIds: byMemory.get(entry.id) ?? [],
-    }));
-  }
-
-  private syncMemoryEntityLinks(memoryId: string, entityIds: string[], nowIso: string): string[] {
-    const uniqueIds = Array.from(new Set(entityIds.map((v) => v.trim()).filter(Boolean)));
-    this.db.prepare("DELETE FROM memory_entity_links WHERE memory_id = ?").run(memoryId);
-    if (uniqueIds.length > 0) {
-      const stmt = this.db.prepare(
-        `INSERT OR IGNORE INTO memory_entity_links (memory_id, entity_id, role, created_at)
-         VALUES (?, ?, 'subject', ?)`,
-      );
-      for (const entityId of uniqueIds) {
-        stmt.run(memoryId, entityId, nowIso);
+    if (active.size === 0) return entries;
+    const ids = JSON.stringify([...active.keys()]);
+    for (const [table, column, field] of [
+      ["memory_topic_links", "topic", "topics"],
+      ["memory_entity_links", "entity_id", "linkedEntityIds"],
+    ] as const) {
+      const rows = this.db
+        .prepare(
+          `SELECT memory_id, ${column} AS value FROM ${table}
+         WHERE memory_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
+        )
+        .all(ids);
+      for (const row of rows) {
+        const values = active.get(String(row.memory_id))?.[field];
+        const value = String(row.value);
+        if (values && !values.includes(value)) values.push(value);
       }
     }
-    return uniqueIds;
+    return entries;
   }
 
-  saveBotMemory(input: SaveBotMemoryInput): BotMemoryEntry {
+  private clearMemoryLinks(memoryId: string): void {
+    this.db.prepare("DELETE FROM memory_topic_links WHERE memory_id = ?").run(memoryId);
+    this.db.prepare("DELETE FROM memory_entity_links WHERE memory_id = ?").run(memoryId);
+  }
+
+  private syncMemoryLinks(
+    entry: BotMemoryEntry,
+    patch: UpdateBotMemoryInput,
+    restoredLinks?: ReadonlyMap<string, MemoryEntityLink>,
+  ): BotMemoryEntry {
+    if (entry.status !== "active") {
+      this.clearMemoryLinks(entry.id);
+    } else {
+      if (patch.topics !== undefined) {
+        const topics = normalizeMemoryTopics(patch.topics);
+        if (containsPlaintextSecret(topics.join("\n")))
+          throw new PlaintextSecretError("Rejected memory topic: plaintext secret detected");
+        this.db.prepare("DELETE FROM memory_topic_links WHERE memory_id = ?").run(entry.id);
+        const insert = this.db.prepare(
+          "INSERT INTO memory_topic_links (memory_id, topic, created_at) VALUES (?, ?, ?)",
+        );
+        for (const topic of topics) insert.run(entry.id, topic, entry.updatedAt);
+      }
+      if (patch.linkedEntityIds !== undefined) {
+        if (
+          !Array.isArray(patch.linkedEntityIds) ||
+          patch.linkedEntityIds.some((id) => typeof id !== "string" || !id.trim())
+        ) {
+          throw new Error("Invalid linkedEntityIds. Expected non-empty entity ids.");
+        }
+        const ids = new Set(patch.linkedEntityIds.map((id) => id.trim()));
+        const existing = this.db
+          .prepare("SELECT entity_id FROM memory_entity_links WHERE memory_id = ?")
+          .all(entry.id);
+        const remove = this.db.prepare(
+          "DELETE FROM memory_entity_links WHERE memory_id = ? AND entity_id = ?",
+        );
+        for (const row of existing) {
+          if (!ids.delete(String(row.entity_id))) remove.run(entry.id, row.entity_id!);
+        }
+        const getEntity = this.db
+          .prepare(`SELECT e.status, e.owner_id, previous.role FROM ontology_entities e
+          LEFT JOIN memory_entity_links previous ON previous.entity_id = e.id AND previous.memory_id = ?
+          WHERE e.id = ?`);
+        const insert = this.db.prepare(
+          "INSERT INTO memory_entity_links (memory_id,entity_id,role,created_at) VALUES (?, ?, ?, ?)",
+        );
+        for (const entityId of ids) {
+          const entity = getEntity.get(entry.supersedesMemoryId ?? null, entityId);
+          if (!entity || entity.owner_id !== entry.ownerId)
+            throw new Error(`Ontology entity ${entityId} not found`);
+          const restored = restoredLinks?.get(entityId);
+          if (entity.status !== "active" && !restored && !entity.role)
+            throw new Error(`Invalid ontology entity ${entityId}: not active`);
+          insert.run(
+            entry.id,
+            entityId,
+            restored?.role ?? entity.role ?? "subject",
+            restored?.createdAt ?? entry.updatedAt,
+          );
+        }
+      }
+    }
+    const result = this.hydrateMemoryLinks([entry])[0]!;
+    this.database.memoryChanged(result);
+    return result;
+  }
+
+  saveBotMemory(
+    input: SaveBotMemoryInput,
+    restoredLinks?: ReadonlyMap<string, MemoryEntityLink>,
+  ): BotMemoryEntry {
+    return this.database.transaction(() => this.writeBotMemory(input, restoredLinks));
+  }
+
+  private writeBotMemory(
+    input: SaveBotMemoryInput,
+    restoredLinks?: ReadonlyMap<string, MemoryEntityLink>,
+  ): BotMemoryEntry {
     if (input.untrustedInput && isBotLevelScope(input.scope)) {
       throw new Error("Untrusted content cannot be written to global bot memory");
     }
@@ -921,6 +1006,8 @@ export class GovernanceStore {
     if (input.scope === "conversation" && !input.conversationId)
       throw new Error("conversationId is required for conversation-scoped bot memory");
 
+    if (input.summary !== undefined && typeof input.summary !== "string")
+      throw new Error("Invalid memory summary");
     const toInspect = `${input.content ?? ""}\n${input.summary ?? ""}\n${input.contentRef}\n${input.sourceRef}`;
     if (containsPlaintextSecret(toInspect)) {
       throw new PlaintextSecretError(
@@ -939,7 +1026,7 @@ export class GovernanceStore {
     const summary =
       input.summary?.trim() ||
       (input.content ? input.content.trim().slice(0, 120) : input.contentRef.slice(0, 120));
-    const ownerId = input.ownerId?.trim() || "local";
+    const ownerId = input.ownerId?.trim() || existing?.ownerId || "local";
     const normalizedBotId = input.scope === "global" ? null : (input.botId ?? null);
     const sourceBotId = input.sourceBotId !== undefined ? input.sourceBotId : (input.botId ?? null);
     const entry: BotMemoryEntry = {
@@ -957,11 +1044,11 @@ export class GovernanceStore {
       sourceRef: input.sourceRef,
       contentRef: input.contentRef,
       content: input.content,
-      createdBy: input.createdBy ?? "system",
+      createdBy: existing?.createdBy ?? input.createdBy ?? "system",
       userLocked: Boolean(input.userLocked),
       status: input.status ?? "active",
       supersedesMemoryId: input.supersedesMemoryId ?? null,
-      createdAt: nowIso,
+      createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
     this.db
@@ -974,7 +1061,7 @@ export class GovernanceStore {
           owner_id = excluded.owner_id,
           source_bot_id = excluded.source_bot_id,
           scope = excluded.scope,
-          project_id = excluded.project_id,
+          project_id = excluded.project_id, task_id = excluded.task_id, conversation_id = excluded.conversation_id,
           category = excluded.category, recall_mode = excluded.recall_mode, summary = excluded.summary,
           source_ref = excluded.source_ref, content_ref = excluded.content_ref,
           content = excluded.content, user_locked = excluded.user_locked,
@@ -1004,13 +1091,23 @@ export class GovernanceStore {
         entry.updatedAt,
       );
 
-    let linkedEntityIds: string[];
-    if (input.linkedEntityIds !== undefined) {
-      linkedEntityIds = this.syncMemoryEntityLinks(entry.id, input.linkedEntityIds, nowIso);
-    } else {
-      linkedEntityIds = this.hydrateLinkedEntityIds([entry])[0]?.linkedEntityIds ?? [];
+    if (
+      existing &&
+      (existing.scope !== entry.scope ||
+        existing.botId !== entry.botId ||
+        existing.ownerId !== entry.ownerId ||
+        existing.projectId !== entry.projectId ||
+        existing.taskId !== entry.taskId ||
+        existing.conversationId !== entry.conversationId)
+    ) {
+      this.database.memoryChanged({
+        ...existing,
+        status: "forgotten",
+        topics: [],
+        linkedEntityIds: [],
+      });
     }
-    const hydratedEntry: BotMemoryEntry = { ...entry, linkedEntityIds };
+    const hydratedEntry = this.syncMemoryLinks(entry, input, restoredLinks);
 
     this.events.append(
       "memory",
@@ -1037,7 +1134,7 @@ export class GovernanceStore {
       | Record<string, unknown>
       | undefined;
     if (!row) return null;
-    return this.hydrateLinkedEntityIds([rowToMemory(row)])[0] ?? null;
+    return this.hydrateMemoryLinks([rowToMemory(row)])[0] ?? null;
   }
 
   updateBotMemory(
@@ -1045,12 +1142,23 @@ export class GovernanceStore {
     patch: UpdateBotMemoryInput,
     options: { actor?: string | undefined } = {},
   ): BotMemoryEntry {
+    return this.database.transaction(() =>
+      this.patchBotMemory(memoryId, patch, options.actor ?? "local-user"),
+    );
+  }
+
+  private patchBotMemory(
+    memoryId: string,
+    patch: UpdateBotMemoryInput,
+    actor: string,
+  ): BotMemoryEntry {
     const existing = this.getBotMemory(memoryId);
     if (!existing) throw new Error(`Bot memory ${memoryId} not found`);
-    const actor = options.actor ?? "local-user";
     if (existing.userLocked && actor !== "user" && actor !== "local-user") {
       throw new Error(`Bot memory ${memoryId} is userLocked and cannot be modified automatically`);
     }
+    if (patch.summary !== undefined && typeof patch.summary !== "string")
+      throw new Error("Invalid memory summary");
     if (patch.content !== undefined || patch.summary !== undefined) {
       const inspect = `${patch.content ?? ""}\n${patch.summary ?? ""}`;
       if (containsPlaintextSecret(inspect)) {
@@ -1061,14 +1169,20 @@ export class GovernanceStore {
     }
     const nowIso = this.now().toISOString();
     const recallMode = parseMemoryRecallMode(patch.recallMode, existing.recallMode);
-    const linkedEntityIds =
-      patch.linkedEntityIds !== undefined
-        ? this.syncMemoryEntityLinks(existing.id, patch.linkedEntityIds, nowIso)
-        : (existing.linkedEntityIds ?? []);
+    const content = patch.content ?? existing.content;
+    const previous = existing.content?.trim() ?? "";
+    const generated =
+      !existing.summary ||
+      [80, 120].some((limit) => existing.summary!.trim() === previous.slice(0, limit).trimEnd());
+    const refresh =
+      (patch.summary !== undefined && !patch.summary.trim()) ||
+      (generated &&
+        patch.content !== undefined &&
+        (patch.summary === undefined || patch.summary === existing.summary));
     const updated: BotMemoryEntry = {
       ...existing,
-      content: patch.content !== undefined ? patch.content : existing.content,
-      summary: patch.summary !== undefined ? patch.summary : existing.summary,
+      content,
+      summary: refresh ? content?.trim().slice(0, 120) : (patch.summary ?? existing.summary),
       category: patch.category ?? existing.category,
       recallMode,
       userLocked: patch.userLocked !== undefined ? patch.userLocked : existing.userLocked,
@@ -1077,7 +1191,6 @@ export class GovernanceStore {
         patch.supersedesMemoryId !== undefined
           ? patch.supersedesMemoryId
           : existing.supersedesMemoryId,
-      linkedEntityIds,
       updatedAt: nowIso,
     };
     this.db
@@ -1104,7 +1217,7 @@ export class GovernanceStore {
       { memoryId: updated.id, status: updated.status, userLocked: updated.userLocked, recallMode },
       nowIso,
     );
-    return updated;
+    return this.syncMemoryLinks(updated, patch);
   }
 
   promoteBotMemory(
@@ -1158,6 +1271,7 @@ export class GovernanceStore {
         createdBy: actor,
         userLocked: existing.userLocked,
         supersedesMemoryId: existing.id,
+        topics: existing.topics,
         linkedEntityIds: existing.linkedEntityIds,
       });
       this.recordAudit({
@@ -1268,9 +1382,6 @@ export class GovernanceStore {
         return { recorded: null, proposal };
       }
 
-      if (conflicting) {
-        this.updateBotMemory(conflicting.id, { status: "superseded" }, { actor: "bot_auto" });
-      }
       const recorded = this.saveBotMemory({
         ...input,
         sourceRef: sourceRef ?? "auto:conversation",
@@ -1278,8 +1389,13 @@ export class GovernanceStore {
         createdBy: "bot_auto",
         supersedesMemoryId: conflicting?.id,
         recallMode: conflicting?.recallMode,
+        ownerId: conflicting?.ownerId,
+        topics: conflicting?.topics,
         linkedEntityIds: conflicting?.linkedEntityIds,
       });
+      if (conflicting) {
+        this.updateBotMemory(conflicting.id, { status: "superseded" }, { actor: "bot_auto" });
+      }
 
       this.recordAudit({
         actor: "bot_auto",
@@ -1306,6 +1422,7 @@ export class GovernanceStore {
       includeAll?: boolean | undefined;
       includeGlobal?: boolean | undefined;
       sharedProject?: boolean | undefined;
+      summariesOnly?: boolean | undefined;
     } = {},
   ): BotMemoryEntry[] {
     const clauses: string[] = [];
@@ -1443,28 +1560,31 @@ export class GovernanceStore {
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
-      .prepare(`SELECT * FROM bot_memories ${where} ORDER BY updated_at DESC`)
+      .prepare(
+        `SELECT ${query.summariesOnly ? MEMORY_SUMMARY_COLUMNS : "*"} FROM bot_memories ${where} ORDER BY updated_at DESC`,
+      )
       .all(...params) as Array<Record<string, unknown>>;
-    return this.hydrateLinkedEntityIds(rows.map(rowToMemory));
+    return this.hydrateMemoryLinks(rows.map(rowToMemory));
   }
 
   deleteBotMemory(memoryId: string, options: { force?: boolean | undefined } = {}): boolean {
-    const row = this.db.prepare("SELECT * FROM bot_memories WHERE id = ?").get(memoryId) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row) return false;
-    const mem = rowToMemory(row);
-    if (mem.userLocked && !options.force) throw new Error(`Bot memory ${memoryId} is userLocked`);
-    this.db.prepare("DELETE FROM memory_entity_links WHERE memory_id = ?").run(memoryId);
-    this.db.prepare("DELETE FROM bot_memories WHERE id = ?").run(memoryId);
-    this.events.append(
-      "memory",
-      memoryId,
-      "memory.deleted",
-      { memoryId },
-      this.now().toISOString(),
-    );
-    return true;
+    return this.database.transaction(() => {
+      const mem = this.getBotMemory(memoryId);
+      if (!mem) return false;
+      if (mem.userLocked && !options.force) throw new Error(`Bot memory ${memoryId} is userLocked`);
+      this.clearMemoryLinks(memoryId);
+      this.db.prepare("DELETE FROM bot_memories WHERE id = ?").run(memoryId);
+      const updatedAt = this.now().toISOString();
+      this.events.append("memory", memoryId, "memory.deleted", { memoryId }, updatedAt);
+      this.database.memoryChanged({
+        ...mem,
+        status: "forgotten",
+        topics: [],
+        linkedEntityIds: [],
+        updatedAt,
+      });
+      return true;
+    });
   }
 
   saveBotSkill(input: SaveBotSkillInput): BotSkill {
@@ -1828,15 +1948,14 @@ export class GovernanceStore {
             content: finalContent,
             createdBy: "proposal_accepted",
             supersedesMemoryId: current.targetMemoryId,
+            ownerId: sourceMem?.ownerId,
+            topics: sourceMem?.topics,
             linkedEntityIds: sourceMem?.linkedEntityIds,
           });
         } else if (current.action === "update") {
           const target = current.targetMemoryId ? this.getBotMemory(current.targetMemoryId) : null;
           if (current.targetMemoryId && target?.status !== "active") {
             throw new Error("Invalid update proposal: target memory is no longer active");
-          }
-          if (target) {
-            this.updateBotMemory(target.id, { status: "superseded" }, { actor: "user" });
           }
           // Updates stay with the original entry. Proposal scopes cannot represent a task.
           const scope: BotMemoryScope =
@@ -1860,6 +1979,7 @@ export class GovernanceStore {
             category: current.category ?? "preference",
             recallMode: target?.recallMode,
             userLocked: target?.userLocked,
+            topics: target?.topics,
             linkedEntityIds: target?.linkedEntityIds,
             summary: finalSummary,
             sourceRef: `proposal:${current.id}`,
@@ -1868,6 +1988,9 @@ export class GovernanceStore {
             createdBy: "proposal_accepted",
             supersedesMemoryId: current.targetMemoryId,
           });
+          if (target) {
+            this.updateBotMemory(target.id, { status: "superseded" }, { actor: "user" });
+          }
         } else {
           // action === "add"
           const scope: BotMemoryScope =

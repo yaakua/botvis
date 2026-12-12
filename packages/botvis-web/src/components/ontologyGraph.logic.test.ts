@@ -109,6 +109,7 @@ function sampleSnapshot(): OntologyGraphSnapshot {
       sourceRef: "manual",
       contentRef: "mem-1",
       content: "Core API runs on port 4000",
+      topics: ["services/ports"],
       userLocked: false,
       status: "active",
       createdAt: "2026-12-05T00:00:00Z",
@@ -205,6 +206,30 @@ describe("ontologyGraph.logic", () => {
     expect([...searchResult.matchedIds]).toEqual(["dec-1"]);
     expect(searchResult.entities.map((e) => e.id).sort()).toEqual(["conv-1", "dec-1"]);
     expect(searchResult.relations.map((r) => r.id)).toEqual(["rel-6"]);
+
+    const linked = {
+      ...snapshot,
+      memoryLinks: snapshot.memoryLinks.map((link) => ({ ...link, entityId: "dec-1" })),
+    };
+    const topic = { searchQuery: "services" };
+    expect([...filterOntologySnapshot(linked, topic).matchedIds].sort()).toEqual([
+      "dec-1",
+      "proj-api",
+    ]);
+    expect([...filterOntologySnapshot({ ...linked, memoryLinks: [] }, topic).matchedIds]).toEqual([
+      "proj-api",
+    ]);
+    expect([
+      ...filterOntologySnapshot(linked, { searchQuery: "delivery/deployment" }).matchedIds,
+    ]).toEqual(["proj-api"]);
+    const forgotten = {
+      ...linked,
+      memories: linked.memories.map((mem) => ({ ...mem, status: "forgotten" as const })),
+    };
+    expect(filterOntologySnapshot(forgotten, topic).matchedIds.size).toBe(0);
+    expect(
+      computeOntologyGraphLayout(forgotten).nodes.find((n) => n.entity.id === "dec-1")?.memoryCount,
+    ).toBe(0);
   });
 
   it("highlights directly connected neighbors and incident relations for a focused node", () => {

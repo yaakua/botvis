@@ -34,6 +34,38 @@ afterEach(() => {
 });
 
 describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Precedence & Bot Schedules", () => {
+  it("reconciles a directory whose last memory was removed while the mirror was offline", () => {
+    const layout = ensureExternalDataDirLayout(
+      resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-index-recovery-") }),
+    );
+    const store = new BotvisProjectionsStore({ dbPath: layout.stateDbPath, now: () => FIXED_NOW });
+    try {
+      const mirror = new AssetFileMirror(layout);
+      const stop = mirror.bindMemoryStore(store);
+      const entry = store.governance.saveBotMemory({
+        scope: "global",
+        topics: ["流程/应用"],
+        category: "constraint",
+        sourceRef: "manual",
+        contentRef: "a",
+        content: "Check every submission",
+      });
+      const root = NodePath.join(layout.memoriesAssetsDir, "global");
+      expect(NodeFS.existsSync(NodePath.join(root, "TOPICS.md"))).toBe(true);
+      stop();
+      store.governance.deleteBotMemory(entry.id);
+      mirror.removeMemory(null, entry.id);
+      NodeFS.writeFileSync(NodePath.join(root, "CORE.md"), "Personal notes");
+      const dispose = mirror.bindMemoryStore(store);
+      expect(NodeFS.existsSync(NodePath.join(root, "TOPICS.md"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(root, "topics"))).toBe(false);
+      expect(NodeFS.readFileSync(NodePath.join(root, "CORE.md"), "utf8")).toBe("Personal notes");
+      dispose();
+    } finally {
+      store.close();
+    }
+  });
+
   it("resolves external data dir precedence (--data-dir > BOTVIS_DATA_DIR > default), mirrors readable assets, and snapshots before v1->v3 migration", () => {
     const cliDir = makeTempDir("botvis-cli-dir-");
     const envDir = makeTempDir("botvis-env-dir-");
@@ -91,7 +123,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       backupsDir: layout.backupsDir,
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(5);
+    expect(store.database.getSchemaVersion()).toBe(6);
     expect(store.database.lastPreUpgradeBackupDir).not.toBeNull();
     expect(NodeFS.existsSync(store.database.lastPreUpgradeBackupDir!)).toBe(true);
     expect(store.governance.getBotMemory("mem_v1")?.scope).toBe("bot");
@@ -99,7 +131,10 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(store.governance.getBotMemory("mem_v1")?.recallMode).toBe("auto");
 
     // Upgraded DB preserves v1 'global' memory and now accepts 'bot' scope as alias
+    expect(store.governance.getBotMemory("mem_v1")?.topics).toEqual([]);
+    const entity = store.ontology.upsertEntity({ name: "App Store", kind: "concept" });
     const memV2 = store.governance.saveBotMemory({
+      topics: ["发布/iOS"],
       botId: "bot_1",
       scope: "bot",
       sourceRef: "manual",
@@ -137,9 +172,15 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     store.governance.updateBotMemory(memV2.id, { summary: "Preferred package manager" });
     expect(store.governance.getBotMemory(memV2.id)?.recallMode).toBe("on_demand");
     store.governance.updateBotMemory(memV2.id, { recallMode: "always" });
+    store.ontology.linkMemoryToEntity(memV2.id, entity.id, "context");
     const restored = new BotvisProjectionsStore({ now: () => FIXED_NOW });
     restored.importMigrationBundle(store.exportMigrationBundle(layout.dataDir), new Set());
     expect(restored.governance.getBotMemory(memV2.id)?.recallMode).toBe("always");
+    expect(restored.governance.getBotMemory(memV2.id)?.topics).toEqual(["发布/iOS"]);
+    expect(restored.ontology.getEntity(entity.id)?.name).toBe(entity.name);
+    expect(restored.ontology.listMemoryEntityLinks({ memoryId: memV2.id })[0]?.role).toBe(
+      "context",
+    );
     restored.close();
     store.close();
   });
@@ -168,7 +209,12 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(first.recorded).not.toBeNull();
     expect(first.recorded?.createdBy).toBe("bot_auto");
     expect(first.proposal).toBeNull();
-    store.governance.updateBotMemory(first.recorded!.id, { recallMode: "on_demand" });
+    const linked = store.ontology.upsertEntity({ name: "Build host", kind: "environment" });
+    store.ontology.linkMemoryToEntity(first.recorded!.id, linked.id, "decision");
+    store.governance.updateBotMemory(first.recorded!.id, {
+      recallMode: "on_demand",
+      topics: ["Build/web"],
+    });
 
     // Plaintext secret is still rejected during auto-record
     expect(() =>
@@ -207,6 +253,11 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(resolvedUpdate.proposal.status).toBe("edited");
     expect(resolvedUpdate.memory?.content).toBe("Always use pnpm v10 for all web repos");
     expect(resolvedUpdate.memory?.recallMode).toBe("on_demand");
+    expect(resolvedUpdate.memory?.topics).toEqual(["Build/web"]);
+    expect(store.governance.getBotMemory(first.recorded!.id)?.topics).toEqual([]);
+    expect(store.ontology.listMemoryEntityLinks({ entityId: linked.id })).toMatchObject([
+      { memoryId: resolvedUpdate.memory!.id, role: "decision" },
+    ]);
     expect(resolvedUpdate.memory?.summary).toBe(resolvedUpdate.memory?.content);
     expect(replay()).toEqual({ recorded: null, proposal: null });
     expect(store.governance.getBotMemory(first.recorded!.id)?.status).toBe("superseded");
@@ -333,7 +384,9 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       memoryPolicy: { confirmOnConflictUpdate: false },
     } as const;
     const first = governance.autoRecordRoutineMemory(input).recorded!;
-    governance.updateBotMemory(first.id, { recallMode: "always" });
+    governance.updateBotMemory(first.id, { recallMode: "always", topics: ["CI/Tests"] });
+    const entity = store.ontology.upsertEntity({ name: "CI", kind: "environment" });
+    store.ontology.linkMemoryToEntity(first.id, entity.id, "constraint");
     expect(() =>
       governance.autoRecordRoutineMemory({
         ...input,
@@ -345,6 +398,10 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     const update = governance.autoRecordRoutineMemory({ ...input, content: "Use Jest" });
     expect(update.recorded?.supersedesMemoryId).toBe(first.id);
     expect(update.recorded?.recallMode).toBe("always");
+    expect(update.recorded?.topics).toEqual(["CI/Tests"]);
+    expect(store.ontology.listMemoryEntityLinks()).toMatchObject([
+      { memoryId: update.recorded!.id, role: "constraint" },
+    ]);
     expect(governance.getBotMemory(first.id)?.status).toBe("superseded");
     store.close();
   });

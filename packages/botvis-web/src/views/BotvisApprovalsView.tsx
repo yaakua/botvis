@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   BrainIcon,
@@ -40,6 +40,12 @@ import { Textarea } from "~/components/ui/textarea";
 import type { ProjectionsRebuildResponse } from "../api.ts";
 import { BotvisLanguageSettingCard } from "../components/BotvisLanguageSettingCard.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import {
+  MemoryOrganizationFields,
+  MemoryTopicLabels,
+  useMemoryOrganization,
+  useMemoryTopicFilter,
+} from "../components/MemoryTopics.tsx";
 import { MemoryRecallBadge, MemoryRecallField } from "../components/MemoryRecall.tsx";
 import { ApprovalStatusBadge, RiskLevelBadge } from "../components/StatusBadges.tsx";
 import {
@@ -82,6 +88,8 @@ export function BotvisApprovalsAndOpsContent({
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [memories, setMemories] = useState<BotMemoryEntry[]>([]);
+  const topicFilter = useMemoryTopicFilter(memories);
+  const organization = useMemoryOrganization();
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
 
   const [auditQuery, setAuditQuery] = useState("");
@@ -102,7 +110,9 @@ export function BotvisApprovalsAndOpsContent({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const loadVersion = useRef(0);
   const loadAll = useCallback(async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setError(null);
     try {
@@ -113,13 +123,15 @@ export function BotvisApprovalsAndOpsContent({
           .listMemories({ scope: memoryScopeFilter || undefined })
           .catch(() => [] as BotMemoryEntry[]),
       ]);
+      if (version !== loadVersion.current) return;
       setApprovals(approvalList);
       setAuditRecords(auditList);
       setMemories(memoryList);
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : "Failed to load governance & operations data");
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [api, memoryScopeFilter]);
 
@@ -144,7 +156,7 @@ export function BotvisApprovalsAndOpsContent({
 
   const handleSaveMemory = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!memoryContentRef.trim() && !memoryContent.trim()) return;
+    if (organization.invalid || (!memoryContentRef.trim() && !memoryContent.trim())) return;
     setBusyKey("save-memory");
     setError(null);
     try {
@@ -155,11 +167,13 @@ export function BotvisApprovalsAndOpsContent({
         content: memoryContent.trim() || undefined,
         userLocked: memoryLocked,
         recallMode: memoryRecallMode,
+        ...organization.patch,
       });
       setMemoryContentRef("");
       setMemoryContent("");
       setMemoryLocked(false);
       setMemoryRecallMode("auto");
+      organization.reset();
       bumpBotvisEventVersion();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save bot memory entry");
@@ -661,7 +675,8 @@ export function BotvisApprovalsAndOpsContent({
                 />
               </label>
 
-              <div className="sm:col-span-3">
+              <div className="space-y-3 sm:col-span-3">
+                <MemoryOrganizationFields draft={organization} />
                 <MemoryRecallField
                   value={memoryRecallMode}
                   onChange={setMemoryRecallMode}
@@ -683,7 +698,11 @@ export function BotvisApprovalsAndOpsContent({
                     )}
                   </span>
                 </div>
-                <Button type="submit" size="xs" disabled={busyKey === "save-memory"}>
+                <Button
+                  type="submit"
+                  size="xs"
+                  disabled={busyKey === "save-memory" || organization.invalid}
+                >
                   {busyKey === "save-memory"
                     ? t("Saving...", "保存中...")
                     : t("Save Memory Entry", "保存记忆条目")}
@@ -699,9 +718,10 @@ export function BotvisApprovalsAndOpsContent({
                   {t("Scoped Bot Memory", "分层 Bot 记忆")}
                 </span>
                 <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {memories.length}
+                  {topicFilter.memories.length}
                 </span>
               </div>
+              {topicFilter.filter}
               <div className="w-36">
                 <Select
                   value={memoryScopeFilter || ALL_SCOPES_SENTINEL}
@@ -735,13 +755,13 @@ export function BotvisApprovalsAndOpsContent({
               </div>
             </div>
 
-            {memories.length === 0 ? (
+            {topicFilter.memories.length === 0 ? (
               <div className="px-4 py-12 text-center text-muted-foreground">
                 {t("No scoped bot memory entries recorded yet.", "暂无分层 Bot 记忆记录。")}
               </div>
             ) : (
               <div className="divide-y divide-border">
-                {memories.map((entry) => (
+                {topicFilter.memories.map((entry) => (
                   <div key={entry.id} className="space-y-1.5 px-4 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -763,6 +783,7 @@ export function BotvisApprovalsAndOpsContent({
                         {entry.sourceRef} · {formatShortTimestamp(entry.updatedAt)}
                       </span>
                     </div>
+                    <MemoryTopicLabels entry={entry} />
                     {entry.content ? (
                       <p className="text-xs leading-relaxed text-foreground/90">{entry.content}</p>
                     ) : null}

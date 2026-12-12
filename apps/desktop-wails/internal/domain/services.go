@@ -523,6 +523,8 @@ type SaveMemoryInput struct {
 	ConversationID     *string    `json:"conversationId,omitempty"`
 	Category           string     `json:"category,omitempty"`
 	RecallMode         RecallMode `json:"recallMode,omitempty"`
+	Topics             LinkValues `json:"topics,omitzero"`
+	LinkedEntityIDs    LinkValues `json:"linkedEntityIds,omitzero"`
 	Summary            string     `json:"summary,omitempty"`
 	SourceRef          string     `json:"sourceRef,omitempty"`
 	ContentRef         string     `json:"contentRef,omitempty"`
@@ -535,13 +537,15 @@ type SaveMemoryInput struct {
 }
 
 type UpdateMemoryInput struct {
-	Content    *string    `json:"content,omitempty"`
-	Summary    *string    `json:"summary,omitempty"`
-	Category   *string    `json:"category,omitempty"`
-	RecallMode RecallMode `json:"recallMode,omitempty"`
-	UserLocked *bool      `json:"userLocked,omitempty"`
-	Status     *string    `json:"status,omitempty"`
-	Actor      string     `json:"actor,omitempty"`
+	Content         *string    `json:"content,omitempty"`
+	Summary         *string    `json:"summary,omitempty"`
+	Category        *string    `json:"category,omitempty"`
+	RecallMode      RecallMode `json:"recallMode,omitempty"`
+	Topics          LinkValues `json:"topics,omitzero"`
+	LinkedEntityIDs LinkValues `json:"linkedEntityIds,omitzero"`
+	UserLocked      *bool      `json:"userLocked,omitempty"`
+	Status          *string    `json:"status,omitempty"`
+	Actor           string     `json:"actor,omitempty"`
 }
 
 type CreateMemoryProposalInput struct {

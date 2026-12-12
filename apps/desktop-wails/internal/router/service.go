@@ -584,22 +584,50 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 	return bot, nil
 }
 
-// DeleteBot removes a BotProfile and its mirrored asset file.
+// DeleteBot removes the Bot profile and its private memories. Shared scopes survive.
 func (s *Service) DeleteBot(ctx context.Context, botID string) error {
 	trimmed := strings.TrimSpace(botID)
 	if trimmed == "" {
 		return domain.NewValidationError("botId is required")
 	}
-	res, err := s.st.DB().ExecContext(ctx, "DELETE FROM bots WHERE id = ?", trimmed)
-	if err != nil {
-		return fmt.Errorf("delete bot %q: %w", trimmed, err)
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return domain.NewNotFoundError("bot %q not found", trimmed)
+	var private []string
+	if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM bots WHERE id = ?", trimmed)
+		if err != nil {
+			return fmt.Errorf("delete bot %q: %w", trimmed, err)
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return domain.NewNotFoundError("bot %q not found", trimmed)
+		}
+		rows, err := tx.QueryContext(ctx, "DELETE FROM bot_memories WHERE bot_id = ? AND scope = 'bot' RETURNING id", trimmed)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			private = append(private, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range private {
+			if err := store.ClearMemoryLinksTx(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if s.st.Assets() != nil {
 		_ = s.st.Assets().DeleteBot(trimmed)
+		for _, id := range private {
+			_ = s.st.Assets().DeleteMemory(trimmed, id)
+		}
 	}
 	if ev, evErr := s.st.Events().Append(ctx, "bot", trimmed, "bot.deleted", map[string]any{"botId": trimmed}); evErr == nil {
 		s.st.Events().Publish(ev)

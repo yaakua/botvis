@@ -88,6 +88,7 @@ func (s *Service) UpdateMemory(ctx context.Context, botID string, memoryID strin
 	}
 
 	updated := *cur
+	updated.Topics, updated.LinkedEntityIDs = input.Topics, input.LinkedEntityIDs
 	if input.Content != nil {
 		if execution.ContainsPlaintextSecret(*input.Content) {
 			return domain.BotMemoryEntry{}, &domain.PlaintextSecretError{
@@ -130,17 +131,8 @@ func (s *Service) UpdateMemory(ctx context.Context, botID string, memoryID strin
 
 	var ev domain.DomainEvent
 	err = s.st.InTx(ctx, func(tx *sql.Tx) error {
-		if err := upsertBotMemoryTx(ctx, tx, updated); err != nil {
-			return err
-		}
 		var evErr error
-		ev, evErr = s.st.Events().AppendTx(ctx, tx, "memory", updated.ID, "memory.updated", map[string]any{
-			"botId":      updated.BotID,
-			"memoryId":   updated.ID,
-			"status":     updated.Status,
-			"userLocked": updated.UserLocked,
-			"recallMode": updated.RecallMode,
-		}, nowTS)
+		ev, evErr = s.updateMemoryTx(ctx, tx, &updated, nowTS)
 		return evErr
 	})
 	if err != nil {
@@ -153,6 +145,19 @@ func (s *Service) UpdateMemory(ctx context.Context, botID string, memoryID strin
 	return updated, nil
 }
 
+func (s *Service) updateMemoryTx(ctx context.Context, tx *sql.Tx, updated *domain.BotMemoryEntry, now time.Time) (domain.DomainEvent, error) {
+	if err := upsertBotMemoryTx(ctx, tx, updated); err != nil {
+		return domain.DomainEvent{}, err
+	}
+	return s.st.Events().AppendTx(ctx, tx, "memory", updated.ID, "memory.updated", map[string]any{
+		"botId":      updated.BotID,
+		"memoryId":   updated.ID,
+		"status":     updated.Status,
+		"userLocked": updated.UserLocked,
+		"recallMode": updated.RecallMode,
+	}, now)
+}
+
 // DeleteMemory deletes a BotMemoryEntry from SQLite and removes its mirrored asset files.
 func (s *Service) DeleteMemory(ctx context.Context, botID string, memoryID string) error {
 	cur, err := s.getMemoryByID(ctx, botID, memoryID)
@@ -162,12 +167,17 @@ func (s *Service) DeleteMemory(ctx context.Context, botID string, memoryID strin
 	if cur == nil {
 		return domain.NewNotFoundError("memory %q not found", memoryID)
 	}
-	res, err := s.st.DB().ExecContext(ctx, "DELETE FROM bot_memories WHERE id = ? AND bot_id = ?", memoryID, cur.BotID)
-	if err != nil {
-		return fmt.Errorf("delete memory %q: %w", memoryID, err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return domain.NewNotFoundError("memory %q not found", memoryID)
+	if err := s.st.InTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM bot_memories WHERE id = ? AND bot_id = ?", memoryID, cur.BotID)
+		if err != nil {
+			return fmt.Errorf("delete memory %q: %w", memoryID, err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return domain.NewNotFoundError("memory %q not found", memoryID)
+		}
+		return store.ClearMemoryLinksTx(ctx, tx, memoryID)
+	}); err != nil {
+		return err
 	}
 	if s.st.Assets() != nil {
 		_ = s.st.Assets().DeleteMemory(cur.BotID, cur.ID)
@@ -484,32 +494,19 @@ func (s *Service) ResolveMemoryProposal(
 			resultingMemory = &mem
 
 		case "update":
-			var mode domain.RecallMode
-			if prop.TargetMemoryID != nil && *prop.TargetMemoryID != "" {
-				sup := "superseded"
-				previous, err := s.UpdateMemory(ctx, prop.BotID, *prop.TargetMemoryID, domain.UpdateMemoryInput{
-					Status: &sup,
-					Actor:  "proposal_accepted",
-				})
-				if err != nil {
-					return domain.ResolveMemoryProposalResult{}, err
-				}
-				mode = previous.RecallMode
-			}
-			mem, saveErr := s.SaveMemory(ctx, domain.SaveMemoryInput{
+			mem, saveErr := s.saveMemory(ctx, domain.SaveMemoryInput{
 				BotID:              prop.BotID,
 				Scope:              normalizeMemoryScopeForTarget(prop.TargetScope),
 				ProjectID:          prop.TargetProjectID,
 				ConversationID:     prop.ConversationID,
 				TaskID:             prop.TaskID,
 				Category:           prop.Category,
-				RecallMode:         mode,
 				Summary:            effectiveSummary,
 				SourceRef:          "proposal:" + prop.ID,
 				Content:            effectiveContent,
 				CreatedBy:          "proposal_accepted",
 				SupersedesMemoryID: prop.TargetMemoryID,
-			})
+			}, prop)
 			if saveErr != nil {
 				return domain.ResolveMemoryProposalResult{}, saveErr
 			}
@@ -529,7 +526,7 @@ func (s *Service) ResolveMemoryProposal(
 			}
 
 		case "promote_memory":
-			mem, saveErr := s.SaveMemory(ctx, domain.SaveMemoryInput{
+			mem, saveErr := s.saveMemory(ctx, domain.SaveMemoryInput{
 				BotID:              prop.BotID,
 				Scope:              "bot",
 				Category:           nonEmptyStr(prop.Category, "lesson"),
@@ -538,7 +535,7 @@ func (s *Service) ResolveMemoryProposal(
 				Content:            effectiveContent,
 				CreatedBy:          "proposal_accepted",
 				SupersedesMemoryID: prop.TargetMemoryID,
-			})
+			}, prop)
 			if saveErr != nil {
 				return domain.ResolveMemoryProposalResult{}, saveErr
 			}
@@ -1193,6 +1190,10 @@ func (s *Service) ExportMigrationBundle(ctx context.Context) (domain.ExportMigra
 	if err != nil {
 		return domain.ExportMigrationResult{}, err
 	}
+	archive, err := s.exportMemoryLinks(ctx)
+	if err != nil {
+		return domain.ExportMigrationResult{}, err
+	}
 	proposals, err := s.ListMemoryProposals(ctx, "", "")
 	if err != nil {
 		return domain.ExportMigrationResult{}, err
@@ -1219,6 +1220,7 @@ func (s *Service) ExportMigrationBundle(ctx context.Context) (domain.ExportMigra
 	s.mu.RUnlock()
 
 	bundle := domain.MigrationAssetBundle{
+		MemoryLinkArchive:        archive,
 		Format:                   migrationFormat,
 		SchemaVersion:            migrationSchemaVersion,
 		ExportedAt:               nowISO,
@@ -1298,16 +1300,12 @@ func (s *Service) ImportMigrationBundle(ctx context.Context, input domain.Import
 			report.SkillsImported++
 		}
 
-		for _, m := range bundle.Memories {
-			if execution.ContainsPlaintextSecret(m.Content + "\n" + m.ContentRef) {
-				report.Warnings = append(report.Warnings, fmt.Sprintf("Skipped memory %s: plaintext secret detected", m.ID))
-				continue
-			}
-			if err := upsertBotMemoryTx(ctx, tx, m); err != nil {
-				return err
-			}
-			report.MemoriesImported++
+		restored, err := restoreMemoriesTx(ctx, tx, bundle.Memories, bundle.MemoryLinkArchive, &report.Warnings)
+		if err != nil {
+			return err
 		}
+		bundle.Memories = restored
+		report.MemoriesImported = len(restored)
 
 		for _, prop := range bundle.MemoryProposals {
 			if err := upsertMemoryProposalTx(ctx, tx, prop); err != nil {

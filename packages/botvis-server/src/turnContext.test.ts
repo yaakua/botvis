@@ -17,6 +17,7 @@ import {
 import {
   BotvisTurnContextLive,
   isBotvisTurnContextRegistered,
+  lookupThreadMemories,
   resolveBotvisTurnContext,
   searchThreadMemories,
   type TurnContextProjectStoreLike,
@@ -301,6 +302,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect(off.text).not.toContain("Run task checks");
             expect(off.text).not.toContain("Read project checks");
             expect(yield* searchThreadMemories(cp, id, "checks")).toHaveLength(0);
+            expect((yield* lookupThreadMemories(cp, id, { kind: "list" })).items).toEqual([]);
             cp.store.schedules.updateSchedule(schedule.id, { inheritBotMemory: true });
             const on = yield* resolveBotvisTurnContext(cp, input);
             expect(on.text.includes("Run task checks")).toBe(!id.endsWith(child.id));
@@ -405,7 +407,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             cp.store.governance.listBotMemories({ scope: "project", projectId: alpha.id }),
           ).toHaveLength(1);
           const threadId = `botvis:conv:${next.id}`;
-          cp.store.governance.saveBotMemory({
+          const hidden = cp.store.governance.saveBotMemory({
             botId: "private",
             scope: "bot",
             content: "Windmill private",
@@ -414,7 +416,62 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           });
           const scoped = yield* searchThreadMemories(cp, threadId, `@${alpha.name} Windmill`);
           expect(scoped.map((m) => m.content)).toEqual([`@${alpha.name} 通过 Windmill 生成地图`]);
+          yield* resolveBotvisTurnContext(cp, ask("current", `@${alpha.name} Windmill`, next.id));
+          const activeRunId = RunId.make("run:current");
+          const currentTurn = Layer.mock(ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId } as never),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [{ id: activeRunId, userMessageId: "current" }] } as never),
+          });
+          const readById = lookupThreadMemories(cp, threadId, { kind: "read", id: scoped[0]!.id });
+          expect((yield* readById.pipe(Effect.provide(currentTurn))).items).toMatchObject([
+            { content: scoped[0]!.content },
+          ]);
+          expect((yield* readById).items).toHaveLength(0);
           expect(yield* searchThreadMemories(cp, "botvis:conv:missing", "Windmill")).toEqual([]);
+          expect(
+            (yield* lookupThreadMemories(cp, threadId, { kind: "read", id: hidden.id })).items,
+          ).toEqual([]);
+          const entity = cp.store.ontology.upsertEntity({ kind: "environment", name: "Oriole" });
+          const note = cp.store.governance.saveBotMemory({
+            botId: bot.id,
+            scope: "bot",
+            summary: "签名流程",
+            content: "正文".repeat(501) + "仅详情可见",
+            sourceRef: "ops",
+            contentRef: "inline:ops",
+            topics: ["发布/商店", "发布/手机"],
+            linkedEntityIds: [entity.id],
+          });
+          const list = yield* lookupThreadMemories(cp, threadId, { kind: "list" });
+          expect(list.items).toContainEqual(
+            expect.objectContaining({ topic: "发布", count: 1, hasChildren: true }),
+          );
+          const topic = yield* lookupThreadMemories(cp, threadId, { kind: "topic", topic: "发布" });
+          expect(topic.items).toMatchObject([
+            { id: note.id, summary: "签名流程", entities: [{ id: entity.id }] },
+          ]);
+          expect(JSON.stringify(topic)).not.toContain("仅详情可见");
+          const related = yield* lookupThreadMemories(cp, threadId, {
+            kind: "related",
+            entityId: entity.id,
+          });
+          expect(related.items).toMatchObject([{ id: note.id }]);
+          const page = yield* lookupThreadMemories(cp, threadId, { kind: "read", id: note.id });
+          expect(page).toMatchObject({
+            nextOffset: 1000,
+            items: [{ content: "正文".repeat(500) }],
+          });
+          const tail = yield* lookupThreadMemories(cp, threadId, {
+            kind: "read",
+            id: note.id,
+            offset: 1000,
+          });
+          expect(tail.items).toMatchObject([{ content: "正文仅详情可见" }]);
+          cp.store.governance.deleteBotMemory(note.id);
+          expect(
+            (yield* lookupThreadMemories(cp, threadId, { kind: "read", id: note.id })).items,
+          ).toEqual([]);
           const global = ask("global", "全局记住：默认使用中文");
           yield* resolveBotvisTurnContext(cp, global);
           yield* resolveBotvisTurnContext(cp, global);
@@ -506,7 +563,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.text).toContain("botvis_list_quick_commands");
           expect(first.text).toContain("botvis_propose_quick_commands");
           expect(first.text).toContain("Always run vp lint before finishing.");
-          expect(first.text).toContain("alpha-web is built with Astro and Vite.");
+          expect(first.text).toContain("Alpha uses Astro");
+          expect(first.text).not.toContain("alpha-web is built with Astro and Vite.");
           expect(first.text).toContain(beta.name);
           expect(first.text).not.toContain("Private bot-only instruction");
           expect(first.marker).toBeTruthy();
@@ -516,6 +574,10 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(enrichments).toHaveLength(1);
           expect(enrichments[0]?.botId).toBeNull();
           expect(enrichments[0]?.projectId).toBe(alpha.id);
+          expect(enrichments[0]?.citations?.find((c) => c.scope === "project")).toMatchObject({
+            content: "Alpha uses Astro",
+            recallReason: "text",
+          });
           expect(enrichments[0]?.memoryProposalIds).toHaveLength(1);
           expect(enrichments[0]?.projectHints?.map((p) => p.id)).toEqual([beta.id]);
           expect(events.some((e) => e.type === "thread.context_updated")).toBe(true);

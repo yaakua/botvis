@@ -84,6 +84,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         createdBy?: string;
         userLocked?: boolean;
         untrustedInput?: boolean;
+        topics?: string[];
         linkedEntityIds?: string[];
       }>();
       const content = typeof body.content === "string" ? body.content.trim() : "";
@@ -108,11 +109,9 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           createdBy: typeof body.createdBy === "string" ? body.createdBy : "user",
           userLocked: Boolean(body.userLocked),
           untrustedInput: Boolean(body.untrustedInput),
-          linkedEntityIds: Array.isArray(body.linkedEntityIds)
-            ? body.linkedEntityIds.map(String)
-            : undefined,
+          topics: body.topics,
+          linkedEntityIds: body.linkedEntityIds,
         });
-        ctx.cp.writeMemoryMirror(memory);
         ctx.cp.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
         return {
           body: { memory },
@@ -139,37 +138,11 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         recallMode?: BotMemoryRecallMode;
         userLocked?: boolean;
         status?: BotMemoryStatus;
+        topics?: string[];
         linkedEntityIds?: string[];
       }>();
       return runWithIdempotency(ctx, "memory.update", async () => {
-        let memory = ctx.cp.store.governance.updateBotMemory(
-          memoryId,
-          {
-            content: body.content,
-            summary: body.summary,
-            category: body.category,
-            recallMode: body.recallMode,
-            userLocked: body.userLocked,
-            status: body.status,
-          },
-          { actor: "user" },
-        );
-        if (Array.isArray(body.linkedEntityIds)) {
-          const desired = new Set(
-            body.linkedEntityIds.map((id) => String(id).trim()).filter(Boolean),
-          );
-          const currentLinks = ctx.cp.store.ontology.listMemoryEntityLinks({ memoryId });
-          for (const link of currentLinks) {
-            if (!desired.has(link.entityId)) {
-              ctx.cp.store.ontology.unlinkMemoryFromEntity(memoryId, link.entityId);
-            }
-          }
-          for (const entityId of desired) {
-            ctx.cp.store.ontology.linkMemoryToEntity(memoryId, entityId);
-          }
-          memory = ctx.cp.store.governance.getBotMemory(memoryId) ?? memory;
-        }
-        ctx.cp.writeMemoryMirror(memory);
+        const memory = ctx.cp.store.governance.updateBotMemory(memoryId, body, { actor: "user" });
         ctx.cp.publishDomainEvent("memory", memory.id, "memory.updated", { memory });
         return {
           body: { memory },
@@ -191,7 +164,6 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (!existing) throw new NotFoundError(`Memory "${memoryId}" not found`);
       return runWithIdempotency(ctx, "memory.delete", async () => {
         ctx.cp.store.governance.deleteBotMemory(memoryId, { force: true });
-        ctx.cp.deleteMemoryMirror(existing.botId, memoryId);
         ctx.cp.publishDomainEvent("memory", memoryId, "memory.deleted", {
           memoryId,
           scope: existing.scope,
@@ -231,7 +203,6 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         actor: "user",
       });
       if (result.memory) {
-        ctx.cp.writeMemoryMirror(result.memory);
         ctx.cp.publishDomainEvent("memory", result.memory.id, "memory.saved", {
           memory: result.memory,
         });
@@ -297,7 +268,6 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           editedSkillName: body.editedSkillName,
         });
         if (res.memory) {
-          ctx.cp.writeMemoryMirror(res.memory);
           ctx.cp.publishDomainEvent("memory", res.memory.id, "memory.saved", {
             memory: res.memory,
           });

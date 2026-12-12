@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { PROJECTION_SCHEMA_VERSION } from "./projection-db.ts";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -96,7 +97,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       backupsDir: NodePath.join(dir, "backups"),
       now: () => FIXED_NOW,
     });
-    expect(store.database.getSchemaVersion()).toBe(5);
+    expect(store.database.getSchemaVersion()).toBe(PROJECTION_SCHEMA_VERSION);
 
     // Legacy bot-owned 'global' row is now 'bot' scope and keeps bot_a ownership
     const migrated = store.governance.getBotMemory("mem_legacy_v2");
@@ -581,6 +582,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       scope: "bot",
       botId: bot.id,
       content: "Signing scheme Ed25519",
+      topics: ["流水线/签名"],
       sourceRef: "manual",
       contentRef: "inline:signing",
       linkedEntityIds: [env1.id],
@@ -592,15 +594,142 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       [],
     );
 
+    // No word in this question overlaps either the entry or its topic.
+    const deploy = { bot, projectId: projWeb.id, userMessage: "帮我上线" };
+    const linkedRecall = assembler.assembleForTurn(deploy);
+    expect(linkedRecall.dynamicText).toContain("Signing scheme Ed25519");
+    expect(linkedRecall.dynamicText).toContain("流水线/签名");
+    expect(
+      linkedRecall.context.botMemories.find((m) => m.id === linkedOnly.id)?.recallReason,
+    ).toContain("deploys_to");
+    expect(assembler.assembleForTurn({ ...deploy, userMessage: "你好" }).dynamicText).not.toContain(
+      "Ed25519",
+    );
+    expect(
+      assembler.assembleForTurn({ ...deploy, userMessage: "修改登录逻辑" }).dynamicText,
+    ).not.toContain("Ed25519");
+    const unrelated = store.governance.saveBotMemory({
+      scope: "project",
+      projectId: projWeb.id,
+      content: "Stationery inventory",
+      contentRef: "inline:stationery",
+      sourceRef: "manual",
+    });
+    expect(
+      assembler.assembleForTurn({ ...deploy, userMessage: `@${webEnt.name} 修改登录逻辑` })
+        .dynamicText,
+    ).not.toContain(unrelated.id);
+    expect(assembler.assembleForTurn({ ...deploy, includeMemories: false }).dynamicText).toBe("");
+    expect(
+      assembler.assembleForTurn({ ...deploy, allowedProjectIds: new Set() }).dynamicText,
+    ).not.toContain("Ed25519");
     // Delete entity cascades relations & memory links
     expect(store.ontology.deleteEntity(env1.id)).toBe(true);
     expect(store.ontology.listMemoryEntityLinks({ entityId: env1.id })).toHaveLength(0);
     expect(store.ontology.listRelations({ entityId: env1.id })).toHaveLength(0);
+    expect(assembler.assembleForTurn(deploy).dynamicText).not.toContain("Ed25519");
+    expect(
+      assembler.assembleForTurn({ ...deploy, userMessage: "流水线/签名" }).dynamicText,
+    ).toContain("Ed25519");
 
     store.close();
   });
 
-  it("keeps locked rules intact and only cites matching whole entries within the recall budget", () => {
+  it("applies current project access to old tasks, conversations and other Bots' decisions", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const bot = store.saveBot({
+        id: "owner",
+        name: "Ops",
+        enabled: true,
+        memoryPolicy: {
+          autoRecordRoutineFacts: true,
+          confirmOnConflictUpdate: true,
+          confirmOnForget: true,
+          confirmOnCrossProjectPromote: true,
+          shareProjectMemory: false,
+        },
+      });
+      const assembler = new BotContextAssembler(store.governance, store.ontology);
+      const conversation = store.inbox.createConversation({ botId: bot.id, title: "Maintenance" });
+      const input = {
+        bot,
+        projectId: "current",
+        conversationId: conversation.id,
+        taskId: "task",
+        allowedProjectIds: new Set(["current"]),
+        userMessage: "Other decision",
+      };
+      const notes = (["conversation", "task"] as const).map((scope) =>
+        store.governance.saveBotMemory({
+          botId: bot.id,
+          scope,
+          taskId: "task",
+          conversationId: conversation.id,
+          projectId: "previous",
+          category: "constraint",
+          content: "Old rule " + scope,
+          sourceRef: "old",
+          contentRef: "inline:old",
+        }),
+      );
+      const other = store.inbox.createConversation({ botId: "elsewhere", title: "Other" });
+      store.ontology.recordSessionDecision({
+        conversationId: other.id,
+        botId: "elsewhere",
+        projectId: "current",
+        title: "Other decision",
+        summary: "Personal details",
+      });
+      const turn = assembler.assembleForTurn(input);
+      expect.soft(turn.stableText).not.toContain("Old rule");
+      expect.soft(turn.dynamicText).not.toContain("Personal details");
+      for (const note of notes)
+        expect(assembler.lookup(input, { kind: "read", id: note.id }).items).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("uses live decision links when a replacement inherits a superseded memory's bindings", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const bot = store.saveBot({ id: "ops", name: "Ops", enabled: true });
+      const conversation = store.inbox.createConversation({ botId: bot.id, title: "Planning" });
+      const base = {
+        botId: bot.id,
+        scope: "bot" as const,
+        sourceRef: "manual",
+        contentRef: "inline:note",
+      };
+      const first = store.governance.saveBotMemory({ ...base, content: "First version" });
+      const { decisionEntity } = store.ontology.recordSessionDecision({
+        botId: bot.id,
+        conversationId: conversation.id,
+        title: "Decision",
+        summary: "Plan",
+        memoryId: first.id,
+      });
+      const assembler = new BotContextAssembler(store.governance, store.ontology);
+      const read = () =>
+        assembler.lookup({ bot }, { kind: "related", entityId: decisionEntity.id }).items;
+      expect(read()).toMatchObject([{ id: first.id }]);
+      const second = store.governance.saveBotMemory({
+        ...base,
+        content: "New version",
+        supersedesMemoryId: first.id,
+        linkedEntityIds: [decisionEntity.id],
+      });
+      store.governance.updateBotMemory(first.id, { status: "superseded" });
+      expect(read()).toMatchObject([{ id: second.id }]);
+      store.ontology.unlinkMemoryFromEntity(second.id, decisionEntity.id);
+      expect(read()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps locked rules intact and only cites matching summaries within the recall budget", () => {
     const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
     try {
       const bot = store.saveBot({ id: "recall", name: "Ops", enabled: true });
@@ -630,12 +759,17 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       const related = assembler.assembleForTurn({ bot, userMessage: "release" });
       expect(related.stableText).toBe(plain.stableText);
       expect(related.context.botMemories).toHaveLength(6);
-      expect(related.dynamicText.split("\n")).toHaveLength(4);
+      expect(related.dynamicText.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(
+        4,
+      );
       expect(related.dynamicText.length).toBeLessThanOrEqual(1400);
       expect(related.context.botMemories.some((m) => m.id === long.id)).toBe(false);
       expect(assembler.search({ bot, userMessage: "发布文档" }).map((m) => m.id)).toContain(
         long.id,
       );
+      const doc = assembler.assembleForTurn({ bot, userMessage: "发布文档" });
+      expect(doc.dynamicText).toContain(long.id);
+      expect(doc.dynamicText).not.toContain("y".repeat(100));
       const tiny = assembler.assembleForTurn({ bot, userMessage: "proofreading", maxChars: 200 });
       expect(tiny.stableText).toContain(rule);
       expect(tiny.permanentOverflow).toBe(true);

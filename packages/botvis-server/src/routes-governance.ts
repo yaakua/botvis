@@ -245,6 +245,8 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         botId?: string | null;
         sourceBotId?: string | null;
         scope?: BotMemoryScope;
+        category?: BotMemoryCategory;
+        summary?: string;
         recallMode?: BotMemoryRecallMode;
         projectId?: string | null;
         taskId?: string | null;
@@ -255,6 +257,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         createdBy?: string;
         userLocked?: boolean;
         untrustedInput?: boolean;
+        topics?: string[];
         linkedEntityIds?: string[];
       }>();
       if (
@@ -274,6 +277,8 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           botId,
           sourceBotId: body.sourceBotId ?? body.botId ?? null,
           scope,
+          category: body.category,
+          summary: body.summary,
           recallMode: body.recallMode,
           projectId: scope === "global" ? null : (body.projectId ?? null),
           taskId: body.taskId ?? null,
@@ -284,11 +289,9 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           createdBy: typeof body.createdBy === "string" ? body.createdBy : "local-user",
           userLocked: Boolean(body.userLocked),
           untrustedInput: Boolean(body.untrustedInput),
-          linkedEntityIds: Array.isArray(body.linkedEntityIds)
-            ? body.linkedEntityIds.map(String)
-            : undefined,
+          topics: body.topics,
+          linkedEntityIds: body.linkedEntityIds,
         });
-        ctx.cp.writeMemoryMirror(memory);
         return { body: { memory }, status: 201, resourceType: "bot_memory", resourceId: memory.id };
       });
     },
@@ -338,6 +341,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       createdBy?: string;
       userLocked?: boolean;
       untrustedInput?: boolean;
+      topics?: string[];
       linkedEntityIds?: string[];
     }>();
     const scope: BotMemoryScope = body.scope ?? "bot";
@@ -363,11 +367,9 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         createdBy: typeof body.createdBy === "string" ? body.createdBy : "user",
         userLocked: Boolean(body.userLocked),
         untrustedInput: Boolean(body.untrustedInput),
-        linkedEntityIds: Array.isArray(body.linkedEntityIds)
-          ? body.linkedEntityIds.map(String)
-          : undefined,
+        topics: body.topics,
+        linkedEntityIds: body.linkedEntityIds,
       });
-      ctx.cp.writeMemoryMirror(memory);
       return { body: { memory }, status: 201, resourceType: "bot_memory", resourceId: memory.id };
     });
   }),
@@ -393,10 +395,11 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         recallMode?: BotMemoryRecallMode;
         userLocked?: boolean;
         status?: BotMemoryStatus;
+        topics?: string[];
+        linkedEntityIds?: string[];
       }>();
       return runWithIdempotency(ctx, "bot.memory.update", async () => {
         const memory = ctx.cp.store.governance.updateBotMemory(memoryId, body, { actor: "user" });
-        ctx.cp.writeMemoryMirror(memory);
         return { body: { memory }, status: 200, resourceType: "bot_memory", resourceId: memoryId };
       });
     },
@@ -418,7 +421,6 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       }
       return runWithIdempotency(ctx, "bot.memory.delete", async () => {
         ctx.cp.store.governance.deleteBotMemory(memoryId, { force: true });
-        ctx.cp.deleteMemoryMirror(existing.botId, memoryId);
         return {
           body: { ok: true, deletedId: memoryId },
           status: 200,
@@ -526,7 +528,6 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           editedSummary: body.editedSummary,
           editedSkillName: body.editedSkillName,
         });
-        if (res.memory) ctx.cp.writeMemoryMirror(res.memory);
         if (res.skill) ctx.cp.assetMirror.writeSkill(res.skill);
         return {
           body: res,
@@ -681,7 +682,6 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           taskId: body.taskId ?? null,
           note: body.note,
         });
-        if (res.updatedMemory) ctx.cp.writeMemoryMirror(res.updatedMemory);
         if (res.updatedSkill) ctx.cp.assetMirror.writeSkill(res.updatedSkill);
         return { body: res, status: 200, resourceType: "conflict_resolution" };
       });

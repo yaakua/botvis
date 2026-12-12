@@ -2,7 +2,6 @@
 import * as NodeEvents from "node:events";
 import * as NodePath from "node:path";
 import type {
-  BotMemoryEntry,
   BotMemoryPolicy,
   BotProfile,
   BotProjectActionProposal,
@@ -155,6 +154,7 @@ export class BotvisControlPlane {
   readonly store: BotvisProjectionsStore;
   readonly quickCommandRunner: QuickCommandRunner;
   readonly assetMirror: AssetFileMirror;
+  private readonly stopMemoryMirror: () => void;
   readonly vault: SecretVaultService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
@@ -195,6 +195,7 @@ export class BotvisControlPlane {
     });
     this.store.quickCommands.markStaleRunsStopped();
     this.assetMirror = new AssetFileMirror(this.dataDirLayout);
+    this.stopMemoryMirror = this.assetMirror.bindMemoryStore(this.store);
     this.vault = new SecretVaultService({
       database: this.store.database,
       vaultFilePath,
@@ -412,22 +413,6 @@ export class BotvisControlPlane {
     if (!observation) throw new ValidationError("No health adapters observed this project");
     this.publishDomainEvent("project", projectId, "project.health_observed", { observation });
     return { observation, observations: result.observations };
-  }
-
-  writeMemoryMirror(memory: BotMemoryEntry): void {
-    try {
-      this.assetMirror.writeMemory(memory);
-    } catch {
-      // File mirror failures must not block SQLite persistence.
-    }
-  }
-
-  deleteMemoryMirror(botId: string | null, memoryId: string): void {
-    try {
-      this.assetMirror.removeMemory(botId ?? "global", memoryId);
-    } catch {
-      // File mirror cleanup failures must not block deletion.
-    }
   }
 
   private syncBotOntologyEntity(bot: BotProfile): void {
@@ -1104,9 +1089,6 @@ export class BotvisControlPlane {
     const existingKeys = new Set(this.vault.listSecrets().map((s) => s.key));
     const report = this.store.importMigrationBundle(bundle, existingKeys, options);
     for (const bot of this.store.listBots()) this.assetMirror.writeBot(bot);
-    for (const mem of this.store.governance.listBotMemories({ includeAll: true })) {
-      this.writeMemoryMirror(mem);
-    }
     for (const skill of this.store.governance.listBotSkills()) {
       this.assetMirror.writeSkill(skill);
     }
@@ -1124,7 +1106,6 @@ export class BotvisControlPlane {
       input,
     );
     for (const memory of result.autoRecordedMemories) {
-      this.writeMemoryMirror(memory);
       this.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
     }
     for (const proposal of result.memoryProposals) {
@@ -2107,6 +2088,7 @@ export class BotvisControlPlane {
     for (const controller of this.activeScans.values()) controller.abort();
     this.activeScans.clear();
     this.emitter.removeAllListeners();
+    this.stopMemoryMirror();
     this.store.close();
   }
 }

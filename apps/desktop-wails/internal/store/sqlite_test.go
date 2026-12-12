@@ -86,6 +86,8 @@ func TestWALModeMigrationsAndTables(t *testing.T) {
 		"approvals",
 		"audit_records",
 		"bot_memories",
+		"memory_topic_links",
+		"memory_entity_links",
 		"accounts",
 		"quota_snapshots",
 		"account_leases",
@@ -563,20 +565,26 @@ func TestAssetMirrorSyncAndRebuildFromAssets(t *testing.T) {
 		t.Fatalf("SyncBot: %v", err)
 	}
 	if err := s1.Assets().SyncMemory(domain.BotMemoryEntry{
-		ID:         "mem-1",
-		BotID:      "bot-alpha",
-		Scope:      "bot",
-		Category:   "preference",
-		RecallMode: "on_demand",
-		Summary:    "Use pnpm",
-		SourceRef:  "chat",
-		ContentRef: "memory://mem-1",
-		Content:    "Always use pnpm across web projects.",
-		Status:     "active",
-		CreatedAt:  "2026-01-01T00:00:00Z",
-		UpdatedAt:  "2026-01-01T00:00:00Z",
+		ID:              "mem-1",
+		BotID:           "bot-alpha",
+		Scope:           "bot",
+		Category:        "preference",
+		RecallMode:      "on_demand",
+		Topics:          []string{"网站/前端"},
+		LinkedEntityIDs: []string{"entity-js"},
+		Summary:         "Use pnpm",
+		SourceRef:       "chat",
+		ContentRef:      "memory://mem-1",
+		Content:         "Always use pnpm across web projects.",
+		Status:          "active",
+		CreatedAt:       "2026-01-01T00:00:00Z",
+		UpdatedAt:       "2026-01-01T00:00:00Z",
 	}); err != nil {
 		t.Fatalf("SyncMemory: %v", err)
+	}
+	detail, err := os.ReadFile(filepath.Join(assetsDir, "memories", "bot-alpha", "bot", "mem-1.md"))
+	if err != nil || !strings.Contains(string(detail), `topics: ["网站/前端"]`) || !strings.Contains(string(detail), `linkedEntityIds: ["entity-js"]`) {
+		t.Fatalf("missing Markdown links: %s err=%v", detail, err)
 	}
 	if err := s1.Assets().SyncSkill(domain.BotSkill{
 		ID:          "skill-1",
@@ -614,9 +622,9 @@ func TestAssetMirrorSyncAndRebuildFromAssets(t *testing.T) {
 	if rep.Bots != 2 || rep.Memories != 1 || rep.Skills != 1 {
 		t.Fatalf("unexpected rebuild counts: %+v", rep)
 	}
-	var mode string
-	if err := s2.DB().QueryRowContext(ctx, "SELECT recall_mode FROM bot_memories WHERE id = 'mem-1'").Scan(&mode); err != nil || mode != "on_demand" {
-		t.Fatalf("rebuilt memory lost recall mode: %q err=%v", mode, err)
+	rebuilt, err := ScanBotMemory(s2.DB().QueryRowContext(ctx, SelectBotMemories+" WHERE id = 'mem-1'"))
+	if err != nil || rebuilt.RecallMode != "on_demand" || len(rebuilt.Topics) != 1 || rebuilt.Topics[0] != "网站/前端" || len(rebuilt.LinkedEntityIDs) != 1 || rebuilt.LinkedEntityIDs[0] != "entity-js" {
+		t.Fatalf("rebuilt memory lost recall settings: %+v err=%v", rebuilt, err)
 	}
 
 	var name string

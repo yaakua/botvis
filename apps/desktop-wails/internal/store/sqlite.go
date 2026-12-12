@@ -362,6 +362,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_records_task ON audit_records(task_id, crea
 CREATE TABLE IF NOT EXISTS bot_memories (
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL DEFAULT 'local',
   scope TEXT NOT NULL CHECK (scope IN ('bot', 'global', 'project', 'task', 'conversation')),
   project_id TEXT,
   task_id TEXT,
@@ -379,6 +380,23 @@ CREATE TABLE IF NOT EXISTS bot_memories (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_topic_links (
+  memory_id TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (memory_id, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_topic_links_topic ON memory_topic_links(topic, memory_id);
+
+CREATE TABLE IF NOT EXISTS memory_entity_links (
+  memory_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'subject',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (memory_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_entity_links_entity ON memory_entity_links(entity_id);
 
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY,
@@ -885,6 +903,13 @@ func migrate(ctx context.Context, db *sql.DB, dbPath, assetsDir, backupsDir stri
 	}
 
 	// The desktop and Node share this table but maintain different schema versions.
+	if hasOwner, err := tableHasColumn(ctx, db, "bot_memories", "owner_id"); err != nil {
+		return err
+	} else if !hasOwner {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE bot_memories ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'"); err != nil {
+			return fmt.Errorf("add memory owner: %w", err)
+		}
+	}
 	if hasMode, err := tableHasColumn(ctx, db, "bot_memories", "recall_mode"); err != nil {
 		return err
 	} else if !hasMode {

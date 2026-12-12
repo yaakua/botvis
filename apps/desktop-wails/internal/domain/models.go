@@ -719,6 +719,20 @@ type AuditRecord struct {
 	CreatedAt       string   `json:"createdAt"`
 }
 
+type LinkValues []string
+
+func (v *LinkValues) UnmarshalJSON(raw []byte) error {
+	var values []string
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		return NewValidationError("memory links must be an array of strings")
+	}
+	*v = values
+	return nil
+}
+
 type RecallMode string
 
 func (m *RecallMode) UnmarshalJSON(raw []byte) error {
@@ -742,16 +756,48 @@ func (m RecallMode) OrAuto() RecallMode {
 	return m
 }
 
+// MemoryLinkArchive carries just the part of Node's ontology referenced by exported memories.
+type MemoryLinkArchive struct {
+	MemoryEntities    []MemoryEntitySnapshot `json:"memoryEntities,omitempty"`
+	MemoryEntityLinks []MemoryEntityLink     `json:"memoryEntityLinks,omitempty"`
+}
+
+type MemoryEntitySnapshot struct {
+	ID        string          `json:"id"`
+	OwnerID   string          `json:"ownerId"`
+	Kind      string          `json:"kind"`
+	RefType   *string         `json:"refType"`
+	RefID     *string         `json:"refId"`
+	Name      string          `json:"name"`
+	Summary   string          `json:"summary"`
+	Tags      []string        `json:"tags"`
+	Metadata  json.RawMessage `json:"metadata"`
+	Origin    string          `json:"origin"`
+	Status    string          `json:"status"`
+	CreatedAt string          `json:"createdAt"`
+	UpdatedAt string          `json:"updatedAt"`
+}
+
+type MemoryEntityLink struct {
+	MemoryID  string `json:"memoryId"`
+	EntityID  string `json:"entityId"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"createdAt"`
+}
+
 // BotMemoryEntry stores scoped persistent memory for a bot across 4 tiers.
 type BotMemoryEntry struct {
 	ID                 string     `json:"id"`
 	BotID              string     `json:"botId"`
+	OwnerID            string     `json:"ownerId,omitempty"`
 	Scope              string     `json:"scope"`
 	ProjectID          *string    `json:"projectId"`
 	TaskID             *string    `json:"taskId"`
 	ConversationID     *string    `json:"conversationId,omitempty"`
 	Category           string     `json:"category,omitempty"`
 	RecallMode         RecallMode `json:"recallMode,omitempty"`
+	Topics             []string   `json:"topics,omitzero"`
+	LinkedEntityIDs    []string   `json:"linkedEntityIds,omitzero"`
 	Summary            string     `json:"summary,omitempty"`
 	SourceRef          string     `json:"sourceRef"`
 	ContentRef         string     `json:"contentRef"`
@@ -957,6 +1003,7 @@ type MigrationSecretRef struct {
 
 // MigrationAssetBundle is a portable, plaintext-secret-free bundle of Botvis assets.
 type MigrationAssetBundle struct {
+	MemoryLinkArchive
 	Format                   string               `json:"format"`
 	SchemaVersion            int                  `json:"schemaVersion"`
 	ExportedAt               string               `json:"exportedAt"`
@@ -1036,6 +1083,7 @@ type ExecutionArtifact struct {
 
 // BackupBundle is a portable, secret-free JSON snapshot of the control plane.
 type BackupBundle struct {
+	MemoryLinkArchive
 	SchemaVersion        int                        `json:"schemaVersion"`
 	ExportedAt           string                     `json:"exportedAt"`
 	Format               string                     `json:"format"`

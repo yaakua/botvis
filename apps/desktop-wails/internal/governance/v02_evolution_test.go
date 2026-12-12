@@ -54,7 +54,7 @@ func setupV02GovernanceEnv(t *testing.T) (*store.Store, *Service, string) {
 
 func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 	ctx := context.Background()
-	_, svc, _ := setupV02GovernanceEnv(t)
+	st, svc, _ := setupV02GovernanceEnv(t)
 
 	bot := domain.BotProfile{
 		ID:           "bot-evo",
@@ -64,16 +64,21 @@ func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 
 	// 1. Silent auto-record of a routine low-risk fact.
 	mem1, prop1, err := svc.AutoRecordRoutineMemory(ctx, bot, domain.SaveMemoryInput{
-		Scope:      "bot",
-		Category:   "preference",
-		RecallMode: "on_demand",
-		Content:    "Always use pnpm for JavaScript repositories",
+		Scope:           "bot",
+		Category:        "preference",
+		RecallMode:      "on_demand",
+		Topics:          []string{"开发/包管理"},
+		LinkedEntityIDs: []string{"ent-js"},
+		Content:         "Always use pnpm for JavaScript repositories",
 	})
 	if err != nil || mem1 == nil || prop1 != nil {
 		t.Fatalf("expected silent auto-record without proposal, got mem=%+v prop=%+v err=%v", mem1, prop1, err)
 	}
 	if mem1.CreatedBy != "bot_auto" || mem1.Status != "active" {
 		t.Fatalf("unexpected auto-recorded memory fields: %+v", mem1)
+	}
+	if _, err := st.DB().ExecContext(ctx, "UPDATE memory_entity_links SET role = 'decision' WHERE memory_id = ?", mem1.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// 2. Conflicting preference triggers a pending MemoryProposal instead of silent overwrite!
@@ -99,6 +104,14 @@ func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 	if resUpd.Memory.SupersedesMemoryID == nil || *resUpd.Memory.SupersedesMemoryID != mem1.ID || resUpd.Memory.RecallMode != "on_demand" {
 		t.Fatalf("expected supersedesMemoryId=%s, got %+v", mem1.ID, resUpd.Memory)
 	}
+	if len(resUpd.Memory.Topics) != 1 || resUpd.Memory.Topics[0] != "开发/包管理" || len(resUpd.Memory.LinkedEntityIDs) != 1 || resUpd.Memory.LinkedEntityIDs[0] != "ent-js" {
+		t.Fatalf("replacement lost memory links: %+v", resUpd.Memory)
+	}
+	var role string
+	if err := st.DB().QueryRowContext(ctx, "SELECT role FROM memory_entity_links WHERE memory_id = ?", resUpd.Memory.ID).Scan(&role); err != nil || role != "decision" {
+		t.Fatalf("superseding memory lost role: %s err=%v", role, err)
+	}
+	assertNoMemoryLinks(t, st, mem1.ID)
 	activeMems, err := svc.ListMemories(ctx, domain.MemoryFilter{BotID: "bot-evo", Scope: "bot", Status: "active"})
 	if err != nil || len(activeMems) != 1 || activeMems[0].ID != resUpd.Memory.ID {
 		t.Fatalf("expected only 1 active bot memory after supersede, got %+v err=%v", activeMems, err)
@@ -139,6 +152,78 @@ func TestFourTierMemoryAutoRecordProposalsAndSkills(t *testing.T) {
 	if err != nil || resForget.Memory == nil || resForget.Memory.Status != "forgotten" {
 		t.Fatalf("expected forgotten memory, got %+v err=%v", resForget, err)
 	}
+	assertNoMemoryLinks(t, st, resUpd.Memory.ID)
+}
+
+func assertNoMemoryLinks(t *testing.T, st *store.Store, id string) {
+	t.Helper()
+	var links int
+	if err := st.DB().QueryRowContext(t.Context(), `SELECT
+		(SELECT count(*) FROM memory_topic_links WHERE memory_id = ?) +
+		(SELECT count(*) FROM memory_entity_links WHERE memory_id = ?)`, id, id).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("stale links on memory %q: %d err=%v", id, links, err)
+	}
+}
+
+func TestMemoryLinkEditsAreAtomicAndPreserveRoles(t *testing.T) {
+	ctx := t.Context()
+	st, svc, _ := setupV02GovernanceEnv(t)
+	_, err := st.DB().ExecContext(ctx, `
+		CREATE TABLE ontology_entities (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, status TEXT NOT NULL);
+		INSERT INTO ontology_entities VALUES ('ent-js','local','active'), ('ent-web','local','active'),
+			('ent-other','other','active'), ('ent-old','local','archived');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.SaveMemoryInput{
+		BotID: "bot-evo", ContentRef: "memory://web", Content: "old content",
+		Topics: []string{"前端"}, LinkedEntityIDs: []string{"ent-js", " ent-js "},
+	}
+	mem, err := svc.SaveMemory(ctx, input)
+	if err != nil || len(mem.LinkedEntityIDs) != 1 {
+		t.Fatalf("create: %+v err=%v", mem, err)
+	}
+	if _, err := st.DB().ExecContext(ctx, "UPDATE memory_entity_links SET role = 'evidence' WHERE memory_id = ?", mem.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.Content, input.Topics, input.LinkedEntityIDs = "new content", nil, nil
+	saved, err := svc.SaveMemory(ctx, input)
+	if err != nil || saved.ID != mem.ID || len(saved.Topics) != 1 || len(saved.LinkedEntityIDs) != 1 {
+		t.Fatalf("omitted links lost during upsert: %+v err=%v", saved, err)
+	}
+	edited := "edited content"
+	patch := domain.UpdateMemoryInput{Content: &edited, Topics: []string{"新主题"}}
+	for _, invalid := range []string{"ent-other", "ent-old", "missing", ""} {
+		patch.LinkedEntityIDs = []string{invalid}
+		if _, err := svc.UpdateMemory(ctx, mem.BotID, mem.ID, patch); err == nil {
+			t.Fatalf("accepted invalid entity %q", invalid)
+		}
+	}
+	current, err := svc.getMemoryByID(ctx, mem.BotID, mem.ID)
+	if err != nil || current.Content != "new content" || len(current.Topics) != 1 || current.Topics[0] != "前端" || len(current.LinkedEntityIDs) != 1 {
+		t.Fatalf("bad patch was not rolled back: %+v err=%v", current, err)
+	}
+	patch.LinkedEntityIDs = []string{"ent-js", "ent-web"}
+	saved, err = svc.UpdateMemory(ctx, mem.BotID, mem.ID, patch)
+	if err != nil || len(saved.LinkedEntityIDs) != 2 || len(saved.Topics) != 1 || saved.Topics[0] != "新主题" {
+		t.Fatalf("edit: %+v err=%v", saved, err)
+	}
+	var role string
+	if err := st.DB().QueryRowContext(ctx, "SELECT role FROM memory_entity_links WHERE entity_id = 'ent-js'").Scan(&role); err != nil || role != "evidence" {
+		t.Fatalf("edit lost existing entity role: %s err=%v", role, err)
+	}
+	saved, err = svc.UpdateMemory(ctx, mem.BotID, mem.ID, domain.UpdateMemoryInput{Topics: []string{}, LinkedEntityIDs: []string{}})
+	if err != nil || len(saved.Topics) != 0 || len(saved.LinkedEntityIDs) != 0 {
+		t.Fatalf("explicit clear failed: %+v err=%v", saved, err)
+	}
+	assertNoMemoryLinks(t, st, mem.ID)
+	if _, err = svc.UpdateMemory(ctx, mem.BotID, mem.ID, patch); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteMemory(ctx, mem.BotID, mem.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertNoMemoryLinks(t, st, mem.ID)
 }
 
 func TestContextAssemblerPrecedenceAndThreeTierConflicts(t *testing.T) {
@@ -400,5 +485,68 @@ func TestExternalDataDirStatusAndMigrationBundle(t *testing.T) {
 	}
 	if rep.MissingSecretRefs[0] != "secret://cf/token" {
 		t.Fatalf("expected missing secretRef secret://cf/token, got %v", rep.MissingSecretRefs)
+	}
+}
+
+func TestMemoryArchiveReusesEntityRefsAndRetainsMetadata(t *testing.T) {
+	ctx := t.Context()
+	src, svc, _ := setupV02GovernanceEnv(t)
+	const ontology = `CREATE TABLE ontology_entities (
+		id TEXT PRIMARY KEY, owner_id TEXT, kind TEXT, ref_type TEXT, ref_id TEXT, name TEXT, summary TEXT,
+		tags TEXT, metadata TEXT, origin TEXT, status TEXT, created_at TEXT, updated_at TEXT);`
+	if _, err := src.DB().ExecContext(ctx, ontology+`
+		INSERT INTO ontology_entities VALUES
+			('env','local','environment',NULL,NULL,'Beta','', '["ios"]', '{"stage":2}', 'manual','active','2026','2026'),
+			('web','local','project','project','p1','Website','', '[]', '{}', 'manual','active','2026','2026'),
+			('other','local','concept',NULL,NULL,'Unrelated','', '[]', '{}', 'manual','active','2026','2026');`); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := svc.SaveMemory(ctx, domain.SaveMemoryInput{
+		BotID: "bot-evo", Content: "Release", Topics: []string{"发布/iOS"}, LinkedEntityIDs: []string{"env", "web"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.DB().ExecContext(ctx, "UPDATE memory_entity_links SET role = 'context', created_at = 'before' WHERE entity_id = 'web'"); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := svc.ExportMigrationBundle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, target, _ := setupV02GovernanceEnv(t)
+	if _, err := dst.DB().ExecContext(ctx, ontology+`
+		INSERT INTO ontology_entities VALUES ('mapped','local','project','project','p1','Existing','', '[]', '{}', 'manual','active','2026','2026');`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.ImportMigrationBundle(ctx, domain.ImportMigrationInput{Bundle: migration.Bundle}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := dst.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM ontology_entities").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expected only linked entities and reuse by ref: %d %v", count, err)
+	}
+	backup, err := target.ExportBackup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, restore, _ := setupV02GovernanceEnv(t)
+	if _, err := restored.DB().ExecContext(ctx, ontology); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restore.RestoreBackup(ctx, backup, domain.RestoreBackupOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var name, role, created string
+	err = restored.DB().QueryRowContext(ctx, `SELECT e.name, l.role, l.created_at
+		FROM ontology_entities e JOIN memory_entity_links l ON l.entity_id = e.id WHERE l.memory_id = ? AND e.id = 'mapped'`, entry.ID).Scan(&name, &role, &created)
+	if err != nil || name != "Existing" || role != "context" || created != "before" {
+		t.Fatalf("archive lost entity or link: %s %s %s %v", name, role, created, err)
+	}
+	var tag string
+	var stage int
+	err = restored.DB().QueryRowContext(ctx, `SELECT json_extract(tags, '$[0]'), json_extract(metadata, '$.stage') FROM ontology_entities WHERE id='env'`).Scan(&tag, &stage)
+	if err != nil || tag != "ios" || stage != 2 {
+		t.Fatalf("archive lost metadata: %q %d %v", tag, stage, err)
 	}
 }

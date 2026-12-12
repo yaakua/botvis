@@ -418,7 +418,9 @@ export class OntologyStore {
     return this.database.transaction(() => {
       const existing = this.getEntity(entityId);
       if (!existing) return false;
+      const links = this.listMemoryEntityLinks({ entityId });
       this.db.prepare("DELETE FROM memory_entity_links WHERE entity_id = ?").run(entityId);
+      for (const link of links) this.memoryLinksChanged(link.memoryId);
       this.db
         .prepare(
           "DELETE FROM ontology_relations WHERE source_entity_id = ? OR target_entity_id = ?",
@@ -583,36 +585,50 @@ export class OntologyStore {
     return false;
   }
 
+  private memoryLinksChanged(memoryId: string): void {
+    const memory = this.governance.getBotMemory(memoryId);
+    if (memory) this.database.memoryChanged(memory);
+  }
+
   linkMemoryToEntity(
     memoryId: string,
     entityId: string,
-    role: MemoryEntityLinkRole = "subject",
+    role?: MemoryEntityLinkRole,
   ): MemoryEntityLink {
-    if (!this.governance.getBotMemory(memoryId)) {
-      throw new Error(`Bot memory ${memoryId} not found`);
-    }
-    if (!this.getEntity(entityId)) {
-      throw new Error(`Ontology entity ${entityId} not found`);
-    }
-    const nowIso = this.now().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO memory_entity_links (memory_id, entity_id, role, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(memory_id, entity_id) DO UPDATE SET role = excluded.role`,
-      )
-      .run(memoryId, entityId, role, nowIso);
-    const row = this.db
-      .prepare("SELECT * FROM memory_entity_links WHERE memory_id = ? AND entity_id = ?")
-      .get(memoryId, entityId) as Record<string, unknown>;
-    return rowToMemoryLink(row);
+    return this.database.transaction(() => {
+      const memory = this.governance.getBotMemory(memoryId);
+      if (!memory) throw new Error(`Bot memory ${memoryId} not found`);
+      if (memory.status !== "active") throw new Error(`Invalid bot memory ${memoryId}: not active`);
+      const entity = this.getEntity(entityId);
+      if (!entity || entity.ownerId !== memory.ownerId)
+        throw new Error(`Ontology entity ${entityId} not found`);
+      if (entity.status !== "active")
+        throw new Error(`Invalid ontology entity ${entityId}: not active`);
+      const previous = this.listMemoryEntityLinks({ memoryId, entityId })[0];
+      if (previous && (!role || role === previous.role)) return previous;
+      const nowIso = this.now().toISOString();
+      const row = this.db
+        .prepare(
+          `INSERT INTO memory_entity_links (memory_id, entity_id, role, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(memory_id, entity_id) DO UPDATE SET role = excluded.role
+           RETURNING *`,
+        )
+        .get(memoryId, entityId, role ?? "subject", nowIso)!;
+      this.memoryLinksChanged(memoryId);
+      return rowToMemoryLink(row);
+    });
   }
 
   unlinkMemoryFromEntity(memoryId: string, entityId: string): boolean {
-    const res = this.db
-      .prepare("DELETE FROM memory_entity_links WHERE memory_id = ? AND entity_id = ?")
-      .run(memoryId, entityId);
-    return Number(res.changes) > 0;
+    return this.database.transaction(() => {
+      const res = this.db
+        .prepare("DELETE FROM memory_entity_links WHERE memory_id = ? AND entity_id = ?")
+        .run(memoryId, entityId);
+      if (!res.changes) return false;
+      this.memoryLinksChanged(memoryId);
+      return true;
+    });
   }
 
   listMemoryEntityLinks(

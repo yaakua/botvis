@@ -367,6 +367,73 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(delRes.json.deletedId).toBe(promoted.id);
   });
 
+  it("keeps the topic directory, entity backlinks and canonical detail in step after commits", async () => {
+    const entity = (
+      await api(BOTVIS_HTTP_ROUTES.ontologyEntities, {
+        method: "POST",
+        body: { kind: "environment", name: "Sandbox" },
+      })
+    ).json.entity as OntologyEntity;
+    const created = await api(fillRoute(BOTVIS_HTTP_ROUTES.botMemories, { botId: botA.id }), {
+      method: "POST",
+      body: { content: "签名记录", topics: ["项目/提审", "QA"], linkedEntityIds: [entity.id] },
+    });
+    expect(created.status).toBe(201);
+    const memory = created.json.memory as BotMemoryEntry;
+    const root = NodePath.join(workspace.stateDir, "assets", "memories", botA.id, "bot");
+    const index = () => NodeFS.readFileSync(NodePath.join(root, "TOPICS.md"), "utf8");
+    const detail = () => NodeFS.readFileSync(NodePath.join(root, memory.id + ".md"), "utf8");
+    const topicFiles = () =>
+      NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" })
+        .filter((file) => file.endsWith("/TOPIC.md"))
+        .map((file) => NodeFS.readFileSync(NodePath.join(root, file), "utf8"))
+        .join("\n");
+    const url = fillRoute(BOTVIS_HTTP_ROUTES.botMemoryById, {
+      botId: botA.id,
+      memoryId: memory.id,
+    });
+    expect(index()).toContain("项目/提审");
+    expect(index()).toContain("QA");
+    expect(topicFiles().split(memory.id + ".md")).toHaveLength(3);
+    expect(topicFiles()).toContain(entity.id);
+    const invalid = await api(url, {
+      method: "PATCH",
+      body: { content: "错误变更", topics: ["错误"], linkedEntityIds: ["missing-entity"] },
+    });
+    expect([400, 404]).toContain(invalid.status);
+    expect(detail()).toContain("签名记录");
+    expect(index()).not.toContain("错误");
+    const updated = await api(fillRoute(BOTVIS_HTTP_ROUTES.memoryById, { memoryId: memory.id }), {
+      method: "PATCH",
+      body: {
+        topics: ["文档/指南"],
+        content: "审核步骤",
+        summary: "更新过的概要",
+        recallMode: "always",
+      },
+    });
+    expect(updated.status).toBe(200);
+    expect(detail()).toContain("审核步骤");
+    expect(index()).toContain("更新过的概要");
+    expect(index()).not.toContain("项目/提审");
+    expect(topicFiles()).not.toContain("签名记录");
+    expect(NodeFS.readFileSync(NodePath.join(root, "CORE.md"), "utf8")).toContain(memory.id);
+    const unlink = await api(BOTVIS_HTTP_ROUTES.ontologyMemoryLinks, {
+      method: "DELETE",
+      body: { memoryId: memory.id, entityId: entity.id },
+    });
+    expect(unlink.status).toBe(200);
+    expect(topicFiles()).not.toContain(entity.id);
+    expect(detail()).not.toContain(entity.id);
+    const manual = NodePath.join(root, "topics", "notes.md");
+    NodeFS.writeFileSync(manual, "手写说明");
+    expect((await api(url, { method: "DELETE" })).status).toBe(200);
+    expect(topicFiles()).not.toContain(memory.id);
+    expect(NodeFS.existsSync(NodePath.join(root, memory.id + ".md"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(root, memory.id + ".json"))).toBe(false);
+    expect(NodeFS.readFileSync(manual, "utf8")).toBe("手写说明");
+  });
+
   it("discovers project ontology relations, supports entity/relation/memory-link CRUD and session links", async () => {
     // 1. Discover project ontology
     const discoverRes = await api(BOTVIS_HTTP_ROUTES.ontologyDiscover, { method: "POST" });

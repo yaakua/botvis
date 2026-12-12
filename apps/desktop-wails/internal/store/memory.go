@@ -3,29 +3,44 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"golang.org/x/text/unicode/norm"
 )
 
-const memoryColumns = `id, COALESCE(bot_id, ''), scope, project_id, task_id, conversation_id,
+const memoryLinkColumns = `(SELECT json_group_array(topic ORDER BY rowid)
+		FROM memory_topic_links WHERE memory_id = bot_memories.id AND bot_memories.status = 'active'),
+	(SELECT json_group_array(entity_id ORDER BY rowid)
+		FROM memory_entity_links WHERE memory_id = bot_memories.id AND bot_memories.status = 'active')`
+
+const memoryColumns = `id, COALESCE(bot_id, ''), owner_id, scope, project_id, task_id, conversation_id,
 	COALESCE(NULLIF(category, ''), 'fact'), recall_mode, COALESCE(summary, ''), source_ref,
 	content_ref, COALESCE(content, ''), COALESCE(created_by, ''), user_locked,
-	COALESCE(NULLIF(status, ''), 'active'), supersedes_memory_id, created_at, updated_at`
+	COALESCE(NULLIF(status, ''), 'active'), supersedes_memory_id, created_at, updated_at, ` + memoryLinkColumns
 
 const SelectBotMemories = "SELECT " + memoryColumns + " FROM bot_memories"
 
 func ScanBotMemory(row interface{ Scan(...any) error }, extra ...any) (domain.BotMemoryEntry, error) {
 	var m domain.BotMemoryEntry
+	var topics, entities []byte
 	fields := []any{
-		&m.ID, &m.BotID, &m.Scope, &m.ProjectID, &m.TaskID, &m.ConversationID,
+		&m.ID, &m.BotID, &m.OwnerID, &m.Scope, &m.ProjectID, &m.TaskID, &m.ConversationID,
 		&m.Category, &m.RecallMode, &m.Summary, &m.SourceRef, &m.ContentRef, &m.Content,
 		&m.CreatedBy, &m.UserLocked, &m.Status, &m.SupersedesMemoryID, &m.CreatedAt, &m.UpdatedAt,
+		&topics, &entities,
 	}
-	err := row.Scan(append(fields, extra...)...)
+	if err := row.Scan(append(fields, extra...)...); err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(topics, &m.Topics); err != nil {
+		return m, err
+	}
+	err := json.Unmarshal(entities, &m.LinkedEntityIDs)
 	return m, err
 }
 
@@ -41,7 +56,7 @@ func recallTerms(message string) []any {
 			seen[term] = true
 		}
 	}
-	for _, token := range recallTokens.FindAllString(strings.ToLower(message), 128) {
+	for _, token := range recallTokens.FindAllString(strings.ToLower(norm.NFKC.String(message)), 128) {
 		if len(terms) >= 32 {
 			break
 		}
@@ -74,14 +89,18 @@ func RecallMemories(ctx context.Context, db interface {
 	score := "0"
 	if len(terms) > 0 {
 		const hit = `(instr(lower(COALESCE(summary, '') || ' ' || COALESCE(content, content_ref)), ?) > 0)`
-		score = hit + strings.Repeat(" + "+hit, len(terms)-1)
+		const topicHit = `instr(lower(topic), ?) > 0`
+		score = hit + strings.Repeat(" + "+hit, len(terms)-1) +
+			` + EXISTS(SELECT 1 FROM memory_topic_links WHERE memory_id = bot_memories.id AND (` +
+			topicHit + strings.Repeat(" OR "+topicHit, len(terms)-1) + "))"
+		terms = append(terms, terms...)
 	}
 	query := `SELECT ` + memoryColumns + `, priority FROM (
 		SELECT *, ` + priority + ` AS priority, ` + score + ` AS score
 		FROM bot_memories WHERE bot_id = ? AND status = 'active'
 		AND (scope IN ('bot','global') OR (scope = 'project' AND project_id = ?)
 			OR (scope = 'conversation' AND conversation_id = ?) OR (scope = 'task' AND task_id = ?))
-	) WHERE priority > 1 OR score > 0
+	) AS bot_memories WHERE priority > 1 OR score > 0
 	ORDER BY priority DESC, CASE WHEN priority = 1 THEN score END DESC, updated_at DESC, id`
 	args := append(terms, input.BotID, input.ProjectID, input.ConversationID, input.TaskID)
 	rows, err := db.QueryContext(ctx, query, args...)

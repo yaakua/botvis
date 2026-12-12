@@ -1432,6 +1432,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly summary?: string | undefined;
         readonly category?: BotMemoryCategory | undefined;
         readonly recallMode?: BotMemoryRecallMode | undefined;
+        readonly topics?: string[] | undefined;
         readonly projectId?: string | null | undefined;
         readonly conversationId?: string | null | undefined;
         readonly taskId?: string | null | undefined;
@@ -1463,6 +1464,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly summary?: string | undefined;
         readonly category?: BotMemoryCategory | undefined;
         readonly recallMode?: BotMemoryRecallMode | undefined;
+        readonly topics?: string[] | undefined;
+        readonly linkedEntityIds?: string[] | undefined;
         readonly userLocked?: boolean | undefined;
         readonly status?: BotMemoryStatus | undefined;
       },
@@ -2541,7 +2544,11 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly sourceRef?: string | undefined;
         readonly contentRef: string;
         readonly content?: string | undefined;
+        readonly summary?: string | undefined;
+        readonly category?: BotMemoryCategory | undefined;
         readonly recallMode?: BotMemoryRecallMode | undefined;
+        readonly topics?: string[] | undefined;
+        readonly linkedEntityIds?: string[] | undefined;
         readonly userLocked?: boolean | undefined;
       },
       idempotencyKey?: string,
@@ -2571,6 +2578,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly summary?: string | undefined;
         readonly category?: BotMemoryCategory | undefined;
         readonly recallMode?: BotMemoryRecallMode | undefined;
+        readonly topics?: string[] | undefined;
         readonly sourceBotId?: string | null | undefined;
         readonly sourceRef?: string | undefined;
         readonly userLocked?: boolean | undefined;
@@ -2594,6 +2602,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         readonly summary?: string | undefined;
         readonly category?: BotMemoryCategory | undefined;
         readonly recallMode?: BotMemoryRecallMode | undefined;
+        readonly topics?: string[] | undefined;
         readonly userLocked?: boolean | undefined;
         readonly status?: BotMemoryStatus | undefined;
         readonly linkedEntityIds?: string[] | undefined;

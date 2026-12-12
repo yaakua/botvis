@@ -17,7 +17,11 @@ import type {
   Task,
   ThreadTurnEnrichmentPayload,
 } from "@botvis/contracts";
-import { normalizeWorkspacePath, resolveSafeCommandCwd } from "@botvis/execution";
+import {
+  normalizeWorkspacePath,
+  resolveSafeCommandCwd,
+  type MemoryLookup,
+} from "@botvis/execution";
 import { OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -39,7 +43,7 @@ import {
   safeTransitionTaskStatus,
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
-import { searchThreadMemories } from "./turnContext.ts";
+import { searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 import {
   execOnSshHost,
@@ -2380,6 +2384,89 @@ const DISPATCH_BOT_TASK_SCHEMA: JsonSchema.JsonSchema = {
   },
 };
 
+function memoryTool<const Name extends string>(
+  name: Name,
+  description: string,
+  properties: Record<string, JsonSchema.JsonSchema>,
+  required: string[] = [],
+) {
+  return Tool.dynamic(name, {
+    description,
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required,
+      properties: {
+        query: {
+          type: "string",
+          description: "Optional @project or entity context. Reuse it when reading a result.",
+          maxLength: 512,
+        },
+        offset: { type: "integer", minimum: 0 },
+        ...properties,
+      },
+    },
+    success: McpSchema.CallToolResult,
+    failure: OrchestratorMcpFailure,
+  })
+    .annotate(Tool.Readonly, true)
+    .addDependency(McpInvocationContext)
+    .addDependency(BotvisControlPlaneService);
+}
+
+const topicField = { type: "string", minLength: 1, maxLength: 512 } as const;
+const listTopics = memoryTool(
+  "botvis_list_memory_topics",
+  "List available memory topics in this thread. Pass a parent path to drill down.",
+  { parent: topicField },
+);
+const getTopic = memoryTool(
+  "botvis_get_memory_topic",
+  "Get summaries and IDs within a topic and its subtopics. Use botvis_read_memory for details.",
+  { topic: topicField },
+  ["topic"],
+);
+const readMemory = memoryTool(
+  "botvis_read_memory",
+  "Read a visible memory by ID. Continue long entries with nextOffset.",
+  { id: topicField },
+  ["id"],
+);
+const relatedMemories = memoryTool(
+  "botvis_related_memories",
+  "Find memories via the current project and linked entities. Optionally filter by entityId or relation such as deploys_to.",
+  { entityId: topicField, relation: topicField },
+);
+
+function memoryHandler(cp: BotvisControlPlane, kind: MemoryLookup["kind"]) {
+  return McpToolAccess.readsAsCaller((raw: unknown) =>
+    Effect.gen(function* () {
+      const { thread } = yield* McpInvocationContext;
+      const args = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const get = (key: string) =>
+        typeof args[key] === "string" ? args[key].trim().slice(0, 512) : undefined;
+      const offset = typeof args.offset === "number" ? args.offset : 0;
+      const request: MemoryLookup =
+        kind === "read"
+          ? { kind, offset, id: get("id") ?? "" }
+          : kind === "topic"
+            ? { kind, offset, topic: get("topic") ?? "" }
+            : kind === "related"
+              ? { kind, offset, entityId: get("entityId"), relation: get("relation") }
+              : { kind, offset, parent: get("parent") };
+      const result = yield* lookupThreadMemories(
+        cp,
+        String(thread?.threadId ?? ""),
+        request,
+        get("query"),
+      );
+      return new McpSchema.CallToolResult({
+        content: [{ type: "text", text: JSON.stringify(result) }],
+      });
+    }),
+  );
+}
+
 const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
   description:
     "Look up saved facts and procedures relevant to this thread. Use a topic or @project and keywords. For long entries repeat the query with the returned id and offset.",
@@ -2633,6 +2720,10 @@ const BotvisSshWriteFileTool = Tool.dynamic("botvis_ssh_write_file", {
   .addDependency(BotvisControlPlaneService);
 
 export const BotvisMcpToolkit = Toolkit.make(
+  listTopics,
+  getTopic,
+  readMemory,
+  relatedMemories,
   BotvisSearchMemoriesTool,
   BotvisListProjectsTool,
   BotvisDispatchProjectTaskTool,
@@ -2655,6 +2746,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
     return {
+      botvis_list_memory_topics: memoryHandler(cp, "list"),
+      botvis_get_memory_topic: memoryHandler(cp, "topic"),
+      botvis_read_memory: memoryHandler(cp, "read"),
+      botvis_related_memories: memoryHandler(cp, "related"),
       botvis_search_memories: McpToolAccess.readsAsCaller((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;

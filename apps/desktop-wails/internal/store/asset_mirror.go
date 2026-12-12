@@ -108,13 +108,15 @@ func (m *AssetMirror) SyncMemory(mem domain.BotMemoryEntry) error {
 	if err := writeFileAtomic(base+".json", append(raw, '\n'), 0o600); err != nil {
 		return err
 	}
-	md := fmt.Sprintf("# %s\n\n- id: %s\n- botId: %s\n- scope: %s\n- category: %s\n- recallMode: %s\n- status: %s\n- userLocked: %v\n- updatedAt: %s\n\n%s\n",
+	md := fmt.Sprintf("# %s\n\n- id: %s\n- botId: %s\n- scope: %s\n- category: %s\n- recallMode: %s\n- topics: %s\n- linkedEntityIds: %s\n- status: %s\n- userLocked: %v\n- updatedAt: %s\n\n%s\n",
 		nonEmptyStr(mem.Summary, mem.ID),
 		mem.ID,
 		mem.BotID,
 		mem.Scope,
 		nonEmptyStr(mem.Category, "fact"),
 		mem.RecallMode.OrAuto(),
+		mustJSONSlice(mem.Topics),
+		mustJSONSlice(mem.LinkedEntityIDs),
 		nonEmptyStr(mem.Status, "active"),
 		mem.UserLocked,
 		mem.UpdatedAt,
@@ -220,7 +222,7 @@ func (s *Store) RebuildFromAssets(ctx context.Context) (AssetRebuildReport, erro
 
 		// 2. Memories
 		memRoot := filepath.Join(s.assets.assetsDir, "memories")
-		_ = filepath.WalkDir(memRoot, func(path string, d os.DirEntry, walkErr error) error {
+		if err := filepath.WalkDir(memRoot, func(path string, d os.DirEntry, walkErr error) error {
 			if walkErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
 				return nil
 			}
@@ -237,7 +239,9 @@ func (s *Store) RebuildFromAssets(ctx context.Context) (AssetRebuildReport, erro
 			}
 			report.Memories++
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
 
 		// 3. Skills
 		skillRoot := filepath.Join(s.assets.assetsDir, "skills")
@@ -317,10 +321,10 @@ func upsertMemoryFromAssetTx(ctx context.Context, tx *sql.Tx, m domain.BotMemory
 	_, err := tx.ExecContext(
 		ctx,
 		`INSERT INTO bot_memories (
-			id, bot_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
+			id, bot_id, owner_id, scope, project_id, task_id, conversation_id, category, recall_mode, summary,
 			source_ref, content_ref, content, created_by, user_locked, status,
 			supersedes_memory_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			scope = excluded.scope,
 			category = excluded.category,
@@ -331,12 +335,16 @@ func upsertMemoryFromAssetTx(ctx context.Context, tx *sql.Tx, m domain.BotMemory
 			status = excluded.status,
 			supersedes_memory_id = excluded.supersedes_memory_id,
 			updated_at = excluded.updated_at`,
-		m.ID, m.BotID, m.Scope, nullStr(m.ProjectID), nullStr(m.TaskID), nullStr(m.ConversationID),
+		m.ID, m.BotID, nonEmptyStr(m.OwnerID, "local"), m.Scope, nullStr(m.ProjectID), nullStr(m.TaskID), nullStr(m.ConversationID),
 		category, m.RecallMode.OrAuto(), m.Summary, nonEmptyStr(m.SourceRef, "asset-rebuild"), nonEmptyStr(m.ContentRef, "memory://"+m.ID),
 		m.Content, nonEmptyStr(m.CreatedBy, "user"), boolToInt(m.UserLocked), status,
 		nullStr(m.SupersedesMemoryID), createdAt, updatedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	m.UpdatedAt = updatedAt
+	return SyncMemoryLinksTx(ctx, tx, &m)
 }
 
 func upsertSkillFromAssetTx(ctx context.Context, tx *sql.Tx, sk domain.BotSkill, now string) error {

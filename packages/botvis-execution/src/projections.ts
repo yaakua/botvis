@@ -22,12 +22,15 @@ import {
   type AgentAccount,
   type ApprovalRequest,
   type ArtifactRecord,
+  type BotMemoryEntry,
   type BotMemoryPolicy,
   type BotProfile,
   type BotProjectScope,
   type BotStarterPrompt,
   type DomainEvent,
   type HandoffRecord,
+  type MemoryEntityLink,
+  type MemoryLinkArchive,
   type MigrationAssetBundle,
   type MigrationImportReport,
   type PermissionMode,
@@ -284,6 +287,10 @@ export class BotvisProjectionsStore {
     this.governance = new GovernanceStore(this.database, this.inbox, this.events, this.now);
     this.ontology = new OntologyStore(this.database, this.governance, this.events, this.now);
     this.quickCommands = new QuickCommandStore(this.database, this.now);
+  }
+
+  onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {
+    return this.database.onMemoriesChanged(listener);
   }
 
   close(): void {
@@ -744,10 +751,37 @@ export class BotvisProjectionsStore {
   }
 
   deleteBot(botId: string): boolean {
-    const existing = this.getBot(botId);
-    if (!existing) return false;
-    this.sqliteHandle.prepare("DELETE FROM bots WHERE id = ?").run(botId);
-    return true;
+    return this.database.transaction(() => {
+      if (!this.getBot(botId)) return false;
+      for (const memory of this.governance.listBotMemories({ botId, scope: "bot" })) {
+        this.governance.deleteBotMemory(memory.id, { force: true });
+      }
+      const shared = this.governance.listBotMemories({
+        botId,
+        scope: "project",
+        includeAll: true,
+        sharedProject: false,
+      });
+      const detach = this.sqliteHandle.prepare(
+        "UPDATE bot_memories SET bot_id = NULL, source_bot_id = COALESCE(source_bot_id, ?) WHERE id = ?",
+      );
+      for (const memory of shared) {
+        detach.run(botId, memory.id);
+        this.database.memoryChanged({
+          ...memory,
+          status: "forgotten",
+          topics: [],
+          linkedEntityIds: [],
+        });
+        this.database.memoryChanged({
+          ...memory,
+          botId: null,
+          sourceBotId: memory.sourceBotId ?? botId,
+        });
+      }
+      this.sqliteHandle.prepare("DELETE FROM bots WHERE id = ?").run(botId);
+      return true;
+    });
   }
 
   listBots(): BotProfile[] {
@@ -799,6 +833,56 @@ export class BotvisProjectionsStore {
     return active;
   }
 
+  exportMemoryLinks(): MemoryLinkArchive {
+    const memoryEntityLinks = this.ontology.listMemoryEntityLinks();
+    const ids = new Set(memoryEntityLinks.map((link) => link.entityId));
+    const memoryEntities = this.ontology.listEntities().filter((entity) => ids.has(entity.id));
+    return { memoryEntities, memoryEntityLinks };
+  }
+
+  restoreMemoryEntries(
+    memories: readonly BotMemoryEntry[],
+    archive: MemoryLinkArchive,
+    warnings: string[],
+    migration = false,
+  ): void {
+    this.database.transaction(() => {
+      const refs = new Map<string, string>();
+      for (const entity of archive.memoryEntities ?? []) {
+        const found =
+          this.ontology.getEntity(entity.id) ??
+          (entity.refType && entity.refId
+            ? this.ontology.getEntityByRef(entity.refType, entity.refId)
+            : null);
+        refs.set(entity.id, (found ?? this.ontology.upsertEntity(entity)).id);
+      }
+      const links = new Map<string, Map<string, MemoryEntityLink>>();
+      for (const link of archive.memoryEntityLinks ?? []) {
+        const byEntity = links.get(link.memoryId) ?? new Map<string, MemoryEntityLink>();
+        byEntity.set(refs.get(link.entityId) ?? link.entityId, link);
+        links.set(link.memoryId, byEntity);
+      }
+      for (const memory of memories) {
+        try {
+          const linkedEntityIds = memory.linkedEntityIds?.flatMap((id) => {
+            const mapped = refs.get(id) ?? id;
+            if (this.ontology.getEntity(mapped)) return [mapped];
+            // Legacy exports contained only ids. Keep the memory when the target has no matching entity.
+            warnings.push(`Skipped missing ontology entity ${id} for memory ${memory.id}`);
+            return [];
+          });
+          this.governance.saveBotMemory(
+            { ...memory, createdBy: migration ? "user" : memory.createdBy, linkedEntityIds },
+            links.get(memory.id),
+          );
+        } catch (error) {
+          if (migration) throw error;
+          warnings.push(`Skipped memory ${memory.id} during restore: ${(error as Error).message}`);
+        }
+      }
+    });
+  }
+
   exportMigrationBundle(dataDir: string, secrets: SecretMetadata[] = []): MigrationAssetBundle {
     return {
       format: "botvis-migration-v1",
@@ -808,6 +892,7 @@ export class BotvisProjectionsStore {
       bots: this.listBots(),
       skills: this.governance.listBotSkills(),
       memories: this.governance.listBotMemories({ includeAll: true }),
+      ...this.exportMemoryLinks(),
       memoryProposals: this.governance.listMemoryProposals(),
       schedules: this.schedules.listSchedules(),
       rootGroups: this.listRootGroups(),
@@ -850,12 +935,7 @@ export class BotvisProjectionsStore {
     for (const skill of bundle.skills ?? []) {
       this.governance.saveBotSkill(skill);
     }
-    for (const memory of bundle.memories ?? []) {
-      this.governance.saveBotMemory({
-        ...memory,
-        createdBy: "user",
-      });
-    }
+    this.restoreMemoryEntries(bundle.memories ?? [], bundle, warnings, true);
     for (const schedule of bundle.schedules ?? []) {
       this.schedules.upsertScheduleRow(schedule);
     }

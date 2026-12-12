@@ -227,11 +227,13 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 
 	// 3. Memory + Proposal promote_to_skill + Context Preview.
 	rMem := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/memories", tok, map[string]any{
-		"scope":      "bot",
-		"category":   "fact",
-		"recallMode": "always",
-		"summary":    "Always use conventional commits",
-		"content":    "Always use conventional commit prefixes in changelogs.",
+		"scope":           "bot",
+		"category":        "fact",
+		"recallMode":      "always",
+		"topics":          []string{" 发布 / ｉＯＳ ", "发布/iOS"},
+		"linkedEntityIds": []string{"ent-store"},
+		"summary":         "Always use conventional commits",
+		"content":         "Always use conventional commit prefixes in changelogs.",
 	})
 	if rMem.Code != http.StatusCreated {
 		t.Fatalf("POST /bots/{id}/memories failed: %d %s", rMem.Code, rMem.Body.String())
@@ -241,6 +243,12 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 	}
 	if err := json.Unmarshal(rMem.Body.Bytes(), &saved); err != nil || saved.Memory.RecallMode != "always" {
 		t.Fatalf("expected explicit recall mode: %s", rMem.Body.String())
+	}
+	hasLinks := func(body string) bool {
+		return strings.Contains(body, `"topics":["发布/iOS"]`) && strings.Contains(body, `"linkedEntityIds":["ent-store"]`)
+	}
+	if !hasLinks(rMem.Body.String()) {
+		t.Fatalf("missing normalized memory links: %s", rMem.Body.String())
 	}
 	other := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/memories", tok, map[string]any{
 		"scope": "bot", "content": "Keep a local backup",
@@ -291,12 +299,29 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 	}
 	memoryPath := botvisBasePath + "/bots/" + botID + "/memories/" + saved.Memory.ID
 	rPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, map[string]any{"recallMode": "on_demand", "category": "preference"})
-	if rPatch.Code != http.StatusOK {
+	if rPatch.Code != http.StatusOK || !hasLinks(rPatch.Body.String()) {
 		t.Fatalf("PATCH memory failed: %s", rPatch.Body.String())
 	}
 	rPreview = doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/context/preview", tok, map[string]any{"userMessage": "Prepare the release checklist"})
 	if err := json.Unmarshal(rPreview.Body.Bytes(), &prevResp); err != nil || len(prevResp.Context.BotMemories) != 0 {
 		t.Fatalf("on-demand preference leaked into unrelated preview: %s", rPreview.Body.String())
+	}
+	rPreview = doJSONReq(t, h, http.MethodPost, botvisBasePath+"/bots/"+botID+"/context/preview", tok, map[string]any{"userMessage": "iOS"})
+	if err := json.Unmarshal(rPreview.Body.Bytes(), &prevResp); err != nil || len(prevResp.Context.BotMemories) != 1 || prevResp.Context.BotMemories[0].ID != saved.Memory.ID {
+		t.Fatalf("topic-only query missed memory: %s", rPreview.Body.String())
+	}
+	for _, invalid := range []string{"a//b", "a/..", "a/./b", "a\\b", "a/b/c/d/e", "a\nb", strings.Repeat("界", 49)} {
+		badPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, map[string]any{"topics": []string{invalid}})
+		if badPatch.Code != http.StatusBadRequest {
+			t.Fatalf("invalid memory topic %q accepted: %s", invalid, badPatch.Body.String())
+		}
+	}
+	for _, invalid := range []map[string]any{
+		{"topics": nil}, {"linkedEntityIds": nil}, {"topics": strings.Fields(strings.Repeat("a ", 13))},
+	} {
+		if badPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, invalid); badPatch.Code != http.StatusBadRequest {
+			t.Fatalf("invalid memory links accepted: %s", badPatch.Body.String())
+		}
 	}
 	for _, invalid := range []any{"unknown", nil} {
 		badPatch := doJSONReq(t, h, http.MethodPatch, memoryPath, tok, map[string]any{"recallMode": invalid})
@@ -380,7 +405,7 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 	}
 
 	// Import into a brand-new machine gateway instance.
-	srv2, _, tok2 := newRealTestGateway(t)
+	srv2, st2, tok2 := newRealTestGateway(t)
 	rMigImp := doJSONReq(t, srv2.Handler(), http.MethodPost, botvisBasePath+"/migration/import", tok2, map[string]any{
 		"bundle":        migExpResp.Bundle,
 		"validatePaths": true,
@@ -396,10 +421,32 @@ func TestGatewayV02FullStackFlow(t *testing.T) {
 		t.Fatalf("unexpected migration import report: %+v", migImpResp.Report)
 	}
 	restored := doJSONReq(t, srv2.Handler(), http.MethodGet, botvisBasePath+"/bots/"+botID+"/memories", tok2, nil)
-	if restored.Code != http.StatusOK || !strings.Contains(restored.Body.String(), `"recallMode":"on_demand"`) || !strings.Contains(restored.Body.String(), `"recallMode":"auto"`) {
+	if restored.Code != http.StatusOK || !hasLinks(restored.Body.String()) || !strings.Contains(restored.Body.String(), `"recallMode":"on_demand"`) || !strings.Contains(restored.Body.String(), `"recallMode":"auto"`) {
 		t.Fatalf("migration lost memory recall settings: %s", restored.Body.String())
 	}
 	if len(migImpResp.Report.MissingSecretRefs) != 1 {
 		t.Fatalf("expected 1 missingSecretRef before vault import, got %+v", migImpResp.Report.MissingSecretRefs)
+	}
+	project := doJSONReq(t, srv2.Handler(), http.MethodPost, botvisBasePath+"/bots/"+botID+"/memories", tok2, map[string]any{
+		"scope": "project", "projectId": "project-web", "content": "Website",
+		"topics": []string{"发布/iOS"}, "linkedEntityIds": []string{"ent-store"},
+	})
+	if project.Code != http.StatusCreated {
+		t.Fatal(project.Body.String())
+	}
+	deleted := doJSONReq(t, srv2.Handler(), http.MethodDelete, botvisBasePath+"/bots/"+botID, tok2, nil)
+	if deleted.Code != http.StatusOK {
+		t.Fatal(deleted.Body.String())
+	}
+	var stale int
+	if err := st2.DB().QueryRowContext(t.Context(), `SELECT
+		(SELECT count(*) FROM bot_memories WHERE bot_id = ? AND scope = 'bot') +
+		(SELECT count(*) FROM memory_topic_links WHERE memory_id = ?) +
+		(SELECT count(*) FROM memory_entity_links WHERE memory_id = ?)`, botID, saved.Memory.ID, saved.Memory.ID).Scan(&stale); err != nil || stale != 0 {
+		t.Fatalf("deleted bot retained private memory or links: %d err=%v", stale, err)
+	}
+	shared := doJSONReq(t, srv2.Handler(), http.MethodGet, botvisBasePath+"/memories?scope=project&projectId=project-web", tok2, nil)
+	if shared.Code != http.StatusOK || !hasLinks(shared.Body.String()) {
+		t.Fatalf("deleting a bot removed project links: %s", shared.Body.String())
 	}
 }

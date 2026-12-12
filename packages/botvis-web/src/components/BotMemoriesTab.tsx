@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   BrainIcon,
@@ -35,6 +35,12 @@ import { Textarea } from "~/components/ui/textarea";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectIcon } from "./BotvisProjectIdentity.tsx";
 import { BotvisProjectPicker } from "./BotvisProjectPicker.tsx";
+import {
+  MemoryOrganizationFields,
+  MemoryTopicLabels,
+  useMemoryOrganization,
+  useMemoryTopicFilter,
+} from "./MemoryTopics.tsx";
 import { MemoryCategoryBadge, MemoryRecallBadge, MemoryRecallField } from "./MemoryRecall.tsx";
 import {
   bumpBotvisEventVersion,
@@ -64,6 +70,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
   const t = useBotvisText();
 
   const [memories, setMemories] = useState<BotMemoryEntry[]>([]);
+  const topicFilter = useMemoryTopicFilter(memories);
+  const newOrganization = useMemoryOrganization();
+  const editOrganization = useMemoryOrganization();
   const [proposals, setProposals] = useState<MemoryProposal[]>([]);
   const [entities, setEntities] = useState<OntologyEntity[]>([]);
   const [scopeFilter, setScopeFilter] = useState<BotMemoryScope | "">("");
@@ -94,7 +103,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const entitiesById = useMemo(() => new Map(entities.map((e) => [e.id, e])), [entities]);
 
+  const loadVersion = useRef(0);
   const loadMemoriesAndProposals = useCallback(async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setError(null);
     try {
@@ -108,13 +119,15 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         api.listBotMemoryProposals(botId, "pending"),
         api.listOntologyEntities().catch(() => [] as OntologyEntity[]),
       ]);
+      if (version !== loadVersion.current) return;
       setMemories(memList);
       setProposals(propList);
       setEntities(entityList);
     } catch (err) {
+      if (version !== loadVersion.current) return;
       setError(err instanceof Error ? err.message : t("Failed to load memories", "加载记忆失败"));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [api, botId, scopeFilter, statusFilter, t]);
 
@@ -122,7 +135,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
 
   const handleCreateMemory = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!newContent.trim()) return;
+    if (!newContent.trim() || newOrganization.invalid) return;
     setBusyKey("create");
     setError(null);
     try {
@@ -130,6 +143,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         await api.createGlobalMemory({
           category: newCategory,
           recallMode: newRecallMode,
+          ...newOrganization.patch,
           summary: newSummary.trim() || undefined,
           content: newContent.trim(),
           userLocked: newLocked,
@@ -141,6 +155,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
           scope: newScope,
           category: newCategory,
           recallMode: newRecallMode,
+          ...newOrganization.patch,
           projectId: newScope === "project" ? newProjectId || null : null,
           summary: newSummary.trim() || undefined,
           content: newContent.trim(),
@@ -152,6 +167,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       setNewContent("");
       setNewLocked(false);
       setNewRecallMode("auto");
+      newOrganization.reset();
       setShowAdd(false);
       bumpBotvisEventVersion();
     } catch (err) {
@@ -166,9 +182,10 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
     setError(null);
     try {
       const patch = {
-        summary: editSummary.trim() || undefined,
+        summary: editSummary.trim(),
         content: editContent.trim(),
         recallMode: editRecallMode,
+        ...editOrganization.patch,
       };
       if (entry.scope === "global" || entry.botId !== botId) {
         await api.updateMemory(entry.id, patch);
@@ -194,7 +211,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         await api.updateBotMemory(botId, entry.id, { userLocked: !entry.userLocked });
       }
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to toggle lock", "切换锁定失败"));
     } finally {
@@ -212,7 +228,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         await api.updateBotMemory(botId, entry.id, { status });
       }
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to update memory status", "更新状态失败"),
@@ -232,7 +247,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         await api.deleteBotMemory(botId, entry.id);
       }
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to delete memory", "删除记忆失败"));
     } finally {
@@ -257,7 +271,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         ),
       );
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to promote memory", "提升为全局记忆失败"),
@@ -285,7 +298,6 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
       });
       setEditingProposalId(null);
       bumpBotvisEventVersion();
-      await loadMemoriesAndProposals();
     } catch (err) {
       setError(
         err instanceof Error
@@ -475,7 +487,8 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {topicFilter.filter}
           <select
             aria-label={t("Filter memory status", "按状态筛选记忆")}
             className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground"
@@ -584,7 +597,8 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
             />
           </label>
 
-          <div className="sm:col-span-3">
+          <div className="space-y-3 sm:col-span-3">
+            <MemoryOrganizationFields draft={newOrganization} entities={entities} />
             <MemoryRecallField
               value={newRecallMode}
               onChange={setNewRecallMode}
@@ -606,7 +620,11 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
               <Button type="button" size="xs" variant="ghost" onClick={() => setShowAdd(false)}>
                 {t("Cancel", "取消")}
               </Button>
-              <Button type="submit" size="xs" disabled={busyKey === "create"}>
+              <Button
+                type="submit"
+                size="xs"
+                disabled={busyKey === "create" || newOrganization.invalid}
+              >
                 {busyKey === "create" ? t("Saving...", "保存中...") : t("Save Memory", "保存记忆")}
               </Button>
             </div>
@@ -619,14 +637,14 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
         <div className="py-10 text-center text-muted-foreground">
           {t("Loading memories...", "正在加载记忆...")}
         </div>
-      ) : memories.length === 0 ? (
+      ) : topicFilter.memories.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-border bg-background py-10 text-center text-muted-foreground">
           <BrainIcon className="size-5" />
           <p>{t("No memories recorded for this filter yet.", "当前筛选条件下还没有记忆条目。")}</p>
         </div>
       ) : (
         <div className="space-y-2">
-          {memories.map((entry) => {
+          {topicFilter.memories.map((entry) => {
             const isEditing = editingMemoryId === entry.id;
             const linkedProject = entry.projectId
               ? projects.find((p) => p.id === entry.projectId)
@@ -712,6 +730,11 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                       value={editContent}
                       onChange={(e) => setEditContent(e.target.value)}
                     />
+                    <MemoryOrganizationFields
+                      draft={editOrganization}
+                      entry={entry}
+                      entities={entities}
+                    />
                     <MemoryRecallField
                       value={editRecallMode}
                       onChange={setEditRecallMode}
@@ -721,7 +744,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                     <div className="flex items-center gap-1.5">
                       <Button
                         size="xs"
-                        disabled={busyKey !== null}
+                        disabled={busyKey !== null || editOrganization.invalid}
                         onClick={() => void handleUpdateMemory(entry)}
                       >
                         {t("Save", "保存")}
@@ -739,6 +762,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                     <p className="whitespace-pre-wrap text-foreground">
                       {entry.content ?? entry.contentRef}
                     </p>
+                    <MemoryTopicLabels entry={entry} />
                     {linkedEntityIds.length > 0 ? (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {linkedEntityIds.map((eid) => {
@@ -780,6 +804,7 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                           variant="ghost"
                           disabled={busyKey !== null}
                           onClick={() => {
+                            editOrganization.reset();
                             setEditingMemoryId(entry.id);
                             setEditSummary(entry.summary ?? "");
                             setEditContent(entry.content ?? entry.contentRef);

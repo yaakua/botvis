@@ -3,7 +3,12 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
-import { SqliteExecutionPersistence, type DomainEvent, type IdempotencyRecord } from "./types.ts";
+import {
+  SqliteExecutionPersistence,
+  type BotMemoryEntry,
+  type DomainEvent,
+  type IdempotencyRecord,
+} from "./types.ts";
 
 export interface BotvisDatabaseOptions {
   busyTimeoutMs?: number | undefined;
@@ -11,7 +16,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 5;
+export const PROJECTION_SCHEMA_VERSION = 6;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -358,6 +363,14 @@ CREATE TABLE IF NOT EXISTS ontology_relations (
 CREATE INDEX IF NOT EXISTS idx_ontology_relations_source ON ontology_relations(source_entity_id);
 CREATE INDEX IF NOT EXISTS idx_ontology_relations_target ON ontology_relations(target_entity_id);
 
+CREATE TABLE IF NOT EXISTS memory_topic_links (
+  memory_id TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (memory_id, topic)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_topic_links_topic ON memory_topic_links(topic, memory_id);
+
 CREATE TABLE IF NOT EXISTS memory_entity_links (
   memory_id TEXT NOT NULL,
   entity_id TEXT NOT NULL,
@@ -584,6 +597,8 @@ export class BotvisDatabase {
   lastPreUpgradeBackupDir: string | null = null;
   private closed = false;
   private txDepth = 0;
+  private readonly memoryListeners = new Set<(entries: readonly BotMemoryEntry[]) => void>();
+  private readonly memoryChanges: BotMemoryEntry[] = [];
 
   constructor(dbPath = ":memory:", options: BotvisDatabaseOptions = {}) {
     this.dbPath = dbPath;
@@ -775,6 +790,12 @@ export class BotvisDatabase {
         `);
       }
     }
+    if (priorVersion < 6) {
+      this.handle.exec(`
+        DELETE FROM memory_topic_links WHERE memory_id NOT IN (SELECT id FROM bot_memories WHERE status = 'active');
+        DELETE FROM memory_entity_links WHERE memory_id NOT IN (SELECT id FROM bot_memories WHERE status = 'active');
+      `);
+    }
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.handle.exec(`
       CREATE INDEX IF NOT EXISTS idx_bot_memory_proposals_source ON bot_memory_proposals(source_ref) WHERE source_ref IS NOT NULL;
@@ -798,36 +819,57 @@ export class BotvisDatabase {
     return row?.journal_mode ?? "unknown";
   }
 
-  transaction<T>(fn: () => T): T {
-    if (this.txDepth > 0) {
-      const sp = `sp_${this.txDepth}`;
-      this.txDepth += 1;
-      this.handle.exec(`SAVEPOINT ${sp}`);
-      try {
-        const res = fn();
-        this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
-        return res;
-      } catch (error) {
-        this.handle.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-        this.handle.exec(`RELEASE SAVEPOINT ${sp}`);
-        throw error;
-      } finally {
-        this.txDepth -= 1;
-      }
-    }
+  onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {
+    this.memoryListeners.add(listener);
+    return () => this.memoryListeners.delete(listener);
+  }
 
-    this.txDepth = 1;
-    this.handle.exec("BEGIN IMMEDIATE");
+  memoryChanged(entry: BotMemoryEntry): void {
+    if (this.memoryListeners.size > 0) this.memoryChanges.push(entry);
+  }
+
+  private flushMemoryChanges(): void {
+    if (this.memoryChanges.length === 0) return;
+    const changes = new Map<string, BotMemoryEntry>();
+    for (const entry of this.memoryChanges.splice(0)) {
+      const key = JSON.stringify([
+        entry.id,
+        entry.ownerId,
+        entry.scope,
+        entry.botId,
+        entry.projectId,
+        entry.conversationId,
+        entry.taskId,
+      ]);
+      changes.set(key, entry);
+    }
+    const batch = Array.from(changes.values());
+    for (const listener of this.memoryListeners) listener(batch);
+  }
+
+  transaction<T>(fn: () => T): T {
+    const savepoint = this.txDepth > 0 ? `sp_${this.txDepth}` : null;
+    const pending = this.memoryChanges.length;
+    this.handle.exec(savepoint ? `SAVEPOINT ${savepoint}` : "BEGIN IMMEDIATE");
+    this.txDepth++;
+    let result: T;
     try {
-      const res = fn();
-      this.handle.exec("COMMIT");
-      return res;
+      result = fn();
+      this.handle.exec(savepoint ? `RELEASE SAVEPOINT ${savepoint}` : "COMMIT");
     } catch (error) {
-      this.handle.exec("ROLLBACK");
+      this.memoryChanges.length = pending;
+      this.handle.exec(
+        savepoint
+          ? `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}`
+          : "ROLLBACK",
+      );
       throw error;
     } finally {
-      this.txDepth = 0;
+      this.txDepth--;
     }
+    // Mirrors must never observe a savepoint that an outer transaction can still roll back.
+    if (!savepoint) this.flushMemoryChanges();
+    return result;
   }
 
   async backupTo(destinationPath: string): Promise<void> {
@@ -842,6 +884,7 @@ export class BotvisDatabase {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.memoryListeners.clear();
     this.handle.close();
   }
 }

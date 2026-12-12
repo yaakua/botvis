@@ -5,15 +5,24 @@ const STOP_WORDS = new Set(
 );
 
 // Local bilingual concept features complement exact terms and CJK bigrams without an embedding service.
-const CONCEPTS = [
-  /部署|上线|发布|发版|\b(?:deploy(?:ment|ing|s|ed)?|rollout|release[sd]?)\b/u,
-  /登录|鉴权|认证|登入|\b(?:login|oauth|auth|authentication|sign in)\b/u,
-  /构建|编译|打包|\b(?:builds?|compile|compilation|packaging)\b/u,
-  /测试|单测|\b(?:tests?|testing|vitest|jest)\b/u,
-  /回滚|回退|\b(?:rollback|revert)\b/u,
-  /备份|备援|\b(?:backups?|back up)\b/u,
-  /数据库|\b(?:databases?|postgresql|mysql|sqlite)\b/u,
-  /索引|收录|\b(?:indexing|indexed)\b/u,
+export const MEMORY_CONCEPTS = [
+  {
+    topic: "delivery/deployment",
+    pattern: /部署|上线|发布|发版|\b(?:deploy(?:ment|ing|s|ed)?|rollout|release[sd]?)\b/u,
+  },
+  {
+    topic: "access/authentication",
+    pattern: /登录|鉴权|认证|登入|\b(?:login|oauth|auth|authentication|sign in)\b/u,
+  },
+  {
+    topic: "delivery/build",
+    pattern: /构建|编译|打包|\b(?:builds?|compile|compilation|packaging)\b/u,
+  },
+  { topic: "development/testing", pattern: /测试|单测|\b(?:tests?|testing|vitest|jest)\b/u },
+  { topic: "delivery/rollback", pattern: /回滚|回退|\b(?:rollback|revert)\b/u },
+  { topic: "data/backup", pattern: /备份|备援|\b(?:backups?|back up)\b/u },
+  { topic: "data/database", pattern: /数据库|\b(?:databases?|postgresql|mysql|sqlite)\b/u },
+  { topic: "seo/indexing", pattern: /索引|收录|\b(?:indexing|indexed)\b/u },
 ];
 
 function features(raw: string) {
@@ -30,7 +39,7 @@ function features(raw: string) {
       }
     } else terms.add(token);
   }
-  for (const [index, pattern] of CONCEPTS.entries()) {
+  for (const [index, { pattern }] of MEMORY_CONCEPTS.entries()) {
     if (pattern.test(text)) terms.add("#" + index);
   }
   return terms;

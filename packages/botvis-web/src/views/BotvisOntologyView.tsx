@@ -52,6 +52,13 @@ import {
   MemoryRecallBadge,
   MemoryRecallField,
 } from "../components/MemoryRecall.tsx";
+import {
+  MemoryOrganizationFields,
+  MemoryTopicLabels,
+  useMemoryOrganization,
+  useMemoryTopicFilter,
+} from "../components/MemoryTopics.tsx";
+import { visibleMemoryTopics } from "../components/memoryTopics.logic.ts";
 import { OntologyGraphCanvas } from "../components/OntologyGraphCanvas.tsx";
 import type { OntologyFilterPreset } from "../components/ontologyGraph.logic.ts";
 import {
@@ -149,7 +156,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [newGlobalContent, setNewGlobalContent] = useState("");
   const [newGlobalLocked, setNewGlobalLocked] = useState(false);
   const [newGlobalRecallMode, setNewGlobalRecallMode] = useState<BotMemoryRecallMode>("auto");
-  const [newGlobalEntityId, setNewGlobalEntityId] = useState("");
+  const globalOrganization = useMemoryOrganization();
 
   // New entity / relation quick form
   const [newEntityKind, setNewEntityKind] = useState<OntologyEntityKind>("concept");
@@ -182,7 +189,10 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [inspectorMemLocked, setInspectorMemLocked] = useState(false);
   const [inspectorRecallMode, setInspectorRecallMode] = useState<BotMemoryRecallMode>("auto");
 
+  const inspectorOrganization = useMemoryOrganization();
+
   // Memory inline edit state
+  const editOrganization = useMemoryOrganization();
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
   const [editMemorySummary, setEditMemorySummary] = useState("");
   const [editMemoryContent, setEditMemoryContent] = useState("");
@@ -190,24 +200,28 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [linkingMemoryId, setLinkingMemoryId] = useState<string | null>(null);
   const [linkMemoryTargetEntityId, setLinkMemoryTargetEntityId] = useState("");
 
+  const detailVersion = useRef(0);
+  const workspaceVersion = useRef(0);
   const loadEntityDetail = useCallback(
     async (entityId: string | null) => {
+      const version = ++detailVersion.current;
       if (!entityId) {
+        setDetailLoading(false);
         setEntityDetail(null);
         return;
       }
       setDetailLoading(true);
       try {
         const detail = await api.getOntologyEntityDetail(entityId);
-        if (selectedEntityIdRef.current === entityId) {
+        if (version === detailVersion.current) {
           setEntityDetail(detail);
         }
       } catch {
-        if (selectedEntityIdRef.current === entityId) {
+        if (version === detailVersion.current) {
           setEntityDetail(null);
         }
       } finally {
-        if (selectedEntityIdRef.current === entityId) {
+        if (version === detailVersion.current) {
           setDetailLoading(false);
         }
       }
@@ -219,6 +233,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     (entityId: string | null) => {
       selectedEntityIdRef.current = entityId;
       setSelectedEntityId(entityId);
+      setEntityDetail((previous) => (previous?.entity.id === entityId ? previous : null));
       setInspectorShowAddRel(false);
       setInspectorShowAddMem(false);
       void loadEntityDetail(entityId);
@@ -227,6 +242,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   );
 
   const loadWorkspace = useCallback(async () => {
+    const version = ++workspaceVersion.current;
     setLoading(true);
     setError(null);
     try {
@@ -242,6 +258,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
           api.listConversations().catch(() => null),
         ]);
 
+      if (version !== workspaceVersion.current) return;
       if (graphSnap !== null) setGraph(graphSnap);
       if (globalData !== null) {
         setGlobalMemories(globalData.memories);
@@ -258,13 +275,14 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         await loadEntityDetail(selectedEntityIdRef.current);
       }
     } catch (err) {
+      if (version !== workspaceVersion.current) return;
       setError(
         err instanceof Error
           ? err.message
           : t("Failed to load ontology workspace", "加载知识本体工作台失败"),
       );
     } finally {
-      setLoading(false);
+      if (version === workspaceVersion.current) setLoading(false);
     }
   }, [api, globalStatusFilter, loadEntityDetail, t]);
 
@@ -277,7 +295,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     [graph.entities],
   );
 
-  const sharedProjectMemories = useMemo(() => {
+  const projectMatches = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     const projectFilterSet = new Set(projectFilterIds);
     return graph.memories.filter((mem) => {
@@ -287,21 +305,40 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       }
       if (!query) return true;
       const projectName = mem.projectId ? (projectsById.get(mem.projectId)?.name ?? "") : "";
-      const haystack = [mem.summary ?? "", mem.content ?? "", projectName].join(" ").toLowerCase();
+      const haystack = [
+        mem.summary ?? "",
+        mem.content ?? "",
+        projectName,
+        ...visibleMemoryTopics(mem),
+      ]
+        .join(" ")
+        .toLowerCase();
       return haystack.includes(query);
     });
   }, [graph.memories, projectFilterIds, projectsById, searchQuery]);
 
-  const filteredGlobalMemories = useMemo(() => {
+  const globalMatches = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return globalMemories;
     return globalMemories.filter((mem) => {
-      const haystack = [mem.summary ?? "", mem.content ?? "", mem.category ?? ""]
+      const haystack = [
+        mem.summary ?? "",
+        mem.content ?? "",
+        mem.category ?? "",
+        ...visibleMemoryTopics(mem),
+      ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(query);
     });
   }, [globalMemories, searchQuery]);
+
+  const { memories: sharedProjectMemories, filter: projectTopics } =
+    useMemoryTopicFilter(projectMatches);
+  const { memories: filteredGlobalMemories, filter: globalTopics } =
+    useMemoryTopicFilter(globalMatches);
+
+  const inspectorTopics = useMemoryTopicFilter(entityDetail?.memories ?? []);
 
   const filteredRegistryEntities = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -361,7 +398,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         ),
       );
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Ontology discovery failed", "自动发现项目关系失败"),
@@ -389,7 +425,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       });
       setEditingProposalId(null);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(
         err instanceof Error
@@ -403,7 +438,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
 
   const handleCreateGlobalMemory = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!newGlobalContent.trim()) return;
+    if (!newGlobalContent.trim() || globalOrganization.invalid) return;
     setBusyKey("create-global");
     setError(null);
     try {
@@ -414,13 +449,13 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         content: newGlobalContent.trim(),
         userLocked: newGlobalLocked,
         createdBy: "user",
-        ...(newGlobalEntityId ? { linkedEntityIds: [newGlobalEntityId] } : {}),
+        ...globalOrganization.patch,
       });
       setNewGlobalSummary("");
       setNewGlobalContent("");
       setNewGlobalLocked(false);
       setNewGlobalRecallMode("auto");
-      setNewGlobalEntityId("");
+      globalOrganization.reset();
       setQuickPanel("none");
       bumpBotvisEventVersion();
     } catch (err) {
@@ -451,7 +486,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setNewEntitySummary("");
       setNewEntityTagsCsv("");
       bumpBotvisEventVersion();
-      await loadWorkspace();
       handleSelectEntity(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to create entity", "创建实体失败"));
@@ -475,7 +509,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       });
       setNewRelLabel("");
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to create relation", "创建关系失败"));
     } finally {
@@ -499,7 +532,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setQuickPanel("none");
       setNotice(t("Sessions linked in ontology graph.", "已完成跨会话关系关联。"));
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to link sessions", "关联会话失败"));
     } finally {
@@ -526,7 +558,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setInspectorRelLabel("");
       setInspectorShowAddRel(false);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to add relation", "添加关系失败"));
     } finally {
@@ -536,11 +567,21 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
 
   const handleInspectorAddMemory = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedEntityId || !entityDetail || !inspectorMemContent.trim()) return;
+    if (
+      !selectedEntityId ||
+      !entityDetail ||
+      !inspectorMemContent.trim() ||
+      inspectorOrganization.invalid
+    )
+      return;
     setBusyKey("inspector-add-mem");
     setError(null);
     try {
       const entity = entityDetail.entity;
+      const organization = {
+        ...inspectorOrganization.patch,
+        linkedEntityIds: [entity.id, ...(inspectorOrganization.linkedEntityIds ?? [])],
+      };
       if (inspectorMemScope === "project" && entity.refType === "project" && entity.refId) {
         const defaultBotId = bots[0]?.id ?? "bot-default";
         await api.createBotMemory(defaultBotId, {
@@ -552,7 +593,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
           content: inspectorMemContent.trim(),
           userLocked: inspectorMemLocked,
           createdBy: "user",
-          linkedEntityIds: [entity.id],
+          ...organization,
         });
       } else {
         await api.createGlobalMemory({
@@ -562,13 +603,14 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
           content: inspectorMemContent.trim(),
           userLocked: inspectorMemLocked,
           createdBy: "user",
-          linkedEntityIds: [entity.id],
+          ...organization,
         });
       }
       setInspectorMemSummary("");
       setInspectorMemContent("");
       setInspectorMemLocked(false);
       setInspectorRecallMode("auto");
+      inspectorOrganization.reset();
       setInspectorShowAddMem(false);
       bumpBotvisEventVersion();
     } catch (err) {
@@ -587,7 +629,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         handleSelectEntity(null);
       }
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to delete entity", "删除实体失败"));
     } finally {
@@ -601,7 +642,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.deleteOntologyRelation(relationId);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to delete relation", "删除关系失败"));
     } finally {
@@ -614,9 +654,10 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     setError(null);
     try {
       await api.updateMemory(memoryId, {
-        summary: editMemorySummary.trim() || undefined,
+        summary: editMemorySummary.trim(),
         content: editMemoryContent.trim(),
         recallMode: editRecallMode,
+        ...editOrganization.patch,
       });
       setEditingMemoryId(null);
       bumpBotvisEventVersion();
@@ -633,7 +674,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.updateMemory(entry.id, { userLocked: !entry.userLocked });
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to toggle lock", "切换锁定失败"));
     } finally {
@@ -647,7 +687,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.updateMemory(entry.id, { status });
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to update status", "更新状态失败"));
     } finally {
@@ -661,7 +700,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.deleteMemory(memoryId);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to delete memory", "删除记忆失败"));
     } finally {
@@ -685,7 +723,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
         ),
       );
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to promote memory", "提升记忆失败"));
     } finally {
@@ -702,7 +739,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       setLinkingMemoryId(null);
       setLinkMemoryTargetEntityId("");
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to link entity", "关联实体失败"));
     } finally {
@@ -716,7 +752,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
     try {
       await api.unlinkMemoryFromEntity(memoryId, entityId);
       bumpBotvisEventVersion();
-      await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to unlink entity", "取消关联失败"));
     } finally {
@@ -788,6 +823,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               value={editMemoryContent}
               onChange={(e) => setEditMemoryContent(e.target.value)}
             />
+            <MemoryOrganizationFields
+              draft={editOrganization}
+              entry={entry}
+              entities={graph.entities}
+            />
             <MemoryRecallField
               value={editRecallMode}
               onChange={setEditRecallMode}
@@ -797,7 +837,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             <div className="flex items-center gap-1.5">
               <Button
                 size="xs"
-                disabled={busyKey !== null}
+                disabled={busyKey !== null || editOrganization.invalid}
                 onClick={() => void handleSaveEditedMemory(entry.id)}
               >
                 {t("Save", "保存")}
@@ -816,6 +856,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               {entry.content ?? entry.contentRef}
             </p>
 
+            <MemoryTopicLabels entry={entry} />
             {/* Linked Ontology Entities */}
             {linkedIds.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
@@ -857,11 +898,13 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                   onChange={(e) => setLinkMemoryTargetEntityId(e.target.value)}
                 >
                   <option value="">{t("Choose entity...", "选择本体实体...")}</option>
-                  {graph.entities.map((ent) => (
-                    <option key={ent.id} value={ent.id}>
-                      [{kindLabel(ent.kind)}] {ent.name}
-                    </option>
-                  ))}
+                  {graph.entities
+                    .filter((ent) => !linkedIds.includes(ent.id))
+                    .map((ent) => (
+                      <option key={ent.id} value={ent.id}>
+                        [{kindLabel(ent.kind)}] {ent.name}
+                      </option>
+                    ))}
                 </select>
                 <Button
                   size="xs"
@@ -884,6 +927,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                   variant="ghost"
                   disabled={busyKey !== null}
                   onClick={() => {
+                    editOrganization.reset();
                     setEditingMemoryId(entry.id);
                     setEditMemorySummary(entry.summary ?? "");
                     setEditMemoryContent(entry.content ?? entry.contentRef);
@@ -917,7 +961,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                     {t("Promote to Global", "提升为全局")}
                   </Button>
                 ) : null}
-                {options?.unlinkEntityId ? (
+                {options?.unlinkEntityId && linkedIds.includes(options.unlinkEntityId) ? (
                   <Button
                     size="xs"
                     variant="ghost"
@@ -933,7 +977,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                   <Button
                     size="xs"
                     variant="ghost"
-                    disabled={busyKey !== null || graph.entities.length === 0}
+                    disabled={
+                      busyKey !== null ||
+                      graph.entities.length === 0 ||
+                      (entry.status !== undefined && entry.status !== "active")
+                    }
                     onClick={() => {
                       setLinkingMemoryId((prev) => (prev === entry.id ? null : entry.id));
                       setLinkMemoryTargetEntityId("");
@@ -1194,14 +1242,15 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-foreground">
                   {t(
-                    `Attached Memories (${entityDetail.memories.length})`,
-                    `关联记忆（${entityDetail.memories.length}）`,
+                    `Attached Memories (${inspectorTopics.memories.length})`,
+                    `关联记忆（${inspectorTopics.memories.length}）`,
                   )}
                 </span>
                 <Button
                   size="xs"
                   variant="outline"
                   onClick={() => {
+                    if (!inspectorShowAddMem) inspectorOrganization.reset();
                     setInspectorMemScope(
                       entityDetail.entity.refType === "project" ? "project" : "global",
                     );
@@ -1254,6 +1303,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                     onChange={(e) => setInspectorMemContent(e.target.value)}
                     placeholder={t("Fact, convention, or constraint...", "事实、约定或约束...")}
                   />
+                  <MemoryOrganizationFields
+                    draft={inspectorOrganization}
+                    entities={graph.entities}
+                    anchorId={entityDetail.entity.id}
+                  />
                   <MemoryRecallField
                     value={inspectorRecallMode}
                     onChange={setInspectorRecallMode}
@@ -1278,7 +1332,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                       >
                         {t("Cancel", "取消")}
                       </Button>
-                      <Button type="submit" size="xs" disabled={busyKey !== null}>
+                      <Button
+                        type="submit"
+                        size="xs"
+                        disabled={busyKey !== null || inspectorOrganization.invalid}
+                      >
                         {t("Save", "保存")}
                       </Button>
                     </div>
@@ -1286,13 +1344,14 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                 </form>
               ) : null}
 
-              {entityDetail.memories.length === 0 ? (
+              {inspectorTopics.filter}
+              {inspectorTopics.memories.length === 0 ? (
                 <p className="text-muted-foreground">
                   {t("No memories attached to this entity yet.", "该实体尚未关联记忆条目。")}
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {entityDetail.memories.map((mem) =>
+                  {inspectorTopics.memories.map((mem) =>
                     renderMemoryCard(mem, { unlinkEntityId: entityDetail.entity.id }),
                   )}
                 </div>
@@ -1577,7 +1636,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               size="sm"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t("Search entities, memories...", "搜索实体、记忆...")}
+              placeholder={t("Search entities, memories, topics...", "搜索实体、记忆或主题...")}
               aria-label={t("Search ontology", "搜索知识本体")}
             />
           </div>
@@ -1667,7 +1726,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             </select>
           </label>
 
-          <label className="space-y-1">
+          <label className="space-y-1 sm:col-span-2">
             <span className="font-medium text-foreground">
               {t("Summary (optional)", "摘要（可选）")}
             </span>
@@ -1677,24 +1736,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               onChange={(e) => setNewGlobalSummary(e.target.value)}
               placeholder={t("Short headline", "简短标题")}
             />
-          </label>
-
-          <label className="space-y-1">
-            <span className="font-medium text-foreground">
-              {t("Link Ontology Entity (optional)", "关联本体实体（可选）")}
-            </span>
-            <select
-              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
-              value={newGlobalEntityId}
-              onChange={(e) => setNewGlobalEntityId(e.target.value)}
-            >
-              <option value="">{t("None", "不关联")}</option>
-              {graph.entities.map((ent) => (
-                <option key={ent.id} value={ent.id}>
-                  [{kindLabel(ent.kind)}] {ent.name}
-                </option>
-              ))}
-            </select>
           </label>
 
           <label className="space-y-1 sm:col-span-3">
@@ -1711,7 +1752,8 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
             />
           </label>
 
-          <div className="sm:col-span-3">
+          <div className="space-y-3 sm:col-span-3">
+            <MemoryOrganizationFields draft={globalOrganization} entities={graph.entities} />
             <MemoryRecallField
               value={newGlobalRecallMode}
               onChange={setNewGlobalRecallMode}
@@ -1730,7 +1772,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
               <Button type="button" size="xs" variant="ghost" onClick={() => setQuickPanel("none")}>
                 {t("Cancel", "取消")}
               </Button>
-              <Button type="submit" size="xs" disabled={busyKey === "create-global"}>
+              <Button
+                type="submit"
+                size="xs"
+                disabled={busyKey === "create-global" || globalOrganization.invalid}
+              >
                 {t("Save Global Memory", "保存全局记忆")}
               </Button>
             </div>
@@ -2023,6 +2069,11 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
                   </Button>
                 </div>
 
+                {registryTab === "global"
+                  ? globalTopics
+                  : registryTab === "project"
+                    ? projectTopics
+                    : null}
                 {registryTab === "global" ? (
                   <select
                     aria-label={t("Filter global memory status", "按状态筛选全局记忆")}

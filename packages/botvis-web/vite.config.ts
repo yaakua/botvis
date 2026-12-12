@@ -6,9 +6,6 @@ export default defineConfig({
   resolve: {
     alias: {
       "~": NodeURL.fileURLToPath(new URL("../../apps/web/src", import.meta.url)),
-      "@botvis/contracts": NodeURL.fileURLToPath(
-        new URL("../botvis-contracts/src/index.ts", import.meta.url),
-      ),
     },
   },
   test: {

@@ -1180,6 +1180,15 @@ export class InboxStore {
     });
   }
 
+  getThreadTurnProjectId(threadId: string, messageId: string): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT project_id FROM botvis_thread_turn_context WHERE thread_id = ? AND message_id = ?",
+      )
+      .get(threadId, messageId);
+    return typeof row?.project_id === "string" ? row.project_id : null;
+  }
+
   listThreadTurnContexts(threadId: string, limit = 200): ThreadTurnEnrichment[] {
     const trimmedThreadId = threadId.trim();
     if (!trimmedThreadId) return [];

@@ -808,6 +808,7 @@ export function resolveMemoryRecallMode(memory: {
 export type BotMemoryStatus = "active" | "superseded" | "forgotten";
 
 export interface BotMemoryEntry {
+  recallReason?: string | undefined;
   id: string;
   botId: string | null;
   sourceBotId?: string | null | undefined;
@@ -827,6 +828,7 @@ export interface BotMemoryEntry {
   status?: BotMemoryStatus | undefined;
   supersedesMemoryId?: string | null | undefined;
   linkedEntityIds?: string[] | undefined;
+  topics?: string[] | undefined;
   createdAt: string;
   updatedAt: string;
 }
@@ -1149,7 +1151,12 @@ export interface ExternalDataDirStatus {
   backupCount: number;
 }
 
-export interface MigrationAssetBundle {
+export interface MemoryLinkArchive {
+  memoryEntities?: OntologyEntity[] | undefined;
+  memoryEntityLinks?: MemoryEntityLink[] | undefined;
+}
+
+export interface MigrationAssetBundle extends MemoryLinkArchive {
   format: "botvis-migration-v1";
   schemaVersion: number;
   exportedAt: string;
@@ -1226,7 +1233,7 @@ export interface ArtifactRecord {
   createdAt: string;
 }
 
-export interface BackupBundle {
+export interface BackupBundle extends MemoryLinkArchive {
   schemaVersion: number;
   exportedAt: string;
   format: "botvis-backup-v1";
@@ -1452,6 +1459,8 @@ export interface SessionBackgroundRun {
 }
 
 export interface ThreadMemoryCitation {
+  recallReason?: string | undefined;
+  topics?: string[] | undefined;
   id: string;
   scope: BotMemoryScope;
   category?: BotMemoryCategory | undefined;

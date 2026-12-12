@@ -35,6 +35,7 @@ import type {
   ScheduleOccurrence,
   SessionBackgroundRun,
   ThreadBotvisContextResponse,
+  ThreadMemoryCitation,
 } from "@botvis/contracts";
 import { AuthOrchestrationOperateScope, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 
@@ -130,6 +131,32 @@ import {
   summarizeThreadOverlayContext,
   toInboxTask,
 } from "./BotvisThreadIntegration.logic.ts";
+
+const RECALL_REASONS = {
+  ...BOTVIS_V02_LABELS.ontologyRelationTypes,
+  always: BOTVIS_V02_LABELS.memoryRecall.always,
+  text: ["Text match", "内容匹配"],
+  topic: ["Topic", "主题"],
+  anchor: ["Entity", "实体"],
+} as const;
+
+function MemoryCitationDetails({ citation }: { readonly citation: ThreadMemoryCitation }) {
+  const t = useBotvisText();
+  const reason = citation.recallReason?.trim() ?? "";
+  const [key, ...rest] = reason.split(" → ");
+  const target = rest.join(" → ");
+  const pair =
+    key && Object.hasOwn(RECALL_REASONS, key)
+      ? RECALL_REASONS[key as keyof typeof RECALL_REASONS]
+      : undefined;
+  const details = [
+    pair ? t(pair[0], pair[1]) + (target ? ` → ${target}` : "") : reason,
+    ...(citation.topics ?? []).filter((topic) => key !== "topic" || target !== topic),
+  ].filter(Boolean);
+  return details.length ? (
+    <span className="block break-words text-muted-foreground">{details.join(" · ")}</span>
+  ) : null;
+}
 
 function getProposalScopeLabel(
   scope: MemoryProposal["targetScope"],
@@ -1874,7 +1901,8 @@ export function BotvisThreadMessageFooter(props: ExperimentalWebChatMessageFoote
                           )}
                         </Badge>
                         <span className="min-w-0 flex-1 text-[11px] leading-relaxed text-foreground">
-                          {citation.summary ?? citation.content}
+                          {citation.summary || citation.content}
+                          <MemoryCitationDetails citation={citation} />
                         </span>
                       </div>
                     ))}

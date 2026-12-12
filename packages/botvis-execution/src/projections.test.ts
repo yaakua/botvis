@@ -13,6 +13,7 @@ import {
   PlaintextSecretError,
   restoreBackup,
   type RiskAction,
+  type BotMemoryEntry,
 } from "./index.ts";
 
 const FIXED_NOW = new Date("2026-05-01T10:00:00.000Z");
@@ -451,8 +452,10 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
       completedAt: null,
     });
 
+    const product = source.ontology.upsertEntity({ name: "Release engineering", kind: "concept" });
     source.governance.saveBotMemory({
       id: "mem_global_backup",
+      topics: ["Build", "Release/iOS"],
       scope: "global",
       recallMode: "on_demand",
       sourceBotId: "bot_1",
@@ -464,12 +467,16 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
       createdBy: "user",
     });
 
+    source.ontology.linkMemoryToEntity("mem_global_backup", product.id, "constraint");
+    source.ontology.updateEntity(product.id, { status: "archived" });
+    source.ontology.upsertEntity({ name: "Not referenced", kind: "concept" });
     const sqliteCopyPath = NodePath.join(tmpDir, "backup.sqlite");
     const bundlePath = NodePath.join(tmpDir, "backup.json");
     const bundle = await exportBackup(source, { sqliteCopyPath, outputPath: bundlePath });
     expect(NodeFS.existsSync(sqliteCopyPath)).toBe(true);
     expect(NodeFS.existsSync(bundlePath)).toBe(true);
     expect(bundle.format).toBe("botvis-backup-v1");
+    expect(bundle.memoryEntities?.map((entity) => entity.id)).toEqual([product.id]);
     expect(bundle.accounts[0]?.credentialRef).toBe("keychain://botvis/claude-main");
 
     const target = new BotvisProjectionsStore({ now: () => FIXED_NOW });
@@ -486,9 +493,207 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(restoredGlobalMem?.botId).toBeNull();
     expect(restoredGlobalMem?.sourceBotId).toBe("bot_1");
     expect(restoredGlobalMem?.recallMode).toBe("on_demand");
+    expect(restoredGlobalMem?.topics).toEqual(["Build", "Release/iOS"]);
+    expect(restoredGlobalMem?.linkedEntityIds).toEqual([product.id]);
+    expect(target.ontology.getEntity(product.id)?.name).toBe(product.name);
+    expect(target.ontology.listMemoryEntityLinks()).toMatchObject([{ role: "constraint" }]);
 
     source.close();
     target.close();
+  });
+
+  it("keeps topic and entity links atomic across edits, promotions and removals", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const { governance, ontology } = store;
+    const entity = ontology.upsertEntity({ name: "Build host", kind: "environment" });
+    const other = ontology.upsertEntity({ name: "App Store", kind: "concept" });
+    const mem = governance.saveBotMemory({
+      id: "shared",
+      scope: "bot",
+      botId: "writer",
+      content: "Release on Friday",
+      sourceRef: "chat",
+      contentRef: "local",
+      topics: [" 发布 / iOS ", "发布/iOS", "流程/复核"],
+      linkedEntityIds: [entity.id, entity.id],
+    });
+    expect(mem).toMatchObject({ topics: ["发布/iOS", "流程/复核"], linkedEntityIds: [entity.id] });
+    ontology.linkMemoryToEntity(mem.id, entity.id, "context");
+    const patch = {
+      content: "Check login",
+      topics: ["认证"],
+      linkedEntityIds: [entity.id, other.id],
+    };
+    expect(() =>
+      governance.updateBotMemory(mem.id, { ...patch, linkedEntityIds: ["missing"] }),
+    ).toThrow(/not found/);
+    expect(() => governance.updateBotMemory(mem.id, { ...patch, topics: [".."] })).toThrow(
+      /Invalid memory topic/,
+    );
+    expect(governance.getBotMemory(mem.id)).toEqual(mem);
+    const blocked = ontology.upsertEntity({
+      name: "Archived",
+      kind: "concept",
+      status: "archived",
+    });
+    expect(() =>
+      governance.updateBotMemory(mem.id, { ...patch, linkedEntityIds: [blocked.id] }),
+    ).toThrow(/not active/);
+    expect(() =>
+      governance.updateBotMemory(mem.id, {
+        ...patch,
+        summary: "sk-ant-api03-1234567890abcdefghijklmnop",
+      }),
+    ).toThrow(PlaintextSecretError);
+    expect(governance.getBotMemory(mem.id)).toEqual(mem);
+    const edited = governance.updateBotMemory(mem.id, patch);
+    expect(edited).toMatchObject({ ...patch, summary: patch.content });
+    expect(ontology.listMemoryEntityLinks({ entityId: entity.id })[0]?.role).toBe("context");
+    const promoted = governance.promoteBotMemory(mem.id, { targetScope: "global" }).memory!;
+    expect(promoted.topics).toEqual(["认证"]);
+    expect(ontology.listMemoryEntityLinks({ memoryId: promoted.id })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ entityId: entity.id, role: "context" })]),
+    );
+    const old = "Old release info ".repeat(9).trim();
+    governance.updateBotMemory(mem.id, { summary: old.slice(0, 80), content: old });
+    expect(governance.updateBotMemory(mem.id, { content: "Check login" }).summary).toBe(
+      "Check login",
+    );
+    expect(
+      governance.updateBotMemory(mem.id, { content: "New release", summary: "" }).summary,
+    ).toBe("New release");
+    governance.updateBotMemory(mem.id, { summary: "Custom title" });
+    expect(
+      governance.updateBotMemory(mem.id, {
+        content: "Another update",
+        topics: [],
+        linkedEntityIds: [],
+      }),
+    ).toMatchObject({ summary: "Custom title", topics: [], linkedEntityIds: [] });
+    const forgotten = governance.updateBotMemory(promoted.id, { status: "forgotten" });
+    expect(forgotten).toMatchObject({ topics: [], linkedEntityIds: [] });
+    expect(() => ontology.linkMemoryToEntity(promoted.id, entity.id)).toThrow(/active/);
+    expect(ontology.listMemoryEntityLinks()).toEqual([]);
+    expect(store.sqliteHandle.prepare("SELECT * FROM memory_topic_links").all()).toEqual([]);
+    store.close();
+  });
+
+  it("limits on-demand bodies in summary reads while keeping full metadata and locked constraints", () => {
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    const { governance } = store;
+    const content = "部署".repeat(80) + " excluded tail";
+    const shared = {
+      scope: "global" as const,
+      content,
+      sourceRef: "manual",
+      contentRef: "inline",
+      topics: ["发布/iOS"],
+      summary: "Summary",
+    };
+    const fact = governance.saveBotMemory(shared);
+    const inline = governance.saveBotMemory({ ...shared, contentRef: content });
+    const preference = governance.saveBotMemory({ ...shared, category: "preference" });
+    const pinned = governance.saveBotMemory({ ...shared, recallMode: "always" });
+    const demand = governance.saveBotMemory({
+      ...shared,
+      category: "preference",
+      recallMode: "on_demand",
+    });
+    const locked = governance.saveBotMemory({
+      ...shared,
+      category: "constraint",
+      userLocked: true,
+      recallMode: "on_demand",
+    });
+    const summaries = governance.listBotMemories({ scope: "global", summariesOnly: true });
+    expect(summaries.find((item) => item.id === inline.id)?.contentRef).not.toContain(
+      "excluded tail",
+    );
+    for (const entry of [fact, demand]) {
+      expect(summaries.find((item) => item.id === entry.id)).toEqual({
+        ...entry,
+        content: content.slice(0, 96),
+      });
+    }
+    for (const entry of [preference, pinned, locked]) {
+      expect(summaries.find((item) => item.id === entry.id)).toEqual(entry);
+    }
+    expect(
+      governance.listBotMemories({ scope: "global" }).every((item) => item.content === content),
+    ).toBe(true);
+    store.close();
+  });
+
+  it("notifies mirrors only after the outer commit, including ontology and bot deletions", () => {
+    const dbPath = NodePath.join(makeTempDir("botvis-links-"), "state.db");
+    const store = new BotvisProjectionsStore({ dbPath, now: () => FIXED_NOW });
+    const peer = new BotvisProjectionsStore({ dbPath, now: () => FIXED_NOW });
+    const { governance, ontology, database } = store;
+    const bot = store.saveBot({ id: "writer", name: "Writer", enabled: true });
+    const entity = ontology.upsertEntity({ name: "iOS", kind: "concept" });
+    const seen: BotMemoryEntry[] = [];
+    const unsubscribe = store.onMemoriesChanged((entries) => seen.push(...entries));
+    const memory = governance.autoRecordRoutineMemory({
+      scope: "bot",
+      botId: bot.id,
+      content: "Release on Friday",
+    }).recorded!;
+    expect(seen.splice(0)).toEqual([memory]);
+    database.transaction(() => {
+      governance.updateBotMemory(memory.id, { topics: ["发布/iOS"] });
+      expect(peer.governance.getBotMemory(memory.id)?.topics).toEqual([]);
+      expect(() =>
+        database.transaction(() => {
+          governance.updateBotMemory(memory.id, { topics: ["discard"] });
+          throw new Error("cancel");
+        }),
+      ).toThrow("cancel");
+      ontology.linkMemoryToEntity(memory.id, entity.id, "context");
+      expect(seen).toEqual([]);
+    });
+    expect(seen.splice(0)).toEqual([peer.governance.getBotMemory(memory.id)]);
+    expect(() =>
+      database.transaction(() => {
+        ontology.deleteEntity(entity.id);
+        governance.deleteBotMemory(memory.id);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(seen).toEqual([]);
+    ontology.unlinkMemoryFromEntity(memory.id, entity.id);
+    ontology.linkMemoryToEntity(memory.id, entity.id);
+    ontology.deleteEntity(entity.id);
+    expect(seen.splice(0).map((m) => m.linkedEntityIds)).toEqual([[], [entity.id], []]);
+    const second = ontology.upsertEntity({ name: "Staging", kind: "environment" });
+    ontology.linkMemoryToEntity(memory.id, second.id);
+    const global = governance.promoteBotMemory(memory.id, { targetScope: "global" }).memory!;
+    const shared = governance.promoteBotMemory(memory.id, {
+      targetScope: "project",
+      targetProjectId: "app",
+    }).memory!;
+    seen.length = 0;
+    store.deleteBot(bot.id);
+    expect(seen).toMatchObject([
+      { id: memory.id, status: "forgotten", botId: bot.id },
+      { id: shared.id, status: "forgotten", botId: bot.id },
+      { id: shared.id, status: "active", botId: null },
+    ]);
+    expect(peer.governance.getBotMemory(shared.id)).toMatchObject({
+      botId: null,
+      sourceBotId: bot.id,
+      linkedEntityIds: [second.id],
+      topics: ["发布/iOS"],
+    });
+    expect(peer.governance.getBotMemory(memory.id)).toBeNull();
+    expect(peer.governance.getBotMemory(global.id)?.topics).toEqual(["发布/iOS"]);
+    unsubscribe();
+    governance.deleteBotMemory(global.id);
+    governance.deleteBotMemory(shared.id);
+    expect(seen).toHaveLength(3);
+    expect(ontology.listMemoryEntityLinks()).toEqual([]);
+    expect(store.sqliteHandle.prepare("SELECT * FROM memory_topic_links").all()).toEqual([]);
+    peer.close();
+    store.close();
   });
 
   it("handles idempotency_keys tables created with composite (scope, key) or legacy (key) primary keys", async () => {
