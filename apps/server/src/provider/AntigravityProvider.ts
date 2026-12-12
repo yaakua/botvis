@@ -159,6 +159,7 @@ function isMissingInstallation(error: EffectAcpErrors.AcpError | ProviderSetupEr
 interface AntigravityProviderState {
   readonly draft: ServerProviderDraft;
   readonly authRevision: number;
+  readonly signOutReason?: "authRequired" | "explicit";
 }
 
 interface AntigravityProviderOptions {
@@ -431,6 +432,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (!settings.enabled) return;
     observeThinkingLevels(started.sessionSetupResult.configOptions);
     const before = yield* SubscriptionRef.get(metadata);
+    const recovered =
+      before.signOutReason === "authRequired" && options.probeStoredAuth
+        ? yield* options.probeStoredAuth
+        : undefined;
     const supportsTextGeneration = yield* options.supportsTextGeneration;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(metadata, (state) => {
@@ -445,6 +450,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         modelsPending: _previousModelsPending,
         ...draft
       } = state.draft;
+      const email = draft.auth.email ?? recovered?.email;
       const workspaces = draft.workspaceSnapshots ?? [];
       const workspace = cwd ? workspaces.find((entry) => entry.cwd === cwd) : undefined;
       return {
@@ -458,7 +464,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             status: "authenticated",
             type: options.auth?.type ?? "oauth-personal",
             label: draft.auth.label ?? options.auth?.label ?? "Google account",
-            ...(draft.auth.email ? { email: draft.auth.email } : {}),
+            ...(email ? { email } : {}),
           },
           checkedAt: updatedAt,
           models: buildAntigravityModelsFromSession(started.sessionSetupResult, thinkingLevels),
@@ -549,13 +555,16 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
-  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
+  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* (
+    reason: "authRequired" | "explicit",
+  ) {
     yield* resetUsage;
     if (!settings.enabled) return;
     const updatedAt = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(metadata, (state) => {
       const { modelsPending: _previousModelsPending, ...draft } = state.draft;
       return {
+        signOutReason: state.signOutReason === "explicit" ? "explicit" : reason,
         authRevision: state.authRevision + 1,
         draft: {
           ...draft,
@@ -640,8 +649,43 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     },
   );
 
+  // Quota success permits an ACP retry. Only a successful session restores authentication.
+  const modelRefreshRequest = ({
+    draft,
+    signOutReason,
+    authRevision,
+  }: AntigravityProviderState) => {
+    if (!draft.installed || draft.status === "error") return undefined;
+    if (
+      draft.auth.status === "authenticated" &&
+      draft.modelsPending &&
+      draft.slashCommands.length === 0
+    ) {
+      return authRevision;
+    }
+    if (
+      signOutReason === "authRequired" &&
+      !usesCredentials &&
+      draft.usageLimits?.windows.length &&
+      !draft.usageLimits.unavailable
+    ) {
+      return draft.usageLimits;
+    }
+    return undefined;
+  };
+
   return {
     snapshot: { ...managed, getSnapshot },
+    modelRefreshRequests: SubscriptionRef.changes(metadata).pipe(
+      Stream.map(modelRefreshRequest),
+      Stream.changes,
+      Stream.filter((request) => request !== undefined),
+      Stream.filterEffect((request) =>
+        SubscriptionRef.get(metadata).pipe(
+          Effect.map((current) => modelRefreshRequest(current) === request),
+        ),
+      ),
+    ),
     onSessionStarted,
     onConfigOptionsUpdated,
     applyDiscoveredModels,
@@ -674,8 +718,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       ),
       Effect.asVoid,
     ),
-    onSignedOut: clearAccountMetadata(),
-    onAuthRequired: clearAccountMetadata(),
+    onSignedOut: clearAccountMetadata("explicit"),
+    onAuthRequired: clearAccountMetadata("authRequired"),
     snapshotForCwd,
   };
 });

@@ -251,6 +251,10 @@ describe("watchAntigravityPromptOutcome", () => {
           JSON.stringify({ token: { access_token: "unused" } }),
         );
         yield* fs.symlink(sharedConversations, path.join(cliDir, "conversations"));
+        const sharedAcp = path.join(root, "shared-acp");
+        yield* fs.makeDirectory(sharedAcp);
+        yield* fs.writeFileString(path.join(sharedAcp, "antigravity-oauth-token"), "shared");
+        yield* fs.symlink(sharedAcp, path.join(profileDirectory, "antigravity-acp"));
 
         const sessionId = "f3221f74-3c64-4920-83e1-ecd0e5500d72";
         const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);

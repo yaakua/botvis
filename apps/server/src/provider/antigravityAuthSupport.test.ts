@@ -665,6 +665,30 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 
   it.effect.skipIf(!symlinksSupported)(
+    "keeps ACP sessions and login isolated from a linked global account",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = path.join(root, "account");
+        const globalAcp = path.join(root, ".gemini", "antigravity-acp");
+        const cli = path.join(profileDirectory, "antigravity-cli");
+        yield* fs.makeDirectory(globalAcp, { recursive: true });
+        yield* fs.makeDirectory(cli, { recursive: true });
+        yield* fs.symlink(globalAcp, path.join(profileDirectory, "antigravity-acp"));
+        yield* fs.writeFileString(path.join(globalAcp, "antigravity-oauth-token"), "shared");
+        const token = path.join(cli, "antigravity-oauth-token");
+        yield* fs.writeFileString(token, "private");
+        const prepare = prepareAntigravityProfile({ profileDirectory, userHome: root });
+        expect((yield* prepare).appDataDirName).toBe("antigravity-cli");
+        yield* fs.remove(token);
+        expect((yield* prepare).appDataDirName).toBe("antigravity-cli");
+        expect(yield* fs.readDirectory(globalAcp)).toEqual(["antigravity-oauth-token"]);
+      }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
     "links only the user's existing global skill directories without touching real content",
     () =>
       Effect.gen(function* () {

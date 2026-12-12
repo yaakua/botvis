@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AcpErrors from "effect-acp/errors";
+import { antigravityAuthDirectory } from "./acp/AntigravityProfilePaths.ts";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -368,7 +369,11 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
 
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
+  const appDataDirName = antigravityAuthUsesBrowser(auth.authMethod)
+    ? yield* Effect.promise(() => antigravityAuthDirectory(geminiHome))
+    : "antigravity-acp";
+  const useCliAppDataDir = appDataDirName === "antigravity-cli";
+  const tempDirectory = input.tempDirectory ?? path.join(geminiHome, appDataDirName, "tmp");
   let caBundlePath: string | undefined;
   if (platform === "linux") {
     // Bundled Python may look for certificates at paths absent on this distribution.
@@ -391,15 +396,10 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     }
   }
   const tokenPath = path.join(acpDirectory, "acp_token.json");
-  const acpCliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
-  const cliTokenPath = path.join(geminiHome, "antigravity-cli", "antigravity-oauth-token");
-  const hasAcpToken =
-    (yield* fs.exists(tokenPath).pipe(Effect.orElseSucceed(() => false))) ||
-    (yield* fs.exists(acpCliTokenPath).pipe(Effect.orElseSucceed(() => false)));
-  const hasCliToken = yield* fs.exists(cliTokenPath).pipe(Effect.orElseSucceed(() => false));
-  const useCliAppDataDir =
-    hasCliToken && !hasAcpToken && antigravityAuthUsesBrowser(auth.authMethod);
-  const hasFileToken = hasAcpToken || hasCliToken;
+  const oauthPath = path.join(geminiHome, appDataDirName, "antigravity-oauth-token");
+  const hasFileToken =
+    (yield* fs.exists(oauthPath).pipe(Effect.orElseSucceed(() => false))) ||
+    (!useCliAppDataDir && (yield* fs.exists(tokenPath).pipe(Effect.orElseSucceed(() => false))));
   const allowKeyring = input.allowKeyringIfNoFileToken === true && !hasFileToken;
   const profile: AntigravityProfile = {
     platform,
@@ -729,10 +729,11 @@ export const readAntigravityLogEmail = Effect.fn("antigravityAuthSupport.readAnt
     const fromCliLog = extractAntigravityLogEmail(cliLog);
     if (fromCliLog) return fromCliLog;
 
-    for (const logDir of [
-      path.join(geminiHome, "antigravity-acp", "log"),
+    const authDir = yield* Effect.promise(() => antigravityAuthDirectory(geminiHome));
+    for (const logDir of new Set([
+      path.join(geminiHome, authDir, "log"),
       path.join(geminiHome, "antigravity-cli", "log"),
-    ]) {
+    ])) {
       const entries = yield* fs
         .readDirectory(logDir)
         .pipe(Effect.orElseSucceed(() => [] as string[]));
@@ -779,35 +780,33 @@ export const inspectAntigravityStoredAuth = Effect.fn("inspectAntigravityStoredA
     if (!antigravityAuthUsesBrowser(input.authMethod)) return undefined;
     const path = yield* Path.Path;
     const geminiHome = path.resolve(input.profileDirectory);
-    const acpDir = path.join(geminiHome, "antigravity-acp");
+    const authDir = yield* Effect.promise(() => antigravityAuthDirectory(geminiHome));
+    const accountDirectory = path.join(geminiHome, authDir);
     const cliDir = path.join(geminiHome, "antigravity-cli");
 
-    const acpToken = yield* readJsonRecord(path.join(acpDir, "acp_token.json"));
+    const acpToken =
+      authDir === "antigravity-acp"
+        ? yield* readJsonRecord(path.join(accountDirectory, "acp_token.json"))
+        : undefined;
     if (nonEmptyJsonString(acpToken?.refresh_token) !== undefined) {
       const email = nonEmptyJsonString(acpToken?.email);
       return { authenticated: true, ...(email ? { email } : {}) };
     }
 
-    for (const tokenPath of [
-      path.join(acpDir, "antigravity-oauth-token"),
-      path.join(cliDir, "antigravity-oauth-token"),
-    ]) {
-      const cliToken = yield* readJsonRecord(tokenPath);
-      if (!cliToken) continue;
+    const cliToken = yield* readJsonRecord(path.join(accountDirectory, "antigravity-oauth-token"));
+    if (
+      cliToken &&
+      cliTokenMatchesAuthMethod(nonEmptyJsonString(cliToken.auth_method), input.authMethod)
+    ) {
       const token = isJsonRecord(cliToken.token) ? cliToken.token : undefined;
-      const hasToken =
-        nonEmptyJsonString(token?.access_token) !== undefined ||
-        nonEmptyJsonString(token?.refresh_token) !== undefined;
-      if (!hasToken) continue;
-      if (!cliTokenMatchesAuthMethod(nonEmptyJsonString(cliToken.auth_method), input.authMethod)) {
-        continue;
+      if (nonEmptyJsonString(token?.access_token) || nonEmptyJsonString(token?.refresh_token)) {
+        const idToken = nonEmptyJsonString(token?.id_token);
+        const email =
+          nonEmptyJsonString(cliToken.id_token_email) ??
+          nonEmptyJsonString(cliToken.email) ??
+          (idToken ? decodeJwtEmail(idToken) : undefined);
+        return { authenticated: true, ...(email ? { email } : {}) };
       }
-      const idToken = nonEmptyJsonString(token?.id_token);
-      const email =
-        nonEmptyJsonString(cliToken.id_token_email) ??
-        nonEmptyJsonString(cliToken.email) ??
-        (idToken ? decodeJwtEmail(idToken) : undefined);
-      return { authenticated: true, ...(email ? { email } : {}) };
     }
 
     if (input.allowKeyringState) {

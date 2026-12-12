@@ -35,3 +35,25 @@ export async function antigravityManagedPath(
 
 export const antigravityProfileRoot = (profileDirectory: string) =>
   NodeFSP.realpath(profileDirectory).catch(() => undefined);
+
+// Imported profiles can link antigravity-acp to another account. Never use that account,
+// even when the private CLI token is missing after sign-out.
+export async function antigravityAuthDirectory(profile: string) {
+  const acp = NodePath.join(profile, "antigravity-acp");
+  const info = await NodeFSP.lstat(acp).catch(() => undefined);
+  if (info?.isSymbolicLink()) return "antigravity-cli";
+  const exists = (file: string) =>
+    NodeFSP.access(file).then(
+      () => true,
+      () => false,
+    );
+  if (
+    info &&
+    ((await exists(NodePath.join(acp, "acp_token.json"))) ||
+      (await exists(NodePath.join(acp, "antigravity-oauth-token"))))
+  )
+    return "antigravity-acp";
+  return (await exists(NodePath.join(profile, "antigravity-cli", "antigravity-oauth-token")))
+    ? "antigravity-cli"
+    : "antigravity-acp";
+}

@@ -18,6 +18,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { antigravityAuthDirectory } from "./acp/AntigravityProfilePaths.ts";
 
 /**
  * Antigravity usage MUST be queried exclusively through the official `agy usage --json` CLI.
@@ -197,12 +198,11 @@ function decodeJwtEmail(token: string | undefined): string | undefined {
 
 /** Reads local-only account email from profile metadata (never makes HTTP requests). */
 const readLocalProfileEmail = Effect.fn("AntigravityCliUsageProbe.readLocalProfileEmail")(
-  function* (profileDirectory: string) {
+  function* (profileDirectory: string, authDir: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     for (const candidate of [
-      path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-      path.join(profileDirectory, "antigravity-cli", "antigravity-oauth-token"),
+      path.join(profileDirectory, authDir, "antigravity-oauth-token"),
       path.join(profileDirectory, "google_accounts.json"),
     ]) {
       const content = yield* fs
@@ -244,6 +244,7 @@ const symlinkDirectory = Effect.fn("AntigravityCliUsageProbe.symlinkDirectory")(
 });
 
 interface CliUsageRunSpec {
+  readonly authDir: string;
   readonly homeDirectory: string;
   readonly isolateFromKeyring: boolean;
 }
@@ -263,16 +264,11 @@ const prepareCliUsageHome = Effect.fn("AntigravityCliUsageProbe.prepareCliUsageH
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const cliDir = path.join(input.profileDirectory, "antigravity-cli");
-    const acpDir = path.join(input.profileDirectory, "antigravity-acp");
-    const hasCliToken = yield* fs
-      .exists(path.join(cliDir, "antigravity-oauth-token"))
+    const authDir = yield* Effect.promise(() => antigravityAuthDirectory(input.profileDirectory));
+    const accountDir = path.join(input.profileDirectory, authDir);
+    const hasToken = yield* fs
+      .exists(path.join(accountDir, "antigravity-oauth-token"))
       .pipe(Effect.orElseSucceed(() => false));
-    const hasAcpToken =
-      !hasCliToken &&
-      (yield* fs
-        .exists(path.join(acpDir, "antigravity-oauth-token"))
-        .pipe(Effect.orElseSucceed(() => false)));
 
     const makeStagingRoot = Effect.fn("AntigravityCliUsageProbe.makeStagingRoot")(function* () {
       if (input.runtimeTempDirectory) {
@@ -285,9 +281,10 @@ const prepareCliUsageHome = Effect.fn("AntigravityCliUsageProbe.prepareCliUsageH
       return yield* fs.makeTempDirectoryScoped({ prefix: "agy-usage-" });
     });
 
-    if (hasCliToken) {
+    if (hasToken && authDir === "antigravity-cli") {
       if (path.basename(input.profileDirectory) === ".gemini") {
         return {
+          authDir,
           homeDirectory: path.dirname(input.profileDirectory),
           isolateFromKeyring: true,
         } satisfies CliUsageRunSpec;
@@ -299,17 +296,19 @@ const prepareCliUsageHome = Effect.fn("AntigravityCliUsageProbe.prepareCliUsageH
         input.platform,
       );
       return {
+        authDir,
         homeDirectory: staging,
         isolateFromKeyring: true,
       } satisfies CliUsageRunSpec;
     }
 
-    if (hasAcpToken) {
+    if (hasToken) {
       const staging = yield* makeStagingRoot();
       const geminiDir = path.join(staging, ".gemini");
       yield* fs.makeDirectory(geminiDir, { recursive: true });
-      yield* symlinkDirectory(acpDir, path.join(geminiDir, "antigravity-cli"), input.platform);
+      yield* symlinkDirectory(accountDir, path.join(geminiDir, "antigravity-cli"), input.platform);
       return {
+        authDir,
         homeDirectory: staging,
         isolateFromKeyring: true,
       } satisfies CliUsageRunSpec;
@@ -317,6 +316,7 @@ const prepareCliUsageHome = Effect.fn("AntigravityCliUsageProbe.prepareCliUsageH
 
     if (input.allowKeyring || input.authMethod === "oauth-business") {
       return {
+        authDir,
         homeDirectory: input.userHome,
         isolateFromKeyring: false,
       } satisfies CliUsageRunSpec;
@@ -447,7 +447,7 @@ export const makeAntigravityCliUsageProbe = Effect.fn("makeAntigravityCliUsagePr
             });
           }
 
-          const localEmail = yield* readLocalProfileEmail(input.profileDirectory);
+          const localEmail = yield* readLocalProfileEmail(input.profileDirectory, spec.authDir);
           const fingerprint = yield* sha256Hex(
             localEmail
               ? `antigravity-email\0${localEmail.toLowerCase()}`

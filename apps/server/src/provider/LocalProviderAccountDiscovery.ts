@@ -21,6 +21,7 @@ import {
   readAntigravityLogEmail,
 } from "./antigravityAuthSupport.ts";
 import { AntigravityCliKeyring } from "./antigravityUsageLimits.ts";
+import { antigravityAuthDirectory } from "./acp/AntigravityProfilePaths.ts";
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -358,24 +359,15 @@ const inspectAntigravityDirectory = Effect.fn(
   },
 ) {
   const path = yield* Path.Path;
-  const acpDir = path.join(fullPath, "antigravity-acp");
+  const authDir = yield* Effect.promise(() => antigravityAuthDirectory(fullPath));
+  const accountDir = path.join(fullPath, authDir);
   const cliDir = path.join(fullPath, "antigravity-cli");
-
-  const acpTokenPath = path.join(acpDir, "acp_token.json");
-  const acpToken = yield* readJsonRecord(acpTokenPath);
+  const acpTokenPath = path.join(accountDir, "acp_token.json");
+  const acpToken = authDir === "antigravity-acp" ? yield* readJsonRecord(acpTokenPath) : undefined;
   const acpRefreshToken = nonEmptyString(acpToken?.refresh_token);
   const hasAcpToken = acpRefreshToken !== undefined;
-
-  const acpCliTokenPath = path.join(acpDir, "antigravity-oauth-token");
-  const nativeCliTokenPath = path.join(cliDir, "antigravity-oauth-token");
-  const acpCliToken = yield* readJsonRecord(acpCliTokenPath);
-  const nativeCliToken = acpCliToken ? undefined : yield* readJsonRecord(nativeCliTokenPath);
-  const cliToken = acpCliToken ?? nativeCliToken;
-  const cliTokenPath = acpCliToken
-    ? acpCliTokenPath
-    : nativeCliToken
-      ? nativeCliTokenPath
-      : undefined;
+  const cliTokenPath = path.join(accountDir, "antigravity-oauth-token");
+  const cliToken = yield* readJsonRecord(cliTokenPath);
   const cliTokenInner = isRecord(cliToken?.token) ? cliToken.token : undefined;
   const cliAccessToken = nonEmptyString(cliTokenInner?.access_token);
   const cliRefreshToken = nonEmptyString(cliTokenInner?.refresh_token);
@@ -398,13 +390,13 @@ const inspectAntigravityDirectory = Effect.fn(
 
   const mtimes = yield* Effect.all([
     hasAcpToken ? readFileMtimeMs(acpTokenPath) : Effect.succeed(0),
-    cliTokenPath ? readFileMtimeMs(cliTokenPath) : Effect.succeed(0),
+    cliToken ? readFileMtimeMs(cliTokenPath) : Effect.succeed(0),
     authStateMethod ? readFileMtimeMs(authStatePath) : Effect.succeed(0),
     hasDefaultKeyringAccount ? readFileMtimeMs(googleAccountsPath) : Effect.succeed(0),
   ]);
   const freshnessMs = Math.max(...mtimes);
 
-  const profileSettings = yield* readJsonRecord(path.join(acpDir, "settings.json"));
+  const profileSettings = yield* readJsonRecord(path.join(accountDir, "settings.json"));
   const settingsAuth = isRecord(profileSettings?.auth) ? profileSettings.auth : undefined;
   const settingsGcp = isRecord(profileSettings?.gcp) ? profileSettings.gcp : undefined;
 

@@ -6,6 +6,7 @@ import {
   type ProviderInstanceConfigMap,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -274,6 +275,25 @@ describe("LocalProviderAccountDiscovery", () => {
           },
         },
       );
+      if (symlinksSupported) {
+        const shared = path.join(home, "shared-acp");
+        yield* makeJson(path.join(shared, "antigravity-oauth-token"), {
+          email: "other@example.com",
+          token: { refresh_token: "shared" },
+        });
+        yield* fs.symlink(
+          shared,
+          path.join(
+            home,
+            ".mirasim",
+            "agent-accounts",
+            "antigravity",
+            "antigravity-m1",
+            ".gemini",
+            "antigravity-acp",
+          ),
+        );
+      }
       yield* makeJson(
         path.join(home, ".mirasim", "agent-accounts", "codex", "codex-m1", "auth.json"),
         {

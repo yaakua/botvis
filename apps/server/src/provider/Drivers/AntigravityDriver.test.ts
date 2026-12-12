@@ -14,9 +14,11 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient } from "effect/http";
 
@@ -105,6 +107,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        'if [ "$1" = usage ]; then',
+        `  echo '{"status":"SUCCESS","command":{"data":{"buckets":[{"id":"gemini-5h","remaining_fraction":1}]}}}'`,
+        "  exit 0",
+        "fi",
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -575,7 +581,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "closes refresh processes and clears account metadata when Google sign-in is required",
+    "clears account metadata on auth failure and restores the catalog after a successful quota check",
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
@@ -591,6 +597,32 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(h.acquisitions).toHaveLength(2);
         expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
         yield* h.assertClosed;
+
+        const cli = h.path.join(h.profileDirectory, "antigravity-cli");
+        yield* h.fs.makeDirectory(cli, { recursive: true });
+        yield* h.fs.writeFileString(
+          h.path.join(cli, "antigravity-oauth-token"),
+          JSON.stringify({ email: "recovered@example.com", token: { refresh_token: "fixture" } }),
+        );
+        h.controls.selected = h.second;
+        yield* h.instance.snapshot.refresh;
+        const recovered = yield* h.instance.snapshot.streamChanges.pipe(
+          Stream.filter(
+            (value) => value.slashCommands.length > 0 && !!value.usageLimits?.windows.length,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        expect(recovered.auth).toMatchObject({
+          status: "authenticated",
+          email: "recovered@example.com",
+        });
+        expect(recovered.status).toBe("ready");
+        expect(recovered.models.map((model) => model.slug)).toEqual([
+          "gemini-test-low",
+          "gemini-test-high",
+        ]);
+        expect(h.acquisitions).toHaveLength(3);
       }),
   );
 

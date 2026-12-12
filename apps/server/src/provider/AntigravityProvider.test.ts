@@ -866,6 +866,39 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
+  it.effect("retries ACP on a successful periodic quota read, except after explicit logout", () =>
+    Effect.gen(function* () {
+      const usage = yield* Ref.make<ServerProviderUsageLimits>({
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [],
+        unavailable: { reason: "probeFailed" },
+      });
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started);
+      yield* harness.provider.onAuthRequired;
+      const requests = yield* Ref.make(0);
+      yield* harness.provider.modelRefreshRequests.pipe(
+        Stream.runForEach(() => Ref.update(requests, (n) => n + 1)),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Ref.get(requests)).toBe(0);
+      yield* Ref.set(usage, {
+        checkedAt: "2026-10-09T12:10:00.000Z",
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 100 }],
+      });
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Ref.get(requests)).toBe(1);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+      yield* harness.provider.onSignedOut;
+      yield* harness.provider.onAuthRequired;
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Ref.get(requests)).toBe(1);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.status).toBe("unauthenticated");
+    }),
+  );
+
   it.effect("rechecks a ready provider after one failed periodic check before publishing it", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

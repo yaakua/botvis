@@ -11,7 +11,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
+import {
+  antigravityAuthDirectory,
+  antigravityManagedPath,
+  antigravityProfileRoot,
+} from "./AntigravityProfilePaths.ts";
 
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
@@ -201,26 +205,9 @@ function turnFailure(
 const acpConversationSegments = ["antigravity-acp", "conversations"];
 
 async function resolveConversationsRoot(profileRoot: string): Promise<string | undefined> {
-  const hasAcpToken = await Promise.all([
-    NodeFSP.access(NodePath.join(profileRoot, "antigravity-acp", "acp_token.json")).then(
-      () => true,
-      () => false,
-    ),
-    NodeFSP.access(NodePath.join(profileRoot, "antigravity-acp", "antigravity-oauth-token")).then(
-      () => true,
-      () => false,
-    ),
-  ]).then((results) => results.some(Boolean));
-  const hasCliToken = await NodeFSP.access(
-    NodePath.join(profileRoot, "antigravity-cli", "antigravity-oauth-token"),
-  ).then(
-    () => true,
-    () => false,
-  );
-
   // CLI-token profiles run `agy acp --app-data-dir antigravity-cli`, whose `conversations` dir
   // may be a symlink to the user's shared `~/.gemini/antigravity-cli/conversations`.
-  if (hasCliToken && !hasAcpToken) {
+  if ((await antigravityAuthDirectory(profileRoot)) === "antigravity-cli") {
     const cliConversations = NodePath.join(profileRoot, "antigravity-cli", "conversations");
     const resolved = await NodeFSP.realpath(cliConversations).catch(() => undefined);
     if (resolved !== undefined) {

@@ -712,18 +712,8 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
 
-    // One-shot background warmup for users with pre-existing agy credentials on disk
-    // so native models and slash commands (e.g. /swarm) appear without a manual refresh.
     if (enabled) {
-      yield* provider.snapshot.streamChanges.pipe(
-        Stream.filter(
-          (snapshot) =>
-            snapshot.installed &&
-            snapshot.auth.status === "authenticated" &&
-            snapshot.modelsPending === true &&
-            snapshot.slashCommands.length === 0,
-        ),
-        Stream.take(1),
+      yield* provider.modelRefreshRequests.pipe(
         Stream.runForEach(() => refreshModels().pipe(Effect.ignore)),
         Effect.forkScoped,
       );
