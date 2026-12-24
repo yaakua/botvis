@@ -21,7 +21,7 @@ Manages Botvis's two-layer release pipeline across Desktop (Wails) and Mobile (i
    node scripts/detect-release-mode.mjs
    ```
 3. Report the result clearly to the user:
-   - Previous release tag & proposed next version (must be plain `1.x.y` SemVer for both shell and stable `latest` OTA; `apps/mobile/scripts/verified-relay-runtimes.mjs` rejects suffixes like `-ota.1`).
+   - Previous release tag & proposed next version (must be plain `x.y.z` SemVer such as `2.0.4` for both shell and stable `latest` OTA; `apps/mobile/scripts/verified-relay-runtimes.mjs` rejects prerelease suffixes like `-ota.1`).
    - Detected `desktopMode` (`none` | `ota` | `shell`) and `mobileMode` (`none` | `ota` | `shell`) with triggering files.
 
 ### 2. Trigger the chosen release path (after user confirmation)

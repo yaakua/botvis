@@ -106,6 +106,7 @@ func NewServer(opts Options) *Server {
 	if s.auth != nil {
 		h = s.auth.Middleware(h)
 	}
+	h = gzipMiddleware(h)
 	h = requestMetadataMiddleware(h)
 	h = corsMiddleware(s.cfg, h)
 	s.handler = h

@@ -55,8 +55,8 @@ export const CACHED_THREAD_WINDOW: ThreadWindowBudget = { maxRows: 300, maxBytes
  */
 export const MOBILE_BOUNDED_SNAPSHOT_WINDOW: BoundedThreadSnapshotWindowOptions = {
   maxUserTurns: 3,
-  maxTurnItems: 80,
-  maxEncodedBytes: 256 * 1024,
+  maxTurnItems: 40,
+  maxEncodedBytes: 128 * 1024,
 } as const;
 
 export const MOBILE_CACHED_THREAD_WINDOW: ThreadWindowBudget = {

@@ -10,6 +10,7 @@ import type {
   ScheduleOccurrence,
 } from "@botvis/contracts";
 
+import type { BotRosterItem } from "../api.ts";
 import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 import type { TaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
 import type { PendingThreadProjectAction } from "./BotvisThreadIntegration.logic.ts";
@@ -24,6 +25,8 @@ export function makeBotRightPanelThreadKey(
 
 export interface BotRightPanelBridgeState {
   readonly botId: string;
+  readonly bot?: BotRosterItem | null | undefined;
+  readonly onConnectorsChanged?: (() => void | Promise<void>) | undefined;
   readonly botTasks: ReadonlyArray<InboxTask>;
   readonly botSchedules: ReadonlyArray<Schedule>;
   readonly hostScheduledTasks: ReadonlyArray<HostScheduledTaskLike>;

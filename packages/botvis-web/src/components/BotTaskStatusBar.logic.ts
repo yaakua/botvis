@@ -21,6 +21,7 @@ export const BOT_TASKS_SURFACE_ID = "botvis.bot-tasks";
 export const BOT_SCHEDULES_SURFACE_ID = "botvis.bot-schedules";
 export const BOT_QUICK_COMMANDS_SURFACE_ID = "botvis.quick-commands";
 export const BOT_SYSTEMS_SURFACE_ID = "botvis.bot-systems";
+export const BOT_CONNECTORS_SURFACE_ID = "botvis.bot-connectors";
 
 export type BotTaskStatusBarTab = "tasks" | "schedules" | "commands";
 export type BotTaskStatusBarFilter = "all" | "running" | "pending" | "done";
@@ -32,6 +33,7 @@ export type BotActivityRailTarget =
   | "tasks"
   | "schedules"
   | "commands"
+  | "connectors"
   | "systems";
 
 export type BotActivityRailAction =
@@ -78,6 +80,11 @@ export function isActivityRailTargetActive(
         activeSurface.kind === "feature" &&
         activeSurface.featureSurfaceId === BOT_QUICK_COMMANDS_SURFACE_ID
       );
+    case "connectors":
+      return (
+        activeSurface.kind === "feature" &&
+        activeSurface.featureSurfaceId === BOT_CONNECTORS_SURFACE_ID
+      );
     case "systems":
       return (
         activeSurface.kind === "feature" &&
@@ -110,6 +117,8 @@ export function resolveActivityRailAction(
       return { kind: "openFeature", featureSurfaceId: BOT_SCHEDULES_SURFACE_ID };
     case "commands":
       return { kind: "openFeature", featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID };
+    case "connectors":
+      return { kind: "openFeature", featureSurfaceId: BOT_CONNECTORS_SURFACE_ID };
     case "systems":
       return { kind: "openFeature", featureSurfaceId: BOT_SYSTEMS_SURFACE_ID };
   }

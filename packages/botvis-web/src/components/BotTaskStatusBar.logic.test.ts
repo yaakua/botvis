@@ -9,6 +9,7 @@ import type {
   TaskStatus,
 } from "@botvis/contracts";
 import {
+  BOT_CONNECTORS_SURFACE_ID,
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
   BOT_SYSTEMS_SURFACE_ID,
@@ -716,6 +717,11 @@ describe("BotTaskStatusBar logic", () => {
       kind: "feature" as const,
       featureSurfaceId: BOT_SYSTEMS_SURFACE_ID,
     };
+    const connectorsSurface = {
+      id: `feature:${BOT_CONNECTORS_SURFACE_ID}` as const,
+      kind: "feature" as const,
+      featureSurfaceId: BOT_CONNECTORS_SURFACE_ID,
+    };
 
     // Panel closed: nothing active; clicking any target opens it
     expect(isActivityRailTargetActive("files", false, filesSurface)).toBe(false);
@@ -737,6 +743,10 @@ describe("BotTaskStatusBar logic", () => {
     expect(resolveActivityRailAction("systems", false, null)).toEqual({
       kind: "openFeature",
       featureSurfaceId: BOT_SYSTEMS_SURFACE_ID,
+    });
+    expect(resolveActivityRailAction("connectors", false, null)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_CONNECTORS_SURFACE_ID,
     });
 
     // Panel open on files or single file: files is active and clicking it closes panel
@@ -769,6 +779,10 @@ describe("BotTaskStatusBar logic", () => {
     });
     expect(isActivityRailTargetActive("systems", true, systemsSurface)).toBe(true);
     expect(resolveActivityRailAction("systems", true, systemsSurface)).toEqual({
+      kind: "close",
+    });
+    expect(isActivityRailTargetActive("connectors", true, connectorsSurface)).toBe(true);
+    expect(resolveActivityRailAction("connectors", true, connectorsSurface)).toEqual({
       kind: "close",
     });
   });

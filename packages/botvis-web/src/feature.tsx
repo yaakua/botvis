@@ -87,6 +87,12 @@ const LazyBotSystemsRightPanelSurface = lazy(() =>
   })),
 );
 
+const LazyBotConnectorsRightPanelSurface = lazy(() =>
+  import("./components/BotRightPanelSurfaces.tsx").then((module) => ({
+    default: module.BotConnectorsRightPanelSurface,
+  })),
+);
+
 const LazyProjectQuickCommandsHeaderAccessory = lazy(() =>
   import("./components/ProjectQuickCommandsSurface.tsx").then((module) => ({
     default: module.ProjectQuickCommandsHeaderAccessory,
@@ -169,6 +175,14 @@ function BotSystemsRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurface
   return (
     <Suspense fallback={null}>
       <LazyBotSystemsRightPanelSurface {...props} />
+    </Suspense>
+  );
+}
+
+function BotConnectorsRightPanelSurfaceSlot(props: ExperimentalWebRightPanelSurfaceProps) {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotConnectorsRightPanelSurface {...props} />
     </Suspense>
   );
 }
@@ -424,6 +438,13 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
       ),
       icon: ServerIcon,
       load: () => Promise.resolve({ default: BotSystemsRightPanelSurfaceSlot }),
+    },
+    {
+      ...BOTVIS_WEB_FEATURE_META.rightPanelSurfaces[5],
+      label: msg("Connectors"),
+      description: msg("Connectors, MCP bindings, and capability models linked to this Bot."),
+      icon: PlugIcon,
+      load: () => Promise.resolve({ default: BotConnectorsRightPanelSurfaceSlot }),
     },
   ],
 });

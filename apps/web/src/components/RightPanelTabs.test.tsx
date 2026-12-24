@@ -205,6 +205,13 @@ describe("featureSurfaceActions", () => {
       icon: StubIcon,
       render: () => null,
     },
+    {
+      id: "botvis.bot-connectors",
+      label: "Connectors",
+      shortcut: "N",
+      icon: StubIcon,
+      render: () => null,
+    },
     { id: "botvis.handoff", label: "Handoff", shortcut: "H", icon: StubIcon, render: () => null },
   ] as unknown as Parameters<typeof featureSurfaceActions>[0];
 
@@ -231,6 +238,12 @@ describe("featureSurfaceActions", () => {
       (label) => label,
       hiddenFeatureSurfaceIdsForMode(true),
     ).map((action) => action.label);
-    expect(botLabels).toEqual(["Bot Tasks", "Schedules", "Quick Commands", "Handoff"]);
+    expect(botLabels).toEqual([
+      "Bot Tasks",
+      "Schedules",
+      "Quick Commands",
+      "Connectors",
+      "Handoff",
+    ]);
   });
 });

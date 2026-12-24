@@ -20,6 +20,7 @@ export interface ConnectorSlotBindingCardProps {
   readonly slot: BotPackCapabilitySlotProbe;
   readonly binding: BotConnectorSlotBinding | undefined;
   readonly locale: "zh" | "en";
+  readonly isUnavailable?: boolean | undefined;
   readonly onChange: (next: BotConnectorSlotBinding) => void;
   readonly onOpenConnectors?: (() => void) | undefined;
 }
@@ -28,6 +29,7 @@ export function ConnectorSlotBindingCard({
   slot,
   binding,
   locale,
+  isUnavailable = false,
   onChange,
   onOpenConnectors,
 }: ConnectorSlotBindingCardProps) {
@@ -55,33 +57,41 @@ export function ConnectorSlotBindingCard({
   const effectiveMode = binding?.mode;
   const badgeVariant = isCurrentlyCrossDomain
     ? "warning"
-    : effectiveMode === "reused_local" || effectiveMode === "official_gateway"
-      ? "success"
-      : effectiveMode === "deferred_lazy"
-        ? "secondary"
-        : slot.status === "reusable" || slot.status === "ready"
-          ? "success"
-          : slot.status === "lazy_optional"
-            ? "secondary"
-            : "warning";
+    : isUnavailable
+      ? "warning"
+      : effectiveMode === "reused_local" || effectiveMode === "official_gateway"
+        ? "success"
+        : effectiveMode === "deferred_lazy"
+          ? "secondary"
+          : slot.status === "reusable" || slot.status === "ready"
+            ? "success"
+            : slot.status === "lazy_optional"
+              ? "secondary"
+              : "warning";
 
   const badgeLabel = isCurrentlyCrossDomain
     ? t("Cross-Domain", "跨分类替代")
-    : effectiveMode === "reused_local"
-      ? binding?.targetSource === "mcp"
-        ? t("Local MCP", "本机 MCP")
-        : t("Reuse Local", "复用本机能力")
-      : effectiveMode === "official_gateway"
-        ? t("Official", "官方连接器")
+    : isUnavailable
+      ? effectiveMode === "reused_local" && binding?.targetSource === "mcp"
+        ? t("MCP Offline", "MCP 不可用")
         : effectiveMode === "deferred_lazy"
-          ? t("Lazy Binding", "延迟绑定")
-          : slot.status === "reusable"
-            ? t("Reuse Local", "可复用本机")
-            : slot.status === "ready"
-              ? t("Ready", "已就绪")
-              : slot.status === "lazy_optional"
-                ? t("Lazy Binding", "延迟绑定")
-                : t("Missing", "缺失待配置");
+          ? t("Not Bound", "未配置")
+          : t("Needs Setup", "待配置")
+      : effectiveMode === "reused_local"
+        ? binding?.targetSource === "mcp"
+          ? t("Local MCP", "本机 MCP")
+          : t("Reuse Local", "复用本机能力")
+        : effectiveMode === "official_gateway"
+          ? t("Official", "官方连接器")
+          : effectiveMode === "deferred_lazy"
+            ? t("Lazy Binding", "延迟绑定")
+            : slot.status === "reusable"
+              ? t("Reuse Local", "可复用本机")
+              : slot.status === "ready"
+                ? t("Ready", "已就绪")
+                : slot.status === "lazy_optional"
+                  ? t("Lazy Binding", "延迟绑定")
+                  : t("Missing", "缺失待配置");
 
   const selectedDomainLabel = binding?.targetDomain
     ? getMcpDomainLabel(binding.targetDomain, locale)

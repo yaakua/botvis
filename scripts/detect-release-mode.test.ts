@@ -43,6 +43,17 @@ describe("classifyChangedFiles", () => {
     expect(result.mobileMode).toBe("shell");
   });
 
+  it("does not trigger mobile OTA when only release version metadata package.json files change", () => {
+    const result = classifyChangedFiles([
+      "apps/server/package.json",
+      "apps/web/package.json",
+      "packages/contracts/package.json",
+      "packages/botvis-server/src/chatBridge.ts",
+    ]);
+    expect(result.desktopMode).toBe("shell");
+    expect(result.mobileMode).toBe("none");
+  });
+
   it("returns none for docs-only changes", () => {
     const result = classifyChangedFiles(["README.md", "docs/user/getting-started.md"]);
     expect(result.desktopMode).toBe("none");

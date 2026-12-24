@@ -475,3 +475,91 @@ func TestHTTPStreamUploadChunksAndResponse(t *testing.T) {
 		t.Fatalf("streamed body mismatch: got %d bytes, want %d", receivedBody.Len(), len(payload))
 	}
 }
+
+func TestHTTPStreamLargeGetResponseChunks(t *testing.T) {
+	srv := NewServer(Config{Region: "cn", PublicURL: "https://botvis.youidian.com"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hostConn, _, err := websocket.Dial(ctx, wsURL(ts.URL, "/v1/tunnel?machineId=mac-get-stream"), &websocket.DialOptions{
+		CompressionMode:      websocket.CompressionContextTakeover,
+		CompressionThreshold: 512,
+	})
+	if err != nil {
+		t.Fatalf("dial tunnel: %v", err)
+	}
+	hostConn.SetReadLimit(wsReadLimitBytes)
+	defer func() { _ = hostConn.Close(websocket.StatusNormalClosure, "") }()
+
+	hello, _ := NewFrame(FrameAuthHello, "hello-get-stream", "", AuthHelloPayload{
+		ProtocolVersion: ProtocolVersion,
+		EnvironmentID:   "mac-get-stream",
+		Capabilities:    []string{"http", "sse", "ws", "http_stream"},
+	})
+	rawHello, _ := json.Marshal(hello)
+	if err := hostConn.Write(ctx, websocket.MessageText, rawHello); err != nil {
+		t.Fatalf("write auth_hello: %v", err)
+	}
+	if ackFrame, err := readFrame(ctx, hostConn); err != nil || ackFrame.Type != FrameAuthAck {
+		t.Fatalf("expected auth_ack, got frame=%v err=%v", ackFrame.Type, err)
+	}
+
+	largePayload := bytes.Repeat([]byte(`{"id":"conv_1","title":"site-ops"}`), 4000)
+	go func() {
+		for {
+			f, err := readFrame(context.Background(), hostConn)
+			if err != nil {
+				return
+			}
+			if f.Type == FrameStreamOpen {
+				openP, _ := DecodePayload[StreamOpenPayload](f)
+				if openP.Kind != "http_stream" || openP.Method != http.MethodGet {
+					t.Errorf("expected GET http_stream, got kind=%q method=%q", openP.Kind, openP.Method)
+				}
+				respOpen, _ := NewFrame(FrameStreamOpen, "", f.StreamID, StreamOpenPayload{
+					Kind:      "http_stream",
+					Status:    http.StatusOK,
+					Headers:   map[string][]string{"Content-Type": {"application/json"}},
+					Direction: "response",
+				})
+				rawOpen, _ := json.Marshal(respOpen)
+				_ = hostConn.Write(context.Background(), websocket.MessageText, rawOpen)
+
+				const chunkSize = 32 << 10
+				var seq int64
+				for offset := 0; offset < len(largePayload); offset += chunkSize {
+					end := offset + chunkSize
+					if end > len(largePayload) {
+						end = len(largePayload)
+					}
+					seq++
+					cf, _ := NewFrame(FrameStreamChunk, "", f.StreamID, StreamChunkPayload{
+						Sequence: seq,
+						Data:     largePayload[offset:end],
+						Binary:   true,
+					})
+					rawChunk, _ := json.Marshal(cf)
+					_ = hostConn.Write(context.Background(), websocket.MessageText, rawChunk)
+				}
+				closeF, _ := NewFrame(FrameStreamClose, "", f.StreamID, StreamClosePayload{Code: 200, Reason: "done"})
+				rawClose, _ := json.Marshal(closeF)
+				_ = hostConn.Write(context.Background(), websocket.MessageText, rawClose)
+			}
+		}
+	}()
+
+	resp, err := http.Get(ts.URL + "/m/mac-get-stream/api/extensions/botvis.core/conversations?limit=300")
+	if err != nil {
+		t.Fatalf("GET conversations: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, largePayload) {
+		t.Fatalf("unexpected GET stream response: status=%d gotLen=%d wantLen=%d", resp.StatusCode, len(body), len(largePayload))
+	}
+}

@@ -46,6 +46,14 @@
     "./connector-bindings": {
       "types": "./src/components/BotConnectorBindingsSection.tsx",
       "import": "./src/components/BotConnectorBindingsSection.tsx"
+    },
+    "./connectors-panel": {
+      "types": "./src/components/BotConnectorsPanel.tsx",
+      "import": "./src/components/BotConnectorsPanel.tsx"
+    },
+    "./task-status-bar": {
+      "types": "./src/components/BotTaskStatusBar.tsx",
+      "import": "./src/components/BotTaskStatusBar.tsx"
     }
   },
   "scripts": {

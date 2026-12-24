@@ -1491,7 +1491,9 @@ export function useBotvisWorkspaceSnapshot(
  */
 export function useBotvisWorkspaceSnapshotView(
   environmentId: EnvironmentId | null,
+  options?: { readonly deferInitialFetch?: boolean | undefined },
 ): BotvisWorkspaceSnapshot {
+  const deferInitialFetch = options?.deferInitialFetch === true;
   const version = useBotvisRefreshVersion();
   const environments = useWorkspaceEnvironments();
 
@@ -1520,9 +1522,9 @@ export function useBotvisWorkspaceSnapshotView(
     getSharedView,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot only if not yet populated (e.g. direct deep link to a detail route)
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot only if not yet populated (e.g. direct deep link to a detail route), deferring while a thread is still synchronizing
   useEffect(() => {
-    if (environmentId === null || !isEnvConnected) {
+    if (environmentId === null || !isEnvConnected || deferInitialFetch) {
       return;
     }
     const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
@@ -1530,7 +1532,7 @@ export function useBotvisWorkspaceSnapshotView(
       return;
     }
     void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
-  }, [environmentId, isEnvConnected, version]);
+  }, [deferInitialFetch, environmentId, isEnvConnected, version]);
 
   const refresh = useCallback(async () => {
     if (environmentId === null) {

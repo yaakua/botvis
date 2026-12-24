@@ -30,9 +30,9 @@ const MOBILE_OTA_PATTERNS = [
   /^apps\/mobile\/assets\//,
   /^apps\/mobile\/global\.css$/,
   /^apps\/mobile\/generated-uniwind-/,
-  /^packages\/client-runtime\//,
-  /^packages\/contracts\//,
-  /^packages\/shared\//,
+  /^packages\/client-runtime\/src\//,
+  /^packages\/contracts\/src\//,
+  /^packages\/shared\/src\//,
 ];
 
 function matchesAny(file, patterns) {

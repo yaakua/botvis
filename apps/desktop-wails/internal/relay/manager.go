@@ -29,7 +29,7 @@ const (
 	defaultInitialBackoff    = 500 * time.Millisecond
 	defaultMaxBackoff        = 30 * time.Second
 	defaultHeartbeatInterval = 15 * time.Second
-	streamWriteChunkBytes    = 256 << 10 // 256 KiB max per outbound stream_chunk frame
+	streamWriteChunkBytes    = 64 << 10 // 64 KiB max per outbound stream_chunk frame so WS messages interleave tightly
 )
 
 // ManagerOptions configures RelayManager timings and callbacks.

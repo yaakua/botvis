@@ -49,6 +49,8 @@ import { welcomeAgentState } from "~/onboarding/welcomePage.logic";
 import { useQuietThreadProjection } from "~/state/entities";
 import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { useUiStateStore } from "~/uiStateStore";
 
 import type { BotRosterItem } from "../api.ts";
@@ -89,7 +91,7 @@ import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
 import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
-import { dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
+import { BOT_CONNECTORS_SURFACE_ID, dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
 import { buildViewedConversationReadPlan } from "./BotvisTasksSidebarSection.logic.ts";
@@ -1090,7 +1092,16 @@ export function BotvisBotChatView({
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <RunStreamResumeStrip progress={resumedRunProgress} />
-        <BotConnectorGapBanner bot={activeBot} />
+        <BotConnectorGapBanner
+          bot={activeBot}
+          onOpenConnectorsPanel={() => {
+            const targetThreadId = isDraft ? draftThreadId : activeThreadId;
+            if (!primaryEnvId || !targetThreadId) return;
+            useRightPanelStore
+              .getState()
+              .openFeature(scopeThreadRef(primaryEnvId, targetThreadId), BOT_CONNECTORS_SURFACE_ID);
+          }}
+        />
         {resolvedSurface.hasCustomSurface && resolvedSurface.allowViewSwitch ? (
           <div
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs"

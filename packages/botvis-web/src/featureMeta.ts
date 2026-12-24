@@ -84,5 +84,11 @@ export const BOTVIS_WEB_FEATURE_META = {
       description: "Managed business systems, built-in MCP tools, and embedded management UIs.",
       shortcut: "S" as const,
     },
+    {
+      id: "botvis.bot-connectors",
+      label: "Connectors",
+      description: "Connectors, MCP bindings, and capability models linked to this Bot.",
+      shortcut: "N" as const,
+    },
   ],
 } as const;

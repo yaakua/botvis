@@ -156,13 +156,15 @@ NodeTest.test(
   async () => {
     const { verifiedRuntimes } =
       await import("../../apps/mobile/scripts/verified-relay-runtimes.mjs");
-    const approved = verifiedRuntimes("1.1.12", [
-      "apps/mobile/src/App.tsx",
-      "apps/web/package.json",
-    ]);
-    NodeAssert.match(approved["ios-runtime"], /^[a-f0-9]{40}$/);
-    NodeAssert.match(approved["android-runtime"], /^[a-f0-9]{40}$/);
-    NodeAssert.notEqual(approved["ios-runtime"], approved["android-runtime"]);
+    for (const version of ["1.1.12", "2.0.0", "2.0.4"]) {
+      const approved = verifiedRuntimes(version, [
+        "apps/mobile/src/App.tsx",
+        "apps/web/package.json",
+      ]);
+      NodeAssert.match(approved["ios-runtime"], /^[a-f0-9]{40}$/);
+      NodeAssert.match(approved["android-runtime"], /^[a-f0-9]{40}$/);
+      NodeAssert.notEqual(approved["ios-runtime"], approved["android-runtime"]);
+    }
     for (const file of [
       "apps/mobile/app.config.ts",
       "apps/mobile/plugins/withNative.cjs",
@@ -172,9 +174,9 @@ NodeTest.test(
       "pnpm-workspace.yaml",
       "patches/react-native.patch",
     ]) {
-      NodeAssert.throws(() => verifiedRuntimes("1.1.12", [file]), /review/i);
+      NodeAssert.throws(() => verifiedRuntimes("2.0.4", [file]), /review/i);
     }
-    for (const version of ["2.0.0", "1.1.12-nightly.123", "1.1.6"]) {
+    for (const version of ["3.0.0", "2.0.4-nightly.123", "1.1.12-nightly.123", "1.1.6"]) {
       NodeAssert.throws(() => verifiedRuntimes(version, []), /version/i);
     }
   },

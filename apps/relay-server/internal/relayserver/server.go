@@ -161,7 +161,9 @@ func (s *Server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	headerSecret := extractSharedSecret(r)
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		InsecureSkipVerify:   true,
+		CompressionMode:      websocket.CompressionContextTakeover,
+		CompressionThreshold: 512,
 	})
 	if err != nil {
 		return
@@ -784,8 +786,10 @@ func (s *Server) proxyWebSocket(w http.ResponseWriter, r *http.Request, t *hostT
 	}
 
 	clientConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-		Subprotocols:       subprotocols,
+		InsecureSkipVerify:   true,
+		Subprotocols:         subprotocols,
+		CompressionMode:      websocket.CompressionContextTakeover,
+		CompressionThreshold: 512,
 	})
 	if err != nil {
 		return
@@ -1129,7 +1133,20 @@ func shouldStreamHTTPRequest(r *http.Request, targetPath string) bool {
 	if r.ContentLength < 0 && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
 		return true
 	}
+	// Stream potentially large API GET responses in chunks so they never head-of-line block
+	// WebSocket thread sync frames or heartbeats on the shared host tunnel.
+	if r.Method == http.MethodGet && isStreamableLargeGetPath(targetPath) {
+		return true
+	}
 	return false
+}
+
+func isStreamableLargeGetPath(targetPath string) bool {
+	return strings.HasPrefix(targetPath, "/api/orchestration/") ||
+		strings.HasPrefix(targetPath, "/api/extensions/botvis.core/conversations") ||
+		strings.HasPrefix(targetPath, "/api/extensions/botvis.core/projects") ||
+		strings.HasPrefix(targetPath, "/api/extensions/botvis.core/bots") ||
+		strings.HasPrefix(targetPath, "/api/extensions/botvis.core/schedules")
 }
 
 func isSSERequest(r *http.Request, targetPath string) bool {

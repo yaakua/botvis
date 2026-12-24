@@ -3,13 +3,13 @@ import * as NodePath from "node:path";
 
 import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
-// v1.1.11 was checked against the v1.1.7 iOS build 8 archive and the published Android APK.
-// v1.1.32 (62bfff2ba3) only added BOTVIS_ANDROID_CN-gated config in app.config.ts and
-// plugins/withChinaRelease.cjs, leaving standard production iOS & Android native runtimes identical.
-const reviewedCommit = "5c355434565150565ecfb7940cfca2aacaaad0dc";
+// v1.1.34 (build 9) iOS App Store build keeps runtime fc4b76790a210a098b87589161b14ad532d2b993.
+// v2.0.0 (36ffa119ca) published Botvis-2.0.0-android-universal.apk with runtime a3d847cf93a3d4b857764d624fa1929914fe6c0c;
+// changes up to v2.0.3 (593f74d8eb) only added non-mobile web dependencies (jszip) and kept native bridges compatible.
+const reviewedCommit = "593f74d8ebb91ea2bc621757e0e5b01184190f12";
 const runtimes = {
   "ios-runtime": "fc4b76790a210a098b87589161b14ad532d2b993",
-  "android-runtime": "dc99da29eb7695c19fab38b504299cf1d40c2b89",
+  "android-runtime": "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
 };
 
 function changesSinceReview() {
@@ -25,8 +25,11 @@ function changesSinceReview() {
 }
 
 export function verifiedRuntimes(version, files = changesSinceReview()) {
-  const match = /^1\.(\d+)\.(\d+)$/.exec(version);
-  if (!match || Number(match[1]) < 1 || (Number(match[1]) === 1 && Number(match[2]) < 11)) {
+  const match = /^([12])\.(\d+)\.(\d+)$/.exec(version);
+  const major = match ? Number(match[1]) : 0;
+  const minor = match ? Number(match[2]) : 0;
+  const patch = match ? Number(match[3]) : 0;
+  if (!match || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) {
     throw new Error("Version is outside the verified stable mobile release range");
   }
   const nativeChanges = classifyChangedFiles(files).reasons.mobileShellFiles;

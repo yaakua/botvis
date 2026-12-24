@@ -215,6 +215,7 @@ import {
 
 export type {
   BotCapabilityModelOverrides,
+  BotPackCapabilitySlotProbe,
   BotvisAccountState,
   BotvisAccountUsageQuery,
   BotvisAccountUsageResponse,

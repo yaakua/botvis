@@ -200,6 +200,7 @@ function firstRouteParam(value: string | string[] | undefined): string | null {
 }
 
 const RECONNECT_ERROR_DELAY_MS = 5_000;
+const THREAD_ROUTE_WORKSPACE_REFRESH_MAX_AGE_MS = 60_000;
 
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
@@ -449,18 +450,30 @@ function ThreadRouteContent(
     selectedThread,
     selectedThreadProject,
   );
-  const botWorkspace = useBotvisWorkspaceSnapshotView(selectedThread?.environmentId ?? null);
+  const selectedThreadDetailState = props.selectedThreadDetailState;
+  const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
+  const threadReadyForBackgroundWorkspaceRefresh =
+    selectedThreadDetailState.status === "live" ||
+    selectedThreadDetailState.status === "deleted" ||
+    Option.isSome(selectedThreadDetailState.error);
+  const botWorkspace = useBotvisWorkspaceSnapshotView(selectedThread?.environmentId ?? null, {
+    deferInitialFetch: !threadReadyForBackgroundWorkspaceRefresh,
+  });
   const { silentRefresh: refreshBotWorkspace } = botWorkspace;
+  // Wait until the opened thread finishes syncing before silently refreshing the
+  // shared workspace roster/projects/conversations so those 5 HTTP requests never
+  // compete with subscribeThread over a shared mobile relay tunnel.
   useFocusEffect(
     useCallback(() => {
-      void refreshBotWorkspace({ maxAgeMs: 15_000 });
-    }, [refreshBotWorkspace]),
+      if (!threadReadyForBackgroundWorkspaceRefresh) return;
+      void refreshBotWorkspace({ maxAgeMs: THREAD_ROUTE_WORKSPACE_REFRESH_MAX_AGE_MS });
+    }, [refreshBotWorkspace, threadReadyForBackgroundWorkspaceRefresh]),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bot roster when switching to another conversation so renamed bots update when stale
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh Botvis bot roster only after the active thread settles so switching conversations does not contend with message loading
   useEffect(() => {
-    if (!selectedThread?.id) return;
-    void refreshBotWorkspace({ maxAgeMs: 15_000 });
-  }, [refreshBotWorkspace, selectedThread?.id]);
+    if (!selectedThread?.id || !threadReadyForBackgroundWorkspaceRefresh) return;
+    void refreshBotWorkspace({ maxAgeMs: THREAD_ROUTE_WORKSPACE_REFRESH_MAX_AGE_MS });
+  }, [refreshBotWorkspace, selectedThread?.id, threadReadyForBackgroundWorkspaceRefresh]);
   const matchedBotConversation =
     selectedThread === null
       ? null
@@ -531,6 +544,7 @@ function ThreadRouteContent(
       : (botWorkspace.bots[0] ?? null);
   const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
     if (!selectedThread) return;
+    startOpeningEnvironmentThread(selectedThread.environmentId, nextThreadId);
     const replaceThread = () => {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -594,8 +608,6 @@ function ThreadRouteContent(
     selectedThread?.environmentId ?? null,
     AuthTerminalOperateScope,
   );
-  const selectedThreadDetailState = props.selectedThreadDetailState;
-  const selectedThreadDetail = Option.getOrNull(selectedThreadDetailState.data);
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const composer = useThreadComposerState({ startSideChat });
@@ -631,7 +643,8 @@ function ThreadRouteContent(
   // Paging older rows and streaming tool output do not change the current turn's cards.
   const threadContextSyncSignal = `${latestRun?.runId ?? ""}:${latestRun?.status ?? ""}:${selectedThreadDetail?.messages.at(-1)?.id ?? ""}`;
   const botvisThreadContext = useBotvisThreadContext({
-    enabled: selectedThreadDetail !== null || Option.isSome(selectedThreadDetailState.error),
+    enabled:
+      selectedThreadDetailState.status === "live" || Option.isSome(selectedThreadDetailState.error),
     environmentId: selectedThread?.environmentId ?? null,
     threadId: selectedThread ? String(selectedThread.id) : null,
     projectId: selectedThreadProject?.id ? String(selectedThreadProject.id) : null,

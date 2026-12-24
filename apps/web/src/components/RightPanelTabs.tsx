@@ -247,6 +247,7 @@ const BOT_ONLY_FEATURE_SURFACE_IDS = [
   "botvis.bot-tasks",
   "botvis.bot-schedules",
   "botvis.bot-systems",
+  "botvis.bot-connectors",
 ] as const;
 
 const BOT_MODE_HIDDEN_FEATURE_SURFACE_IDS = [

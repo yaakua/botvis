@@ -4462,6 +4462,14 @@ describe("Botvis chatBridge", () => {
             { type: "thread.visit", threadId: `botvis:conv:${convA.id}` },
           ]);
 
+          // Repeating an equal or older visit is deduplicated without re-dispatching thread.visit.
+          dispatched.length = 0;
+          yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {
+            readAt: "2026-12-16T10:00:00.000Z",
+            conversationId: convA.id,
+          }).pipe(Effect.provide(threadsLayer));
+          expect(dispatched).toEqual([]);
+
           // syncThreads: false skips host thread dispatches entirely.
           dispatched.length = 0;
           yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {

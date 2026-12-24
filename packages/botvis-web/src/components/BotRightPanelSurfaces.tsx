@@ -1,11 +1,19 @@
 import { useState } from "react";
 import { useGT } from "gt-react";
-import { CalendarClockIcon, ListTodoIcon, PlusIcon, ServerIcon, TerminalIcon } from "lucide-react";
+import {
+  CalendarClockIcon,
+  ListTodoIcon,
+  PlugIcon,
+  PlusIcon,
+  ServerIcon,
+  TerminalIcon,
+} from "lucide-react";
 
 import { Button } from "~/components/ui/button";
 import { EmptyMedia } from "~/components/ui/empty";
 import type { ExperimentalWebRightPanelSurfaceProps } from "~/product/WebFeature";
 
+import { BotConnectorsPanel } from "./BotConnectorsPanel.tsx";
 import { BotManagedSystemsPanel } from "./BotManagedSystemsPanel.tsx";
 import { BotQuickCommandsPane } from "./BotQuickCommandsPane.tsx";
 import { BotSchedulesPanelContent, BotTasksPanelContent } from "./BotTaskStatusBar.tsx";
@@ -131,6 +139,30 @@ export function BotSystemsRightPanelSurface(props: ExperimentalWebRightPanelSurf
       onInsertPrompt={state.onInsertPrompt}
     />
   );
+}
+
+export function BotConnectorsRightPanelSurface(props: ExperimentalWebRightPanelSurfaceProps) {
+  const gt = useGT();
+  const state = useBotRightPanelBridgeState(props.environmentId, props.threadId);
+
+  if (!state?.bot) {
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+        data-botvis-bot-connectors-empty=""
+      >
+        <EmptyMedia variant="icon">
+          <PlugIcon aria-hidden="true" />
+        </EmptyMedia>
+        <div className="font-medium text-foreground">{gt("No active Bot context")}</div>
+        <div className="max-w-xs leading-relaxed">
+          {gt("Open a Bot conversation to inspect and configure connectors linked to that Bot.")}
+        </div>
+      </div>
+    );
+  }
+
+  return <BotConnectorsPanel bot={state.bot} onBotConnectorsChanged={state.onConnectorsChanged} />;
 }
 
 export function UnifiedQuickCommandsRightPanelSurface(

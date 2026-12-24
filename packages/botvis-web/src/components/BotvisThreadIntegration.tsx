@@ -144,6 +144,12 @@ import {
 } from "./BotProjectActionDialog.tsx";
 import { filterVisibleBotTasks, resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
 import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
+import {
+  collectBotConnectorSlots,
+  EMPTY_BOT_CONNECTOR_RAIL_STATUS,
+  fetchBotConnectorReadiness,
+  type BotConnectorRailStatusSummary,
+} from "./botConnectorReadiness.logic.ts";
 import { BotvisDispatchedSessionsCard } from "./BotvisDispatchedSessionsCard.tsx";
 import {
   buildCreatedThreadLinkedTasks,
@@ -908,9 +914,14 @@ export function BotModeSidebarStatusPanel(props: {
   readonly onRefreshContext: () => Promise<void>;
 }) {
   const t = useBotvisText();
+  const locale = useBotvisLocale();
+  const uiLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
   const navigate = useNavigate();
   const api = useBotvisApi(props.environmentId);
   const botStore = useBotvisStore();
+  const [connectorStatusByBot, setConnectorStatusByBot] = useState<
+    Readonly<Record<string, BotConnectorRailStatusSummary>>
+  >({});
   const [panelDataByBot, setPanelDataByBot] = useState<
     Readonly<Record<string, BotPanelDataSnapshot>>
   >({});
@@ -1088,6 +1099,42 @@ export function BotModeSidebarStatusPanel(props: {
       lastRunStatus: null,
     };
   }, [botStore.bots, contextBot, props.botId]);
+
+  const loadBotConnectorStatus = useCallback(async () => {
+    if (!activeBotProfile) return;
+    const collected = collectBotConnectorSlots(activeBotProfile);
+    if (!collected.hasDeclaredSlots) {
+      setConnectorStatusByBot((prev) => ({
+        ...prev,
+        [activeBotProfile.id]: {
+          ...EMPTY_BOT_CONNECTOR_RAIL_STATUS,
+          overrideCount: collected.overrideCount,
+        },
+      }));
+      return;
+    }
+    const snapshot = await fetchBotConnectorReadiness(api, activeBotProfile, uiLocale).catch(
+      () => null,
+    );
+    if (!snapshot) return;
+    setConnectorStatusByBot((prev) => ({
+      ...prev,
+      [activeBotProfile.id]: snapshot.railStatus,
+    }));
+  }, [activeBotProfile, api, uiLocale]);
+
+  useBotvisRefreshEffect(loadBotConnectorStatus, props.environmentId);
+
+  const handleConnectorsChanged = useCallback(async () => {
+    const refreshedBots = await readWorkspaceBots(api, props.environmentId).catch(() => null);
+    if (refreshedBots) {
+      syncBotvisBots(refreshedBots);
+    }
+    await Promise.all([loadBotConnectorStatus(), onRefreshContext()]);
+  }, [api, loadBotConnectorStatus, onRefreshContext, props.environmentId]);
+
+  const activeConnectorStatus =
+    connectorStatusByBot[props.botId] ?? EMPTY_BOT_CONNECTOR_RAIL_STATUS;
 
   const botHostScheduledTasks = useMemo(() => {
     if (!activeBotProfile) return [];
@@ -1457,6 +1504,8 @@ export function BotModeSidebarStatusPanel(props: {
   const bridgeState = useMemo<BotRightPanelBridgeState>(
     () => ({
       botId: props.botId,
+      bot: activeBotProfile,
+      onConnectorsChanged: handleConnectorsChanged,
       botTasks: mergedBotTasks,
       botSchedules,
       hostScheduledTasks: botHostScheduledTasks,
@@ -1504,6 +1553,7 @@ export function BotModeSidebarStatusPanel(props: {
     }),
     [
       abandoningTaskId,
+      activeBotProfile,
       dismissingAttention,
       activeQuickCommandRuns,
       botHostScheduledTasks,
@@ -1513,6 +1563,7 @@ export function BotModeSidebarStatusPanel(props: {
       effectiveManagedProjects,
       effectiveQuickCommandProposals,
       handleAbandonCb,
+      handleConnectorsChanged,
       handleDismissAttentionCb,
       handleOpenQuickCommandLogsCb,
       handleRestartBackgroundTaskCb,
@@ -1601,6 +1652,7 @@ export function BotModeSidebarStatusPanel(props: {
       dismissingAttention={dismissingAttention}
       onOpenAllTasks={onOpenAllTasks}
       botId={props.botId}
+      connectorStatus={activeConnectorStatus}
       quickCommands={quickCommands}
       activeQuickCommandRuns={activeQuickCommandRuns}
       pendingQuickCommandProposals={effectiveQuickCommandProposals}

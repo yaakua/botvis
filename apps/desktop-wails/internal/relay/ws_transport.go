@@ -53,8 +53,10 @@ func (t *WebSocketTransport) Dial(ctx context.Context, cfg domain.RelayConfig) (
 	}
 
 	conn, _, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
-		HTTPHeader: headers,
-		HTTPClient: t.HTTPClient,
+		HTTPHeader:           headers,
+		HTTPClient:           t.HTTPClient,
+		CompressionMode:      websocket.CompressionContextTakeover,
+		CompressionThreshold: 512,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("dial relay websocket %s: %w", wsEndpoint, err)

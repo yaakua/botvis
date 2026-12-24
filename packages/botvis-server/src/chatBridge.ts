@@ -6017,6 +6017,19 @@ const lastBotReadSyncByControlPlane = new WeakMap<
   Map<string, { readonly unread: boolean; readonly visitedAt: string }>
 >();
 
+function recordBotReadSyncState(
+  cp: BotvisControlPlane,
+  threadIdKey: string,
+  state: { readonly unread: boolean; readonly visitedAt: string },
+): void {
+  let byThread = lastBotReadSyncByControlPlane.get(cp);
+  if (!byThread) {
+    byThread = new Map();
+    lastBotReadSyncByControlPlane.set(cp, byThread);
+  }
+  byThread.set(threadIdKey, state);
+}
+
 /**
  * Mirrors a Bot-level read/unread action (`markBotRead`) onto the Bot's mirrored
  * `botvis:conv:*` host threads so all connected web, desktop, and mobile clients
@@ -6230,12 +6243,21 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
       }
       if (!conv.botId) return;
       if (event.type === "thread.marked-unread") {
+        recordBotReadSyncState(cp, threadIdStr, {
+          unread: true,
+          visitedAt: new Date().toISOString(),
+        });
         cp.markBotRead(conv.botId, { unread: true });
         return;
       }
       const lastVisitedAt = event.payload.lastVisitedAt;
       if (lastVisitedAt !== null) {
-        cp.markBotRead(conv.botId, { readAt: DateTime.formatIso(lastVisitedAt) });
+        const visitedAtIso = DateTime.formatIso(lastVisitedAt);
+        recordBotReadSyncState(cp, threadIdStr, {
+          unread: false,
+          visitedAt: visitedAtIso,
+        });
+        cp.markBotRead(conv.botId, { readAt: visitedAtIso });
       }
       return;
     }

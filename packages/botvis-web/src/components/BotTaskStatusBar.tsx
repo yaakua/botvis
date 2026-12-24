@@ -24,6 +24,7 @@ import {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  PlugIcon,
   PlusIcon,
   ServerIcon,
   ShieldAlertIcon,
@@ -99,6 +100,7 @@ import type { SessionBackgroundTaskItem } from "./sessionBackgroundTasks.logic.t
 import { OccurrenceStatusBadge, resolveTaskStatusBadge } from "./StatusBadges.tsx";
 
 import {
+  BOT_CONNECTORS_SURFACE_ID,
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
   BOT_SYSTEMS_SURFACE_ID,
@@ -138,7 +140,13 @@ import {
   type TaskSessionTarget,
 } from "./BotTaskStatusBar.logic.ts";
 
+import {
+  EMPTY_BOT_CONNECTOR_RAIL_STATUS,
+  type BotConnectorRailStatusSummary,
+} from "./botConnectorReadiness.logic.ts";
+
 export {
+  BOT_CONNECTORS_SURFACE_ID,
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
   BOT_SYSTEMS_SURFACE_ID,
@@ -1263,6 +1271,7 @@ interface BotTaskStatusBarProps {
   readonly dismissingAttention?: boolean | undefined;
   readonly onOpenAllTasks?: () => void;
   readonly botId?: string | undefined;
+  readonly connectorStatus?: BotConnectorRailStatusSummary | undefined;
   readonly quickCommands?: ReadonlyArray<QuickCommand> | undefined;
   readonly activeQuickCommandRuns?: ReadonlyArray<QuickCommandRun> | undefined;
   readonly pendingQuickCommandProposals?: ReadonlyArray<QuickCommandProposal> | undefined;
@@ -1319,6 +1328,7 @@ export function BotTaskStatusBar({
   dismissingAttention = false,
   onOpenAllTasks,
   botId,
+  connectorStatus = EMPTY_BOT_CONNECTOR_RAIL_STATUS,
   quickCommands = EMPTY_QUICK_COMMANDS,
   activeQuickCommandRuns = EMPTY_QUICK_COMMAND_RUNS,
   pendingQuickCommandProposals = EMPTY_QUICK_COMMAND_PROPOSALS,
@@ -1493,10 +1503,38 @@ export function BotTaskStatusBar({
       isRightPanelOpen,
       activeRightPanelSurface,
     );
+    const connectorsActive = isActivityRailTargetActive(
+      "connectors",
+      isRightPanelOpen,
+      activeRightPanelSurface,
+    );
     const toggleLabel = isRightPanelOpen ? gt("Collapse right panel") : gt("Expand right panel");
     const filesLabel = gt("Files ({shortcut})", { shortcut: "F" });
     const browserLabel = gt("Browser ({shortcut})", { shortcut: "B" });
     const systemsLabel = t("Managed Systems (S)", "关联系统 (S)");
+    const connectorsLabel =
+      connectorStatus.gapCount > 0
+        ? t(
+            `Connectors (N) · ${connectorStatus.gapCount} unconfigured or missing`,
+            `连接器 (N) · ${connectorStatus.gapCount} 项未配置或缺失`,
+          )
+        : connectorStatus.totalCount > 0
+          ? t(
+              `Connectors (N) · ${connectorStatus.totalCount} linked`,
+              `连接器 (N) · 已关联 ${connectorStatus.totalCount} 项`,
+            )
+          : t("Connectors (N)", "连接器 (N)");
+    const connectorsButtonStateClass = connectorsActive
+      ? RAIL_BUTTON_ACTIVE_CLASS
+      : connectorStatus.gapCount > 0
+        ? RAIL_BUTTON_WARNING_CLASS
+        : RAIL_BUTTON_IDLE_CLASS;
+    const connectorsBadgeClass =
+      connectorStatus.badgeTone === "warning"
+        ? "bg-amber-600 text-white dark:bg-amber-500"
+        : "border border-border/70 bg-muted text-muted-foreground";
+    const connectorsBadgePositionClass =
+      connectorStatus.badgePosition === "bottom-right" ? "-bottom-1 -right-1" : "-top-1 -right-1";
 
     return (
       <aside
@@ -1702,6 +1740,38 @@ export function BotTaskStatusBar({
             </Tooltip>
           );
         })}
+
+        {botId ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => handleRailAction("connectors")}
+                  aria-label={connectorsLabel}
+                  aria-pressed={connectorsActive}
+                  data-botvis-rail-item="connectors"
+                  {...(connectorStatus.gapCount > 0
+                    ? { "data-botvis-connector-warning-count": connectorStatus.gapCount }
+                    : {})}
+                  className={`${RAIL_BUTTON_BASE_CLASS} ${connectorsButtonStateClass}`}
+                />
+              }
+            >
+              <PlugIcon className="size-3.5" />
+              {connectorStatus.badgeCount !== null ? (
+                <span
+                  data-botvis-rail-badge-tone={connectorStatus.badgeTone}
+                  data-botvis-rail-badge-position={connectorStatus.badgePosition}
+                  className={`absolute ${connectorsBadgePositionClass} flex min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-[9px] font-semibold leading-3.5 tabular-nums ${connectorsBadgeClass}`}
+                >
+                  {connectorStatus.badgeCount}
+                </span>
+              ) : null}
+            </TooltipTrigger>
+            <TooltipPopup side="left">{connectorsLabel}</TooltipPopup>
+          </Tooltip>
+        ) : null}
 
         {botId ? (
           <Tooltip>
