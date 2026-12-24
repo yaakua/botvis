@@ -53,7 +53,9 @@ const eventsStreamRoute = defineHttpRouteContribution({
     const sinceSeq = sinceRaw && Number.isFinite(Number(sinceRaw)) ? Number(sinceRaw) : null;
 
     const formatEvent = (ev: DomainEvent): string =>
-      `id: ${ev.globalSeq ?? ev.id}\ndata: ${JSON.stringify(ev)}\n\n`;
+      ev.globalSeq !== undefined
+        ? `id: ${ev.globalSeq}\ndata: ${JSON.stringify(ev)}\n\n`
+        : `data: ${JSON.stringify(ev)}\n\n`;
 
     const backlog = sinceSeq !== null ? cp.store.events.list({ afterGlobalSeq: sinceSeq }) : [];
     const intro = Stream.fromIterable([

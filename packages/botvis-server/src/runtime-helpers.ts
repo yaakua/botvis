@@ -940,8 +940,7 @@ export function createSupervisorDataStoreAdapter(
         if (filter?.botId && c.botId !== filter.botId) return false;
         return true;
       }),
-    getConversation: async (conversationId) =>
-      store.inbox.listConversations().find((c) => c.id === conversationId) ?? null,
+    getConversation: async (conversationId) => store.inbox.getConversation(conversationId),
     addConversationMessage: async (input) => store.inbox.addConversationMessage(input),
     listBots: async () => store.listBots(),
     getBot: async (botId) => store.listBots().find((b) => b.id === botId) ?? null,

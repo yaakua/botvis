@@ -821,10 +821,27 @@ function updateAndBroadcast(
   },
 ): void {
   cp.store.inbox.updateConversationMessage(replyMessageId, patch);
+  const status = patch.metadata?.status;
+  if (status === "streaming") {
+    cp.broadcastEvent({
+      id: `evt_live_${NodeCrypto.randomUUID()}`,
+      aggregateType: "conversation",
+      aggregateId: conversationId,
+      sequence: 0,
+      type: "conversation.message_updated",
+      payload: {
+        conversationId,
+        messageId: replyMessageId,
+        status,
+      },
+      occurredAt: new Date().toISOString(),
+    });
+    return;
+  }
   cp.publishDomainEvent("conversation", conversationId, "conversation.message_updated", {
     conversationId,
     messageId: replyMessageId,
-    status: patch.metadata?.status ?? null,
+    status: status ?? null,
   });
 }
 
@@ -1222,22 +1239,26 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
           if (msg.role !== "assistant") return;
           if (msg.runId !== null && msg.runId !== sent.run.id) return;
           if (msg.text && msg.text !== lastStreamedText) {
+            const becameStreaming = currentStatus === "queued";
             currentStatus = "streaming";
             lastStreamedText = msg.text;
-            lastProcessBroadcastAt = Date.now();
-            const visibleText = stripIncompleteQuickCommandBlock(
-              stripIncompleteFormBlock(
-                stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
-              ),
-            );
-            updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
-              content: visibleText,
-              metadata: {
-                hostMessageId: String(msg.id),
-                status: "streaming",
-                process: processTracker.snapshot(),
-              },
-            });
+            const now = Date.now();
+            if (becameStreaming || now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
+              lastProcessBroadcastAt = now;
+              const visibleText = stripIncompleteQuickCommandBlock(
+                stripIncompleteFormBlock(
+                  stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+                ),
+              );
+              updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
+                content: visibleText,
+                metadata: {
+                  hostMessageId: String(msg.id),
+                  status: "streaming",
+                  process: processTracker.snapshot(),
+                },
+              });
+            }
           }
         }),
       ),
@@ -1363,9 +1384,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
       bot: input.bot,
       conversationId: input.conversationId,
       threadId: String(threadId),
-      projectId:
-        input.cp.store.inbox.listConversations().find((c) => c.id === input.conversationId)
-          ?.projectId ?? null,
+      projectId: input.cp.store.inbox.getConversation(input.conversationId)?.projectId ?? null,
       memoryText:
         finalRun?.status === "completed"
           ? (runMessages.at(-1)?.text ?? lastStreamedText)
@@ -1817,20 +1836,23 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
                 if (updated.runId !== null && !trackedRunIds.has(String(updated.runId))) return;
                 if (updated.text && updated.text !== lastStreamedText) {
                   lastStreamedText = updated.text;
-                  lastProcessBroadcastAt = Date.now();
-                  const visibleText = stripIncompleteQuickCommandBlock(
-                    stripIncompleteFormBlock(
-                      stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
-                    ),
-                  );
-                  updateAndBroadcast(cp, msg.conversationId, msg.id, {
-                    content: visibleText,
-                    metadata: {
-                      hostMessageId: String(updated.id),
-                      status: "streaming",
-                      process: processTracker.snapshot(),
-                    },
-                  });
+                  const now = Date.now();
+                  if (now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
+                    lastProcessBroadcastAt = now;
+                    const visibleText = stripIncompleteQuickCommandBlock(
+                      stripIncompleteFormBlock(
+                        stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
+                      ),
+                    );
+                    updateAndBroadcast(cp, msg.conversationId, msg.id, {
+                      content: visibleText,
+                      metadata: {
+                        hostMessageId: String(updated.id),
+                        status: "streaming",
+                        process: processTracker.snapshot(),
+                      },
+                    });
+                  }
                 }
               }),
             ),
@@ -3906,10 +3928,7 @@ export const retryBotvisTaskSession = Effect.fn("BotvisChatBridge.retryTaskSessi
       ? task.metadata.targetConversationId.trim()
       : null);
 
-  if (
-    targetConversationId &&
-    !cp.store.inbox.listConversations().some((c) => c.id === targetConversationId)
-  ) {
+  if (targetConversationId && !cp.store.inbox.getConversation(targetConversationId)) {
     targetConversationId = null;
   }
 
@@ -5786,7 +5805,7 @@ export const ensureBotvisConversationThread = Effect.fn(
       conversation,
     };
   }
-  const conv = cp.store.inbox.listConversations().find((c) => c.id === conversationId);
+  const conv = cp.store.inbox.getConversation(conversationId);
   if (!conv) {
     return yield* Effect.fail(new NotFoundError(`Conversation "${conversationId}" not found.`));
   }
@@ -5993,6 +6012,10 @@ function ensureWatchedHostRun(
 
 export const BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX = "botvis:bot-read-sync:";
 const syncingBotReadThreadIds = new Set<string>();
+const lastBotReadSyncByControlPlane = new WeakMap<
+  BotvisControlPlane,
+  Map<string, { readonly unread: boolean; readonly visitedAt: string }>
+>();
 
 /**
  * Mirrors a Bot-level read/unread action (`markBotRead`) onto the Bot's mirrored
@@ -6025,16 +6048,26 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
         : [];
   if (botConversations.length === 0) return;
 
+  let lastBotReadSyncByThread = lastBotReadSyncByControlPlane.get(cp);
+  if (!lastBotReadSyncByThread) {
+    lastBotReadSyncByThread = new Map();
+    lastBotReadSyncByControlPlane.set(cp, lastBotReadSyncByThread);
+  }
   const nonce = Date.now().toString(36);
   const visitedAt = options.readAt ?? new Date().toISOString();
+  const unread = Boolean(options.unread);
   for (const conv of botConversations) {
     const threadId = ThreadId.make(botConversationThreadId(conv.id));
     const threadIdKey = String(threadId);
+    const prevSync = lastBotReadSyncByThread.get(threadIdKey);
+    if (prevSync && prevSync.unread === unread && (unread || prevSync.visitedAt >= visitedAt)) {
+      continue;
+    }
     const commandId = CommandId.make(
-      `${BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX}${options.unread ? "unread" : "visit"}:${conv.id}:${nonce}`,
+      `${BOTVIS_BOT_READ_SYNC_COMMAND_PREFIX}${unread ? "unread" : "visit"}:${conv.id}:${nonce}`,
     );
     syncingBotReadThreadIds.add(threadIdKey);
-    const dispatchEffect = options.unread
+    const dispatchEffect = unread
       ? threads.dispatch({
           type: "thread.mark-unread",
           commandId,
@@ -6047,6 +6080,11 @@ export const syncBotReadWatermarkToHostThreads = Effect.fn(
           visitedAt,
         });
     yield* dispatchEffect.pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          lastBotReadSyncByThread.set(threadIdKey, { unread, visitedAt });
+        }),
+      ),
       Effect.ignore,
       Effect.ensuring(Effect.sync(() => void syncingBotReadThreadIds.delete(threadIdKey))),
     );
@@ -6509,22 +6547,26 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
       runState.hostAssistantMessageId = String(msg.id);
       if (runState.completed) return;
       if (msg.text && msg.text !== runState.lastText) {
+        const becameStreaming = runState.status === "queued";
         runState.status = "streaming";
         runState.lastText = msg.text;
-        runState.lastBroadcastAt = Date.now();
-        const visibleText = stripIncompleteQuickCommandBlock(
-          stripIncompleteFormBlock(
-            stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
-          ),
-        );
-        updateAndBroadcast(cp, convId, runState.replyMessageId, {
-          content: visibleText,
-          metadata: {
-            hostMessageId: String(msg.id),
-            status: "streaming",
-            process: runState.tracker.snapshot(),
-          },
-        });
+        const now = Date.now();
+        if (becameStreaming || now - runState.lastBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
+          runState.lastBroadcastAt = now;
+          const visibleText = stripIncompleteQuickCommandBlock(
+            stripIncompleteFormBlock(
+              stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
+            ),
+          );
+          updateAndBroadcast(cp, convId, runState.replyMessageId, {
+            content: visibleText,
+            metadata: {
+              hostMessageId: String(msg.id),
+              status: "streaming",
+              process: runState.tracker.snapshot(),
+            },
+          });
+        }
       }
     }
   },

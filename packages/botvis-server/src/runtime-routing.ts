@@ -99,7 +99,7 @@ export function dispatchConversationMessage(
   assembledContext: AssembledBotContext | null;
   timeline: ConversationMessage[];
 } {
-  const conv = store.inbox.listConversations().find((c) => c.id === conversationId);
+  const conv = store.inbox.getConversation(conversationId);
   if (!conv) throw new NotFoundError(`Conversation "${conversationId}" not found`);
   const hasAttachments = Boolean(input.attachments && input.attachments.length > 0);
   if ((!input.content || !input.content.trim()) && !hasAttachments) {

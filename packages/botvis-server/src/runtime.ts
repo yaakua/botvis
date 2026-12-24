@@ -1107,7 +1107,7 @@ export class BotvisControlPlane {
       readonly targetConversationId?: string | undefined;
     }>;
   } {
-    const conv = this.store.inbox.listConversations().find((c) => c.id === conversationId);
+    const conv = this.store.inbox.getConversation(conversationId);
     if (!conv) throw new NotFoundError(`Conversation "${conversationId}" not found`);
     const message = this.store.inbox.getConversationMessage(messageId);
     if (!message || message.conversationId !== conversationId) {

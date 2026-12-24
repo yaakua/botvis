@@ -188,7 +188,7 @@ function findBotIdForThread(cp: BotvisControlPlane, threadId: string): string | 
         (threadId.startsWith("host-thread:") && (b.tags ?? []).includes(threadId)),
     );
   if (hostBot) return hostBot.id;
-  const matchedConv = cp.store.inbox.listConversations().find((c) => c.id === threadId);
+  const matchedConv = cp.store.inbox.getConversation(threadId);
   return matchedConv?.botId ?? null;
 }
 

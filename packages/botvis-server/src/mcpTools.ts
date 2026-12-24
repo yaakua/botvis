@@ -349,7 +349,7 @@ function inferCallerContextFromThreadId(
     const rest = threadId.slice("botvis:conv:".length);
     const colonIdx = rest.indexOf(":");
     const convId = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
-    const conv = cp.store.inbox.listConversations().find((c) => c.id === convId);
+    const conv = cp.store.inbox.getConversation(convId);
     const proj = conv?.projectId ? cp.store.getProject(conv.projectId) : null;
     return {
       threadId,
