@@ -53,6 +53,8 @@
     "fmt:check": "vp fmt --check",
     "release:botvis": "node scripts/release-botvis-auto.mjs",
     "release:smoke": "node scripts/release-smoke.ts",
+    "vm:verify": "node scripts/vm-verify-and-release.mjs --verify-only",
+    "vm:verify:release": "node scripts/vm-verify-and-release.mjs --release",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/*/dist packages/*/dist .vite-plus apps/*/.vite-plus packages/*/.vite-plus",
     "sync:repos": "node scripts/sync-reference-repos.ts"
   },
