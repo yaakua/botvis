@@ -14,6 +14,13 @@ describe("idle thread memory", () => {
     updateThreadMemoryBudget(null);
     vi.useRealTimers();
   });
+  it("reports rendering pressure even when the device budget stays small", () => {
+    expect(sample(4, 2)).toBe("normal");
+    expect(sample(4, 0.4)).toBe("low");
+    expect(sample(4, 0.55)).toBe("low");
+    expect(sample(4, 0.1)).toBe("critical");
+    expect(sample(4, 2)).toBe("normal");
+  });
   it("shrinks existing caches, respects remounts and expires from the original idle time", () => {
     vi.useFakeTimers();
     const evicted: string[] = [];

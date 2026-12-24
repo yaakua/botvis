@@ -44,8 +44,8 @@ export const MCP_DOMAIN_META: Readonly<Record<McpConnectorDomain, McpDomainMeta>
     domain: "social_content",
     labelEn: "Social & Content",
     labelZh: "社媒与内容",
-    hintEn: "TikTok, Douyin, Xiaohongshu, Instagram, Asset Hub",
-    hintZh: "抖音/小红书/TikTok/IG 数据抓取、内容资产库",
+    hintEn: "TikTok, Douyin, Xiaohongshu, Instagram, Data Hub",
+    hintZh: "抖音/小红书/TikTok/IG 数据抓取、内容数据中心",
   },
   docs_collab: {
     domain: "docs_collab",

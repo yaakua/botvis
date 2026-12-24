@@ -175,6 +175,7 @@ export function isEntryMultiAccountAutoSwitchable(
   entries: ReadonlyArray<ProviderInstanceEntry>,
 ): boolean {
   if (!entry || !isAutoSwitchableDriver(entry.driverKind)) return false;
+  if (entry.relayProvider !== undefined || entry.isCustomEndpoint === true) return false;
   const targetKey = modelPickerGroupKey(entry);
   let count = 0;
   for (const candidate of entries) {

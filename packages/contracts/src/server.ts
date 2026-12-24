@@ -102,7 +102,9 @@ export const ServerProviderModel = Schema.Struct({
   ),
   /** Optional gateway-provided consumption speed or billing rate description (e.g. "≈0.4x"). */
   rateDescription: Schema.optional(TrimmedNonEmptyString),
-  /** Optional relay channel name when distinct from the default route. */
+  /** Some default channels use a bare model slug even when the gateway supplies a route key. */
+  channelRouteKey: Schema.optional(TrimmedNonEmptyString),
+  channelBaseModel: Schema.optional(TrimmedNonEmptyString),
   channelLabel: Schema.optional(TrimmedNonEmptyString),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),

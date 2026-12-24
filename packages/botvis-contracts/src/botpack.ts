@@ -1,8 +1,10 @@
+import type { DataModel, DataBindings } from "./data-hub.ts";
 import type {
   BotCapabilityModelOverrides,
   BotMemoryCategory,
   BotProfile,
   BotStarterPrompt,
+  BotStoreI18n,
   BotTemplateDemoVideo,
   BotTemplateDependency,
   BotTemplateDependencyCheckResult,
@@ -164,6 +166,7 @@ export interface BotPackSecurityAuditSummary {
 }
 
 export interface BotPackManifestV2 {
+  readonly dataModels?: DataModel[] | undefined;
   readonly schemaVersion: 2;
   readonly slug: string;
   readonly name: string;
@@ -187,6 +190,8 @@ export interface BotPackManifestV2 {
   readonly topology?: ReadonlyArray<BotPackTopologyEdge> | undefined;
   readonly migrations?: ReadonlyArray<BotPackMigrationHook> | undefined;
   readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly i18n?: BotStoreI18n | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
   readonly securityAudit?: BotPackSecurityAuditSummary | undefined;
   readonly protectionMode?: BotPackProtectionMode | undefined;
   readonly publisherType?: BotPackPublisherType | undefined;
@@ -286,6 +291,9 @@ export interface BotPackRollbackSnapshotMeta {
 }
 
 export interface BotPackLockRecord {
+  readonly dataBindings?: DataBindings | undefined;
+  readonly dataModels?: DataModel[] | undefined;
+  readonly dataBotId?: string | undefined;
   readonly packInstanceId: string;
   readonly slug: string;
   readonly listingId: string | null;
@@ -314,6 +322,8 @@ export interface BotPackLockRecord {
 }
 
 export interface BotPackInstallInput {
+  readonly dataBindings?: DataBindings | undefined;
+  readonly acceptedDataModels?: DataModel[] | undefined;
   readonly manifest?: BotPackManifestV2 | undefined;
   readonly templateId?: string | undefined;
   readonly cloudSlug?: string | undefined;
@@ -417,6 +427,7 @@ export interface BotPackUpdateApplyInput {
   readonly cloudSlug?: string | undefined;
   readonly resolutions?: ReadonlyArray<BotPackMergeResolutionChoice> | undefined;
   readonly confirmStructuralChanges?: boolean | undefined;
+  readonly acceptedDataModels?: DataModel[] | undefined;
 }
 
 export interface BotPackUpdateApplyResult {
@@ -503,11 +514,18 @@ export interface BotPackSanitizePreviewInput {
   readonly botIds: ReadonlyArray<string>;
   readonly slug?: string | undefined;
   readonly name?: string | undefined;
+  readonly customRoleLabel?: string | undefined;
+  readonly avatar?: string | undefined;
   readonly description?: string | undefined;
   readonly overview?: string | undefined;
   readonly category?: string | undefined;
   readonly version?: string | undefined;
   readonly changelog?: string | undefined;
+  readonly highlights?: ReadonlyArray<string> | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly i18n?: BotStoreI18n | undefined;
+  readonly dependencies?: ReadonlyArray<BotTemplateDependency> | undefined;
   readonly os?: ReadonlyArray<BotPackOsTarget> | undefined;
   readonly includeSchedules?: boolean | undefined;
   readonly includeQuickCommands?: boolean | undefined;

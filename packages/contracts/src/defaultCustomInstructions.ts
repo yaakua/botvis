@@ -2,9 +2,13 @@
 const LEGACY_INSTRUCTIONS_EDITING_RULE =
   "Change these shared instructions only when the user explicitly asks to save, change or remove an instruction or rule. Follow a preference the user states for the current work now; do not save it. If saving it seems useful, you may ask once in a short question, and write nothing until the user says yes. When the user does ask, use instructions_update with a field per topic, not AGENTS.md or memory files; rules for one agent go into that agent's own instructions.";
 
+/** Earlier Botvis memory rule kept so untouched saved defaults upgrade cleanly. */
+const LEGACY_BOTVIS_INSTRUCTIONS_EDITING_RULE =
+  "Change these shared instructions only when the user explicitly asks to edit global Settings -> Instructions (all-chats or task-workflow rules), never for ordinary Bot or project memories. Follow a preference the user states for the current work now; do not save it unasked. When the user asks to remember a preference, habit, or rule in a Bot or project chat, save it to Botvis layered memory with botvis_save_memory (defaulting to the current Bot or project) instead of instructions_update; use instructions_update only when explicitly editing Settings -> Instructions, and put rules for one task agent into that agent's own instructions.";
+
 /** Agents edit global instructions only on explicit request, never for ordinary Bot/project memories. */
 const INSTRUCTIONS_EDITING_RULE =
-  "Change these shared instructions only when the user explicitly asks to edit global Settings -> Instructions (all-chats or task-workflow rules), never for ordinary Bot or project memories. Follow a preference the user states for the current work now; do not save it unasked. When the user asks to remember a preference, habit, or rule in a Bot or project chat, save it to Botvis layered memory with botvis_save_memory (defaulting to the current Bot or project) instead of instructions_update; use instructions_update only when explicitly editing Settings -> Instructions, and put rules for one task agent into that agent's own instructions.";
+  "Change these shared instructions only when the user explicitly asks to edit global Settings -> Instructions (all-chats or task-workflow rules), never for ordinary Bot or project memories. Follow a preference the user states for the current work now; do not save it silently unasked. If saving a preference, rule, or lesson seems useful, call botvis_save_memory with requireConfirmation: true so a Save or Don't save confirmation dialog pops up instead of asking in plain text. When the user explicitly asks to remember something in a Bot or project chat, save it to Botvis layered memory with botvis_save_memory (defaulting to the current Bot or project) instead of instructions_update; use instructions_update only when explicitly editing Settings -> Instructions, and put rules for one task agent into that agent's own instructions.";
 
 const LEGACY_UPCOMPUTER_WORKFLOW_RULE =
   "In UpComputer, work is delegated. When the user describes work in a chat, create a task for a suitable background agent with the task tools (task_context first), unless the user prefers that you do it yourself; a task-agent run does its assigned task itself. Keep talking with the user while agents work.";
@@ -60,6 +64,7 @@ const RETIRED_DEFAULT_LINES: ReadonlyArray<readonly [string, string]> = [
     INSTRUCTIONS_EDITING_RULE,
   ],
   [LEGACY_INSTRUCTIONS_EDITING_RULE, INSTRUCTIONS_EDITING_RULE],
+  [LEGACY_BOTVIS_INSTRUCTIONS_EDITING_RULE, INSTRUCTIONS_EDITING_RULE],
   [
     "- Tell me which harnesses and models you prefer for which work, and I'll create those agents, e.g. GPT-6 Astra high as reviewer, Claude Opus 5.5 high as developer.",
     LEGACY_EXAMPLE_AGENTS_LINE,

@@ -9,8 +9,9 @@ import {
   defineHttpRouteContribution,
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
+import * as ToolLaunch from "../../../apps/server/src/resourceTelemetry/ToolLaunch.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
-import { ValidationError, mapErrorToHttp } from "./errors.ts";
+import { ConflictError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 
 export type BotvisHttpMethod = HttpRouteContribution["method"];
@@ -85,6 +86,7 @@ export interface CoreProjectMetadataSyncInput {
 
 export interface BotvisRequestContext {
   readonly cp: BotvisControlPlane;
+  readonly beforeCommand: (command: string, category?: string) => Promise<void>;
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly params: Readonly<Record<string, string | undefined>>;
   readonly query: URLSearchParams;
@@ -114,7 +116,7 @@ export function defineBotvisRoute(
     const rawBody = shouldReadBody ? yield* request.text.pipe(Effect.orElseSucceed(() => "")) : "";
     const readBody = <T extends Record<string, unknown> = Record<string, unknown>>(): T =>
       parseJsonString<T>(rawBody);
-    const runWithServices = Effect.runPromiseWith(yield* Effect.context<never>());
+    const runWithServices = Effect.runPromiseWith(yield* Effect.context<ToolLaunch.ToolLaunch>());
     const syncCoreProjectMetadata = async (input: CoreProjectMetadataSyncInput): Promise<void> => {
       if (Option.isNone(projectServiceOpt)) return;
       const projectService = projectServiceOpt.value;
@@ -134,9 +136,24 @@ export function defineBotvisRoute(
     };
 
     const outcome = yield* Effect.tryPromise({
-      try: async () =>
+      try: async (signal) =>
         await handler({
           cp,
+          beforeCommand: async (command, category) => {
+            const kind = ToolLaunch.heavyCommand(command, category);
+            if (
+              kind &&
+              !(await runWithServices(
+                Effect.flatMap(ToolLaunch.ToolLaunch, (gate) => gate.admit(kind)),
+                { signal },
+              ))
+            ) {
+              throw new ConflictError(
+                "Memory pressure prevented startup. No command was launched. Retry when memory is available.",
+              );
+            }
+            signal.throwIfAborted();
+          },
           request,
           params,
           query,

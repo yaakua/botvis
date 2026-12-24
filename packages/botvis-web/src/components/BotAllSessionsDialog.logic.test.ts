@@ -597,7 +597,7 @@ describe("buildAllBotSessionsModel", () => {
     expect(pinnedStatus.kind).toBe("unread");
     expect(pinnedStatus.count).toBe(2);
     expect(pinnedStatus.compactLabel).toBe("2 未读");
-    expect(pinnedStatus.fullLabel).toBe("2 条未读 · 1 个处理中");
+    expect(pinnedStatus.fullLabel).toBe("2 条未读 · 1 个运行中");
   });
 
   it("surfaces silent running scheduled runs while processing and hides silent completed runs", () => {

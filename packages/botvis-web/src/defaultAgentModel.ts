@@ -213,7 +213,15 @@ export function pickFirstValidModelWithQuota(
     (entry) => isProviderInstanceHealthy(entry) && entry.models.length > 0,
   );
 
-  for (const entry of healthyEntries) {
+  const isRelayOrCustom = (entry: ProviderInstanceEntry): boolean =>
+    entry.relayProvider !== undefined || entry.isCustomEndpoint === true;
+  const nativeHealthyEntries = healthyEntries.filter((entry) => !isRelayOrCustom(entry));
+  const orderedHealthyEntries = [
+    ...nativeHealthyEntries,
+    ...healthyEntries.filter(isRelayOrCustom),
+  ];
+
+  for (const entry of orderedHealthyEntries) {
     const model = orderedCandidateModels(entry).find(
       (candidate) => getModelQuotaStatus(entry, candidate.slug, now) === "available",
     );
@@ -222,7 +230,7 @@ export function pickFirstValidModelWithQuota(
     }
   }
 
-  for (const entry of healthyEntries) {
+  for (const entry of orderedHealthyEntries) {
     const model = orderedCandidateModels(entry).find(
       (candidate) => getModelQuotaStatus(entry, candidate.slug, now) !== "exhausted",
     );
@@ -231,7 +239,7 @@ export function pickFirstValidModelWithQuota(
     }
   }
 
-  const firstHealthy = healthyEntries[0];
+  const firstHealthy = orderedHealthyEntries[0];
   if (firstHealthy) {
     const model = orderedCandidateModels(firstHealthy)[0] ?? firstHealthy.models[0];
     if (model) {
@@ -299,8 +307,10 @@ function matchProviderEntries(
   if (!normalized) return [];
   return entries.filter((entry) => {
     const instanceId = String(entry.instanceId).toLowerCase();
+    if (instanceId === normalized) return true;
+    if (entry.relayProvider !== undefined || entry.isCustomEndpoint === true) return false;
     const driverKind = String(entry.driverKind).toLowerCase();
-    if (instanceId === normalized || driverKind === normalized) return true;
+    if (driverKind === normalized) return true;
     return normalized === "claude" && String(entry.driverKind) === "claudeAgent";
   });
 }

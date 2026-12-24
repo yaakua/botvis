@@ -2,11 +2,15 @@ import {
   AuthOrchestrationReadScope,
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
+  NonNegativeInt,
   ProviderDriverKind,
   ProviderInstanceId,
+  type GetTokenBalance,
+  type GetTokenChannelStats,
   type ModelSelection,
 } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
+import { Atom } from "effect/reactivity";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -19,9 +23,54 @@ import {
   BOTVIS_ACCOUNT_STATE_PATH,
   BOTVIS_ACCOUNT_WALLET_REFRESH_PATH,
 } from "../../state/botvisAccountBalance";
+import { serverEnvironment } from "../../state/server";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { __resetGetTokenChannelStatsCacheForTests } from "./GetTokenMonitor";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+
+const getTokenMocks = vi.hoisted(() => ({
+  balance: null as
+    | null
+    | (() => Promise<{ readonly _tag: "Success"; readonly value: GetTokenBalance | null }>),
+  channelStats: null as
+    | null
+    | ((input: {
+        readonly instanceId: ProviderInstanceId;
+        readonly forceRefresh?: boolean;
+      }) => Promise<{ readonly _tag: "Success"; readonly value: GetTokenChannelStats | null }>),
+}));
+
+vi.mock(import("../../state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((command: unknown, options: unknown) => {
+      if (command === serverEnvironment.getTokenBalance) {
+        return async (...args: unknown[]) => {
+          if (getTokenMocks.balance) return await getTokenMocks.balance();
+          return await (
+            actual.useAtomCommand(command as never, options as never) as (
+              ...a: unknown[]
+            ) => Promise<unknown>
+          )(...args);
+        };
+      }
+      if (command === serverEnvironment.getTokenChannelStats) {
+        return async (req: {
+          readonly input: {
+            readonly instanceId: ProviderInstanceId;
+            readonly forceRefresh?: boolean;
+          };
+        }) => {
+          if (getTokenMocks.channelStats) return await getTokenMocks.channelStats(req.input);
+          return { _tag: "Success" as const, value: null };
+        };
+      }
+      return actual.useAtomCommand(command as never, options as never);
+    }) as typeof actual.useAtomCommand,
+  };
+});
 
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
@@ -750,4 +799,473 @@ it("displays and refreshes user credits on the Botvis default agent header", asy
 
   await userEvent.click(page.getByRole("button", { name: "Refresh credits" }));
   await expect.element(page.getByText("1,140")).toBeVisible();
+});
+
+it("filters each relay independently and jumps within the deduplicated family", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1024, 720);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const entries = deriveProviderInstanceEntries(
+    [
+      { id: "codex_botvis", models: ["gpt-6", "claude-sonnet"] },
+      { id: "claudeAgent_botvis", models: ["claude-sonnet", "claude-opus"] },
+      {
+        id: "claudeAgent_gettoken",
+        models: ["china/glm-5.4", "global/hy4flash", "china/hy4flash", "claude-opus"],
+      },
+    ].map(({ id, models }) => ({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make(id.startsWith("codex") ? "codex" : "claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: {} })),
+      slashCommands: [],
+      skills: [],
+    })),
+  );
+  const select = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={entries[0]!.instanceId}
+      model="gpt-6"
+      effortColumn={<div />}
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      keybindings={compileResolvedKeybindingsConfig([
+        { key: "mod+1", command: "modelPicker.jump.1", when: "modelPickerOpen" },
+      ])}
+      onInstanceModelChange={select}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(search).toBeVisible();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(page.getByRole("button", { name: /All\s*3/ })).toHaveFocus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(page.getByRole("button", { name: "Botvis", exact: true })).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+  await expect.element(search).toHaveFocus();
+  await page.getByRole("button", { name: /Claude\s*2/ }).click();
+  await expect.element(search).toHaveFocus();
+  await expect.element(page.getByRole("option", { name: /gpt-6/ })).not.toBeInTheDocument();
+  await search.fill("opus");
+  await vi.waitFor(() => expect(page.getByRole("option").elements()).toHaveLength(1));
+  await search.clear();
+  await page.getByRole("button", { name: "GetToken", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: /glm-5/ })).toBeVisible();
+  await page.viewport(390, 760);
+  const family = page.getByRole("combobox", { name: "Model family" });
+  await family.selectOptions("tencent");
+  await vi.waitFor(() => {
+    const picker = family.element().closest("[data-model-picker-content]")!;
+    expect(picker.getBoundingClientRect().width).toBeGreaterThan(340);
+  });
+  await expect.element(page.getByRole("option", { name: /glm-5/ })).not.toBeInTheDocument();
+  await page.viewport(1024, 720);
+  await expect
+    .element(page.getByRole("button", { name: /Hunyuan/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Botvis", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: /Claude\s*2/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "GetToken", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: /Hunyuan\s*1/ })).toBeVisible();
+  await search.fill("hy4");
+  await vi.waitFor(() => expect(page.getByRole("option").elements()).toHaveLength(1));
+  const toggle = page.getByRole("button", { name: /Model channel.*hy4flash/i });
+  await toggle.click();
+  await expect.element(page.getByRole("option", { name: /china/i })).toBeVisible();
+  await toggle.click();
+  await vi.waitFor(() => expect(page.getByRole("option").elements()).toHaveLength(1));
+  await userEvent.keyboard(
+    navigator.platform.startsWith("Mac") ? "{Meta>}1{/Meta}" : "{Control>}1{/Control}",
+  );
+  await vi.waitFor(() =>
+    expect(select).toHaveBeenCalledWith(entries[2]!.instanceId, "global/hy4flash", undefined),
+  );
+});
+
+it("shows 30-minute call monitoring only on GetToken, displays channel stats inline, and sorts by health", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 800);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+
+  __resetGetTokenChannelStatsCacheForTests();
+  const envId = EnvironmentId.make("env-gettoken-monitor");
+  const allowAtom = Atom.make(true);
+  using _balancePerm = vi
+    .spyOn(serverEnvironment.getTokenBalance, "permissionAtom")
+    .mockReturnValue(allowAtom);
+  using _statsPerm = vi
+    .spyOn(serverEnvironment.getTokenChannelStats, "permissionAtom")
+    .mockReturnValue(allowAtom);
+
+  const make30Bins = (okPerMin: number, failLast: number, ttftMs: number) =>
+    Array.from({ length: 30 }, (_, index) => ({
+      success: NonNegativeInt.make(okPerMin),
+      failure: NonNegativeInt.make(index === 29 ? failLast : 0),
+      ttftMsSum: okPerMin * ttftMs,
+      ttftSamples: NonNegativeInt.make(okPerMin),
+    }));
+
+  const generatedAt = "2026-12-24T08:00:00Z";
+  getTokenMocks.balance = async () => ({
+    _tag: "Success" as const,
+    value: { kind: "remaining", remaining: 26.2 },
+  });
+  getTokenMocks.channelStats = async () => ({
+    _tag: "Success" as const,
+    value: {
+      generatedAt,
+      windowStart: "2026-12-24T07:30:00Z",
+      windowEnd: generatedAt,
+      windowSeconds: NonNegativeInt.make(1800),
+      bucketSeconds: NonNegativeInt.make(60),
+      maxAgeSeconds: NonNegativeInt.make(180),
+      source: "channel_monitor",
+      items: [
+        {
+          model: "gpt-6.3-astra",
+          routeKey: "main",
+          routedModel: "main/gpt-6.3-astra",
+          attribution: "exact",
+          bins: make30Bins(2, 1, 920),
+          success: NonNegativeInt.make(60),
+          failure: NonNegativeInt.make(1),
+          successRate: 60 / 61,
+          avgTtftMs: 920,
+          ttftSamples: NonNegativeInt.make(60),
+        },
+        {
+          model: "gpt-6.3-astra",
+          routeKey: "fast",
+          routedModel: "fast/gpt-6.3-astra",
+          attribution: "exact",
+          bins: make30Bins(4, 0, 410),
+          success: NonNegativeInt.make(120),
+          failure: NonNegativeInt.make(0),
+          successRate: 1,
+          avgTtftMs: 410,
+          ttftSamples: NonNegativeInt.make(120),
+        },
+        {
+          model: "gpt-6.2-sol",
+          routeKey: "main",
+          routedModel: "main/gpt-6.2-sol",
+          attribution: "exact",
+          bins: make30Bins(3, 0, 620),
+          success: NonNegativeInt.make(90),
+          failure: NonNegativeInt.make(0),
+          successRate: 1,
+          avgTtftMs: 620,
+          ttftSamples: NonNegativeInt.make(90),
+        },
+      ],
+    },
+  });
+  using _resetMocks = {
+    [Symbol.dispose]: () => {
+      getTokenMocks.balance = null;
+      getTokenMocks.channelStats = null;
+      __resetGetTokenChannelStatsCacheForTests();
+    },
+  };
+
+  const botvisId = ProviderInstanceId.make("codex_botvis");
+  const getTokenId = ProviderInstanceId.make("codex_gettoken");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: botvisId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Botvis",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [{ slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", isCustom: false, capabilities: {} }],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: getTokenId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - GetToken",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://api.clawto.link/v1" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3-Astra",
+          vendor: "openai",
+          channelRouteKey: "main",
+          channelLabel: "Official Direct",
+          rateMultiplier: 1,
+          isCustom: true,
+          capabilities: {},
+        },
+        {
+          slug: "fast/gpt-6.3-astra",
+          name: "GPT-6.3-Astra · Fast Line",
+          vendor: "openai",
+          channelRouteKey: "fast",
+          channelBaseModel: "gpt-6.3-astra",
+          channelLabel: "Fast Line",
+          rateMultiplier: 0.65,
+          isCustom: true,
+          capabilities: {},
+        },
+        {
+          slug: "gpt-6.2-sol",
+          name: "GPT-6.2-Sol",
+          vendor: "openai",
+          channelRouteKey: "main",
+          channelLabel: "Official Direct",
+          rateMultiplier: 1,
+          isCustom: true,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+  const onSelect = vi.fn();
+
+  function Picker() {
+    const [active, setActive] = useState({
+      instanceId: botvisId,
+      model: "gpt-6.3-astra",
+    });
+    return (
+      <ProviderModelPicker
+        environmentId={envId}
+        activeInstanceId={active.instanceId}
+        model={active.model}
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={options}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={(instanceId, model) => {
+          onSelect(instanceId, model);
+          setActive({ instanceId, model });
+        }}
+      />
+    );
+  }
+
+  await using screen = await render(<Picker />);
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  // Botvis official tab must NOT show GetToken monitoring badges.
+  await expect.element(page.getByRole("option", { name: /GPT-6\.3-Astra/ })).toBeVisible();
+  expect(document.querySelector("[data-gettoken-monitor-badges]")).toBeNull();
+
+  // Switch to GetToken tab: monitoring badges and TTFT appear inline without any floating detail popover.
+  await page.getByRole("button", { name: "GetToken", exact: true }).click();
+  await vi.waitFor(() => {
+    expect(document.querySelectorAll("[data-gettoken-monitor-badges]").length).toBe(2);
+  });
+  await expect.element(page.getByText("98.4%")).toBeVisible();
+  await expect.element(page.getByText("920ms")).toBeVisible();
+
+  // Sort by Health puts the 100% GPT-6.2-Sol model ahead of 98.4% GPT-6.3-Astra.
+  await page.getByRole("button", { name: "Sort by 30-minute success rate first" }).click();
+  await vi.waitFor(() => {
+    const names = page
+      .getByRole("listbox")
+      .getByRole("option")
+      .elements()
+      .map((el) => el.textContent ?? "");
+    expect(names[0]).toContain("GPT-6.2-Sol");
+    expect(names[1]).toContain("GPT-6.3-Astra");
+  });
+
+  // Expanding channels shows per-channel monitoring inline, and clicking a channel selects it directly.
+  await page.getByRole("button", { name: /Model channel.*GPT-6\.3-Astra/ }).click();
+  await expect.element(page.getByText("410ms")).toBeVisible();
+  await page.getByRole("option", { name: /Fast Line/ }).click();
+  await vi.waitFor(() => {
+    expect(onSelect).toHaveBeenCalledWith(getTokenId, "fast/gpt-6.3-astra");
+  });
+});
+
+it("scopes model search to the selected agent while keeping cross-agent search on Favorites", async () => {
+  const codexC2 = ProviderInstanceId.make("codex_c2");
+  const codexC3 = ProviderInstanceId.make("codex_c3");
+  const claudeId = ProviderInstanceId.make("claudeAgent");
+  const botvisCodexId = ProviderInstanceId.make("codex_botvis");
+  const getTokenCodexId = ProviderInstanceId.make("codex_gettoken");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: codexC2,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - C2",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "c2@example.com" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        { slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", isCustom: false, capabilities: {} },
+        { slug: "gpt-6.2-astra", name: "GPT-6.2-Astra", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: codexC3,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - C3",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "c3@example.com" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        { slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", isCustom: false, capabilities: {} },
+        { slug: "gpt-6.2-astra", name: "GPT-6.2-Astra", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: claudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", email: "claude@example.com" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        { slug: "claude-opus", name: "Claude Opus", isCustom: false, capabilities: {} },
+        { slug: "claude-astra", name: "Claude Astra Helper", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: botvisCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Botvis",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        { slug: "gpt-6.3-astra", name: "GPT-6.3-Astra", isCustom: false, capabilities: {} },
+        { slug: "claude-sonnet", name: "Claude Sonnet", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: getTokenCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - GetToken",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://api.clawto.link/v1" },
+      checkedAt: "2026-12-24T08:00:00Z",
+      models: [
+        {
+          slug: "fast/gpt-6.3-astra",
+          name: "GPT-6.3-Astra · Fast Line",
+          channelRouteKey: "fast",
+          channelBaseModel: "gpt-6.3-astra",
+          channelLabel: "Fast Line",
+          isCustom: true,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codexC2}
+      model="gpt-6.3-astra"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await search.fill("astra");
+
+  const modelOptions = page.getByRole("listbox").getByRole("option");
+
+  // Searching while on Codex (C2) must stay scoped to Codex C2 only: no C3 duplicates, no Claude, no Botvis.
+  await vi.waitFor(() => expect(modelOptions.elements()).toHaveLength(2));
+  expect(document.querySelector("[data-model-picker-sidebar]")).not.toBeNull();
+  expect(document.querySelector("[data-model-picker-account-switcher]")).not.toBeNull();
+  expect(document.querySelector("[data-model-source-label]")).toBeNull();
+  await expect
+    .element(modelOptions.filter({ hasText: "Claude Astra Helper" }))
+    .not.toBeInTheDocument();
+
+  // Switching to Botvis and searching stays scoped to Botvis and keeps its header and sidebar visible.
+  await page.getByRole("button", { name: "Botvis", exact: true }).click();
+  await search.fill("astra");
+  await vi.waitFor(() => expect(modelOptions.elements()).toHaveLength(1));
+  expect(document.querySelector("[data-model-picker-sidebar]")).not.toBeNull();
+  expect(document.querySelector('[data-model-picker-relay-header="botvis"]')).not.toBeNull();
+  expect(document.querySelector("[data-model-source-label]")).toBeNull();
+
+  // Switching to Favorites allows searching across all agents and shows agent/provider/channel subtitles under each model.
+  await page.getByRole("button", { name: "Favorites", exact: true }).click();
+  await search.fill("astra");
+  await vi.waitFor(() => expect(modelOptions.elements()).toHaveLength(7));
+  expect(document.querySelector("[data-model-picker-sidebar]")).not.toBeNull();
+  const sourceLabels = Array.from(
+    document.querySelectorAll("[data-model-source-label]"),
+    (element) => element.textContent,
+  );
+  expect(sourceLabels).toContain("Codex · C2");
+  expect(sourceLabels).toContain("Codex · C3");
+  expect(sourceLabels).toContain("Botvis · Codex");
+  expect(sourceLabels).toContain("GetToken · Codex · Fast Line");
+  expect(sourceLabels).toContain("Claude");
+
+  // Cross-agent global search also matches by channel / provider name.
+  await search.fill("fast astra");
+  await vi.waitFor(() => expect(modelOptions.elements()).toHaveLength(1));
+  await expect
+    .element(page.getByText("GetToken · Codex · Fast Line", { exact: true }))
+    .toBeVisible();
 });

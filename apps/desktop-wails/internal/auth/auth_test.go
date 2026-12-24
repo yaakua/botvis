@@ -374,4 +374,28 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 	if got := doReq("GET", "/api/assets/", nil, ""); got != http.StatusUnauthorized {
 		t.Fatalf("GET /api/assets/ without token must remain 401, got %d", got)
 	}
+
+	// Browser media elements (<img>/<video>/<audio>/<iframe>/<a download>) authenticate against
+	// Botvis asset content & asset-hub media endpoints via read-only GET/HEAD query tokens.
+	if got := doReq("GET", "/api/extensions/botvis.core/assets/asset_1/content?token="+bootTok, nil, ""); got != http.StatusOK {
+		t.Fatalf("GET assets content with bootstrap query token: got %d, want 200", got)
+	}
+	if got := doReq("HEAD", "/api/extensions/botvis.core/assets/asset_1/content?token="+tokRO, nil, ""); got != http.StatusOK {
+		t.Fatalf("HEAD assets content with readonly query token: got %d, want 200", got)
+	}
+	if got := doReq("GET", "/api/extensions/botvis.core/asset-hub/media/2026/12/clip.mp4?token="+bootTok, nil, ""); got != http.StatusOK {
+		t.Fatalf("GET asset-hub media with bootstrap query token: got %d, want 200", got)
+	}
+	if got := doReq("GET", "/api/extensions/botvis.core/assets/asset_1/content", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("GET assets content without token must remain 401, got %d", got)
+	}
+	if got := doReq("POST", "/api/extensions/botvis.core/assets/asset_1/content?token="+bootTok, nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("POST assets content with query token must remain 401, got %d", got)
+	}
+	if got := doReq("GET", "/api/extensions/botvis.core/assets/asset_1/content?token=bad-token", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("GET assets content with invalid query token must remain 401, got %d", got)
+	}
+	if got := doReq("GET", "/api/extensions/botvis.core/tasks?token="+bootTok, nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("GET non-media route with query token must remain 401, got %d", got)
+	}
 }

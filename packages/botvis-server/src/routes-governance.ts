@@ -517,6 +517,9 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         editedContent?: string;
         editedSummary?: string;
         editedSkillName?: string;
+        editedCategory?: BotMemoryCategory;
+        editedTargetScope?: MemoryProposalTargetScope;
+        editedTargetProjectId?: string | null;
       }>();
       if (body.decision !== "accept" && body.decision !== "reject" && body.decision !== "edit") {
         throw new ValidationError("Field 'decision' must be 'accept', 'reject', or 'edit'");
@@ -528,8 +531,19 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           editedContent: body.editedContent,
           editedSummary: body.editedSummary,
           editedSkillName: body.editedSkillName,
+          editedCategory: body.editedCategory,
+          editedTargetScope: body.editedTargetScope,
+          editedTargetProjectId: body.editedTargetProjectId,
         });
+        if (res.memory) {
+          ctx.cp.publishDomainEvent("memory", res.memory.id, "memory.saved", {
+            memory: res.memory,
+          });
+        }
         if (res.skill) ctx.cp.assetMirror.writeSkill(res.skill);
+        ctx.cp.publishDomainEvent("memory_proposal", proposalId, "memory_proposal.resolved", {
+          proposal: res.proposal,
+        });
         return {
           body: res,
           status: 200,

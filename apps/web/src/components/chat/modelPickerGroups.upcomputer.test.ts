@@ -5,6 +5,7 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   formatAccountSecondaryLabel,
   formatAccountShortLabel,
+  formatModelPickerSourceLabel,
   groupModelPickerInstances,
   resolveAutoSwitchAccountInstance,
   resolveGroupSelectedInstance,
@@ -450,5 +451,100 @@ describe("groupModelPickerInstances", () => {
         hasEnvironment: true,
       }),
     ).toBeNull();
+  });
+
+  it("formats agent, account, relay, custom endpoint, and channel source labels for cross-agent views", () => {
+    const entries = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex_c2",
+        displayName: "Codex - C2",
+        auth: { status: "authenticated", email: "c2@example.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_c3",
+        displayName: "Codex - C3",
+        auth: { status: "authenticated", email: "c3@example.com" },
+      }),
+      makeSnapshot({
+        instanceId: "claudeAgent",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude",
+        auth: { status: "authenticated", email: "claude@example.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_botvis",
+        displayName: "Codex - Botvis 官方默认",
+        auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_gettoken",
+        displayName: "Codex - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link/v1" },
+      }),
+      makeSnapshot({
+        instanceId: "claudeAgent_gettoken",
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link/v1" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_my_proxy",
+        displayName: "My Relay",
+        auth: { status: "authenticated", endpoint: "https://llm.example.com/v1" },
+      }),
+      makeSnapshot({
+        instanceId: "opencode",
+        driver: ProviderDriverKind.make("opencode"),
+        displayName: "OpenCode",
+      }),
+    ]);
+
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[0]!,
+        hasMultipleAccountsInGroup: true,
+      }),
+    ).toBe("Codex · C2");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[2]!,
+        hasMultipleAccountsInGroup: false,
+      }),
+    ).toBe("Claude");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[3]!,
+        hasMultipleAccountsInGroup: false,
+      }),
+    ).toBe("Botvis · Codex");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[4]!,
+        hasMultipleAccountsInGroup: false,
+        channelLabel: "Fast Line",
+        channelRouteKey: "fast",
+        slug: "fast/gpt-6.3-astra",
+      }),
+    ).toBe("GetToken · Codex · Fast Line");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[5]!,
+        hasMultipleAccountsInGroup: false,
+        slug: "china/glm-5.4",
+      }),
+    ).toBe("GetToken · Claude · china");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[6]!,
+        hasMultipleAccountsInGroup: false,
+      }),
+    ).toBe("My Relay · Codex");
+    expect(
+      formatModelPickerSourceLabel({
+        entry: entries[7]!,
+        hasMultipleAccountsInGroup: false,
+        subProvider: "Anthropic",
+      }),
+    ).toBe("OpenCode · Anthropic");
   });
 });

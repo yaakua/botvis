@@ -32,6 +32,7 @@ function SettingsProvidersRoute() {
   const activeView = resolveProviderSettingsView({
     view: target.view,
     driver: target.driver,
+    relay: target.relay,
     instanceId: target.instanceId,
     section: target.section,
   });
@@ -43,6 +44,7 @@ function SettingsProvidersRoute() {
         const {
           view: _view,
           driver: _driver,
+          relay: _relay,
           instanceId: _instanceId,
           section: _section,
           ...rest
@@ -53,10 +55,13 @@ function SettingsProvidersRoute() {
             : next.kind === "import" || next.kind === "instance"
               ? next.driver
               : undefined;
+        const nextRelay =
+          next.kind === "relay" ? next.relay : next.kind === "instance" ? next.relay : undefined;
         return {
           ...rest,
           ...(next.kind === "import" ? { view: "import" as const } : {}),
           ...(nextDriver !== undefined ? { driver: nextDriver } : {}),
+          ...(nextRelay !== undefined ? { relay: nextRelay } : {}),
           ...(next.kind === "instance" ? { instanceId: next.instanceId } : {}),
           ...(next.kind === "instance" && next.section !== undefined
             ? { section: next.section }

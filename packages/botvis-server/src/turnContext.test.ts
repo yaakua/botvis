@@ -219,6 +219,73 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect(other.update ?? "").not.toContain("Fleet requested");
           }
 
+          // /publish-bot and Chinese alias /上架 trigger built-in Bot Store publish workflow targeting this Bot
+          for (const cmd of ["/publish-bot", "/上架"]) {
+            const publishRes = yield* resolveBotvisTurnContext(
+              cp,
+              makeTurnInput({
+                threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+                projectId: ProjectId.make("botvis-chat-project"),
+                messageId: MessageId.make("user-publish-" + cmd.length),
+                text: cmd,
+                deliveredMarker: first.marker,
+              }),
+            );
+            expect(publishRes.update).toContain(
+              "[Botvis Bot Store Publish Command (/publish-bot)]",
+            );
+            expect(publishRes.update).toContain(`botId: ${bot.id}`);
+            expect(publishRes.update).toContain("botvis_store_publish_guide");
+            expect(publishRes.update).toContain("botvis_store_submit");
+          }
+
+          // /update-bot, /更新, and /发新版 resolve linked cloudSlug when this Bot was previously published
+          cp.store.setMeta(
+            "botvis.bot_store.links.v1",
+            JSON.stringify([
+              {
+                botId: bot.id,
+                role: "published",
+                listingId: "listing_ops_1",
+                slug: "ops-cloud-bot",
+                version: "1.2.0",
+                syncedAt: "2026-12-24T00:00:00.000Z",
+              },
+            ]),
+          );
+          for (const cmd of ["/update-bot", "/更新", "/发新版 补充安全规则"]) {
+            const updateRes = yield* resolveBotvisTurnContext(
+              cp,
+              makeTurnInput({
+                threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+                projectId: ProjectId.make("botvis-chat-project"),
+                messageId: MessageId.make("user-update-" + cmd.length),
+                text: cmd,
+                deliveredMarker: first.marker,
+              }),
+            );
+            expect(updateRes.update).toContain(
+              "[Botvis Bot Store Auto-Update Command (/update-bot)]",
+            );
+            expect(updateRes.update).toContain('cloudSlug: "ops-cloud-bot"');
+            expect(updateRes.update).toContain("botvis_store_inspect_bot");
+          }
+
+          // Unrelated slash commands do not trigger Bot Store publish/update workflows
+          for (const cmd of ["/publish-draft", "/update-deps"]) {
+            const unrelated = yield* resolveBotvisTurnContext(
+              cp,
+              makeTurnInput({
+                threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+                projectId: ProjectId.make("botvis-chat-project"),
+                messageId: MessageId.make("user-unrelated-" + cmd.slice(1)),
+                text: cmd,
+                deliveredMarker: first.marker,
+              }),
+            );
+            expect(unrelated.update ?? "").not.toContain("Botvis Bot Store");
+          }
+
           // Changing @Project hint emits dynamic delta without repeating [Role: ...]
           const third = yield* resolveBotvisTurnContext(
             cp,
@@ -677,6 +744,38 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(fleet.update).toContain("botvis_swarm");
           expect(fleet.update).toContain("omit projectId");
           expect(fleet.update).not.toContain("botvis_list_projects");
+
+          // Project View also supports /publish-bot and /update-bot slash commands
+          const projPublish = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: externalProjectId,
+              messageId: MessageId.make("proj-publish-bot"),
+              text: "/publish-bot",
+              deliveredMarker: first.marker,
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(projPublish.update).toContain("[Botvis Bot Store Publish Command (/publish-bot)]");
+          expect(projPublish.update).toContain("botvis_store_status");
+
+          const projUpdate = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: externalProjectId,
+              messageId: MessageId.make("proj-update-bot"),
+              text: "/update-bot ops-cloud-bot",
+              deliveredMarker: first.marker,
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(projUpdate.update).toContain(
+            "[Botvis Bot Store Auto-Update Command (/update-bot)]",
+          );
 
           // Mentioning an enabled Bot injects [Mentioned Bot Context] so the active agent decides whether to sync/delegate
           const seoBot = cp.createBot({

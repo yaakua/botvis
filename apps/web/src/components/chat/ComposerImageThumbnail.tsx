@@ -49,7 +49,12 @@ export const ComposerImageThumbnail = memo(function ComposerImageThumbnail({
         image.src = thumbnail;
         try {
           await image.decode();
-          if (!disposed) setPreview({ file, src: thumbnail });
+          if (disposed) return;
+          setPreview({ file, src: thumbnail });
+          if (localUrl) {
+            URL.revokeObjectURL(localUrl);
+            localUrl = undefined;
+          }
         } catch {
           // Keep the local preview if the thumbnail cannot be decoded.
         }

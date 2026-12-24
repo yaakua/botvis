@@ -48,7 +48,7 @@ export const BOTVIS_WEB_FEATURE_META = {
     },
     {
       id: "botvis.asset-hub",
-      label: "Asset Hub",
+      label: "Data Hub",
       path: "/settings/botvis-asset-hub" as const,
       order: 54,
     },

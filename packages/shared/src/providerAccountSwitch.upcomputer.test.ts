@@ -174,6 +174,140 @@ describe("selectAutoSwitchSiblingAccount", () => {
       }),
     ).toBeNull();
   });
+
+  it("never auto-switches between native accounts and Botvis/GetToken relays or custom endpoints", () => {
+    const nativeExhausted = makeProvider({
+      instanceId: "codex_c5",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "5h",
+            usedPercent: 100,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const nativeLowQuota = makeProvider({
+      instanceId: "codex_c2",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "5h",
+            usedPercent: 70,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+        ],
+      },
+    });
+    const botvisRelay = makeProvider({
+      instanceId: "codex_botvis",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        endpoint: "https://tokenapi.youidian.com",
+      },
+    });
+    const botvisOfficial = makeProvider({
+      instanceId: "codex_botvis_official",
+      auth: { status: "authenticated" },
+    });
+    const gettokenRelay = makeProvider({
+      instanceId: "codex_gettoken",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        endpoint: "https://api.clawto.link",
+      },
+    });
+    const customProxy = makeProvider({
+      instanceId: "codex_custom_proxy",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        endpoint: "https://proxy.example.com",
+      },
+    });
+
+    // Native C5 must switch to native C2 even though relays/custom endpoints have unknown (50%) quota.
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: nativeExhausted.instanceId,
+        model: "gpt-5.4",
+        providers: [
+          nativeExhausted,
+          botvisRelay,
+          botvisOfficial,
+          gettokenRelay,
+          customProxy,
+          nativeLowQuota,
+        ],
+        now: NOW,
+      })?.instanceId,
+    ).toBe(nativeLowQuota.instanceId);
+
+    // When no other native account exists, must NOT switch to Botvis/GetToken/custom endpoints.
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: nativeExhausted.instanceId,
+        model: "gpt-5.4",
+        providers: [nativeExhausted, botvisRelay, botvisOfficial, gettokenRelay, customProxy],
+        now: NOW,
+      }),
+    ).toBeNull();
+
+    // Also catches custom instance IDs configured with relayProvider/apiBaseUrl in settings.
+    const customBotvisId = makeProvider({
+      instanceId: "codex_my_relay",
+      auth: { status: "authenticated" },
+    });
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: nativeExhausted.instanceId,
+        model: "gpt-5.4",
+        providers: [nativeExhausted, customBotvisId],
+        now: NOW,
+        settings: {
+          providerInstances: {
+            [customBotvisId.instanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              config: { relayProvider: "botvis" },
+            },
+          },
+          projectSettingsOverrides: {},
+        },
+      }),
+    ).toBeNull();
+
+    // Relays/custom endpoints do not count as sibling accounts of native drivers or each other.
+    expect(
+      hasOtherSameDriverProviderAccounts({
+        currentInstanceId: nativeExhausted.instanceId,
+        providers: [nativeExhausted, botvisRelay, botvisOfficial, gettokenRelay, customProxy],
+      }),
+    ).toBe(false);
+    expect(
+      hasOtherSameDriverProviderAccounts({
+        currentInstanceId: botvisRelay.instanceId,
+        providers: [nativeExhausted, botvisRelay, botvisOfficial, nativeLowQuota],
+      }),
+    ).toBe(false);
+    expect(
+      selectAutoSwitchSiblingAccount({
+        currentInstanceId: botvisRelay.instanceId,
+        model: "gpt-5.4",
+        providers: [nativeLowQuota, botvisRelay, botvisOfficial],
+        now: NOW,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe("summarizeProviderAccountQuota", () => {

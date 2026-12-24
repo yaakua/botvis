@@ -7,6 +7,7 @@ export type ModelVendorKey =
   | "zhipu"
   | "qwen"
   | "moonshot"
+  | "tencent"
   | "xai"
   | "meta"
   | "mistral"
@@ -22,6 +23,7 @@ export const MODEL_VENDOR_LABELS: Readonly<Record<ModelVendorKey, string>> = {
   zhipu: "Zhipu GLM",
   qwen: "Qwen",
   moonshot: "Moonshot",
+  tencent: "Tencent Hunyuan",
   xai: "xAI",
   meta: "Meta",
   mistral: "Mistral",
@@ -43,6 +45,7 @@ function matchVendorByToken(value: string): ModelVendorKey | null {
   if (/^(?:glm|chatglm|zhipu|cogview|bigmodel)/.test(value)) return "zhipu";
   if (/^(?:qwen|qwq|qvq|tongyi|dashscope|alibaba)/.test(value)) return "qwen";
   if (/^(?:kimi|moonshot)/.test(value)) return "moonshot";
+  if (/^(?:hy[-_.]?\d|hunyuan|tencent)/.test(value)) return "tencent";
   if (/^(?:grok|xai|x-ai)/.test(value)) return "xai";
   if (/^(?:llama|meta)/.test(value)) return "meta";
   if (/^(?:mistral|mixtral|codestral|pixtral|ministral)/.test(value)) return "mistral";

@@ -27,7 +27,10 @@ import {
   selectRecentTimelineWindow,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
-import { encodeThreadHistoryCursorBeforeRow } from "@t3tools/shared/threadHistoryCursor";
+import {
+  encodeThreadHistoryCursorBeforeRow,
+  encodeWorkHistoryCursorThroughRow,
+} from "@t3tools/shared/threadHistoryCursor";
 
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
@@ -183,6 +186,28 @@ function makeProjection(visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) {
 }
 
 describe("threadHistoryPaging", () => {
+  it("accepts a live client work cursor including the last successful command", () => {
+    const items = Array.from({ length: 110 }, (_, i) => {
+      const row = makeRow(i);
+      return { ...row, item: { ...row.item, runId: RUN, runStatus: "running" } };
+    });
+    const last = items[99]!;
+    const page = selectDeferredWorkPage({
+      items,
+      throughEntryId: items[0]!.sourceItemId,
+      snapshotSequence: 12,
+      cursor: encodeWorkHistoryCursorThroughRow({ ...last, position: last.item.ordinal }),
+    });
+    const earlier = selectDeferredWorkPage({
+      items,
+      throughEntryId: items[0]!.sourceItemId,
+      snapshotSequence: 12,
+      cursor: page.nextCursor!,
+    });
+    expect([...earlier.items, ...page.items].map((r) => r.sourceItemId)).toEqual(
+      items.slice(0, 100).map((r) => r.sourceItemId),
+    );
+  });
   it("defers completed work above 150 items and keeps conversation and persistent rows", () => {
     const work = Array.from({ length: 151 }, (_, index) => {
       const row = makeRow(index);

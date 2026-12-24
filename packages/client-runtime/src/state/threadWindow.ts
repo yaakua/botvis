@@ -4,7 +4,10 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { encodeThreadHistoryCursorBeforeRow } from "@t3tools/shared/threadHistoryCursor";
+import {
+  encodeThreadHistoryCursorBeforeRow,
+  encodeWorkHistoryCursorThroughRow,
+} from "@t3tools/shared/threadHistoryCursor";
 
 import type { ThreadHistoryMeta } from "./threadHistoryMerge.ts";
 
@@ -240,5 +243,89 @@ export function trimThreadWindow(
         history.latestLocalTurnOrdinal ??
         keptItems.reduce((latest, item) => Math.max(latest, item.ordinal), cutOrdinal),
     },
+  };
+}
+
+// Use the same inclusive work cursors as server-folded snapshots. Freeze each page once:
+// a load may already be in flight when another batch arrives. Leave recent work inline.
+const WORK_PAGE_SIZE = 100;
+const RECENT_WORK = 80;
+
+export function pageLiveWork(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  const rows = projection.visibleTurnItems;
+  if (rows.length < WORK_PAGE_SIZE + RECENT_WORK) return projection;
+  // Match the attempt join in ProjectionStore. Individual tools have distinct node IDs.
+  const roots = new Map(projection.nodes.map((node) => [node.id, node.rootNodeId]));
+  const root = (item: OrchestrationV2TurnItem) =>
+    item.nodeId === null ? null : (roots.get(item.nodeId) ?? item.nodeId);
+  const groups = new Map<string, OrchestrationV2ProjectedTurnItem[]>();
+  const anchors = new Map<string, OrchestrationV2TurnItem>();
+  const omitted = new Set<string>();
+  for (const row of rows) {
+    const item = row.item;
+    if (
+      row.visibility !== "local" ||
+      row.sourceThreadId !== projection.thread.id ||
+      item.runId === null
+    )
+      continue;
+    // Never span steers, already paged ranges, or different execution attempts.
+    if (item.type === "user_message" || item.deferredWork) {
+      groups.delete(item.runId);
+      continue;
+    }
+    // Dynamic tools may carry persistent cards that the work endpoint excludes.
+    if (
+      item.status !== "completed" ||
+      !(
+        item.type === "command_execution" ||
+        item.type === "file_search" ||
+        item.type === "web_search" ||
+        item.type === "reasoning" ||
+        item.type === "file_change"
+      )
+    )
+      continue;
+    if (item.type === "command_execution" && item.exitCode != null && item.exitCode !== 0) continue;
+    let group = groups.get(item.runId);
+    const previous = group?.at(-1);
+    if (
+      !group ||
+      !previous ||
+      root(previous.item) !== root(item) ||
+      previous.item.ordinal >= item.ordinal
+    ) {
+      group = [];
+      groups.set(item.runId, group);
+    }
+    group.push(row);
+    if (group.length < WORK_PAGE_SIZE + RECENT_WORK) continue;
+    const page = group.splice(0, WORK_PAGE_SIZE);
+    const first = page[0]!;
+    const last = page.at(-1)!;
+    anchors.set(first.item.id, {
+      ...first.item,
+      deferredWork: {
+        cursor: encodeWorkHistoryCursorThroughRow({ ...last, position: last.item.ordinal }),
+        itemCount: page.length,
+        lastOrdinal: last.item.ordinal,
+      },
+    });
+    for (let i = 1; i < page.length; i++) omitted.add(page[i]!.item.id);
+  }
+  if (anchors.size === 0) return projection;
+  return {
+    ...projection,
+    turnItems: projection.turnItems
+      .filter((item) => !omitted.has(item.id))
+      .map((item) => anchors.get(item.id) ?? item),
+    visibleTurnItems: rows
+      .filter((row) => !omitted.has(row.item.id))
+      .map((row, position) => {
+        const item = anchors.get(row.item.id) ?? row.item;
+        return row.position === position && item === row.item ? row : { ...row, position, item };
+      }),
   };
 }

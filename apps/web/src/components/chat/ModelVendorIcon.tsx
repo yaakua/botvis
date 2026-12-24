@@ -99,6 +99,15 @@ export const ModelVendorIcon = memo(function ModelVendorIcon(props: {
     );
   }
 
+  if (vendor === "tencent") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" className={cn("size-4 shrink-0", className)} aria-hidden>
+        <path d="M3 12a9 9 0 0 1 18 0c-1.5-4-6.5-4-9 0s-7.5 4-9 0Z" fill="#2885FF" />
+        <path d="M21 12a9 9 0 0 1-18 0c1.5 4 6.5 4 9 0s7.5-4 9 0Z" fill="#00BBBD" />
+      </svg>
+    );
+  }
+
   if (vendor === "xai") {
     return (
       <svg

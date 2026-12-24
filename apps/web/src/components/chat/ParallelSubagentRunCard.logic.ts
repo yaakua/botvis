@@ -49,6 +49,7 @@ export interface ParallelBranchModel {
   readonly modelLabel?: string | undefined;
   readonly targetLabel?: string | undefined;
   readonly targetKind?: "bot" | "project" | undefined;
+  readonly badgeLabel?: string | undefined;
   readonly botContext?: ParallelBranchBotContext | undefined;
   readonly status: OrchestrationV2TurnItemStatus;
   readonly startedAt: DateTime.Utc | string | null;
@@ -61,6 +62,8 @@ export interface ParallelBranchModel {
   readonly swarm?: OrchestrationV2Subagent["swarm"] | undefined;
   readonly workflow?: OrchestrationV2Subagent["workflow"] | undefined;
   readonly onOpen?: (() => void) | undefined;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopping?: boolean | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly retrying?: boolean | undefined;
 }
@@ -94,6 +97,7 @@ export interface ParallelRunSummary {
   readonly totalActions: number;
   readonly totalTokens: number;
   readonly isActive: boolean;
+  readonly fleetBatchId: string | null;
   readonly fleetGoal: string | null;
   readonly fleetQueuedCount: number;
   readonly hasFleet: boolean;
@@ -238,6 +242,7 @@ export function summarizeParallelRun(
   let approvalCount = 0;
   let totalActions = 0;
   let totalTokens = 0;
+  let fleetBatchId: string | null = null;
   let fleetGoal: string | null = null;
   let fleetCount = 0;
   let hasFleet = false;
@@ -252,6 +257,7 @@ export function summarizeParallelRun(
     totalTokens += item.tokenCount;
     if (item.branch.swarm) {
       hasFleet = true;
+      if (fleetBatchId === null) fleetBatchId = item.branch.swarm.id;
       if (fleetGoal === null) fleetGoal = item.branch.swarm.goal;
       fleetCount = Math.max(fleetCount, item.branch.swarm.count);
     }
@@ -282,6 +288,7 @@ export function summarizeParallelRun(
     totalActions,
     totalTokens,
     isActive: activeCount > 0,
+    fleetBatchId,
     fleetGoal,
     fleetQueuedCount,
     hasFleet,

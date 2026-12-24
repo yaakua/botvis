@@ -83,7 +83,7 @@ export async function saveToBotvisAsset(input: SaveToBotvisAssetInput): Promise<
   }
   const parsed = (await response.json()) as { asset?: { id: string; title: string } };
   if (!parsed.asset?.id) {
-    throw new Error("Unexpected response from Asset Center");
+    throw new Error("Unexpected response from Data Hub");
   }
   return parsed.asset;
 }

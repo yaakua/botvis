@@ -5,20 +5,14 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import {
-  NetworkIcon,
-  CheckCircle2Icon,
-  ClockIcon,
-  Loader2Icon,
-  PanelRightOpenIcon,
-} from "lucide-react";
+import { CheckCircle2Icon, ClockIcon, Loader2Icon, PanelRightOpenIcon } from "lucide-react";
 import { useEffect } from "react";
 
 import { cn } from "~/lib/utils";
 import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import { Button } from "../ui/button";
 import { useQuietThreadProjection } from "../../state/entities";
-import { swarmBatches, swarmColors, swarmLabels } from "./fleet";
+import { swarmBatches } from "./fleet";
 import { hasActiveSwarmMembers, useSwarmState } from "./useSwarmState";
 
 export function SwarmStatusBanner(props: {
@@ -107,7 +101,6 @@ export function ThreadSwarmStatusBar(props: {
   readonly enabled: boolean;
 }) {
   const { environmentId, threadId, threadRef, enabled } = props;
-  const gt = useGT();
   const tasks = useQuietThreadProjection(threadRef)?.projection.subagents;
   const batch = tasks ? swarmBatches(tasks)[0] : undefined;
   const activePanel = useRightPanelStore((state) =>
@@ -146,27 +139,9 @@ export function ThreadSwarmStatusBar(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [swarm, batch, threadRef, boardKind]);
 
-  if (batch && boardKind === "fleet") {
-    return (
-      <button
-        type="button"
-        onClick={onToggleBoard}
-        aria-expanded={boardOpen}
-        className="mx-auto mb-2 flex w-full max-w-3xl items-center gap-2 rounded-xl border border-update/25 bg-linear-to-r from-update/10 to-info/5 px-3 py-2 text-xs hover:border-update/60"
-      >
-        <NetworkIcon className="size-4 shrink-0 text-update" />
-        <span className="shrink-0 font-medium">{gt("Fleet Board")}</span>
-        <span className="min-w-0 flex-1 truncate text-left text-muted-foreground">
-          {batch.goal}
-        </span>
-        <span className={cn("shrink-0 tabular-nums", swarmColors[batch.phase])}>
-          {swarmLabels(gt)[batch.phase]} · {batch.done}/{batch.count}
-          {batch.queued > 0 ? ` · ${gt("{count} queued", { count: batch.queued })}` : ""}
-        </span>
-        <PanelRightOpenIcon className="size-3.5 shrink-0" />
-      </button>
-    );
-  }
+  // Fleet batches already render inline as ParallelSubagentRunCard in the timeline and are
+  // accessible from the right activity rail and Alt+S; avoid duplicating a composer banner.
+  if (boardKind === "fleet") return null;
 
   if (!swarm || (!hasActiveSwarmMembers(swarm) && !boardOpen)) return null;
   return <SwarmStatusBanner swarm={swarm} boardOpen={boardOpen} onToggleBoard={onToggleBoard} />;

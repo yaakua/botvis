@@ -9,12 +9,29 @@ export function encodeThreadHistoryCursorBeforeRow(row: {
   readonly sourceItemId: string;
   readonly position: number;
 }): string {
+  return encodeClientCursor(row, false);
+}
+
+/** The server's work page includes its last item, unlike an earlier-turn page. */
+export function encodeWorkHistoryCursorThroughRow(row: {
+  readonly sourceThreadId: string;
+  readonly sourceItemId: string;
+  readonly position: number;
+}): string {
+  return encodeClientCursor(row, true);
+}
+
+function encodeClientCursor(
+  row: { sourceThreadId: string; sourceItemId: string; position: number },
+  inclusive: boolean,
+) {
   const json = JSON.stringify({
     v: 1,
     seq: 0,
     st: row.sourceThreadId,
     si: row.sourceItemId,
     p: row.position,
+    ...(inclusive ? { inclusive: true } : {}),
   });
   let binary = "";
   for (const byte of new TextEncoder().encode(json)) binary += String.fromCharCode(byte);

@@ -80,6 +80,11 @@ import { BotConnectorGapBanner } from "./BotConnectorGapBanner.tsx";
 import { aggregateThreadChangedFiles } from "./BotChatChangedFilesDrawer.logic.ts";
 import { isThreadStatusRunning } from "./botLiveStatus.logic.ts";
 import { BotProjectActionDialog } from "./BotProjectActionDialog.tsx";
+import {
+  BotSystemOnboardingCard,
+  buildManagedSystemOnboardingPrompt,
+  buildOneOffScriptOnboardingPrompt,
+} from "./BotSystemOnboardingCard.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
 import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
@@ -187,6 +192,9 @@ export function BotvisBotChatView({
     Record<string, BotUiSurfaceMode>
   >({});
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  const systemOnboardingScopeKey = `${activeBot.id}:${effectiveConversationId ?? "draft"}`;
+  const [systemOnboardingOpenKey, setSystemOnboardingOpenKey] = useState<string | null>(null);
+  const systemOnboardingOpen = systemOnboardingOpenKey === systemOnboardingScopeKey;
 
   const loadBotSystems = useCallback(async () => {
     try {
@@ -805,8 +813,22 @@ export function BotvisBotChatView({
             </p>
           </div>
         </div>
-        {effectiveStarterPrompts.length > 0 ? (
-          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-wrap items-center justify-center gap-2 pt-2 pb-3">
+        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2.5 pt-2 pb-3">
+          {systemOnboardingOpen ? (
+            <BotSystemOnboardingCard
+              submitMode="prefill"
+              onClose={() => setSystemOnboardingOpenKey(null)}
+              onSelectManagedSystem={() => {
+                setSystemOnboardingOpenKey(null);
+                applyStarterPrompt(buildManagedSystemOnboardingPrompt(t));
+              }}
+              onSelectOneOffScript={() => {
+                setSystemOnboardingOpenKey(null);
+                applyStarterPrompt(buildOneOffScriptOnboardingPrompt(t));
+              }}
+            />
+          ) : null}
+          <div className="flex flex-wrap items-center justify-center gap-2">
             {effectiveStarterPrompts.map((item) => (
               <button
                 key={item.label}
@@ -818,8 +840,28 @@ export function BotvisBotChatView({
                 <span className="min-w-0 break-words">{item.label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              aria-expanded={systemOnboardingOpen}
+              data-botvis-quick-entry="build-managed-system"
+              onClick={() =>
+                setSystemOnboardingOpenKey((current) =>
+                  current === systemOnboardingScopeKey ? null : systemOnboardingScopeKey,
+                )
+              }
+              className={`inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-left text-[13px] font-medium shadow-2xs transition-colors pointer-coarse:min-h-11 ${
+                systemOnboardingOpen
+                  ? "border-primary/50 bg-primary/8 text-foreground"
+                  : "border-border bg-card text-foreground hover:border-primary/40 hover:bg-primary/5"
+              }`}
+            >
+              <ServerIcon className="size-3.5 shrink-0 text-primary" />
+              <span className="min-w-0 break-words">
+                {t("Build Managed System", "搭建托管业务系统")}
+              </span>
+            </button>
           </div>
-        ) : null}
+        </div>
       </div>
     );
   }, [
@@ -835,6 +877,8 @@ export function BotvisBotChatView({
     handleDefaultBotGuidedEntryClick,
     isBuiltInDefaultBot,
     locale,
+    systemOnboardingOpen,
+    systemOnboardingScopeKey,
     t,
   ]);
 

@@ -15,6 +15,7 @@ import {
   RotateCcwIcon,
   ScrollTextIcon,
   ServerIcon,
+  SparklesIcon,
   SquareIcon,
   Trash2Icon,
   UploadIcon,
@@ -40,6 +41,11 @@ import { Input } from "~/components/ui/input";
 import { useBotvisApi, useBotvisRefreshEffect, useBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BotPackInstallConfirmCard } from "./BotPackInstallConfirmCard.tsx";
+import {
+  BotSystemOnboardingCard,
+  buildManagedSystemOnboardingPrompt,
+  buildOneOffScriptOnboardingPrompt,
+} from "./BotSystemOnboardingCard.tsx";
 import { BotSystemUpgradeDecisionCard } from "./BotSystemUpgradeDecisionCard.tsx";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 
@@ -93,8 +99,9 @@ export function BotManagedSystemsPanel({
     Record<string, ManagedSystemUpgradeSession | null>
   >({});
 
-  // Create form state
+  // Create form & AI guide state
   const [createOpen, setCreateOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newSlug, setNewSlug] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -506,6 +513,17 @@ export function BotManagedSystemsPanel({
     () => systems.filter((sys) => Boolean(sys.hasUnreleasedChanges)),
     [systems],
   );
+  const canTriggerAiGuide = Boolean(onSendPrompt || onInsertPrompt);
+  const dispatchAiGuidePrompt = useCallback(
+    (prompt: string) => {
+      if (onSendPrompt) {
+        onSendPrompt(prompt);
+      } else {
+        onInsertPrompt?.(prompt);
+      }
+    },
+    [onInsertPrompt, onSendPrompt],
+  );
 
   const handleOpenLogs = async (systemId: string) => {
     if (logsSystemId === systemId) {
@@ -599,13 +617,38 @@ export function BotManagedSystemsPanel({
           >
             <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
+          {canTriggerAiGuide ? (
+            <Button
+              type="button"
+              size="xs"
+              variant={guideOpen ? "secondary" : "outline"}
+              aria-expanded={guideOpen}
+              data-botvis-systems-ai-guide=""
+              onClick={() => {
+                setGuideOpen((open) => {
+                  const next = !open;
+                  if (next) setCreateOpen(false);
+                  return next;
+                });
+              }}
+            >
+              <SparklesIcon className="size-3 text-primary" />
+              <span>{t("AI Guide", "AI 引导")}</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="icon-xs"
             variant="ghost"
             aria-label={t("Add managed system", "新建/关联业务系统")}
             data-botvis-systems-add=""
-            onClick={() => setCreateOpen((v) => !v)}
+            onClick={() => {
+              setCreateOpen((open) => {
+                const next = !open;
+                if (next) setGuideOpen(false);
+                return next;
+              });
+            }}
           >
             <PlusIcon className="size-3.5" />
           </Button>
@@ -668,6 +711,22 @@ export function BotManagedSystemsPanel({
               </div>
             </div>
           </div>
+        ) : null}
+
+        {guideOpen && canTriggerAiGuide ? (
+          <BotSystemOnboardingCard
+            layout="stack"
+            submitMode={onSendPrompt ? "send" : "prefill"}
+            onClose={() => setGuideOpen(false)}
+            onSelectManagedSystem={() => {
+              setGuideOpen(false);
+              dispatchAiGuidePrompt(buildManagedSystemOnboardingPrompt(t));
+            }}
+            onSelectOneOffScript={() => {
+              setGuideOpen(false);
+              dispatchAiGuidePrompt(buildOneOffScriptOnboardingPrompt(t));
+            }}
+          />
         ) : null}
 
         {createOpen ? (
@@ -806,16 +865,46 @@ export function BotManagedSystemsPanel({
         ) : null}
 
         {systems.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/80 p-5 text-center text-muted-foreground">
-            <p className="font-medium text-foreground">
-              {t("No managed systems yet", "暂无关联业务系统")}
-            </p>
-            <p className="mt-1 leading-relaxed">
-              {t(
-                "Create a Golden Stack app with built-in Multi-Schema DB, /mcp tools, and embedded UI.",
-                "点击右上角 + 一键创建黄金栈业务系统，自动分配端口、独立数据库 Schema、内置 /mcp 工具与内嵌管理界面。",
-              )}
-            </p>
+          <div className="space-y-3">
+            <div className="rounded-lg border border-dashed border-border/80 p-4 text-center text-muted-foreground">
+              <p className="font-medium text-foreground">
+                {t("No managed systems yet", "暂无关联业务系统")}
+              </p>
+              <p className="mt-1 leading-relaxed">
+                {t(
+                  "Create a Golden Stack app with built-in Multi-Schema DB, /mcp tools, and embedded UI.",
+                  "可通过下方 AI 引导搭建，或手动创建黄金栈业务系统（自动分配端口、独立数据库 Schema、内置 /mcp 工具与内嵌管理界面）。",
+                )}
+              </p>
+              {!createOpen ? (
+                <div className="mt-2.5 flex justify-center">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setGuideOpen(false);
+                      setCreateOpen(true);
+                    }}
+                  >
+                    <PlusIcon className="size-3" />
+                    <span>{t("Create Manually", "手动创建系统")}</span>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+            {canTriggerAiGuide && !createOpen && !guideOpen ? (
+              <BotSystemOnboardingCard
+                layout="stack"
+                submitMode={onSendPrompt ? "send" : "prefill"}
+                onSelectManagedSystem={() =>
+                  dispatchAiGuidePrompt(buildManagedSystemOnboardingPrompt(t))
+                }
+                onSelectOneOffScript={() =>
+                  dispatchAiGuidePrompt(buildOneOffScriptOnboardingPrompt(t))
+                }
+              />
+            ) : null}
           </div>
         ) : (
           <div className="space-y-2">

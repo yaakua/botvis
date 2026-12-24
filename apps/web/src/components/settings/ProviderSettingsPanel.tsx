@@ -25,7 +25,6 @@ import {
   type EnvironmentId,
   type AcpRegistryUrlAuthAction,
   isManagedDriverAllowed,
-  isProviderDriverKind,
   type ModelSelection,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
@@ -93,11 +92,8 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
-import {
-  getCustomModelOptionsByInstance,
-  resolveAppModelSelectionState,
-} from "../../modelSelection";
-import { providerInstanceEntriesFor } from "../../providerInstances";
+import { resolveAppModelSelectionState } from "../../modelSelection";
+import { detectRelayProvider, providerInstanceEntriesFor } from "../../providerInstances";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -146,12 +142,12 @@ import {
 } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { DiscoveredLocalAccountsSection } from "./DiscoveredLocalAccountsSection";
-import { GetTokenIntegrationCard } from "./GetTokenIntegrationCard";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
@@ -190,17 +186,22 @@ import {
 } from "./settingsLayout";
 import {
   buildDefaultAgentModelSelectionForDriver,
+  buildDefaultAgentModelSelectionForGroup,
   buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
   buildDefaultRuntimeModeOverridePatch,
   buildFallbackAgentSelectionForDriver,
+  buildFallbackAgentSelectionForGroup,
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
   checkFallbackOptionConflict,
   classifyProviderEnvironmentAccess,
+  decodeAgentDefaultModelOptionValue,
+  encodeAgentDefaultModelOptionValue,
   isProviderSettingsEnvironmentAvailable,
   type ProviderEnvironmentAccess,
   type ProviderOperateAccess,
+  resolveDefaultModelOptionsForAgent,
   resolveEffectiveDefaultAgentDriver,
   resolveEffectiveFallbackAgent,
   resolveRemoteOperateAccess,
@@ -211,9 +212,15 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import {
+  PROVIDER_SETTINGS_RELAY_LABELS,
   classifyVerificationRecheckOutcome,
-  groupProviderAccountEntries,
+  groupProviderSettingsEntries,
+  isProviderSettingsGroupKey,
+  isProviderSettingsRelayKind,
+  parseProviderSettingsRelayGroupKey,
   type ProviderDetailSection,
+  type ProviderSettingsGroupKey,
+  type ProviderSettingsRelayKind,
   type ProviderSettingsView,
   type VerificationRecheckOutcome,
   resolveProviderAccountDescriptor,
@@ -766,6 +773,9 @@ export function EnvironmentProviderSettings({
   const [addInstanceInitialDriver, setAddInstanceInitialDriver] = useState<
     ProviderDriverKind | undefined
   >(undefined);
+  const [addInstanceInitialRelay, setAddInstanceInitialRelay] = useState<"gettoken" | undefined>(
+    undefined,
+  );
   const [pendingDeleteTarget, setPendingDeleteTarget] = useState<{
     readonly instanceId: ProviderInstanceId;
     readonly instance: ProviderInstanceConfig;
@@ -1037,9 +1047,31 @@ export function EnvironmentProviderSettings({
     /** Undefined for a default slot the user never configured. */
     readonly explicitInstance: ProviderInstanceConfig | undefined;
     readonly driver: ProviderDriverKind;
+    readonly relayProvider?: ProviderSettingsRelayKind | undefined;
     readonly isDefault: boolean;
     readonly isDirty?: boolean;
   }
+
+  const liveProviderByInstanceId = new Map(
+    serverProviders.map((provider) => [provider.instanceId, provider] as const),
+  );
+
+  const resolveRowRelayProvider = (
+    instanceId: ProviderInstanceId,
+    explicitInstance: ProviderInstanceConfig | undefined,
+  ): ProviderSettingsRelayKind | undefined => {
+    const liveProvider = liveProviderByInstanceId.get(instanceId);
+    const config =
+      explicitInstance?.config !== null && typeof explicitInstance?.config === "object"
+        ? (explicitInstance.config as Readonly<Record<string, unknown>>)
+        : null;
+    const detected = detectRelayProvider({
+      instanceId,
+      configRelayProvider: config?.relayProvider,
+      endpointUrl: config?.apiBaseUrl ?? liveProvider?.auth.endpoint,
+    });
+    return isProviderSettingsRelayKind(detected) ? detected : undefined;
+  };
 
   const instancesByDriver = new Map<
     ProviderDriverKind,
@@ -1083,6 +1115,7 @@ export function EnvironmentProviderSettings({
         instanceId: defaultInstanceId,
         explicitInstance,
         driver,
+        relayProvider: resolveRowRelayProvider(defaultInstanceId, explicitInstance),
         isDefault: true,
         isDirty,
       });
@@ -1093,6 +1126,7 @@ export function EnvironmentProviderSettings({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
+        relayProvider: resolveRowRelayProvider(id, instance),
         isDefault: false,
       });
     }
@@ -1104,6 +1138,7 @@ export function EnvironmentProviderSettings({
         instanceId: id,
         explicitInstance: instance,
         driver: instance.driver,
+        relayProvider: resolveRowRelayProvider(id, instance),
         isDefault: defaultSlotIdsBySource.has(String(id)),
       });
     }
@@ -1124,9 +1159,6 @@ export function EnvironmentProviderSettings({
       if (enabledRows.length === 0) return;
       await Promise.all(enabledRows.map((row) => refreshProviderInstance(row.instanceId)));
     },
-  );
-  const liveProviderByInstanceId = new Map(
-    serverProviders.map((provider) => [provider.instanceId, provider] as const),
   );
   const latestProviderCheckedAtMs = serverProviders.reduce((latest, provider) => {
     const providerMs = Date.parse(provider.checkedAt);
@@ -1152,8 +1184,13 @@ export function EnvironmentProviderSettings({
       };
     }),
   );
-  const groupedRows = groupProviderAccountEntries(rows);
-  const groupedDrivers = groupedRows.map((group) => group.driver);
+  const groupedRows = groupProviderSettingsEntries(rows);
+  const groupedDrivers = Array.from(new Set(rows.map((row) => row.driver)));
+  const groupLabelForKey = (groupKey: ProviderSettingsGroupKey): string => {
+    const relay = parseProviderSettingsRelayGroupKey(groupKey);
+    if (relay !== null) return PROVIDER_SETTINGS_RELAY_LABELS[relay];
+    return providerClients.get(groupKey as ProviderDriverKind)?.label ?? String(groupKey);
+  };
   const defaultAgent = resolveEffectiveDefaultAgentDriver({
     settings,
     serverProviders,
@@ -1168,7 +1205,8 @@ export function EnvironmentProviderSettings({
     candidateDrivers: groupedDrivers,
   });
   const effectiveDefaultAccountMode =
-    defaultAgent.driver !== null && !isAutoSwitchableDriver(defaultAgent.driver)
+    defaultAgent.relay !== null ||
+    (defaultAgent.driver !== null && !isAutoSwitchableDriver(defaultAgent.driver))
       ? "manual"
       : settings.defaultModelAccountMode;
   const saveDefaultModelSelection = useStableCallback(
@@ -1213,18 +1251,19 @@ export function EnvironmentProviderSettings({
       }
     },
   );
-  const selectDefaultAgent = useStableCallback((driver: ProviderDriverKind) => {
-    saveDefaultModelSelection(
-      buildDefaultAgentModelSelectionForDriver({
-        driver,
-        settings,
-        serverProviders,
-        projectId: representativeProjectId ?? null,
-      }),
-    );
+  const selectDefaultAgent = useStableCallback((groupKey: ProviderSettingsGroupKey) => {
+    const nextSelection = buildDefaultAgentModelSelectionForGroup({
+      groupKey,
+      settings,
+      serverProviders,
+      projectId: representativeProjectId ?? null,
+    });
+    if (!nextSelection) return;
+    const isRelay = parseProviderSettingsRelayGroupKey(groupKey) !== null;
+    saveDefaultModelSelection(nextSelection, isRelay ? "manual" : undefined);
   });
   const selectDefaultAccountMode = useStableCallback((value: string) => {
-    if (defaultAgent.driver === null) return;
+    if (defaultAgent.driver === null || defaultAgent.relay !== null) return;
     if (value === "__auto__") {
       const nextSelection =
         defaultAgent.selection ??
@@ -1264,26 +1303,28 @@ export function EnvironmentProviderSettings({
   const fallbackConflicts = (
     candidateSelection: ModelSelection,
     candidateAccountMode?: typeof fallbackAgent.accountMode,
+    candidateDriver?: ProviderDriverKind | null,
   ) =>
     checkFallbackOptionConflict({
       ...fallbackContext,
-      candidateDriver: fallbackAgent.driver,
+      candidateDriver: candidateDriver ?? fallbackAgent.driver,
       candidateSelection,
       candidateAccountMode: candidateAccountMode ?? fallbackAgent.accountMode,
     }) !== null;
   const pinnedFallback = (instanceId: ProviderInstanceId) =>
     fallbackAgent.driver &&
+    fallbackAgent.relay === null &&
     buildFallbackAgentSelectionForDriver({
       ...fallbackContext,
       driver: fallbackAgent.driver,
       pinnedInstanceId: instanceId,
     });
-  const selectFallbackAgent = useStableCallback((driver: ProviderDriverKind | null) => {
-    if (driver === null) {
+  const selectFallbackAgent = useStableCallback((groupKey: ProviderSettingsGroupKey | null) => {
+    if (groupKey === null) {
       updateSettings({ fallbackModelSelection: null });
       return;
     }
-    const built = buildFallbackAgentSelectionForDriver({ ...fallbackContext, driver });
+    const built = buildFallbackAgentSelectionForGroup({ ...fallbackContext, groupKey });
     if (!built) {
       toastManager.add({
         type: "error",
@@ -1327,7 +1368,13 @@ export function EnvironmentProviderSettings({
   });
   const selectFallbackModel = useStableCallback((instanceId: ProviderInstanceId, model: string) => {
     const selection = pickModelSelection(fallbackAgent.selection, instanceId, model);
-    if (!fallbackConflicts(selection)) updateSettings({ fallbackModelSelection: selection });
+    const targetDriver =
+      serverProviders.find((entry) => entry.instanceId === instanceId)?.driver ??
+      settings.providerInstances?.[instanceId]?.driver ??
+      fallbackAgent.driver;
+    if (!fallbackConflicts(selection, undefined, targetDriver)) {
+      updateSettings({ fallbackModelSelection: selection });
+    }
   });
   const resetFallbackAgent = useStableCallback(() => {
     updateSettings({ fallbackModelSelection: null });
@@ -1381,19 +1428,21 @@ export function EnvironmentProviderSettings({
   const activeDefaultEntry = activeDefaultInstanceId
     ? defaultProviderEntries.find((entry) => entry.instanceId === activeDefaultInstanceId)
     : undefined;
-  const defaultModelOptions =
-    activeDefaultInstanceId !== null
-      ? (getCustomModelOptionsByInstance(
-          settings,
-          serverProviders,
-          activeDefaultInstanceId,
-          activeDefaultModel,
-        ).get(activeDefaultInstanceId) ?? [])
-      : [];
+  const defaultModelOptions = resolveDefaultModelOptionsForAgent({
+    settings,
+    serverProviders,
+    entries: defaultProviderEntries,
+    activeInstanceId: activeDefaultInstanceId,
+    activeModel: activeDefaultModel,
+    relay: defaultAgent.relay,
+  });
   const defaultDriverEnabledAccounts =
-    !isProjectScoped && defaultAgent.driver !== null
+    !isProjectScoped && defaultAgent.driver !== null && defaultAgent.relay === null
       ? defaultProviderEntries.filter(
-          (entry) => entry.driverKind === defaultAgent.driver && entry.enabled,
+          (entry) =>
+            entry.driverKind === defaultAgent.driver &&
+            entry.relayProvider === undefined &&
+            entry.enabled,
         )
       : [];
   const activeFallbackInstanceId = fallbackAgent.selection?.instanceId ?? null;
@@ -1401,19 +1450,21 @@ export function EnvironmentProviderSettings({
   const activeFallbackEntry = activeFallbackInstanceId
     ? defaultProviderEntries.find((entry) => entry.instanceId === activeFallbackInstanceId)
     : undefined;
-  const fallbackModelOptions =
-    activeFallbackInstanceId !== null
-      ? (getCustomModelOptionsByInstance(
-          settings,
-          serverProviders,
-          activeFallbackInstanceId,
-          activeFallbackModel,
-        ).get(activeFallbackInstanceId) ?? [])
-      : [];
+  const fallbackModelOptions = resolveDefaultModelOptionsForAgent({
+    settings,
+    serverProviders,
+    entries: defaultProviderEntries,
+    activeInstanceId: activeFallbackInstanceId,
+    activeModel: activeFallbackModel,
+    relay: fallbackAgent.relay,
+  });
   const fallbackDriverEnabledAccounts =
-    !isProjectScoped && fallbackAgent.driver !== null
+    !isProjectScoped && fallbackAgent.driver !== null && fallbackAgent.relay === null
       ? defaultProviderEntries.filter(
-          (entry) => entry.driverKind === fallbackAgent.driver && entry.enabled,
+          (entry) =>
+            entry.driverKind === fallbackAgent.driver &&
+            entry.relayProvider === undefined &&
+            entry.enabled,
         )
       : [];
   const selectedRow =
@@ -1511,12 +1562,28 @@ export function EnvironmentProviderSettings({
       }
 
       if (currentView.kind === "instance" && currentView.instanceId === instanceId) {
-        const remainingInDriver = rows.some(
-          (row) => row.driver === instance.driver && row.instanceId !== instanceId,
-        );
-        navigateView(
-          remainingInDriver ? { kind: "category", driver: instance.driver } : { kind: "overview" },
-        );
+        const deletedRelay =
+          currentView.relay ?? rows.find((row) => row.instanceId === instanceId)?.relayProvider;
+        if (deletedRelay !== undefined) {
+          const remainingInRelay = rows.some(
+            (row) => row.relayProvider === deletedRelay && row.instanceId !== instanceId,
+          );
+          navigateView(
+            remainingInRelay ? { kind: "relay", relay: deletedRelay } : { kind: "overview" },
+          );
+        } else {
+          const remainingInDriver = rows.some(
+            (row) =>
+              row.driver === instance.driver &&
+              row.relayProvider === undefined &&
+              row.instanceId !== instanceId,
+          );
+          navigateView(
+            remainingInDriver
+              ? { kind: "category", driver: instance.driver }
+              : { kind: "overview" },
+          );
+        }
       }
 
       if (instance.driver !== ProviderDriverKind.make("acpRegistry")) return;
@@ -1608,9 +1675,11 @@ export function EnvironmentProviderSettings({
   const selectInstance = useStableCallback(
     (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
       navigateView(
-        currentView.kind === "category"
-          ? { kind: "instance", instanceId, driver }
-          : { kind: "instance", instanceId },
+        currentView.kind === "relay"
+          ? { kind: "instance", instanceId, driver, relay: currentView.relay }
+          : currentView.kind === "category"
+            ? { kind: "instance", instanceId, driver }
+            : { kind: "instance", instanceId },
       );
     },
   );
@@ -1621,12 +1690,46 @@ export function EnvironmentProviderSettings({
       section: ProviderDetailSection,
     ) => {
       const returnDriver = currentView.kind === "instance" ? currentView.driver : driver;
+      const returnRelay =
+        currentView.kind === "instance"
+          ? currentView.relay
+          : currentView.kind === "relay"
+            ? currentView.relay
+            : undefined;
       navigateView({
         kind: "instance",
         instanceId,
         ...(returnDriver !== undefined ? { driver: returnDriver } : {}),
+        ...(returnRelay !== undefined ? { relay: returnRelay } : {}),
         section,
       });
+    },
+  );
+
+  const toggleGroupEnabled = useStableCallback(
+    async (groupItems: ReadonlyArray<InstanceRow>, nextEnabled: boolean) => {
+      if (readOnly) return;
+      if (showProjectOverride) {
+        if (!canWriteSettings) return;
+        for (const item of groupItems) {
+          const currentEnabled = resolveProjectProviderInstanceEnabled(
+            settings,
+            representativeProjectId,
+            item.instanceId,
+          );
+          if (currentEnabled !== nextEnabled) {
+            writeProjectOverride(item.instanceId, nextEnabled);
+          }
+        }
+        return;
+      }
+      for (const item of groupItems) {
+        const instance = item.explicitInstance ?? { driver: item.driver };
+        const currentEnabled = resolveProviderInstanceEnabled(instance);
+        if (currentEnabled !== nextEnabled) {
+          await updateInstance(item.instanceId, instance, { ...instance, enabled: nextEnabled });
+        }
+      }
     },
   );
 
@@ -1764,17 +1867,32 @@ export function EnvironmentProviderSettings({
     <>
       {isAddInstanceDialogOpen && !readOnly ? (
         <AddProviderInstanceDialog
-          key={addInstanceInitialDriver ?? "all"}
+          key={
+            addInstanceInitialRelay
+              ? `relay:${addInstanceInitialRelay}`
+              : (addInstanceInitialDriver ?? "all")
+          }
           open
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           initialDriver={addInstanceInitialDriver}
+          initialRelay={addInstanceInitialRelay}
           onOpenChange={(open) => {
             setIsAddInstanceDialogOpen(open);
-            if (!open) setAddInstanceInitialDriver(undefined);
+            if (!open) {
+              setAddInstanceInitialDriver(undefined);
+              setAddInstanceInitialRelay(undefined);
+            }
           }}
           onCreated={(instanceId, driver) => {
-            navigateView({ kind: "instance", instanceId, driver });
+            const createdRelay =
+              addInstanceInitialRelay === "gettoken" ? ("gettoken" as const) : undefined;
+            navigateView({
+              kind: "instance",
+              instanceId,
+              driver,
+              ...(createdRelay ? { relay: createdRelay } : {}),
+            });
           }}
         />
       ) : null}
@@ -1908,10 +2026,149 @@ export function EnvironmentProviderSettings({
       );
     }
 
+    if (currentView.kind === "relay") {
+      const categoryRelay = currentView.relay;
+      const categoryLabel = PROVIDER_SETTINGS_RELAY_LABELS[categoryRelay];
+      const categoryRows = rows.filter((row) => row.relayProvider === categoryRelay);
+      const categorySummary = summarizeProviderAccounts(
+        categoryRows.map((row) => {
+          const instance = row.explicitInstance ?? { driver: row.driver };
+          const enabled = showProjectOverride
+            ? resolveProjectProviderInstanceEnabled(
+                settings,
+                representativeProjectId,
+                row.instanceId,
+              )
+            : resolveProviderInstanceEnabled(instance);
+          const liveProvider = liveProviderByInstanceId.get(row.instanceId);
+          return {
+            driver: row.driver,
+            enabled,
+            authenticated: enabled && liveProvider?.auth.status === "authenticated",
+          };
+        }),
+      );
+      const isRefreshingCategory =
+        isRefreshingProviders ||
+        categoryRows.some((row) => refreshingInstanceIds.has(row.instanceId));
+      const representativeDriver = categoryRows[0]?.driver ?? ProviderDriverKind.make("codex");
+      const canAddRelay = canAddProvider && categoryRelay === "gettoken";
+
+      return (
+        <>
+          <SubpageBackHeader
+            backLabel={gt("Back to Model Setup")}
+            onBack={() => navigateView({ kind: "overview" })}
+            trailing={refreshAndUpdatesAction}
+          />
+          {renderDeviceTabsBar()}
+          {renderReadOnlyBanner()}
+          <SettingsSection
+            title={categoryLabel}
+            icon={
+              <ProviderInstanceIcon
+                driverKind={representativeDriver}
+                displayName={categoryLabel}
+                relayProvider={categoryRelay}
+                className="size-5 shrink-0"
+                iconClassName="size-4"
+              />
+            }
+            titleAction={
+              canAddRelay ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        onClick={() => {
+                          setAddInstanceInitialDriver(undefined);
+                          setAddInstanceInitialRelay("gettoken");
+                          setIsAddInstanceDialogOpen(true);
+                        }}
+                        aria-label={gt("Add {provider} account", { provider: categoryLabel })}
+                      >
+                        <PlusIcon />
+                      </Button>
+                    }
+                  />
+                  <TooltipPopup side="top">
+                    {gt("Add {provider} account", { provider: categoryLabel })}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null
+            }
+            headerAction={
+              canRefreshProviders && categorySummary.enabled > 0 ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={isRefreshingCategory}
+                  aria-busy={isRefreshingCategory}
+                  onClick={() => void refreshCategoryQuota(categoryRows)}
+                >
+                  <RefreshIcon refreshing={isRefreshingCategory} />
+                  {isRefreshingCategory ? gt("Refreshing…") : gt("Refresh quota")}
+                </Button>
+              ) : null
+            }
+            variant="plain"
+          >
+            <SettingsGroup divided={false} className="overflow-hidden">
+              {categorySummary.total > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
+                  <span className="font-medium text-foreground tabular-nums">
+                    {gt("{count, plural, one {{count} account} other {{count} accounts}}", {
+                      count: categorySummary.total,
+                    })}
+                  </span>
+                  <span className="text-2xs tabular-nums text-muted-foreground">
+                    {gt("{enabled} enabled · {authenticated} signed in", {
+                      enabled: categorySummary.enabled,
+                      authenticated: categorySummary.authenticated,
+                    })}
+                  </span>
+                </div>
+              ) : null}
+
+              {categoryRows.length > 0 ? (
+                <div className="divide-y divide-border/50">
+                  {categoryRows.map((row) => renderProviderInstance(row, "list"))}
+                </div>
+              ) : (
+                <div className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  {gt("No {provider} accounts configured.", { provider: categoryLabel })}
+                </div>
+              )}
+
+              {canAddRelay ? (
+                <button
+                  type="button"
+                  className="flex w-full cursor-pointer items-center gap-3 border-t border-border/50 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
+                  onClick={() => {
+                    setAddInstanceInitialDriver(undefined);
+                    setAddInstanceInitialRelay("gettoken");
+                    setIsAddInstanceDialogOpen(true);
+                  }}
+                >
+                  <PlusIcon className="size-4 shrink-0" />
+                  {gt("Add {provider} account", { provider: categoryLabel })}
+                </button>
+              ) : null}
+            </SettingsGroup>
+          </SettingsSection>
+        </>
+      );
+    }
+
     if (currentView.kind === "category") {
       const categoryDriver = currentView.driver;
       const categoryLabel = providerClients.get(categoryDriver)?.label ?? String(categoryDriver);
-      const categoryRows = rows.filter((row) => row.driver === categoryDriver);
+      const categoryRows = rows.filter(
+        (row) => row.driver === categoryDriver && row.relayProvider === undefined,
+      );
       const categorySummary = summarizeProviderAccounts(
         categoryRows.map((row) => {
           const instance = row.explicitInstance ?? { driver: row.driver };
@@ -1992,6 +2249,7 @@ export function EnvironmentProviderSettings({
                         size="icon-xs"
                         variant="ghost-muted"
                         onClick={() => {
+                          setAddInstanceInitialRelay(undefined);
                           setAddInstanceInitialDriver(categoryDriver);
                           setIsAddInstanceDialogOpen(true);
                         }}
@@ -2104,6 +2362,7 @@ export function EnvironmentProviderSettings({
                   type="button"
                   className="flex w-full cursor-pointer items-center gap-3 border-t border-border/50 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
                   onClick={() => {
+                    setAddInstanceInitialRelay(undefined);
                     setAddInstanceInitialDriver(categoryDriver);
                     setIsAddInstanceDialogOpen(true);
                   }}
@@ -2119,14 +2378,23 @@ export function EnvironmentProviderSettings({
     }
 
     if (currentView.kind === "instance") {
+      const returnToRelay =
+        currentView.relay !== undefined &&
+        rows.filter((row) => row.relayProvider === currentView.relay).length > 1
+          ? currentView.relay
+          : undefined;
       const returnToCategoryDriver =
+        returnToRelay === undefined &&
         currentView.driver !== undefined &&
-        rows.filter((row) => row.driver === currentView.driver).length > 1
+        rows.filter((row) => row.driver === currentView.driver && row.relayProvider === undefined)
+          .length > 1
           ? currentView.driver
           : undefined;
-      const returnToCategoryLabel = returnToCategoryDriver
-        ? (providerClients.get(returnToCategoryDriver)?.label ?? String(returnToCategoryDriver))
-        : null;
+      const returnToCategoryLabel = returnToRelay
+        ? PROVIDER_SETTINGS_RELAY_LABELS[returnToRelay]
+        : returnToCategoryDriver
+          ? (providerClients.get(returnToCategoryDriver)?.label ?? String(returnToCategoryDriver))
+          : null;
       const instanceDisplayName = selectedRow
         ? providerInstanceName(selectedRow.explicitInstance ?? { driver: selectedRow.driver })
         : null;
@@ -2136,10 +2404,13 @@ export function EnvironmentProviderSettings({
               kind: "instance",
               instanceId: selectedRow.instanceId,
               ...(currentView.driver !== undefined ? { driver: currentView.driver } : {}),
+              ...(currentView.relay !== undefined ? { relay: currentView.relay } : {}),
             }
-          : returnToCategoryDriver !== undefined
-            ? { kind: "category", driver: returnToCategoryDriver }
-            : { kind: "overview" };
+          : returnToRelay !== undefined
+            ? { kind: "relay", relay: returnToRelay }
+            : returnToCategoryDriver !== undefined
+              ? { kind: "category", driver: returnToCategoryDriver }
+              : { kind: "overview" };
       const backLabel =
         currentView.section !== undefined && instanceDisplayName !== null
           ? gt("Back to {provider}", { provider: instanceDisplayName })
@@ -2206,52 +2477,57 @@ export function EnvironmentProviderSettings({
             control={
               groupedRows.length > 0 ? (
                 <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                  <Select
+                  <Select<string>
                     disabled={!canEditDefaultAgent}
-                    value={defaultAgent.driver}
+                    value={defaultAgent.groupKey}
                     onValueChange={(value) => {
-                      if (value && isProviderDriverKind(value)) {
+                      if (value && isProviderSettingsGroupKey(value)) {
                         selectDefaultAgent(value);
                       }
                     }}
                   >
                     <SelectTrigger size="sm" className="min-w-44" aria-label={gt("Default agent")}>
-                      {defaultAgent.driver !== null ? (
+                      {defaultAgent.groupKey !== null && defaultAgent.driver !== null ? (
                         <ProviderInstanceIcon
                           driverKind={defaultAgent.driver}
-                          displayName={
-                            providerClients.get(defaultAgent.driver)?.label ??
-                            String(defaultAgent.driver)
-                          }
+                          displayName={groupLabelForKey(defaultAgent.groupKey)}
+                          relayProvider={defaultAgent.relay ?? undefined}
                           className="size-4 shrink-0"
                           iconClassName="size-3.5"
                         />
                       ) : null}
                       <SelectValue>
                         {(value: string | null) =>
-                          value !== null && isProviderDriverKind(value)
-                            ? (providerClients.get(value)?.label ?? String(value))
+                          value !== null && isProviderSettingsGroupKey(value)
+                            ? groupLabelForKey(value)
                             : gt("Automatic")
                         }
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end" alignItemWithTrigger={false}>
                       {groupedRows.map((group) => {
-                        const groupLabel =
-                          providerClients.get(group.driver)?.label ?? String(group.driver);
-                        const driverCounts = accountsSummary.byDriver.find(
-                          (entry) => entry.driver === group.driver,
+                        const groupLabel = groupLabelForKey(group.key);
+                        const enabledCount = group.items.filter((row) => {
+                          const instance = row.explicitInstance ?? { driver: row.driver };
+                          return showProjectOverride
+                            ? resolveProjectProviderInstanceEnabled(
+                                settings,
+                                representativeProjectId,
+                                row.instanceId,
+                              )
+                            : resolveProviderInstanceEnabled(instance);
+                        }).length;
+                        const groupAllowed = group.items.some((row) =>
+                          isManagedDriverAllowed(managedPolicy, row.driver),
                         );
-                        const enabledCount = driverCounts?.enabledCount ?? 0;
-                        const disabled =
-                          enabledCount === 0 ||
-                          !isManagedDriverAllowed(managedPolicy, group.driver);
+                        const disabled = enabledCount === 0 || !groupAllowed;
                         return (
-                          <SelectItem key={group.driver} value={group.driver} disabled={disabled}>
+                          <SelectItem key={group.key} value={group.key} disabled={disabled}>
                             <span className="inline-flex items-center gap-2">
                               <ProviderInstanceIcon
                                 driverKind={group.driver}
                                 displayName={groupLabel}
+                                relayProvider={group.relay}
                                 className="size-4 shrink-0"
                                 iconClassName="size-3.5"
                               />
@@ -2264,6 +2540,7 @@ export function EnvironmentProviderSettings({
                   </Select>
                   {!isProjectScoped &&
                   defaultAgent.driver !== null &&
+                  defaultAgent.relay === null &&
                   defaultDriverEnabledAccounts.length >= 2 ? (
                     <Select
                       disabled={!canEditDefaultAgent}
@@ -2326,10 +2603,19 @@ export function EnvironmentProviderSettings({
                 <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                   <Select
                     disabled={!canEditDefaultAgent}
-                    value={activeDefaultModel || null}
+                    value={
+                      activeDefaultModel
+                        ? encodeAgentDefaultModelOptionValue(
+                            activeDefaultInstanceId,
+                            activeDefaultModel,
+                          )
+                        : null
+                    }
                     onValueChange={(value) => {
-                      if (value) {
-                        selectDefaultModel(activeDefaultInstanceId, value);
+                      if (!value) return;
+                      const decoded = decodeAgentDefaultModelOptionValue(value);
+                      if (decoded) {
+                        selectDefaultModel(decoded.instanceId, decoded.slug);
                       }
                     }}
                   >
@@ -2337,17 +2623,22 @@ export function EnvironmentProviderSettings({
                       <SelectValue>
                         {(value: string | null) => {
                           const matched = defaultModelOptions.find(
-                            (option) => option.slug === value,
+                            (option) => option.value === value,
                           );
-                          return matched?.name ?? value ?? gt("Automatic");
+                          return (
+                            matched?.name ??
+                            (value
+                              ? (decodeAgentDefaultModelOptionValue(value)?.slug ?? value)
+                              : gt("Automatic"))
+                          );
                         }}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup align="end" alignItemWithTrigger={false}>
                       {defaultModelOptions.map((option) => (
                         <SelectItem
-                          key={option.slug}
-                          value={option.slug}
+                          key={option.value}
+                          value={option.value}
                           disabled={option.isUnavailable === true}
                         >
                           {option.name}
@@ -2397,13 +2688,13 @@ export function EnvironmentProviderSettings({
                 control={
                   groupedRows.length > 0 ? (
                     <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                      <Select
+                      <Select<string>
                         disabled={!canEditDefaultAgent}
-                        value={fallbackAgent.driver ?? "__none__"}
+                        value={fallbackAgent.groupKey ?? "__none__"}
                         onValueChange={(value) => {
                           if (value === "__none__") {
                             selectFallbackAgent(null);
-                          } else if (value && isProviderDriverKind(value)) {
+                          } else if (value && isProviderSettingsGroupKey(value)) {
                             selectFallbackAgent(value);
                           }
                         }}
@@ -2413,21 +2704,21 @@ export function EnvironmentProviderSettings({
                           className="min-w-44"
                           aria-label={gt("Secondary default agent")}
                         >
-                          {fallbackAgent.driver !== null ? (
+                          {fallbackAgent.groupKey !== null && fallbackAgent.driver !== null ? (
                             <ProviderInstanceIcon
                               driverKind={fallbackAgent.driver}
-                              displayName={
-                                providerClients.get(fallbackAgent.driver)?.label ??
-                                String(fallbackAgent.driver)
-                              }
+                              displayName={groupLabelForKey(fallbackAgent.groupKey)}
+                              relayProvider={fallbackAgent.relay ?? undefined}
                               className="size-4 shrink-0"
                               iconClassName="size-3.5"
                             />
                           ) : null}
                           <SelectValue>
                             {(value: string | null) =>
-                              value !== null && value !== "__none__" && isProviderDriverKind(value)
-                                ? (providerClients.get(value)?.label ?? String(value))
+                              value !== null &&
+                              value !== "__none__" &&
+                              isProviderSettingsGroupKey(value)
+                                ? groupLabelForKey(value)
                                 : gt("None", { $context: "no fallback model" })
                             }
                           </SelectValue>
@@ -2437,29 +2728,28 @@ export function EnvironmentProviderSettings({
                             {gt("None", { $context: "no fallback model" })}
                           </SelectItem>
                           {groupedRows.map((group) => {
-                            const groupLabel =
-                              providerClients.get(group.driver)?.label ?? String(group.driver);
-                            const driverCounts = accountsSummary.byDriver.find(
-                              (entry) => entry.driver === group.driver,
+                            const groupLabel = groupLabelForKey(group.key);
+                            const enabledCount = group.items.filter((row) => {
+                              const instance = row.explicitInstance ?? { driver: row.driver };
+                              return resolveProviderInstanceEnabled(instance);
+                            }).length;
+                            const groupAllowed = group.items.some((row) =>
+                              isManagedDriverAllowed(managedPolicy, row.driver),
                             );
-                            const enabledCount = driverCounts?.enabledCount ?? 0;
                             const selectable =
                               enabledCount > 0 &&
-                              isManagedDriverAllowed(managedPolicy, group.driver) &&
-                              buildFallbackAgentSelectionForDriver({
+                              groupAllowed &&
+                              buildFallbackAgentSelectionForGroup({
                                 ...fallbackContext,
-                                driver: group.driver,
+                                groupKey: group.key,
                               }) !== null;
                             return (
-                              <SelectItem
-                                key={group.driver}
-                                value={group.driver}
-                                disabled={!selectable}
-                              >
+                              <SelectItem key={group.key} value={group.key} disabled={!selectable}>
                                 <span className="inline-flex items-center gap-2">
                                   <ProviderInstanceIcon
                                     driverKind={group.driver}
                                     displayName={groupLabel}
+                                    relayProvider={group.relay}
                                     className="size-4 shrink-0"
                                     iconClassName="size-3.5"
                                   />
@@ -2471,6 +2761,7 @@ export function EnvironmentProviderSettings({
                         </SelectPopup>
                       </Select>
                       {fallbackAgent.driver !== null &&
+                      fallbackAgent.relay === null &&
                       fallbackDriverEnabledAccounts.length >= 2 ? (
                         <Select
                           disabled={!canEditDefaultAgent}
@@ -2544,10 +2835,19 @@ export function EnvironmentProviderSettings({
                     <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                       <Select
                         disabled={!canEditDefaultAgent}
-                        value={activeFallbackModel || null}
+                        value={
+                          activeFallbackModel
+                            ? encodeAgentDefaultModelOptionValue(
+                                activeFallbackInstanceId,
+                                activeFallbackModel,
+                              )
+                            : null
+                        }
                         onValueChange={(value) => {
-                          if (value) {
-                            selectFallbackModel(activeFallbackInstanceId, value);
+                          if (!value) return;
+                          const decoded = decodeAgentDefaultModelOptionValue(value);
+                          if (decoded) {
+                            selectFallbackModel(decoded.instanceId, decoded.slug);
                           }
                         }}
                       >
@@ -2559,28 +2859,43 @@ export function EnvironmentProviderSettings({
                           <SelectValue>
                             {(value: string | null) => {
                               const matched = fallbackModelOptions.find(
-                                (option) => option.slug === value,
+                                (option) => option.value === value,
                               );
-                              return matched?.name ?? value ?? gt("Automatic");
+                              return (
+                                matched?.name ??
+                                (value
+                                  ? (decodeAgentDefaultModelOptionValue(value)?.slug ?? value)
+                                  : gt("Automatic"))
+                              );
                             }}
                           </SelectValue>
                         </SelectTrigger>
                         <SelectPopup align="end" alignItemWithTrigger={false}>
-                          {fallbackModelOptions.map((option) => (
-                            <SelectItem
-                              key={option.slug}
-                              value={option.slug}
-                              disabled={
-                                option.isUnavailable === true ||
-                                fallbackConflicts({
-                                  instanceId: activeFallbackInstanceId,
-                                  model: option.slug,
-                                })
-                              }
-                            >
-                              {option.name}
-                            </SelectItem>
-                          ))}
+                          {fallbackModelOptions.map((option) => {
+                            const optionDriver =
+                              defaultProviderEntries.find(
+                                (entry) => entry.instanceId === option.instanceId,
+                              )?.driverKind ?? fallbackAgent.driver;
+                            return (
+                              <SelectItem
+                                key={option.value}
+                                value={option.value}
+                                disabled={
+                                  option.isUnavailable === true ||
+                                  fallbackConflicts(
+                                    {
+                                      instanceId: option.instanceId,
+                                      model: option.slug,
+                                    },
+                                    undefined,
+                                    optionDriver,
+                                  )
+                                }
+                              >
+                                {option.name}
+                              </SelectItem>
+                            );
+                          })}
                         </SelectPopup>
                       </Select>
                       {activeFallbackEntry && activeFallbackModel && canEditDefaultAgent ? (
@@ -2693,6 +3008,7 @@ export function EnvironmentProviderSettings({
                       size="icon-xs"
                       variant="ghost-muted"
                       onClick={() => {
+                        setAddInstanceInitialRelay(undefined);
                         setAddInstanceInitialDriver(undefined);
                         setIsAddInstanceDialogOpen(true);
                       }}
@@ -2728,14 +3044,6 @@ export function EnvironmentProviderSettings({
               onVisibilityChange={setIsLocalScanBannerVisible}
             />
           ) : null}
-          {canAddProvider ? (
-            <GetTokenIntegrationCard
-              environmentId={environmentId}
-              onConfigured={() => {
-                setLocalScanSignal((value) => value + 1);
-              }}
-            />
-          ) : null}
           <SettingsGroup divided={false} className="overflow-hidden">
             {accountsSummary.total > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-b border-border/60 bg-muted/15 px-3 py-2.5 text-xs sm:px-4">
@@ -2755,12 +3063,34 @@ export function EnvironmentProviderSettings({
 
             <div className="divide-y divide-border/50">
               {groupedRows.map((group) => {
-                const groupLabel = providerClients.get(group.driver)?.label ?? String(group.driver);
-                const driverCounts = accountsSummary.byDriver.find(
-                  (entry) => entry.driver === group.driver,
+                const groupLabel = groupLabelForKey(group.key);
+                const enabledCount = group.items.filter((row) => {
+                  const instance = row.explicitInstance ?? { driver: row.driver };
+                  return showProjectOverride
+                    ? resolveProjectProviderInstanceEnabled(
+                        settings,
+                        representativeProjectId,
+                        row.instanceId,
+                      )
+                    : resolveProviderInstanceEnabled(instance);
+                }).length;
+                const authenticatedCount = group.items.filter((row) => {
+                  const instance = row.explicitInstance ?? { driver: row.driver };
+                  const enabled = showProjectOverride
+                    ? resolveProjectProviderInstanceEnabled(
+                        settings,
+                        representativeProjectId,
+                        row.instanceId,
+                      )
+                    : resolveProviderInstanceEnabled(instance);
+                  const liveProvider = liveProviderByInstanceId.get(row.instanceId);
+                  return enabled && liveProvider?.auth.status === "authenticated";
+                }).length;
+                const groupManagedAllowed = group.items.some((row) =>
+                  isManagedDriverAllowed(managedPolicy, row.driver),
                 );
-                const enabledCount = driverCounts?.enabledCount ?? 0;
-                const authenticatedCount = driverCounts?.authenticatedCount ?? 0;
+                const groupEnabled = enabledCount > 0;
+                const groupPartiallyEnabled = enabledCount > 0 && enabledCount < group.items.length;
                 const hasAttention = group.items.some((row) => {
                   const instance = row.explicitInstance ?? { driver: row.driver };
                   const enabled = showProjectOverride
@@ -2860,29 +3190,30 @@ export function EnvironmentProviderSettings({
                   summaryLine,
                   singleQuotaText,
                 ].filter((part): part is string => Boolean(part));
-                const groupCliAction = !readOnly
-                  ? resolveProviderGroupCliAction({
-                      driver: group.driver,
-                      items: group.items.map((row) => {
-                        const instance = row.explicitInstance ?? { driver: row.driver };
-                        const enabled = showProjectOverride
-                          ? resolveProjectProviderInstanceEnabled(
-                              settings,
-                              representativeProjectId,
-                              row.instanceId,
-                            )
-                          : resolveProviderInstanceEnabled(instance);
-                        return {
-                          instanceId: row.instanceId,
-                          binaryPath: configuredBinaryPath(row.explicitInstance?.config),
-                          enabled,
-                          liveProvider: liveProviderByInstanceId.get(row.instanceId),
-                        };
-                      }),
-                      settings,
-                      platformOs,
-                    })
-                  : null;
+                const groupCliAction =
+                  !readOnly && group.relay === undefined
+                    ? resolveProviderGroupCliAction({
+                        driver: group.driver,
+                        items: group.items.map((row) => {
+                          const instance = row.explicitInstance ?? { driver: row.driver };
+                          const enabled = showProjectOverride
+                            ? resolveProjectProviderInstanceEnabled(
+                                settings,
+                                representativeProjectId,
+                                row.instanceId,
+                              )
+                            : resolveProviderInstanceEnabled(instance);
+                          return {
+                            instanceId: row.instanceId,
+                            binaryPath: configuredBinaryPath(row.explicitInstance?.config),
+                            enabled,
+                            liveProvider: liveProviderByInstanceId.get(row.instanceId),
+                          };
+                        }),
+                        settings,
+                        platformOs,
+                      })
+                    : null;
                 const groupUpdateTarget =
                   groupCliAction?.action.kind === "update_cli"
                     ? liveProviderByInstanceId.get(groupCliAction.targetInstanceId)
@@ -2891,9 +3222,11 @@ export function EnvironmentProviderSettings({
                   groupUpdateTarget !== undefined &&
                   (updatingProviderInstanceIds.has(groupUpdateTarget.instanceId) ||
                     isProviderUpdateActive(groupUpdateTarget));
+                const canAddToGroup =
+                  canAddProvider && (group.relay === undefined || group.relay === "gettoken");
 
                 return (
-                  <div key={group.driver} data-provider-group={group.driver}>
+                  <div key={group.key} data-provider-group={group.key}>
                     <div
                       data-slot="settings-row"
                       className="group relative flex min-h-16 items-center gap-3 px-3 py-3 transition-colors hover:bg-muted/25 sm:px-4"
@@ -2906,15 +3239,24 @@ export function EnvironmentProviderSettings({
                             ? navigateView({
                                 kind: "instance",
                                 instanceId: singleItem.instanceId,
+                                ...(group.relay ? { relay: group.relay } : {}),
                               })
-                            : navigateView({ kind: "category", driver: group.driver })
+                            : group.relay
+                              ? navigateView({ kind: "relay", relay: group.relay })
+                              : navigateView({ kind: "category", driver: group.driver })
                         }
                         aria-label={gt("Open {provider}", { provider: groupLabel })}
                       />
-                      <div className="pointer-events-none flex min-w-0 flex-1 items-center gap-3">
+                      <div
+                        className={cn(
+                          "pointer-events-none flex min-w-0 flex-1 items-center gap-3 transition-opacity",
+                          !groupEnabled && "opacity-60 group-hover:opacity-100",
+                        )}
+                      >
                         <ProviderInstanceIcon
                           driverKind={group.driver}
                           displayName={groupLabel}
+                          relayProvider={group.relay}
                           className="size-6 shrink-0"
                           iconClassName="size-4.5"
                         />
@@ -2923,7 +3265,7 @@ export function EnvironmentProviderSettings({
                             <span className="truncate text-sm font-medium text-foreground">
                               {groupLabel}
                             </span>
-                            {defaultAgent.driver === group.driver ? (
+                            {defaultAgent.groupKey === group.key ? (
                               <Badge variant="info" size="sm" className="shrink-0">
                                 {gt("Default")}
                               </Badge>
@@ -3041,7 +3383,7 @@ export function EnvironmentProviderSettings({
                             </TooltipPopup>
                           </Tooltip>
                         ) : null}
-                        {canAddProvider ? (
+                        {canAddToGroup ? (
                           <Tooltip>
                             <TooltipTrigger
                               render={
@@ -3052,8 +3394,15 @@ export function EnvironmentProviderSettings({
                                   aria-label={gt("Add {provider} account", {
                                     provider: groupLabel,
                                   })}
-                                  onClick={() => {
-                                    setAddInstanceInitialDriver(group.driver);
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (group.relay === "gettoken") {
+                                      setAddInstanceInitialDriver(undefined);
+                                      setAddInstanceInitialRelay("gettoken");
+                                    } else {
+                                      setAddInstanceInitialRelay(undefined);
+                                      setAddInstanceInitialDriver(group.driver);
+                                    }
                                     setIsAddInstanceDialogOpen(true);
                                   }}
                                 >
@@ -3065,6 +3414,26 @@ export function EnvironmentProviderSettings({
                               {gt("Add {provider} account", { provider: groupLabel })}
                             </TooltipPopup>
                           </Tooltip>
+                        ) : null}
+                        {!readOnly ? (
+                          <Switch
+                            size="sm"
+                            checked={groupEnabled}
+                            mixed={groupPartiallyEnabled}
+                            disabled={
+                              (showProjectOverride && !canWriteSettings) ||
+                              (!groupEnabled && !groupManagedAllowed)
+                            }
+                            onClick={(event) => event.stopPropagation()}
+                            onCheckedChange={(checked) =>
+                              void toggleGroupEnabled(group.items, Boolean(checked))
+                            }
+                            aria-label={
+                              group.items.length > 1
+                                ? gt("Enable all {provider} accounts", { provider: groupLabel })
+                                : gt("Enable {provider}", { provider: groupLabel })
+                            }
+                          />
                         ) : null}
                         <ChevronRightIcon
                           aria-hidden
@@ -3115,6 +3484,7 @@ export function EnvironmentProviderSettings({
                   type="button"
                   className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
                   onClick={() => {
+                    setAddInstanceInitialRelay(undefined);
                     setAddInstanceInitialDriver(undefined);
                     setIsAddInstanceDialogOpen(true);
                   }}

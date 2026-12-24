@@ -257,6 +257,7 @@ interface CreateManagerOptions {
     typeof TerminalManager.makeWithOptions
   >[0]["registerTerminalProcesses"];
   maxRetainedInactiveSessions?: number;
+  maxInactiveHistoryBytes?: number;
   historyByteLimit?: number;
   ptyAdapter?: FakePtyAdapter;
   resolveProviderInstanceEnvironment?: Parameters<
@@ -310,6 +311,9 @@ const createManager = (
         processKillGraceMs: options.processKillGraceMs ?? 1,
         ...(options.registerTerminalProcesses !== undefined
           ? { registerTerminalProcesses: options.registerTerminalProcesses }
+          : {}),
+        ...(options.maxInactiveHistoryBytes !== undefined
+          ? { maxInactiveHistoryBytes: options.maxInactiveHistoryBytes }
           : {}),
         ...(options.maxRetainedInactiveSessions !== undefined
           ? { maxRetainedInactiveSessions: options.maxRetainedInactiveSessions }
@@ -860,6 +864,47 @@ it.layer(
       ]);
       expect(ptyAdapter.spawnInputs).toHaveLength(2);
     }),
+  );
+
+  it.effect(
+    "evicts exited histories by UTF-8 bytes and restores the evicted log on explicit open",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(5, { maxInactiveHistoryBytes: 6 });
+        const exits = yield* Queue.unbounded<string>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "exited"
+            ? Queue.offer(exits, event.threadId).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(stop));
+        for (const threadId of ["a", "b"]) {
+          yield* manager.open(openInput({ threadId }));
+          const process = ptyAdapter.processes.at(-1)!;
+          process.emitData("名!");
+          process.emitExit({ exitCode: 0, signal: 0 });
+          expect(yield* Queue.take(exits)).toBe(threadId);
+        }
+        yield* manager.open(openInput({ threadId: "live" }));
+        const events: TerminalAttachStreamEvent[] = [];
+        for (const threadId of ["a", "b", "live"]) {
+          const unsubscribe = yield* manager.attachStream(
+            { ...openInput({ threadId }), resume: true },
+            (event) =>
+              Effect.sync(() => {
+                events.push(event);
+              }),
+          );
+          yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+        }
+        expect(events).toMatchObject([
+          { type: "closed" },
+          { type: "snapshot", snapshot: { status: "exited", history: "名!" } },
+          { type: "snapshot", snapshot: { status: "running" } },
+        ]);
+        expect(ptyAdapter.spawnInputs).toHaveLength(3);
+        expect((yield* manager.open(openInput({ threadId: "a" }))).history).toBe("名!");
+      }),
   );
 
   it.effect("resumed attaches recreate terminals this server has never seen", () =>
@@ -2817,14 +2862,17 @@ it.layer(
       const providerInstanceId = ProviderInstanceId.make("codex_work");
       let providerSecret = "first-secret";
       const { manager, ptyAdapter } = yield* createManager(5, {
+        maxRetainedInactiveSessions: 0,
         resolveProviderInstanceEnvironment: () =>
           Effect.succeed({ PROVIDER_SECRET: providerSecret }),
       });
 
       yield* manager.open(openInput({ providerInstanceId }));
       providerSecret = "second-secret";
-      yield* manager.open(openInput({ providerInstanceId }));
+      const restarted = yield* manager.open(openInput({ providerInstanceId }));
+      const reused = yield* manager.open(openInput({ providerInstanceId }));
 
+      expect(reused.pid).toBe(restarted.pid);
       expect(ptyAdapter.processes[0]?.killed).toBe(true);
       expect(ptyAdapter.spawnInputs).toHaveLength(2);
       expect(ptyAdapter.spawnInputs[1]?.env.PROVIDER_SECRET).toBe("second-secret");

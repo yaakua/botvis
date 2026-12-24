@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   CheckCircle2Icon,
@@ -27,6 +27,7 @@ import {
   SearchIcon,
   SendIcon,
   Settings2Icon,
+  Table2Icon,
   Trash2Icon,
   UploadIcon,
   XCircleIcon,
@@ -63,6 +64,11 @@ import { Textarea } from "~/components/ui/textarea";
 import { readLocalApi } from "~/localApi";
 import { setSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
+import {
+  AuthenticatedAudio,
+  AuthenticatedImage,
+  AuthenticatedVideo,
+} from "../components/AuthenticatedMedia.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { BotvisAssetsContent } from "./BotvisAssetsView.tsx";
 import {
@@ -293,7 +299,7 @@ function AssetHubSettingsPanel({
             <div className="flex items-center gap-2">
               <FolderArchiveIcon className="size-4 text-primary" />
               <h2 className="text-sm font-semibold text-foreground">
-                {t("Asset Center (Local Storage & API)", "资产中心（本地存储与插件服务）")}
+                {t("Data Hub (Local Storage & API)", "数据中心（本地存储与插件服务）")}
               </h2>
               <Badge variant={status.enabled ? "default" : "secondary"}>
                 {status.enabled
@@ -305,8 +311,8 @@ function AssetHubSettingsPanel({
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t(
-                "Unified local Asset Center for permanent media, office documents, session Pending Archive, content packages, and PAH-compatible browser extension API.",
-                "统一的本地资产中心：集中管理永久保存的媒体与办公文档、会话待归档临时产物、多平台内容包，并向浏览器插件提供本地 API。",
+                "Manage files, content packages and business tables locally. Connect Bots and integrations through MCP or the local API.",
+                "集中管理本地文件、内容包和自定义业务表。通过 MCP 或本地 API 连接 Bot 和外部应用。",
               )}
             </p>
           </div>
@@ -319,20 +325,20 @@ function AssetHubSettingsPanel({
                 onClick={() => void navigate({ to: "/$", params: { _splat: "assets" } })}
               >
                 <FolderArchiveIcon className="size-3.5" />
-                <span>{t("Open Asset Center", "打开资产中心")}</span>
+                <span>{t("Open Data Hub", "打开数据中心")}</span>
               </Button>
             ) : null}
             <Switch
               checked={status.enabled}
               disabled={busy !== null}
-              aria-label={t("Enable Asset Center local storage", "启用资产中心本地存储")}
+              aria-label={t("Enable Data Hub local storage", "启用数据中心本地存储")}
               onCheckedChange={(checked) => {
                 void applySettings(
                   "toggle",
                   { enabled: Boolean(checked) },
                   checked
-                    ? t("Asset Center enabled.", "已开启资产中心。")
-                    : t("Asset Center disabled.", "已关闭资产中心。"),
+                    ? t("Data Hub enabled.", "已开启数据中心。")
+                    : t("Data Hub disabled.", "已关闭数据中心。"),
                 );
               }}
             />
@@ -681,7 +687,7 @@ function AssetHubSettingsPanel({
                 <div className="text-[11px] text-muted-foreground">
                   {t(
                     "Binds 0.0.0.0 so the browser extension on another computer can connect via LAN IP using the API Token below.",
-                    "开启后监听 0.0.0.0，其他电脑上的浏览器插件可填写下方局域网地址 + API Token 连接本机资产库。",
+                    "开启后监听 0.0.0.0，其他电脑上的浏览器插件可填写下方局域网地址 + API Token 连接本机数据中心。",
                   )}
                 </div>
               </div>
@@ -779,7 +785,14 @@ function AssetHubSettingsPanel({
   );
 }
 
-type AssetHubTab = "staging" | "assets" | "packages" | "projects" | "settings";
+const BusinessTables = lazy(async () => ({
+  default: (await import("./DataHubTables.tsx")).DataHubTables,
+}));
+const BusinessTools = lazy(async () => ({
+  default: (await import("./DataHubTools.tsx")).DataHubTools,
+}));
+
+type AssetHubTab = "tables" | "staging" | "assets" | "packages" | "projects" | "settings";
 
 function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const api = useBotvisApi();
@@ -790,11 +803,13 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const [platforms, setPlatforms] = useState<AssetHubPlatform[]>([]);
   const [assets, setAssets] = useState<AssetHubAsset[]>([]);
   const [packages, setPackages] = useState<AssetHubContentPackage[]>([]);
+  const [bots, setBots] = useState<{ id: string; name: string }[]>([]);
+  const [tableVersion, setTableVersion] = useState(0);
   const [stagingCount, setStagingCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AssetHubTab>(embedded ? "settings" : "staging");
+  const [activeTab, setActiveTab] = useState<AssetHubTab>(embedded ? "settings" : "tables");
   const [filterProjectId, setFilterProjectId] = useState("");
   const [filterPlatform, setFilterPlatform] = useState("");
   const [filterPlatformPublishStatus, setFilterPlatformPublishStatus] = useState<
@@ -865,19 +880,21 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
         setLoading(false);
         return;
       }
-      const [nextProjects, nextPlatforms, nextAssets, nextPackages, nextStaging] =
+      const [nextProjects, nextPlatforms, nextAssets, nextPackages, nextStaging, nextBots] =
         await Promise.all([
           api.listAssetHubProjects({ includeInactive: true }),
           api.listAssetHubPlatforms(true),
           api.listAssetHubAssets({ limit: 200 }),
           api.listAssetHubPackages({ limit: 200 }),
           api.listAssets({ lifecycle: "staging", limit: 500 }),
+          api.listBots(),
         ]);
       setProjects(nextProjects);
       setPlatforms(nextPlatforms);
       setAssets(nextAssets);
       setPackages(nextPackages);
       setStagingCount(nextStaging.length);
+      setBots(nextBots.map(({ id, name }) => ({ id, name })));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1331,14 +1348,21 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
       />
     ) : (
       <div className="py-12 text-center text-xs text-muted-foreground">
-        {loading ? t("Loading Asset Hub settings...", "正在加载资产库设置...") : error}
+        {loading ? t("Loading Data Hub settings...", "正在加载数据中心设置...") : error}
       </div>
     );
   }
 
   const headerActions = (
     <div className="flex items-center gap-1.5">
-      <Button size="xs" variant="ghost" onClick={() => void loadAll()}>
+      <Button
+        size="xs"
+        variant="ghost"
+        onClick={() => {
+          void loadAll();
+          setTableVersion((v) => v + 1);
+        }}
+      >
         <RefreshCwIcon className="size-3.5" />
         <span className="hidden sm:inline">{t("Refresh", "刷新")}</span>
       </Button>
@@ -1356,17 +1380,17 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   );
 
   return (
-    <BotvisShell section="assets" title={t("Asset Center", "资产中心")} actions={headerActions}>
+    <BotvisShell section="assets" title={t("Data Hub", "数据中心")} actions={headerActions}>
       {loading && !status ? (
         <div className="py-16 text-center text-xs text-muted-foreground">
-          {t("Loading Asset Center...", "正在加载资产中心...")}
+          {t("Loading Data Hub...", "正在加载数据中心...")}
         </div>
       ) : status && !status.enabled ? (
         <div className="mx-auto flex max-w-lg flex-col items-center gap-4 workspace-card p-8 text-center">
           <FolderArchiveIcon className="size-10 text-muted-foreground/60" />
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-foreground">
-              {t("Asset Center is disabled", "资产中心已关闭")}
+              {t("Data Hub is disabled", "数据中心已关闭")}
             </h2>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t(
@@ -1386,11 +1410,17 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
               });
             }}
           >
-            {t("Enable Asset Center", "立即开启资产中心")}
+            {t("Enable Data Hub", "立即开启数据中心")}
           </Button>
         </div>
       ) : status ? (
-        <div className="mx-auto flex max-w-6xl flex-col gap-5">
+        <div
+          className={
+            activeTab === "tables"
+              ? "mx-auto flex w-full min-w-0 max-w-[1600px] flex-col gap-4"
+              : "mx-auto flex max-w-6xl flex-col gap-5"
+          }
+        >
           {error ? (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {error}
@@ -1472,6 +1502,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
+                  ["tables", Table2Icon, t("Data tables", "数据表"), null],
                   ["staging", ClockIcon, t("Pending Archive", "待归档"), stagingCount],
                   ["assets", ImageIcon, t("Saved Assets", "正式资产"), assets.length],
                   ["packages", PackageIcon, t("Content Packages", "内容包"), packages.length],
@@ -1592,6 +1623,63 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             </div>
           ) : null}
 
+          {activeTab === "tables" ? (
+            <Suspense
+              fallback={
+                <div className="p-5 text-sm text-muted-foreground">
+                  {t("Loading tables…", "正在加载数据表…")}
+                </div>
+              }
+            >
+              <BusinessTables
+                key={tableVersion}
+                call={api.callDataHub}
+                renderTools={(spaces, spaceId, tableId, refresh) => (
+                  <BusinessTools
+                    call={api.callDataHub}
+                    spaces={spaces}
+                    spaceId={spaceId}
+                    tableId={tableId}
+                    refresh={refresh}
+                    bots={bots}
+                  />
+                )}
+                renderAssetPreview={(id, withLabel) => {
+                  const asset = assets.find((a) => a.id === id);
+                  if (!asset) return withLabel ? id : null;
+                  const item = toAssetPreviewItem(asset);
+                  return (
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={asset.title}
+                        className="inline-flex size-8 shrink-0 items-center justify-center overflow-hidden rounded border border-border bg-muted"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setLightbox({ items: [item], initialIndex: 0 });
+                        }}
+                      >
+                        {asset.media_type === "image" || item.thumbnail_url ? (
+                          <AuthenticatedImage
+                            className="size-full object-cover"
+                            src={item.thumbnail_url ?? item.media_url}
+                            alt={asset.title}
+                            fallback={<ImageIcon className="size-4" />}
+                          />
+                        ) : asset.media_type === "video" ? (
+                          <PlayIcon className="size-4" />
+                        ) : (
+                          <FileTextIcon className="size-4" />
+                        )}
+                      </button>
+                      {withLabel && <span className="max-w-36 truncate">{asset.title}</span>}
+                    </span>
+                  );
+                }}
+              />
+            </Suspense>
+          ) : null}
+
           {/* Tab: Packages (Split-Screen Preview & Inline Media Playback) */}
           {activeTab === "packages" ? (
             <div className="space-y-3">
@@ -1665,8 +1753,8 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
               {filteredPackages.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border py-14 text-center text-xs text-muted-foreground">
                   {t(
-                    "No content packages match the current filter. Create one here or ask AI to save a post/video into your Asset Hub.",
-                    "当前筛选条件下暂无内容包。你可以切换项目/状态筛选、点击右上角新建，或直接在 AI 对话里说「帮我保存到资产库」。",
+                    "No content packages match the current filter. Create one here or ask AI to save a post/video into your Data Hub.",
+                    "当前筛选条件下暂无内容包。你可以切换项目/状态筛选、点击右上角新建，或直接在 AI 对话里说「帮我保存到数据中心」。",
                   )}
                 </div>
               ) : (
@@ -1699,17 +1787,19 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                         >
                           <div className="relative flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-zinc-900/90">
                             {cover && cover.media_type === "image" ? (
-                              <img
+                              <AuthenticatedImage
                                 src={api.resolveAssetHubMediaUrl(cover.r2_key)}
                                 alt={cover.title}
                                 className="h-full w-full object-cover"
+                                fallback={<ImageIcon className="size-5 text-muted-foreground/60" />}
                               />
                             ) : cover && cover.media_type === "video" ? (
-                              <video
+                              <AuthenticatedVideo
                                 src={api.resolveAssetHubMediaUrl(cover.r2_key)}
                                 muted
                                 preload="metadata"
                                 playsInline
+                                firstFrameHint
                                 className="h-full w-full object-cover"
                               />
                             ) : cover && cover.media_type === "audio" ? (
@@ -1873,10 +1963,13 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                                   >
                                     <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded bg-zinc-900">
                                       {att.media_type === "image" ? (
-                                        <img
+                                        <AuthenticatedImage
                                           src={att.media_url}
                                           alt={att.title}
                                           className="h-full w-full object-cover"
+                                          fallback={
+                                            <ImageIcon className="size-3.5 text-zinc-400" />
+                                          }
                                         />
                                       ) : att.media_type === "video" ? (
                                         <PlayIcon className="size-3.5 fill-white text-white" />
@@ -2387,8 +2480,8 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
               {filteredAssets.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border py-14 text-center text-xs text-muted-foreground">
                   {t(
-                    "No media assets match the current filter. Upload files, import local paths, or let AI save outputs directly to your Asset Hub.",
-                    "当前筛选条件下暂无素材。点击上方上传或导入本地文件，或在 AI 对话中让助手直接保存素材到资产库。",
+                    "No media assets match the current filter. Upload files, import local paths, or let AI save outputs directly to your Data Hub.",
+                    "当前筛选条件下暂无素材。点击上方上传或导入本地文件，或在 AI 对话中让助手直接保存素材到数据中心。",
                   )}
                 </div>
               ) : assetViewMode === "list" ? (
@@ -2416,18 +2509,20 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                               className="relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-zinc-900"
                             >
                               {asset.media_type === "image" ? (
-                                <img
+                                <AuthenticatedImage
                                   src={mediaSrc}
                                   alt={asset.title}
                                   className="h-full w-full object-cover"
+                                  fallback={<ImageIcon className="size-5 text-zinc-400" />}
                                 />
                               ) : isVideo ? (
                                 <>
-                                  <video
+                                  <AuthenticatedVideo
                                     src={mediaSrc}
                                     muted
                                     preload="metadata"
                                     playsInline
+                                    firstFrameHint
                                     className="h-full w-full object-cover"
                                   />
                                   <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white">
@@ -2476,7 +2571,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                             </div>
                           </div>
                           {isAudio ? (
-                            <audio
+                            <AuthenticatedAudio
                               src={mediaSrc}
                               controls
                               preload="metadata"
@@ -2538,7 +2633,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                       >
                         {isVideo && isInlinePlaying ? (
                           <div className="relative aspect-video w-full bg-black">
-                            <video
+                            <AuthenticatedVideo
                               src={mediaSrc}
                               controls
                               autoPlay
@@ -2559,18 +2654,20 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                             className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-zinc-900/90 text-left"
                           >
                             {asset.media_type === "image" ? (
-                              <img
+                              <AuthenticatedImage
                                 src={mediaSrc}
                                 alt={asset.title}
                                 className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
+                                fallback={<ImageIcon className="size-8 text-zinc-400" />}
                               />
                             ) : isVideo ? (
                               <>
-                                <video
+                                <AuthenticatedVideo
                                   src={mediaSrc}
                                   muted
                                   preload="metadata"
                                   playsInline
+                                  firstFrameHint
                                   className="h-full w-full object-cover"
                                 />
                                 <span className="absolute inset-0 flex items-center justify-center bg-black/25 transition group-hover:bg-black/40">
@@ -2711,8 +2808,8 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
               {projects.length === 0 ? (
                 <div className="col-span-full rounded-xl border border-dashed border-border py-14 text-center text-xs text-muted-foreground">
                   {t(
-                    "No Asset Hub projects yet. Create one or click 'Sync Botvis Projects' to import your local workspace projects.",
-                    "暂无资产库项目。点击「新建项目」或「同步 Botvis 项目」一键导入。",
+                    "No Data Hub projects yet. Create one or click 'Sync Botvis Projects' to import your local workspace projects.",
+                    "暂无数据中心项目。点击「新建项目」或「同步 Botvis 项目」一键导入。",
                   )}
                 </div>
               ) : (
@@ -2812,7 +2909,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
       <Dialog open={projectDialogOpen} onOpenChange={setProjectDialogOpen}>
         <DialogPopup>
           <DialogHeader>
-            <DialogTitle>{t("New Asset Hub Project", "新建资产库项目")}</DialogTitle>
+            <DialogTitle>{t("New Data Hub Project", "新建数据中心项目")}</DialogTitle>
             <DialogDescription>
               {t(
                 "Organize assets and content packages by product or brand.",
@@ -2891,8 +2988,8 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             <DialogTitle>{t("Upload or Import Media Asset", "上传或导入媒体素材")}</DialogTitle>
             <DialogDescription>
               {t(
-                "Upload a file from disk or import an existing local file path directly into your Asset Hub storage directory.",
-                "可直接选择文件上传，或填入本地文件路径导入到资产库存储目录。",
+                "Upload a file from disk or import an existing local file path directly into your Data Hub storage directory.",
+                "可直接选择文件上传，或填入本地文件路径导入到数据中心存储目录。",
               )}
             </DialogDescription>
           </DialogHeader>

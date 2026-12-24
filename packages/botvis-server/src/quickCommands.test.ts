@@ -17,6 +17,7 @@ import {
   extractBotQuickCommandProposal,
   stripIncompleteQuickCommandBlock,
 } from "./botQuickCommand.ts";
+import * as ToolLaunch from "../../../apps/server/src/resourceTelemetry/ToolLaunch.ts";
 import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
 import { BOTVIS_SERVER_FEATURE } from "./serverFeature.ts";
 
@@ -43,7 +44,9 @@ function nodeScriptCommand(script: string): string {
   return `${shellQuote(NodeProcess.execPath)} -e ${shellQuote(script)}`;
 }
 
-function setupWebHarness() {
+function setupWebHarness(
+  admit: ToolLaunch.ToolLaunch["Service"]["admit"] = () => Effect.succeed(true),
+) {
   const base = makeTempDir("botvis-qc-http-");
   const repoA = NodePath.join(base, "repo-a");
   const repoB = NodePath.join(base, "repo-b");
@@ -71,6 +74,7 @@ function setupWebHarness() {
   );
   const appLayer = productHttpRoutesLayer.pipe(
     Layer.provideMerge(cpLayer),
+    Layer.provideMerge(Layer.succeed(ToolLaunch.ToolLaunch, { admit })),
     Layer.provide(Layer.succeed(ServerProduct, composed)),
   ) as unknown as Layer.Layer<never, never, HttpRouter.HttpRouter>;
   const webApp = HttpRouter.toWebHandler(appLayer);
@@ -257,6 +261,97 @@ describe("botvis-server Quick Commands runtime, HTTP API, SSE & fallback parser"
       unsub();
       cp.close();
     }
+  });
+
+  it("rejects pressure-blocked launches before spawning and never stops a blocked restart", async () => {
+    let allow = false;
+    let waiting = false;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<boolean>();
+    const kinds: ToolLaunch.ToolKind[] = [];
+    const { api, cpHolder } = setupWebHarness((kind) =>
+      Effect.promise(async () => {
+        kinds.push(kind);
+        if (waiting) {
+          entered.resolve();
+          return release.promise;
+        }
+        return allow;
+      }),
+    );
+    const bot = { scope: "bot", botId: "bot-default" };
+    const created = await api(BOTVIS_HTTP_ROUTES.quickCommands, {
+      method: "POST",
+      body: { ...bot, name: "Build", category: "build", command: "echo build" },
+    });
+    const id = (created.json.command as { id: string }).id;
+    const runPath = `${BOTVIS_HTTP_BASE_PATH}/quick-commands/${id}/run`;
+    const request = { method: "POST", headers: { "idempotency-key": "test-launch" } };
+    expect((await api(runPath, request)).status).toBe(409);
+    expect(cpHolder.cp?.listQuickCommandRuns(id)).toEqual([]);
+    const start = (command: string) =>
+      api(BOTVIS_HTTP_ROUTES.backgroundRuns, { method: "POST", body: { ...bot, command } });
+    expect((await start("echo ok")).status).toBe(201);
+    const watcher = nodeScriptCommand("setInterval(() => {}, 60000)") + " && npm test";
+    expect((await start(watcher)).status).toBe(409);
+    expect(kinds).toEqual(["build", "test"]);
+    allow = true;
+    expect((await api(runPath, request)).status).toBe(201);
+    const started = await start(watcher);
+    const run = started.json.run as { id: string; pid: number };
+    allow = false;
+    expect((await api(runPath, request)).headers.get("x-idempotent-replayed")).toBe("true");
+    const path = `${BOTVIS_HTTP_BASE_PATH}/background-runs/${run.id}`;
+    expect((await api(path + "/restart", { method: "POST" })).status).toBe(409);
+    expect(cpHolder.cp?.getBackgroundRun(run.id)).toMatchObject({
+      pid: run.pid,
+      status: "running",
+    });
+    waiting = true;
+    const restart = api(path + "/restart", { method: "POST" });
+    await entered.promise;
+    expect((await api(path + "/stop", { method: "POST" })).status).toBe(200);
+    release.resolve(true);
+    expect((await restart).status).toBe(409);
+    expect(kinds).toEqual(["build", "test", "build", "test", "test", "test"]);
+  });
+
+  it("does not launch an edited command or a duplicate request during a memory wait", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<boolean>();
+    let calls = 0;
+    const { api, cpHolder } = setupWebHarness(() =>
+      Effect.promise(() => {
+        if (++calls > 1) return Promise.resolve(true);
+        entered.resolve();
+        return release.promise;
+      }),
+    );
+    const created = await api(BOTVIS_HTTP_ROUTES.quickCommands, {
+      method: "POST",
+      body: {
+        scope: "bot",
+        botId: "bot-default",
+        name: "Suite",
+        category: "test",
+        command: "echo test",
+      },
+    });
+    const id = (created.json.command as { id: string }).id;
+    const launch = () =>
+      api(`${BOTVIS_HTTP_BASE_PATH}/quick-commands/${id}/run`, {
+        method: "POST",
+        headers: { "idempotency-key": "waiting" },
+      });
+    const pending = launch();
+    await entered.promise;
+    const duplicate = await launch();
+    cpHolder.cp?.updateQuickCommand(id, { command: "echo changed" });
+    release.resolve(true);
+    expect((await pending).status).toBe(409);
+    expect(duplicate.status).toBe(409);
+    expect(cpHolder.cp?.listQuickCommandRuns(id)).toEqual([]);
+    expect((await launch()).status).toBe(201);
   });
 
   it("serves full HTTP CRUD, idempotency, real command runs, redacted logs, SSE stream & stop", async () => {

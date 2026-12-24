@@ -9,7 +9,7 @@ import {
   type ProjectId,
   type ProjectSettingsOverrides,
   type ProviderDriverKind,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type RuntimeMode,
   sessionGrantsScope,
   type ServerProvider,
@@ -24,12 +24,22 @@ import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import {
+  detectRelayProvider,
   getDefaultProviderInstanceModel,
   isProviderInstanceHealthy,
   isProviderInstanceRunnable,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
+  type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import {
+  isProviderSettingsRelayKind,
+  parseProviderSettingsRelayGroupKey,
+  providerSettingsGroupKeyForRelay,
+  type ProviderSettingsGroupKey,
+  type ProviderSettingsRelayKind,
+} from "./providerAccounts.logic";
 
 export interface ProviderEnvironmentOptionLike {
   readonly environmentId: EnvironmentId;
@@ -154,6 +164,8 @@ export function classifyProviderEnvironmentAccess(input: {
 
 export interface EffectiveDefaultAgentDriver {
   readonly driver: ProviderDriverKind | null;
+  readonly groupKey: ProviderSettingsGroupKey | null;
+  readonly relay: ProviderSettingsRelayKind | null;
   readonly isExplicit: boolean;
   readonly selection: ModelSelection | null;
 }
@@ -176,6 +188,25 @@ function resolveDriverForInstanceId(
   return null;
 }
 
+function resolveRelayForInstanceId(
+  instanceId: ProviderInstanceId,
+  settings: Pick<ServerSettings, "providerInstances">,
+  serverProviders: ReadonlyArray<ServerProvider>,
+): ProviderSettingsRelayKind | null {
+  const fromLive = serverProviders.find((provider) => provider.instanceId === instanceId);
+  const fromSettings = settings.providerInstances?.[instanceId];
+  const config =
+    fromSettings?.config !== null && typeof fromSettings?.config === "object"
+      ? (fromSettings.config as Readonly<Record<string, unknown>>)
+      : null;
+  const relay = detectRelayProvider({
+    instanceId,
+    configRelayProvider: config?.relayProvider,
+    endpointUrl: config?.apiBaseUrl ?? fromLive?.auth.endpoint,
+  });
+  return isProviderSettingsRelayKind(relay) ? relay : null;
+}
+
 export function resolveEffectiveDefaultAgentDriver(input: {
   readonly settings: ServerSettings;
   readonly serverProviders: ReadonlyArray<ServerProvider>;
@@ -190,13 +221,21 @@ export function resolveEffectiveDefaultAgentDriver(input: {
   const configured = resolveProjectSettings(input.settings, input.projectId).settings
     .defaultModelSelection;
   if (configured !== null) {
+    const driver = resolveDriverForInstanceId(
+      configured.instanceId,
+      input.settings,
+      input.serverProviders,
+      input.candidateDrivers,
+    );
+    const relay = resolveRelayForInstanceId(
+      configured.instanceId,
+      input.settings,
+      input.serverProviders,
+    );
     return {
-      driver: resolveDriverForInstanceId(
-        configured.instanceId,
-        input.settings,
-        input.serverProviders,
-        input.candidateDrivers,
-      ),
+      driver,
+      groupKey: relay ? providerSettingsGroupKeyForRelay(relay) : driver,
+      relay,
       isExplicit,
       selection: configured,
     };
@@ -206,15 +245,21 @@ export function resolveEffectiveDefaultAgentDriver(input: {
     input.settings,
     input.projectId,
   );
+  const driver = automatic
+    ? resolveDriverForInstanceId(
+        automatic.instanceId,
+        input.settings,
+        input.serverProviders,
+        input.candidateDrivers,
+      )
+    : null;
+  const relay = automatic
+    ? resolveRelayForInstanceId(automatic.instanceId, input.settings, input.serverProviders)
+    : null;
   return {
-    driver: automatic
-      ? resolveDriverForInstanceId(
-          automatic.instanceId,
-          input.settings,
-          input.serverProviders,
-          input.candidateDrivers,
-        )
-      : null,
+    driver,
+    groupKey: relay ? providerSettingsGroupKeyForRelay(relay) : driver,
+    relay,
     isExplicit,
     selection: automatic,
   };
@@ -230,7 +275,7 @@ export function buildDefaultAgentModelSelectionForDriver(input: {
     input.serverProviders,
     input.settings,
     input.projectId,
-  ).filter((entry) => entry.driverKind === input.driver);
+  ).filter((entry) => entry.driverKind === input.driver && entry.relayProvider === undefined);
 
   const currentSelection = resolveProjectSettings(input.settings, input.projectId).settings
     .defaultModelSelection;
@@ -244,11 +289,19 @@ export function buildDefaultAgentModelSelectionForDriver(input: {
     }
   }
 
+  const nativeEntries = entries.filter(
+    (entry) => entry.relayProvider === undefined && entry.isCustomEndpoint !== true,
+  );
   const chosen =
+    nativeEntries.find(isProviderInstanceHealthy) ??
+    nativeEntries.find(isProviderInstanceRunnable) ??
     entries.find(isProviderInstanceHealthy) ??
     entries.find(isProviderInstanceRunnable) ??
+    nativeEntries.find((entry) => entry.enabled && entry.isAvailable) ??
     entries.find((entry) => entry.enabled && entry.isAvailable) ??
+    nativeEntries.find((entry) => entry.enabled) ??
     entries.find((entry) => entry.enabled) ??
+    nativeEntries[0] ??
     entries[0];
 
   const instanceId = chosen?.instanceId ?? defaultInstanceIdForDriver(input.driver);
@@ -258,6 +311,59 @@ export function buildDefaultAgentModelSelectionForDriver(input: {
     "";
 
   return { instanceId, model };
+}
+
+export function buildDefaultAgentModelSelectionForGroup(input: {
+  readonly groupKey: ProviderSettingsGroupKey;
+  readonly settings: ServerSettings;
+  readonly serverProviders: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId | null;
+}): ModelSelection | null {
+  const relay = parseProviderSettingsRelayGroupKey(input.groupKey);
+  if (relay === null) {
+    return buildDefaultAgentModelSelectionForDriver({
+      driver: input.groupKey as ProviderDriverKind,
+      settings: input.settings,
+      serverProviders: input.serverProviders,
+      projectId: input.projectId,
+    });
+  }
+
+  const entries = providerInstanceEntriesFor(
+    input.serverProviders,
+    input.settings,
+    input.projectId,
+  ).filter((entry) => entry.relayProvider === relay);
+
+  const currentSelection = resolveProjectSettings(input.settings, input.projectId).settings
+    .defaultModelSelection;
+  if (currentSelection !== null) {
+    const matchingCurrent = entries.find(
+      (entry) =>
+        entry.instanceId === currentSelection.instanceId && entry.enabled && entry.isAvailable,
+    );
+    if (matchingCurrent) {
+      return currentSelection;
+    }
+  }
+
+  const hasModels = (entry: ProviderInstanceEntry) => entry.models.length > 0;
+  const chosen =
+    entries.find((entry) => isProviderInstanceHealthy(entry) && hasModels(entry)) ??
+    entries.find(isProviderInstanceHealthy) ??
+    entries.find((entry) => isProviderInstanceRunnable(entry) && hasModels(entry)) ??
+    entries.find(isProviderInstanceRunnable) ??
+    entries.find((entry) => entry.enabled && entry.isAvailable && hasModels(entry)) ??
+    entries.find((entry) => entry.enabled && entry.isAvailable) ??
+    entries.find((entry) => entry.enabled) ??
+    entries[0];
+
+  if (!chosen) return null;
+  const model =
+    getDefaultProviderInstanceModel(input.serverProviders, chosen.instanceId) ??
+    DEFAULT_MODEL_BY_PROVIDER[chosen.driverKind] ??
+    "";
+  return { instanceId: chosen.instanceId, model };
 }
 
 export function buildDefaultAgentModelSelectionForInstance(input: {
@@ -293,6 +399,8 @@ export function buildDefaultAgentModelSelectionForInstance(input: {
 
 export interface EffectiveFallbackAgentSelection {
   readonly driver: ProviderDriverKind | null;
+  readonly groupKey: ProviderSettingsGroupKey | null;
+  readonly relay: ProviderSettingsRelayKind | null;
   readonly selection: ModelSelection | null;
   readonly accountMode: ModelAccountSelectionMode;
 }
@@ -306,6 +414,8 @@ export function resolveEffectiveFallbackAgent(input: {
   if (configured === null) {
     return {
       driver: null,
+      groupKey: null,
+      relay: null,
       selection: null,
       accountMode: input.settings.fallbackModelAccountMode,
     };
@@ -316,11 +426,18 @@ export function resolveEffectiveFallbackAgent(input: {
     input.serverProviders,
     input.candidateDrivers,
   );
+  const relay = resolveRelayForInstanceId(
+    configured.instanceId,
+    input.settings,
+    input.serverProviders,
+  );
   return {
     driver,
+    groupKey: relay ? providerSettingsGroupKeyForRelay(relay) : driver,
+    relay,
     selection: configured,
     accountMode:
-      driver && !isAutoSwitchableDriver(driver)
+      relay !== null || (driver && !isAutoSwitchableDriver(driver))
         ? "manual"
         : input.settings.fallbackModelAccountMode,
   };
@@ -369,6 +486,7 @@ export function buildFallbackAgentSelectionForDriver(
   const entries = providerInstanceEntriesFor(input.serverProviders, input.settings, null).filter(
     (entry) =>
       entry.driverKind === input.driver &&
+      entry.relayProvider === undefined &&
       entry.enabled &&
       (!input.pinnedInstanceId || entry.instanceId === input.pinnedInstanceId),
   );
@@ -418,6 +536,180 @@ export function buildFallbackAgentSelectionForDriver(
     if (chosen) return { selection: chosen.selection, accountMode };
   }
   return null;
+}
+
+export function buildFallbackAgentSelectionForGroup(
+  input: FallbackSelectionContext & {
+    readonly groupKey: ProviderSettingsGroupKey;
+    readonly pinnedInstanceId?: ProviderInstanceId;
+  },
+): {
+  readonly selection: ModelSelection;
+  readonly accountMode: ModelAccountSelectionMode;
+} | null {
+  const relay = parseProviderSettingsRelayGroupKey(input.groupKey);
+  if (relay === null) {
+    return buildFallbackAgentSelectionForDriver({
+      ...input,
+      driver: input.groupKey as ProviderDriverKind,
+    });
+  }
+
+  const entries = providerInstanceEntriesFor(input.serverProviders, input.settings, null).filter(
+    (entry) =>
+      entry.relayProvider === relay &&
+      entry.enabled &&
+      (!input.pinnedInstanceId || entry.instanceId === input.pinnedInstanceId),
+  );
+  const preferred = input.settings.fallbackModelSelection;
+  const candidates = entries.flatMap((entry) => {
+    const { instanceId, models, driverKind } = entry;
+    const allowed = (model: string) =>
+      checkFallbackOptionConflict({
+        ...input,
+        candidateDriver: driverKind,
+        candidateSelection: { instanceId, model },
+        candidateAccountMode: "manual",
+      }) === null;
+    if (
+      preferred &&
+      preferred.instanceId === instanceId &&
+      models.some((model) => model.slug === preferred.model) &&
+      allowed(preferred.model)
+    ) {
+      return [{ entry, selection: { ...preferred, instanceId } }];
+    }
+    const defaultModel =
+      getDefaultProviderInstanceModel(input.serverProviders, instanceId) ??
+      DEFAULT_MODEL_BY_PROVIDER[driverKind] ??
+      "";
+    if (allowed(defaultModel)) {
+      return [{ entry, selection: { instanceId, model: defaultModel } }];
+    }
+    const fallbackModel = models.find((candidate) => allowed(candidate.slug))?.slug;
+    return fallbackModel === undefined
+      ? []
+      : [{ entry, selection: { instanceId, model: fallbackModel } }];
+  });
+  const chosen =
+    candidates.find(({ entry }) => isProviderInstanceHealthy(entry) && entry.models.length > 0) ??
+    candidates.find(({ entry }) => isProviderInstanceHealthy(entry)) ??
+    candidates.find(({ entry }) => isProviderInstanceRunnable(entry) && entry.models.length > 0) ??
+    candidates.find(({ entry }) => isProviderInstanceRunnable(entry)) ??
+    candidates.find(({ entry }) => entry.isAvailable) ??
+    candidates[0];
+  return chosen ? { selection: chosen.selection, accountMode: "manual" } : null;
+}
+
+export interface AgentDefaultModelOption {
+  readonly value: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly slug: string;
+  readonly name: string;
+  readonly isUnavailable?: boolean | undefined;
+}
+
+export function encodeAgentDefaultModelOptionValue(
+  instanceId: ProviderInstanceId,
+  slug: string,
+): string {
+  return `${instanceId}\u0000${slug}`;
+}
+
+export function decodeAgentDefaultModelOptionValue(
+  value: string,
+): { readonly instanceId: ProviderInstanceId; readonly slug: string } | null {
+  const separatorIndex = value.indexOf("\u0000");
+  if (separatorIndex <= 0) return null;
+  const rawInstanceId = value.slice(0, separatorIndex);
+  const slug = value.slice(separatorIndex + 1);
+  if (!rawInstanceId || !slug) return null;
+  return {
+    instanceId: ProviderInstanceId.make(rawInstanceId),
+    slug,
+  };
+}
+
+export function resolveDefaultModelOptionsForAgent(input: {
+  readonly settings: Parameters<typeof getCustomModelOptionsByInstance>[0];
+  readonly serverProviders: ReadonlyArray<ServerProvider>;
+  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly activeInstanceId: ProviderInstanceId | null;
+  readonly activeModel: string;
+  readonly relay: ProviderSettingsRelayKind | null;
+}): ReadonlyArray<AgentDefaultModelOption> {
+  if (input.activeInstanceId === null) return [];
+
+  if (input.relay === null) {
+    const models =
+      getCustomModelOptionsByInstance(
+        input.settings,
+        input.serverProviders,
+        input.activeInstanceId,
+        input.activeModel,
+      ).get(input.activeInstanceId) ?? [];
+    return models.map((option) => ({
+      value: encodeAgentDefaultModelOptionValue(input.activeInstanceId!, option.slug),
+      instanceId: input.activeInstanceId!,
+      slug: option.slug,
+      name: option.name,
+      ...(option.isUnavailable === true ? { isUnavailable: true } : {}),
+    }));
+  }
+
+  const relayEntries = input.entries.filter(
+    (entry) =>
+      entry.relayProvider === input.relay &&
+      (entry.enabled || entry.instanceId === input.activeInstanceId),
+  );
+  const orderedEntries = [
+    ...relayEntries.filter((entry) => entry.instanceId === input.activeInstanceId),
+    ...relayEntries.filter((entry) => entry.instanceId !== input.activeInstanceId),
+  ];
+
+  const rawItems: Array<{
+    readonly instanceId: ProviderInstanceId;
+    readonly displayName: string;
+    readonly slug: string;
+    readonly name: string;
+    readonly isUnavailable?: boolean | undefined;
+  }> = [];
+  const seenInstanceSlug = new Set<string>();
+  const slugInstanceCount = new Map<string, number>();
+
+  for (const entry of orderedEntries) {
+    const models =
+      getCustomModelOptionsByInstance(
+        input.settings,
+        input.serverProviders,
+        entry.instanceId,
+        entry.instanceId === input.activeInstanceId ? input.activeModel : undefined,
+      ).get(entry.instanceId) ?? [];
+    for (const option of models) {
+      const dedupeKey = encodeAgentDefaultModelOptionValue(entry.instanceId, option.slug);
+      if (seenInstanceSlug.has(dedupeKey)) continue;
+      seenInstanceSlug.add(dedupeKey);
+      slugInstanceCount.set(option.slug, (slugInstanceCount.get(option.slug) ?? 0) + 1);
+      rawItems.push({
+        instanceId: entry.instanceId,
+        displayName: entry.displayName,
+        slug: option.slug,
+        name: option.name,
+        ...(option.isUnavailable === true ? { isUnavailable: true } : {}),
+      });
+    }
+  }
+
+  return rawItems.map((item) => ({
+    value: encodeAgentDefaultModelOptionValue(item.instanceId, item.slug),
+    instanceId: item.instanceId,
+    slug: item.slug,
+    name:
+      (slugInstanceCount.get(item.slug) ?? 0) > 1
+        ? `${item.name} · ${item.displayName}`
+        : item.name,
+    ...(item.isUnavailable === true ? { isUnavailable: true } : {}),
+  }));
 }
 
 export function buildDefaultModelSelectionOverridePatch(

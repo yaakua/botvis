@@ -2974,3 +2974,25 @@ code {
     min-height: 0;
   }
 }
+
+/* Drop compositing surfaces rather than assigning a zero-radius blur. */
+:root:is([data-memory-pressure="low"], [data-memory-pressure="critical"])
+  [data-slot="composer-shell"] {
+  --glass-opacity: 100%;
+}
+:root:is([data-memory-pressure="low"], [data-memory-pressure="critical"])
+  :is([data-slot="composer-shell"], [data-slot="composer-host"])::before,
+:root:is([data-memory-pressure="low"], [data-memory-pressure="critical"])
+  :is([data-chat-composer-main-surface], [data-slot="composer-context-strip"]) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-memory-pressure="critical"] {
+  --glass-opacity: 100%;
+}
+:root[data-memory-pressure="critical"]
+  :is(.surface-glass, .dialog-glass, .dropdown-glass, .alert-glass),
+:root[data-memory-pressure="critical"] [data-composer-banner-surface]::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

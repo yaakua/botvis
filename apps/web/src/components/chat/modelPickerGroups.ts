@@ -382,3 +382,81 @@ export function formatQuotaWindowTag(quota: ProviderAccountQuotaSummary): string
       return quota.windowLabel;
   }
 }
+
+function pushUniqueSourcePart(parts: string[], raw: string | null | undefined): void {
+  const trimmed = raw?.trim();
+  if (!trimmed) return;
+  const lower = trimmed.toLowerCase();
+  if (parts.some((existing) => existing.toLowerCase() === lower)) return;
+  parts.push(trimmed);
+}
+
+/**
+ * Formats a concise agent / provider / account / channel subtitle for cross-agent views
+ * (such as Favorites and global model search) so identically named models can be told apart.
+ */
+export function formatModelPickerSourceLabel(input: {
+  readonly entry: ProviderInstanceEntry;
+  readonly hasMultipleAccountsInGroup?: boolean | undefined;
+  readonly channelLabel?: string | undefined;
+  readonly channelRouteKey?: string | undefined;
+  readonly subProvider?: string | undefined;
+  readonly slug?: string | undefined;
+}): string {
+  const { entry } = input;
+  const parts: string[] = [];
+  const driverLabel =
+    entry.driverKind !== "acpRegistry" && entry.driverKind !== "openaiCompatible"
+      ? PROVIDER_DISPLAY_NAMES[entry.driverKind]
+      : undefined;
+  const slugRoute =
+    entry.relayProvider === "gettoken" && input.slug?.includes("/")
+      ? input.slug.slice(0, input.slug.indexOf("/"))
+      : undefined;
+  const channel = input.channelLabel?.trim() || input.channelRouteKey?.trim() || slugRoute?.trim();
+
+  if (entry.relayProvider === "botvis") {
+    pushUniqueSourcePart(parts, "Botvis");
+    pushUniqueSourcePart(parts, driverLabel);
+    pushUniqueSourcePart(parts, channel);
+    pushUniqueSourcePart(parts, input.subProvider);
+    return parts.join(" · ");
+  }
+
+  if (entry.relayProvider === "gettoken") {
+    pushUniqueSourcePart(parts, "GetToken");
+    pushUniqueSourcePart(parts, driverLabel);
+    pushUniqueSourcePart(parts, channel);
+    pushUniqueSourcePart(parts, input.subProvider);
+    return parts.join(" · ");
+  }
+
+  if (entry.driverKind === "openaiCompatible" || entry.isCustomEndpoint === true) {
+    const displayName = entry.displayName.trim();
+    pushUniqueSourcePart(parts, displayName);
+    if (driverLabel && !displayName.toLowerCase().includes(driverLabel.toLowerCase())) {
+      pushUniqueSourcePart(parts, driverLabel);
+    }
+    pushUniqueSourcePart(parts, channel);
+    pushUniqueSourcePart(parts, input.subProvider);
+    return parts.join(" · ");
+  }
+
+  if (entry.driverKind === "acpRegistry") {
+    pushUniqueSourcePart(parts, entry.displayName);
+    pushUniqueSourcePart(parts, channel);
+    pushUniqueSourcePart(parts, input.subProvider);
+    return parts.join(" · ");
+  }
+
+  const groupLabel = driverLabel ?? entry.displayName.trim();
+  pushUniqueSourcePart(parts, groupLabel);
+  const shortAccount = formatAccountShortLabel(entry, groupLabel);
+  const hasCustomDisplayName = entry.displayName.trim().toLowerCase() !== groupLabel.toLowerCase();
+  if (input.hasMultipleAccountsInGroup || hasCustomDisplayName) {
+    pushUniqueSourcePart(parts, shortAccount);
+  }
+  pushUniqueSourcePart(parts, channel);
+  pushUniqueSourcePart(parts, input.subProvider);
+  return parts.join(" · ");
+}

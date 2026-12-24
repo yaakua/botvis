@@ -350,6 +350,7 @@ import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { PendingApprovalDialog } from "./chat/PendingApprovalDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { ThreadSwarmStatusBar } from "./chat/SwarmStatusBanner";
+import { swarmBatches } from "./chat/fleet";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -1248,6 +1249,9 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
   );
   const rightPanelPresent = rightPanelPresence.present;
+  const activeFleetBatch = serverProjection
+    ? swarmBatches(serverProjection.subagents)[0]
+    : undefined;
   const showProjectRightActivityRail =
     activeThreadRef !== null && !embedded && !botMode && !shouldUsePlanSidebarSheet;
   const hideRightPanelTitlebarToggle =
@@ -2599,6 +2603,7 @@ export default function ChatView(props: ChatViewProps) {
     addDiffSurfaceStable,
     addFeatureSurfaceStable,
     addFilesSurfaceStable,
+    addFleetBoardSurfaceStable,
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     closePreviewPanelStable,
@@ -4131,6 +4136,7 @@ export default function ChatView(props: ChatViewProps) {
                   renderAssistantMessageFooter={renderAssistantMessageFooterStable}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  workHistoryRows={serverVisibleTurnItems}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
@@ -4752,6 +4758,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddFeatureSurface={addFeatureSurfaceStable}
           hiddenFeatureSurfaceIds={hiddenFeatureSurfaceIdsForMode(botMode !== undefined)}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          onAddFleetBoard={activeFleetBatch ? addFleetBoardSurfaceStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={
             activeProject !== null && canOperateTerminal && !hideSingleRepoControls
@@ -4782,6 +4789,8 @@ export default function ChatView(props: ChatViewProps) {
           onAddDiff={addDiffSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          onAddFleetBoard={activeFleetBatch ? addFleetBoardSurfaceStable : undefined}
+          fleetBatch={activeFleetBatch}
           onAddFeatureSurface={addFeatureSurfaceStable}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={

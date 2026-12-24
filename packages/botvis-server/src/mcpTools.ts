@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { dataToolSpecs } from "./dataHubTools.ts";
+import { DATA_READ_ACTIONS } from "@botvis/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -23,6 +25,9 @@ import {
   type BotChoiceSelectionMode,
   type BotProfile,
   type BotProjectActionProposal,
+  type BotStoreI18n,
+  type BotTemplateDemoChapter,
+  type BotTemplateDemoVideo,
   type BotvisBotRole,
   type BotvisCapabilityInvokeResponse,
   type BotvisCapabilityModelSource,
@@ -57,6 +62,15 @@ import {
 } from "@botvis/execution";
 import { manageBotWebhook } from "./botWebhooks.ts";
 import { normalizeBotFormCard } from "./botFormCard.ts";
+import {
+  buildStorePublishGuideMarkdown,
+  getStorePublishStatus,
+  inspectBotsForStorePublish,
+  prepareStorePackDraft,
+  renderStoreAssets,
+  submitStorePack,
+  uploadStoreMedia,
+} from "./botStorePublisher.ts";
 import { installBotPack, packBotWithSystems } from "./botvisOsPackEngine.ts";
 import { buildGoldenAppDevGuide, resolveRepoDir, resolveRuntimeDir } from "./goldenAppScaffold.ts";
 import { exportManagedSystemStandalone } from "./managedSystemExport.ts";
@@ -3173,7 +3187,7 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
 
 const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
   description:
-    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope (this Bot's own memory) in Bot chats and 'project' scope (shared project memory) in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (submits a confirmation proposal). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
+    "Save, refine, or propose a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when saving a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope in Bot chats and 'project' scope in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass requireConfirmation: true whenever you want to suggest saving a rule or preference the user has not explicitly asked to save yet: Botvis pops up a confirmation form dialog so the user can directly click Save or Don't save (NEVER ask the user in plain text to reply 'save it'). Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (always opens the confirmation dialog). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -3226,7 +3240,12 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
       },
       reason: {
         type: "string",
-        description: "Optional short reason for audit log or global memory proposal.",
+        description: "Optional short reason for audit log or confirmation dialog.",
+      },
+      requireConfirmation: {
+        type: "boolean",
+        description:
+          "When true, creates a pending memory proposal and opens a Save / Don't save confirmation form dialog in chat instead of saving silently. Use this whenever offering to remember a rule, habit, or lesson that the user has not explicitly asked to save yet.",
       },
     },
   },
@@ -4037,6 +4056,19 @@ const assetHubToolsEnabledWhen = (): boolean => {
   return cp ? cp.assetHub.isEnabled() : true;
 };
 
+const readDataActions = new Set<string>(DATA_READ_ACTIONS);
+function dataTool<A extends keyof typeof dataToolSpecs>(action: A) {
+  return Tool.dynamic(`botvis_data_${action}` as const, {
+    ...dataToolSpecs[action],
+    success: McpSchema.CallToolResult,
+    failure: OrchestratorMcpFailure,
+  })
+    .annotate(Tool.Readonly, readDataActions.has(action))
+    .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+    .addDependency(McpInvocationContext)
+    .addDependency(BotvisControlPlaneService);
+}
+
 const ASSET_HUB_LIST_PROJECTS_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   additionalProperties: false,
@@ -4083,7 +4115,7 @@ const ASSET_HUB_SAVE_ASSET_SCHEMA: JsonSchema.JsonSchema = {
     },
     project_id: {
       type: "string",
-      description: "Target project ID or slug in the local Asset Hub.",
+      description: "Target project ID or slug in the local Data Hub.",
     },
     scope: {
       type: "string",
@@ -4111,7 +4143,7 @@ const ASSET_HUB_SAVE_ASSET_SCHEMA: JsonSchema.JsonSchema = {
     source_file_path: {
       type: "string",
       description:
-        "Absolute local file path on disk to copy/import into the local Asset Hub storage directory.",
+        "Absolute local file path on disk to copy/import into the local Data Hub storage directory.",
     },
     content_text: {
       type: "string",
@@ -4234,8 +4266,7 @@ const ASSET_HUB_RECORD_PUBLISH_SCHEMA: JsonSchema.JsonSchema = {
 };
 
 const BotvisAssetHubListProjectsTool = Tool.dynamic("botvis_asset_hub_list_projects", {
-  description:
-    "List projects and storage/API status in the user's built-in Botvis Local Asset Hub.",
+  description: "List projects and storage/API status in the user's built-in Botvis Local Data Hub.",
   parameters: ASSET_HUB_LIST_PROJECTS_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4246,7 +4277,7 @@ const BotvisAssetHubListProjectsTool = Tool.dynamic("botvis_asset_hub_list_proje
   .addDependency(BotvisControlPlaneService);
 
 const BotvisAssetHubUpsertProjectTool = Tool.dynamic("botvis_asset_hub_upsert_project", {
-  description: "Create or update a project in the user's built-in Botvis Local Asset Hub.",
+  description: "Create or update a project in the user's built-in Botvis Local Data Hub.",
   parameters: ASSET_HUB_UPSERT_PROJECT_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4258,7 +4289,7 @@ const BotvisAssetHubUpsertProjectTool = Tool.dynamic("botvis_asset_hub_upsert_pr
 
 const BotvisAssetHubSaveAssetTool = Tool.dynamic("botvis_asset_hub_save_asset", {
   description:
-    "Save a local file, text, or base64 media asset into the user's built-in Botvis Local Asset Hub, or update an existing asset's metadata.",
+    "Save a local file, text, or base64 media asset into the user's built-in Botvis Local Data Hub, or update an existing asset's metadata.",
   parameters: ASSET_HUB_SAVE_ASSET_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4270,7 +4301,7 @@ const BotvisAssetHubSaveAssetTool = Tool.dynamic("botvis_asset_hub_save_asset", 
 
 const BotvisAssetHubSearchAssetsTool = Tool.dynamic("botvis_asset_hub_search_assets", {
   description:
-    "Search and list media assets in the user's built-in Botvis Local Asset Hub (project assets or public library).",
+    "Search and list media assets in the user's built-in Botvis Local Data Hub (project assets or public library).",
   parameters: ASSET_HUB_SEARCH_ASSETS_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4282,7 +4313,7 @@ const BotvisAssetHubSearchAssetsTool = Tool.dynamic("botvis_asset_hub_search_ass
 
 const BotvisAssetHubSavePackageTool = Tool.dynamic("botvis_asset_hub_save_package", {
   description:
-    "Create or update a content package (title, body, hashtags, first comment, attached media assets) in the user's built-in Botvis Local Asset Hub so it is ready for review and the browser extension.",
+    "Create or update a content package (title, body, hashtags, first comment, attached media assets) in the user's built-in Botvis Local Data Hub so it is ready for review and the browser extension.",
   parameters: ASSET_HUB_SAVE_PACKAGE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4293,7 +4324,7 @@ const BotvisAssetHubSavePackageTool = Tool.dynamic("botvis_asset_hub_save_packag
   .addDependency(BotvisControlPlaneService);
 
 const BotvisAssetHubListPackagesTool = Tool.dynamic("botvis_asset_hub_list_packages", {
-  description: "List and filter content packages in the user's built-in Botvis Local Asset Hub.",
+  description: "List and filter content packages in the user's built-in Botvis Local Data Hub.",
   parameters: ASSET_HUB_LIST_PACKAGES_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4305,7 +4336,7 @@ const BotvisAssetHubListPackagesTool = Tool.dynamic("botvis_asset_hub_list_packa
 
 const BotvisAssetHubRecordPublishTool = Tool.dynamic("botvis_asset_hub_record_publish", {
   description:
-    "Approve/review a content package or record a published post in the user's built-in Botvis Local Asset Hub.",
+    "Approve/review a content package or record a published post in the user's built-in Botvis Local Data Hub.",
   parameters: ASSET_HUB_RECORD_PUBLISH_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4332,7 +4363,7 @@ const GENERATE_IMAGE_SCHEMA: JsonSchema.JsonSchema = {
     quality: { type: "string", description: "Optional quality tier." },
     parentAssetId: {
       type: "string",
-      description: "Optional parent Asset Hub ID when refining an existing asset.",
+      description: "Optional parent Data Hub ID when refining an existing asset.",
     },
     idempotencyKey: {
       type: "string",
@@ -4356,7 +4387,7 @@ const GENERATE_VIDEO_SCHEMA: JsonSchema.JsonSchema = {
     duration: { type: "integer", description: "Optional video duration in seconds (e.g. 5, 10)." },
     parentAssetId: {
       type: "string",
-      description: "Optional parent Asset Hub ID (e.g. relayed product image).",
+      description: "Optional parent Data Hub ID (e.g. relayed product image).",
     },
     idempotencyKey: { type: "string", description: "Optional idempotency key." },
   },
@@ -4393,7 +4424,7 @@ const VOCAL_SEPARATE_SCHEMA: JsonSchema.JsonSchema = {
       items: { type: "string" },
       description: "Optional stems to extract (e.g. ['vocals', 'accompaniment']).",
     },
-    parentAssetId: { type: "string", description: "Optional source Asset Hub ID." },
+    parentAssetId: { type: "string", description: "Optional source Data Hub ID." },
     idempotencyKey: { type: "string", description: "Optional idempotency key." },
   },
   additionalProperties: false,
@@ -4445,7 +4476,7 @@ const TEXT_TO_SPEECH_SCHEMA: JsonSchema.JsonSchema = {
     vol: { type: "number", description: "Volume multiplier (0.1 to 10.0, default 1.0)." },
     pitch: { type: "integer", description: "Pitch adjustment (-12 to 12, default 0)." },
     format: { type: "string", enum: ["mp3", "wav", "flac"], description: "Audio output format." },
-    parentAssetId: { type: "string", description: "Optional source Asset Hub ID." },
+    parentAssetId: { type: "string", description: "Optional source Data Hub ID." },
     idempotencyKey: { type: "string", description: "Optional idempotency key." },
   },
   required: ["text"],
@@ -4507,12 +4538,12 @@ const REGISTER_ASSET_SCHEMA: JsonSchema.JsonSchema = {
       type: "string",
       enum: ["saved", "staging"],
       description:
-        "Retention lifecycle: 'saved' for permanent Asset Hub storage (default for explicit saves), or 'staging' for temporary auto-expiring storage.",
+        "Retention lifecycle: 'saved' for permanent Data Hub storage (default for explicit saves), or 'staging' for temporary auto-expiring storage.",
     },
     contentText: { type: "string", description: "Full copywriting or Markdown content." },
     localPath: {
       type: "string",
-      description: "Absolute local file path to import into Asset Hub.",
+      description: "Absolute local file path to import into Data Hub.",
     },
     sourceUrl: { type: "string", description: "Optional remote media URL." },
     parentAssetId: { type: "string", description: "Optional parent asset ID for version lineage." },
@@ -4708,7 +4739,7 @@ const BotvisVoiceCloneTool = Tool.dynamic("botvis_voice_clone", {
 
 const BotvisSpeechToTextTool = Tool.dynamic("botvis_speech_to_text", {
   description:
-    "Transcribe spoken audio into editable text via Botvis Official Gateway (MiniMax / official ASR) and auto-archive the transcript into Asset Hub.",
+    "Transcribe spoken audio into editable text via Botvis Official Gateway (MiniMax / official ASR) and auto-archive the transcript into Data Hub.",
   parameters: SPEECH_TO_TEXT_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4720,7 +4751,7 @@ const BotvisSpeechToTextTool = Tool.dynamic("botvis_speech_to_text", {
 
 const BotvisParseVideoTool = Tool.dynamic("botvis_parse_video", {
   description:
-    "Parse Douyin or YouTube videos (metadata, download URL, spoken transcript/copy) via Botvis Official Credits Gateway or configured BYOK parser, archiving results into Asset Hub.",
+    "Parse Douyin or YouTube videos (metadata, download URL, spoken transcript/copy) via Botvis Official Credits Gateway or configured BYOK parser, archiving results into Data Hub.",
   parameters: PARSE_VIDEO_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4732,7 +4763,7 @@ const BotvisParseVideoTool = Tool.dynamic("botvis_parse_video", {
 
 const BotvisVocalSeparateTool = Tool.dynamic("botvis_vocal_separate", {
   description:
-    "Separate vocals and background music/accompaniment via Botvis Official Credits Gateway or configured BYOK endpoint, auto-archiving audio stems into Asset Hub.",
+    "Separate vocals and background music/accompaniment via Botvis Official Credits Gateway or configured BYOK endpoint, auto-archiving audio stems into Data Hub.",
   parameters: VOCAL_SEPARATE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -4744,7 +4775,7 @@ const BotvisVocalSeparateTool = Tool.dynamic("botvis_vocal_separate", {
 
 const BotvisRegisterAssetTool = Tool.dynamic("botvis_register_asset", {
   description:
-    "Save a generated deliverable (copywriting, Markdown document, or local media file) into Botvis Asset Hub with conversation lineage so the user can preview, star, approve, compare, or relay it to another Bot.",
+    "Save a generated deliverable (copywriting, Markdown document, or local media file) into Botvis Data Hub with conversation lineage so the user can preview, star, approve, compare, or relay it to another Bot.",
   parameters: REGISTER_ASSET_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -5297,6 +5328,344 @@ const BotvisPackInstallTool = Tool.dynamic("botvis_pack_install", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const STORE_PUBLISH_GUIDE_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+};
+
+const STORE_STATUS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+};
+
+const STORE_INSPECT_BOT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    botIds: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "One or more local exportable Bot IDs to inspect (1 for single Bot, 2+ for multi-Bot Cluster). Optional if cloudSlug is already linked to local Bot(s).",
+    },
+    cloudSlug: {
+      type: "string",
+      description:
+        "Optional existing Cloud Bot Store slug when preparing a version update; computes automatic diff and SemVer bump recommendation against the live version.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const STORE_DEMO_CHAPTER_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    timeLabel: { type: "string", description: "Timestamp label, e.g. '00:00', '00:15'." },
+    title: { type: "string", description: "Short step/chapter title." },
+    description: { type: "string", description: "What happens in this workflow step." },
+    capability: { type: "string", description: "Optional linked capability code." },
+  },
+  required: ["timeLabel", "title", "description"],
+  additionalProperties: false,
+};
+
+const STORE_DEMO_VIDEO_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    url: { type: "string", description: "Optional public HTTPS URL to demo MP4/WebM video." },
+    posterUrl: {
+      type: "string",
+      description: "Optional public HTTPS URL to cover/screenshot poster image.",
+    },
+    durationSec: { type: "number", description: "Optional duration in seconds." },
+    title: { type: "string", description: "Walkthrough title." },
+    summary: { type: "string", description: "Walkthrough summary." },
+    chapters: {
+      type: "array",
+      items: STORE_DEMO_CHAPTER_SCHEMA,
+      description: "Structured workflow walkthrough chapters.",
+    },
+  },
+  additionalProperties: false,
+};
+
+const STORE_LOCALIZED_COPY_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    name: { type: "string", description: "Localized Bot / Pack display name." },
+    customRoleLabel: { type: "string", description: "Short role subtitle." },
+    description: { type: "string", description: "Concise store card description." },
+    overview: { type: "string", description: "Detailed overview shown on store detail page." },
+    highlights: {
+      type: "array",
+      items: { type: "string" },
+      description: "3–5 key highlights.",
+    },
+    starterPrompts: {
+      type: "array",
+      items: { type: "string" },
+      description: "3–4 ready-to-try starter prompts.",
+    },
+    demoVideo: STORE_DEMO_VIDEO_SCHEMA,
+  },
+  required: ["name", "description"],
+  additionalProperties: false,
+};
+
+const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    mode: {
+      type: "string",
+      enum: ["publish", "update"],
+      description: "'publish' for new listing or 'update' for submitting a new version.",
+    },
+    botIds: {
+      type: "array",
+      items: { type: "string" },
+      description: "One or more local exportable Bot IDs.",
+    },
+    cloudSlug: {
+      type: "string",
+      description: "Target cloud listing slug when mode='update'.",
+    },
+    slug: {
+      type: "string",
+      description: "Unique lowercase slug (a-z, 0-9, -, _, 2–64 chars).",
+    },
+    version: {
+      type: "string",
+      description: "SemVer version string, e.g. '1.0.0' or '1.1.0'.",
+    },
+    category: {
+      type: "string",
+      enum: ["general", "media", "ecommerce", "engineering"],
+      description: "Bot Store category.",
+    },
+    avatar: {
+      type: "string",
+      enum: [
+        "sparkles",
+        "video",
+        "store",
+        "image",
+        "code",
+        "rocket",
+        "search",
+        "file-text",
+        "shield-check",
+        "globe",
+      ],
+      description: "Bot icon identifier.",
+    },
+    changelog: {
+      type: "string",
+      description: "Release changelog describing this initial release or update.",
+    },
+    highlights: {
+      type: "array",
+      items: { type: "string" },
+      description: "Top-level highlights (defaults to i18n.zh.highlights).",
+    },
+    tags: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional search tags.",
+    },
+    demoVideo: STORE_DEMO_VIDEO_SCHEMA,
+    i18n: {
+      type: "object",
+      properties: {
+        zh: STORE_LOCALIZED_COPY_SCHEMA,
+        en: STORE_LOCALIZED_COPY_SCHEMA,
+      },
+      required: ["zh", "en"],
+      additionalProperties: false,
+      description: "Required bilingual Chinese (zh) and English (en) store listing copy.",
+    },
+    extraOutboundDomains: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional additional external domains to declare in permissions.",
+    },
+    includeSkills: { type: "boolean", description: "Include enabled Bot skills (default true)." },
+    includeSchedules: {
+      type: "boolean",
+      description: "Include Bot schedules (paused on install, default true).",
+    },
+    includeQuickCommands: {
+      type: "boolean",
+      description: "Include Bot quick commands (default true).",
+    },
+  },
+  required: ["mode", "botIds", "version", "i18n"],
+  additionalProperties: false,
+};
+
+const STORE_RENDER_ASSETS_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    slug: { type: "string", description: "Pack slug used for output folder naming." },
+    title: { type: "string", description: "Cover title text." },
+    subtitle: { type: "string", description: "Short role/category subtitle." },
+    description: { type: "string", description: "Concise cover description." },
+    category: {
+      type: "string",
+      enum: ["general", "media", "ecommerce", "engineering"],
+    },
+    version: { type: "string", description: "SemVer version badge, e.g. '1.0.0'." },
+    highlights: {
+      type: "array",
+      items: { type: "string" },
+      description: "Up to 4 capability bullet cards rendered on the right side of the cover.",
+    },
+    chapters: {
+      type: "array",
+      items: STORE_DEMO_CHAPTER_SCHEMA,
+      description: "Optional walkthrough chapters.",
+    },
+    renderVideo: {
+      type: "boolean",
+      description:
+        "Optional: synthesize a short MP4 showcase video via ffmpeg (default false; demo video is optional).",
+    },
+    videoDurationSec: {
+      type: "number",
+      description: "Optional synthesized video duration in seconds (6–30, default 12).",
+    },
+  },
+  required: ["slug", "title", "description"],
+  additionalProperties: false,
+};
+
+const STORE_UPLOAD_MEDIA_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    filePath: {
+      type: "string",
+      description:
+        "Absolute local file path of PNG/JPG/WebP/GIF cover/screenshot or MP4/WebM video.",
+    },
+    slug: { type: "string", description: "Target Bot Store slug." },
+    kind: {
+      type: "string",
+      enum: ["poster", "screenshot", "video"],
+      description: "Media role (auto-inferred from file extension if omitted).",
+    },
+    provider: {
+      type: "string",
+      enum: ["auto", "cloud_store", "r2"],
+      description:
+        "Upload target: 'auto' (default: tries cloud_store -> R2 from Secret Vault/env, or advises using imgto-link MCP), 'cloud_store', or 'r2'.",
+    },
+    r2SecretKey: {
+      type: "string",
+      description: "Optional Secret Vault key holding Cloudflare R2 credentials env_bundle.",
+    },
+  },
+  required: ["filePath", "slug"],
+  additionalProperties: false,
+};
+
+const STORE_SUBMIT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    draftId: {
+      type: "string",
+      description: "Draft ID returned by botvis_store_prepare_pack with readyToSubmit=true.",
+    },
+    mode: {
+      type: "string",
+      enum: ["publish", "update"],
+      description: "Optional override ('publish' or 'update'; defaults to draft mode).",
+    },
+    cloudSlug: {
+      type: "string",
+      description: "Optional target cloud listing slug when mode='update'.",
+    },
+  },
+  required: ["draftId"],
+  additionalProperties: false,
+};
+
+const BotvisStorePublishGuideTool = Tool.dynamic("botvis_store_publish_guide", {
+  description:
+    "Load the complete Botvis Bot Store publishing and automated version update SOP, required bilingual i18n schema, 3-tier optional demo media policy (video / screenshot / text), R2 & ImgTo.link upload rules, and security audit checklist.",
+  parameters: STORE_PUBLISH_GUIDE_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStoreStatusTool = Tool.dynamic("botvis_store_status", {
+  description:
+    "Inspect Botvis account login & publish role (user/developer/admin), my published cloud Bot Store listings & review status, local exportable vs protected Bots, and detected R2/ImgTo.link media hosting capabilities.",
+  parameters: STORE_STATUS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStoreInspectBotTool = Tool.dynamic("botvis_store_inspect_bot", {
+  description:
+    "Inspect full blueprint of local exportable Bot(s) (instructions, skills, schedules, quick commands, capabilities, managed systems). When cloudSlug is provided or auto-linked, diffs against the live cloud listing and recommends the next SemVer version for automated updates.",
+  parameters: STORE_INSPECT_BOT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStorePreparePackTool = Tool.dynamic("botvis_store_prepare_pack", {
+  description:
+    "Run privacy sanitization, build canonical BotPackManifestV2 with bilingual ZH/EN copy & optional demo media, execute local security/quality preflight audit, and stage a ready-to-submit draftId.",
+  parameters: STORE_PREPARE_PACK_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStoreRenderAssetsTool = Tool.dynamic("botvis_store_render_assets", {
+  description:
+    "Render a deterministic 1280x720 branded cover/poster PNG (and optionally a short showcase MP4 via ffmpeg when renderVideo=true) for a Bot Store listing.",
+  parameters: STORE_RENDER_ASSETS_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStoreUploadMediaTool = Tool.dynamic("botvis_store_upload_media", {
+  description:
+    "Upload a local Bot Store cover poster, screenshot, or optional demo video to Botvis Cloud Store or Cloudflare R2 (from Secret Vault/env) and return a permanent public HTTPS URL (or advise using connected ImgTo.link MCP for images).",
+  parameters: STORE_UPLOAD_MEDIA_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisStoreSubmitTool = Tool.dynamic("botvis_store_submit", {
+  description:
+    "Submit a prepared Bot Store draftId to publish a new Bot/Cluster or push an automated version update to the Botvis Cloud Bot Store, syncing local store links and returning review status & install deep link.",
+  parameters: STORE_SUBMIT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
@@ -5325,6 +5694,32 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisListSecretsTool,
   BotvisSaveSecretTool,
   BotvisResolveSecretTool,
+  dataTool("list_spaces"),
+  dataTool("list_tables"),
+  dataTool("list_bindings"),
+  dataTool("describe_table"),
+  dataTool("create_space"),
+  dataTool("rename_space"),
+  dataTool("delete_space"),
+  dataTool("create_table"),
+  dataTool("alter_table"),
+  dataTool("delete_table"),
+  dataTool("query"),
+  dataTool("insert"),
+  dataTool("update"),
+  dataTool("upsert"),
+  dataTool("delete"),
+  dataTool("link_asset"),
+  dataTool("cross_query"),
+  dataTool("aggregate"),
+  dataTool("compare"),
+  dataTool("validate"),
+  dataTool("copy"),
+  dataTool("merge"),
+  dataTool("migrate"),
+  dataTool("backup"),
+  dataTool("list_backups"),
+  dataTool("restore"),
   BotvisAssetHubListProjectsTool,
   BotvisAssetHubUpsertProjectTool,
   BotvisAssetHubSaveAssetTool,
@@ -5352,6 +5747,13 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisAppExportStandaloneTool,
   BotvisPackExportTool,
   BotvisPackInstallTool,
+  BotvisStorePublishGuideTool,
+  BotvisStoreStatusTool,
+  BotvisStoreInspectBotTool,
+  BotvisStorePreparePackTool,
+  BotvisStoreRenderAssetsTool,
+  BotvisStoreUploadMediaTool,
+  BotvisStoreSubmitTool,
   BotvisAppListToolsTool,
   BotvisAppCallTool,
 );
@@ -5362,6 +5764,30 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
     const cp = yield* BotvisControlPlaneService;
     const hooks = yield* Effect.serviceOption(ScheduledTaskService);
     const threads = yield* Effect.serviceOption(ThreadManagementService);
+    const dataHandler = (action: keyof typeof dataToolSpecs) => {
+      const handle = Effect.fn("DataHub.handle")(function* (raw: unknown) {
+        const invocation = yield* McpInvocationContext;
+        const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
+        const result = trySyncValue(() => {
+          if (!caller.botId && !caller.isProjectThread)
+            throw new Error("Use Data Hub in a project or Bot conversation.");
+          if (action === "list_bindings") {
+            const pack = caller.botId ? findInstalledPackForBot(cp, caller.botId) : null;
+            return { bindings: pack?.dataBotId === caller.botId ? (pack?.dataBindings ?? {}) : {} };
+          }
+          return cp.assetHub.executeData(action, raw ?? {}, caller.botId ?? null);
+        });
+        return new McpSchema.CallToolResult({
+          isError: !result.ok,
+          content: [
+            { type: "text", text: result.ok ? JSON.stringify(result.value) : result.error.message },
+          ],
+        });
+      });
+      return readDataActions.has(action)
+        ? McpToolAccess.reads(handle)
+        : McpToolAccess.writes(handle);
+    };
     return {
       botvis_submit_inbox_item: McpToolAccess.writes((rawArgs: unknown) =>
         Effect.gen(function* () {
@@ -5540,9 +5966,49 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               : undefined,
             memoryId: typeof raw.memoryId === "string" ? raw.memoryId : undefined,
             reason: typeof raw.reason === "string" ? raw.reason : undefined,
+            requireConfirmation: raw.requireConfirmation === true ? true : undefined,
           };
           const tried = trySyncValue(() => saveBotvisMemory(cp, caller, args));
           if (!tried.ok) return yield* Effect.fail(tried.error);
+          if (tried.value.status === "pending_proposal") {
+            const threadId = thread.threadId
+              ? String(thread.threadId)
+              : caller.conversationId
+                ? botConversationThreadId(caller.conversationId)
+                : null;
+            if (threadId) {
+              let messageId = `memory-proposal:${tried.value.proposalId}`;
+              if (Option.isSome(threads)) {
+                const shell = yield* threads.value
+                  .getThreadShell(ThreadId.make(threadId))
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (shell?.activeRunId) {
+                  const records = yield* threads.value
+                    .getThreadRecords(ThreadId.make(threadId), ["runs"], {
+                      runIds: [shell.activeRunId],
+                    })
+                    .pipe(Effect.orElseSucceed(() => null));
+                  const activeRun = records?.runs.find((r) => r.id === shell.activeRunId);
+                  if (activeRun?.userMessageId) {
+                    messageId = String(activeRun.userMessageId);
+                  }
+                }
+              }
+              cp.store.inbox.upsertThreadTurnContext({
+                threadId,
+                messageId,
+                botId: caller.botId,
+                projectId: caller.projectId,
+                patch: { memoryProposalIds: [tried.value.proposalId] },
+              });
+              cp.publishDomainEvent("thread", threadId, "thread.context_updated", {
+                threadId,
+                messageId,
+                conversationId: caller.conversationId,
+                memoryProposalId: tried.value.proposalId,
+              });
+            }
+          }
           return tried.value;
         }).pipe(
           Effect.match({
@@ -6296,6 +6762,32 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           });
         }),
       ),
+      botvis_data_list_spaces: dataHandler("list_spaces"),
+      botvis_data_list_tables: dataHandler("list_tables"),
+      botvis_data_list_bindings: dataHandler("list_bindings"),
+      botvis_data_describe_table: dataHandler("describe_table"),
+      botvis_data_create_space: dataHandler("create_space"),
+      botvis_data_rename_space: dataHandler("rename_space"),
+      botvis_data_delete_space: dataHandler("delete_space"),
+      botvis_data_create_table: dataHandler("create_table"),
+      botvis_data_alter_table: dataHandler("alter_table"),
+      botvis_data_delete_table: dataHandler("delete_table"),
+      botvis_data_query: dataHandler("query"),
+      botvis_data_insert: dataHandler("insert"),
+      botvis_data_update: dataHandler("update"),
+      botvis_data_upsert: dataHandler("upsert"),
+      botvis_data_delete: dataHandler("delete"),
+      botvis_data_link_asset: dataHandler("link_asset"),
+      botvis_data_cross_query: dataHandler("cross_query"),
+      botvis_data_aggregate: dataHandler("aggregate"),
+      botvis_data_compare: dataHandler("compare"),
+      botvis_data_validate: dataHandler("validate"),
+      botvis_data_copy: dataHandler("copy"),
+      botvis_data_merge: dataHandler("merge"),
+      botvis_data_migrate: dataHandler("migrate"),
+      botvis_data_backup: dataHandler("backup"),
+      botvis_data_list_backups: dataHandler("list_backups"),
+      botvis_data_restore: dataHandler("restore"),
       botvis_asset_hub_list_projects: McpToolAccess.reads((rawArgs: unknown) =>
         Effect.sync(() => {
           const tried = trySyncValue(() => {
@@ -7814,6 +8306,284 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           );
         }),
       ),
+      botvis_store_publish_guide: McpToolAccess.reads(() =>
+        Effect.sync(
+          () =>
+            new McpSchema.CallToolResult({
+              isError: false,
+              content: [{ type: "text", text: buildStorePublishGuideMarkdown() }],
+            }),
+        ),
+      ),
+      botvis_store_status: McpToolAccess.reads(() =>
+        Effect.tryPromise({
+          try: () => getStorePublishStatus(cp),
+          catch: (err) => ({
+            _tag: "BotvisStoreToolError" as const,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (err) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: err.message }],
+              }),
+          }),
+        ),
+      ),
+      botvis_store_inspect_bot: McpToolAccess.reads((rawArgs: unknown) => {
+        const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+          string,
+          unknown
+        >;
+        const botIds = Array.isArray(raw.botIds)
+          ? raw.botIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          : undefined;
+        const cloudSlug =
+          typeof raw.cloudSlug === "string" && raw.cloudSlug.trim()
+            ? raw.cloudSlug.trim()
+            : undefined;
+        return Effect.tryPromise({
+          try: () => inspectBotsForStorePublish(cp, { botIds, cloudSlug }),
+          catch: (err) => ({
+            _tag: "BotvisStoreToolError" as const,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (err) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: err.message }],
+              }),
+          }),
+        );
+      }),
+      botvis_store_prepare_pack: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const mode = raw.mode === "update" ? "update" : "publish";
+          const botIds = Array.isArray(raw.botIds)
+            ? raw.botIds
+                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+                .map((id) => id.trim())
+            : [];
+          const version = typeof raw.version === "string" ? raw.version.trim() : "";
+          const i18n = raw.i18n as BotStoreI18n | undefined;
+          if (botIds.length === 0 || !version || !i18n?.zh || !i18n?.en) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: "Fields 'botIds' (non-empty), 'version', and bilingual 'i18n' ({ zh, en }) are required.",
+                },
+              ],
+            });
+          }
+          const tried = trySyncValue(() =>
+            prepareStorePackDraft(cp, {
+              mode,
+              botIds,
+              cloudSlug: typeof raw.cloudSlug === "string" ? raw.cloudSlug : undefined,
+              slug: typeof raw.slug === "string" ? raw.slug : undefined,
+              version,
+              category: typeof raw.category === "string" ? raw.category : undefined,
+              avatar: typeof raw.avatar === "string" ? raw.avatar : undefined,
+              changelog: typeof raw.changelog === "string" ? raw.changelog : undefined,
+              highlights: Array.isArray(raw.highlights)
+                ? raw.highlights.filter((x): x is string => typeof x === "string")
+                : undefined,
+              tags: Array.isArray(raw.tags)
+                ? raw.tags.filter((x): x is string => typeof x === "string")
+                : undefined,
+              demoVideo:
+                raw.demoVideo && typeof raw.demoVideo === "object"
+                  ? (raw.demoVideo as BotTemplateDemoVideo)
+                  : undefined,
+              i18n,
+              extraOutboundDomains: Array.isArray(raw.extraOutboundDomains)
+                ? raw.extraOutboundDomains.filter((x): x is string => typeof x === "string")
+                : undefined,
+              includeSkills: raw.includeSkills !== false,
+              includeSchedules: raw.includeSchedules !== false,
+              includeQuickCommands: raw.includeQuickCommands !== false,
+            }),
+          );
+          if (!tried.ok) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: tried.error.message }],
+            });
+          }
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
+          });
+        }),
+      ),
+      botvis_store_render_assets: McpToolAccess.writes((rawArgs: unknown) => {
+        const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+          string,
+          unknown
+        >;
+        const slug = typeof raw.slug === "string" ? raw.slug.trim() : "";
+        const title = typeof raw.title === "string" ? raw.title.trim() : "";
+        const description = typeof raw.description === "string" ? raw.description.trim() : "";
+        if (!slug || !title || !description) {
+          return Effect.succeed(
+            new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                { type: "text", text: "Fields 'slug', 'title', and 'description' are required." },
+              ],
+            }),
+          );
+        }
+        return Effect.tryPromise({
+          try: () =>
+            renderStoreAssets(cp, {
+              slug,
+              title,
+              subtitle: typeof raw.subtitle === "string" ? raw.subtitle : undefined,
+              description,
+              category: typeof raw.category === "string" ? raw.category : undefined,
+              version: typeof raw.version === "string" ? raw.version : undefined,
+              highlights: Array.isArray(raw.highlights)
+                ? raw.highlights.filter((x): x is string => typeof x === "string")
+                : undefined,
+              chapters: Array.isArray(raw.chapters)
+                ? (raw.chapters as BotTemplateDemoChapter[])
+                : undefined,
+              renderVideo: raw.renderVideo === true,
+              videoDurationSec:
+                typeof raw.videoDurationSec === "number" ? raw.videoDurationSec : undefined,
+            }),
+          catch: (err) => ({
+            _tag: "BotvisStoreToolError" as const,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (err) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: err.message }],
+              }),
+          }),
+        );
+      }),
+      botvis_store_upload_media: McpToolAccess.writes((rawArgs: unknown) => {
+        const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+          string,
+          unknown
+        >;
+        const filePath = typeof raw.filePath === "string" ? raw.filePath.trim() : "";
+        const slug = typeof raw.slug === "string" ? raw.slug.trim() : "";
+        if (!filePath || !slug) {
+          return Effect.succeed(
+            new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Fields 'filePath' and 'slug' are required." }],
+            }),
+          );
+        }
+        const kind =
+          raw.kind === "poster" || raw.kind === "screenshot" || raw.kind === "video"
+            ? raw.kind
+            : undefined;
+        const provider =
+          raw.provider === "cloud_store" || raw.provider === "r2" || raw.provider === "auto"
+            ? raw.provider
+            : undefined;
+        return Effect.tryPromise({
+          try: () =>
+            uploadStoreMedia(cp, {
+              filePath,
+              slug,
+              kind,
+              provider,
+              r2SecretKey: typeof raw.r2SecretKey === "string" ? raw.r2SecretKey : undefined,
+            }),
+          catch: (err) => ({
+            _tag: "BotvisStoreToolError" as const,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (err) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: err.message }],
+              }),
+          }),
+        );
+      }),
+      botvis_store_submit: McpToolAccess.writes((rawArgs: unknown) => {
+        const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+          string,
+          unknown
+        >;
+        const draftId = typeof raw.draftId === "string" ? raw.draftId.trim() : "";
+        if (!draftId) {
+          return Effect.succeed(
+            new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'draftId' is required." }],
+            }),
+          );
+        }
+        const mode = raw.mode === "update" || raw.mode === "publish" ? raw.mode : undefined;
+        return Effect.tryPromise({
+          try: () =>
+            submitStorePack(cp, {
+              draftId,
+              mode,
+              cloudSlug: typeof raw.cloudSlug === "string" ? raw.cloudSlug : undefined,
+            }),
+          catch: (err) => ({
+            _tag: "BotvisStoreToolError" as const,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) =>
+              new McpSchema.CallToolResult({
+                isError: false,
+                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+              }),
+            onFailure: (err) =>
+              new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: err.message }],
+              }),
+          }),
+        );
+      }),
       botvis_app_list_tools: McpToolAccess.reads((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;

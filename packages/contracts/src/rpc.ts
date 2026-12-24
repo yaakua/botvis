@@ -166,6 +166,10 @@ import {
   ProviderDiscoverLocalAccountsResult,
 } from "./providerDiscovery.ts";
 import {
+  GetTokenBalance,
+  GetTokenBalanceInput,
+  GetTokenChannelStats,
+  GetTokenChannelStatsInput,
   GetTokenConnectCancelInput,
   GetTokenConnectCancelResult,
   GetTokenConnectError,
@@ -517,6 +521,8 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
   providerDiscoverLocalAccounts: "provider.discoverLocalAccounts",
   providerImportCodexAccounts: "provider.importCodexAccounts",
+  providerGetTokenBalance: "provider.gettoken.balance",
+  providerGetTokenChannelStats: "provider.gettoken.channelStats",
   providerGetTokenConnectStart: "provider.gettoken.connectStart",
   providerGetTokenConnectPoll: "provider.gettoken.connectPoll",
   providerGetTokenConnectImport: "provider.gettoken.connectImport",
@@ -971,6 +977,18 @@ const WsProviderDiscoverLocalAccountsRpc = Rpc.make(WS_METHODS.providerDiscoverL
 const WsProviderImportCodexAccountsRpc = Rpc.make(WS_METHODS.providerImportCodexAccounts, {
   payload: ProviderImportCodexAccountsInput,
   success: ProviderImportCodexAccountsResult,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenBalanceRpc = Rpc.make(WS_METHODS.providerGetTokenBalance, {
+  payload: GetTokenBalanceInput,
+  success: Schema.NullOr(GetTokenBalance),
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsProviderGetTokenChannelStatsRpc = Rpc.make(WS_METHODS.providerGetTokenChannelStats, {
+  payload: GetTokenChannelStatsInput,
+  success: Schema.NullOr(GetTokenChannelStats),
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
@@ -2441,6 +2459,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerDiscoverSourceControlRpc,
   WsProviderDiscoverLocalAccountsRpc,
   WsProviderImportCodexAccountsRpc,
+  WsProviderGetTokenBalanceRpc,
+  WsProviderGetTokenChannelStatsRpc,
   WsProviderGetTokenConnectStartRpc,
   WsProviderGetTokenConnectPollRpc,
   WsProviderGetTokenConnectImportRpc,

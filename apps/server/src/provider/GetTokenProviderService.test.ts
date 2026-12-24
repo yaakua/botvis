@@ -16,6 +16,7 @@ import {
 describe("GetTokenProviderService", () => {
   it("resolves China, Global, and custom relay URLs cleanly", () => {
     expect(resolveGetTokenBaseUrl("cn")).toBe(GETTOKEN_CN_BASE_URL);
+    expect(resolveGetTokenBaseUrl("backup")).toBe("https://api2.clawto.link");
     expect(resolveGetTokenBaseUrl("global")).toBe(GETTOKEN_GLOBAL_BASE_URL);
     expect(resolveGetTokenBaseUrl("custom", "https://relay.example.com///")).toBe(
       "https://relay.example.com",

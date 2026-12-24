@@ -618,9 +618,18 @@ export function buildSanitizedBotPack(
     overview: input.overview?.trim() || undefined,
     category: input.category?.trim() || "general",
     kind,
-    avatar: primary.avatar ?? "sparkles",
-    customRoleLabel: primary.customRoleLabel ?? (kind === "cluster" ? "Bot Cluster" : "Bot"),
+    avatar: input.avatar?.trim() || primary.avatar || "sparkles",
+    customRoleLabel:
+      input.customRoleLabel?.trim() ||
+      primary.customRoleLabel ||
+      (kind === "cluster" ? "Bot Cluster" : "Bot"),
     changelog: input.changelog?.trim() || "Initial release",
+    ...(input.highlights && input.highlights.length > 0
+      ? { highlights: [...input.highlights] }
+      : {}),
+    ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
+    ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
+    ...(input.i18n ? { i18n: input.i18n } : {}),
     os,
     recommendedModelTier: highestTier,
     permissions: {
@@ -631,7 +640,7 @@ export function buildSanitizedBotPack(
       defaultPermissionMode: "approval_required",
     },
     capabilitySlots,
-    dependencies: [],
+    dependencies: input.dependencies ? [...input.dependencies] : [],
     bots: members,
     topology,
   };

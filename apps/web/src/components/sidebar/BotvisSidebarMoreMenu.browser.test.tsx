@@ -123,7 +123,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
   expect(onNavigateAgentSettings).toHaveBeenCalledTimes(1);
   expect(close).toHaveBeenCalledTimes(1);
 
-  await userEvent.click(screen.getByText("Asset Hub"));
+  await userEvent.click(screen.getByText("Data Hub"));
   expect(onNavigateAssets).toHaveBeenCalledTimes(1);
 
   await userEvent.click(screen.getByText("Bot Store"));

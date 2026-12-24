@@ -1,7 +1,8 @@
-import type {
-  CustomEndpointModelFilter,
-  ModelCapabilities,
-  ServerProviderModel,
+import {
+  getTokenGateway,
+  type CustomEndpointModelFilter,
+  type ModelCapabilities,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import { formatCodexModelName, formatModelSlugName } from "@t3tools/shared/model";
 import type * as CodexSchema from "effect-codex-app-server/schema";
@@ -16,6 +17,7 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import {
   applyModelPlazaMetadata,
   extractCustomModelPricingMetadata,
+  isBotvisOfficialEndpointUrl,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
   parseModelPlazaMetadata,
@@ -429,7 +431,9 @@ function parseCodexGetTokenModelChannelsResponse(
       ...(item.vendor ? { vendor: item.vendor } : {}),
       ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
       ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
-      ...(!item.isDefaultChannel && item.channel ? { channelLabel: item.channel } : {}),
+      ...(item.channel ? { channelLabel: item.channel } : {}),
+      ...(item.routeKey ? { channelRouteKey: item.routeKey } : {}),
+      ...(!item.isDefaultChannel ? { channelBaseModel: item.baseModel } : {}),
       ...(item.isDefaultChannel && native?.isDefault ? { isDefault: true } : {}),
       capabilities: native?.capabilities ?? fallbackCapabilities,
     });
@@ -479,7 +483,9 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
       environment: input.environment,
     });
 
-    const isGetTokenRelay = input.relayProvider?.trim().toLowerCase() === "gettoken";
+    const isGetTokenRelay =
+      input.relayProvider?.trim().toLowerCase() === "gettoken" ||
+      getTokenGateway(input.fallbackBaseUrl) !== undefined;
     const getTokenChannelsUrl = isGetTokenRelay
       ? resolveGetTokenModelChannelsUrl(input.fallbackBaseUrl ?? endpoint.urls[0])
       : undefined;
@@ -549,8 +555,12 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
         );
 
         if (models && models.length > 0) {
+          const effectiveBaseUrl = input.fallbackBaseUrl ?? url;
+          const isBotvisRelay =
+            input.relayProvider?.trim().toLowerCase() === "botvis" ||
+            isBotvisOfficialEndpointUrl(effectiveBaseUrl);
           const needsMeta =
-            input.relayProvider?.trim().toLowerCase() === "botvis" &&
+            isBotvisRelay &&
             models.some(
               (model) =>
                 (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
@@ -558,14 +568,20 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
           if (!needsMeta) {
             return models;
           }
+          const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
           const fetchMeta = (
             targetUrl: string | undefined,
             parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
           ) => {
             if (!targetUrl) return Effect.undefined;
-            let req = HttpClientRequest.get(targetUrl);
-            for (const [key, value] of Object.entries(headers)) {
-              req = HttpClientRequest.setHeader(req, key, value);
+            let req = HttpClientRequest.get(targetUrl).pipe(
+              HttpClientRequest.setHeader("accept", "application/json"),
+            );
+            const targetOrigin = URL.parse(targetUrl)?.origin;
+            if (sourceOrigin && targetOrigin === sourceOrigin) {
+              for (const [key, value] of Object.entries(headers)) {
+                req = HttpClientRequest.setHeader(req, key, value);
+              }
             }
             return http.execute(req).pipe(
               Effect.flatMap((response) =>
@@ -576,13 +592,10 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
           };
           const pricingMeta =
             (yield* fetchMeta(
-              resolveModelPricingUrl(input.fallbackBaseUrl ?? url),
+              resolveModelPricingUrl(effectiveBaseUrl),
               parseModelPricingTableMetadata,
             )) ??
-            (yield* fetchMeta(
-              resolveModelPlazaUrl(input.fallbackBaseUrl ?? url),
-              parseModelPlazaMetadata,
-            ));
+            (yield* fetchMeta(resolveModelPlazaUrl(effectiveBaseUrl), parseModelPlazaMetadata));
           return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
         }
       }

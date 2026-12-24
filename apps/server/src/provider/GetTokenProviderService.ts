@@ -3,13 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
+  GETTOKEN_GATEWAYS,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
 } from "@t3tools/contracts";
 
-export type GetTokenRoutePreset = "cn" | "global" | "custom";
+export type GetTokenRoutePreset = "cn" | "backup" | "global" | "custom";
 
 export interface GetTokenIntegrationStatus {
   configuredCodexInstanceId: string | null;
@@ -68,8 +69,8 @@ export interface GetTokenConfigureResult {
 
 const GETTOKEN_WEB_ORIGIN = "https://gettoken.dev";
 const GETTOKEN_CONSOLE_URL = "https://gettoken.dev/zh-CN/console/api-keys";
-export const GETTOKEN_CN_BASE_URL = "https://api.clawto.link";
-export const GETTOKEN_GLOBAL_BASE_URL = "https://api.gettoken.dev";
+export const GETTOKEN_CN_BASE_URL = GETTOKEN_GATEWAYS.cn;
+export const GETTOKEN_GLOBAL_BASE_URL = GETTOKEN_GATEWAYS.global;
 
 export const GETTOKEN_CODEX_INSTANCE_ID = ProviderInstanceId.make("codex_gettoken");
 export const GETTOKEN_CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent_gettoken");
@@ -81,6 +82,7 @@ export function resolveGetTokenBaseUrl(
   routePreset: GetTokenRoutePreset = "cn",
   customBaseUrl?: string | undefined,
 ): string {
+  if (routePreset === "backup") return GETTOKEN_GATEWAYS.backup;
   if (routePreset === "global") {
     return GETTOKEN_GLOBAL_BASE_URL;
   }
@@ -118,6 +120,7 @@ export function buildGetTokenCodexInstanceConfig(input: {
       enabled: true,
       setupMode: "existing",
       apiBaseUrl: cleanBaseUrl,
+      relayProvider: "gettoken",
     },
     environment: [
       {
@@ -146,6 +149,7 @@ export function buildGetTokenClaudeInstanceConfig(input: {
     config: {
       enabled: true,
       apiBaseUrl: cleanBaseUrl,
+      relayProvider: "gettoken",
     },
     environment: [
       {

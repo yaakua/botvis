@@ -330,6 +330,8 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const supportsAutoSwitch =
     isMultiAccount &&
     (isControlledMode || props.environmentId !== null) &&
+    props.group.relayKind === undefined &&
+    props.group.isCustomEndpointGroup !== true &&
     isAutoSwitchableDriver(props.group.driverKind);
   const isAutoSelected =
     supportsAutoSwitch &&

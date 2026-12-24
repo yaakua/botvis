@@ -50,7 +50,7 @@ import {
 import * as RpcSession from "../rpc/session.ts";
 import { v2Now, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import { threadKey } from "./entities.ts";
-import { holdThreadWindowView } from "./threadWindow.ts";
+import { holdThreadWindowView, pageLiveWork } from "./threadWindow.ts";
 import { settledTurnsProjection } from "./threadWindowTestFixtures.ts";
 import { onThreadRequestsResolved, type ThreadRequestsResolved } from "./threadRequests.ts";
 import { EMPTY_THREAD_HISTORY_META } from "./threadHistoryMerge.ts";
@@ -267,7 +267,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     clearVcsRefs: () => Effect.void,
     clear: () => Effect.void,
   });
-  let makeThreadState = makeEnvironmentThreadState(THREAD_ID, options?.resumeCache).pipe(
+  let makeThreadState = makeEnvironmentThreadState(THREAD_ID, options?.resumeCache, {
+    pageLiveWork: true,
+  }).pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
     Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, snapshotLoader),
@@ -1149,6 +1151,99 @@ describe("EnvironmentThreads", () => {
         expect(yield* harness.loadEarlier()).toEqual({ _tag: "loaded" });
         expect(requests).toEqual(expected);
       }),
+    );
+    it.effect(
+      "pages successful live work only when following, preserving failures and ordered recovery",
+      () =>
+        Effect.gen(function* () {
+          const run = settledTurnsProjection(BASE_PROJECTION, 1, { running: 1 }).runs[0]!;
+          const commands = Array.from({ length: 281 }, (_, i) => ({
+            ...command("step-" + i, "completed", i === 50 ? 1 : 0, i + 1),
+            nodeId: NodeId.make("node-" + i),
+            runId: run.id,
+          }));
+          const harness = yield* makeHarness({
+            historyHttpClient: HttpClient.make((request, url) => {
+              expect(url.searchParams.get("view")).toBe("work");
+              const cursor = JSON.parse(
+                atob(url.searchParams.get("cursor")!.replaceAll("-", "+").replaceAll("_", "/")),
+              );
+              expect(cursor).toMatchObject({ si: "step-100", inclusive: true, st: THREAD_ID });
+              return Effect.succeed(
+                historyPage(request, commands.slice(0, 101).map(localRow), null),
+              );
+            }),
+          });
+          const reading = yield* holdTestThreadView(false);
+          yield* holdTestThreadView(true);
+          const projection = {
+            ...BASE_PROJECTION,
+            runs: [run],
+            nodes: commands.map((item) => ({
+              id: item.nodeId,
+              threadId: THREAD_ID,
+              runId: run.id,
+              rootNodeId: NodeId.make("root"),
+              parentNodeId: null,
+              kind: "tool_call" as const,
+              status: "completed" as const,
+              countsForRun: true,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: at,
+              completedAt: at,
+            })),
+            turnItems: commands,
+            visibleTurnItems: commands.map(localRow),
+          };
+          // Two shorter attempts never form one work page even with the same run ID.
+          const retried = {
+            ...projection,
+            nodes: projection.nodes.map((node, i) =>
+              i < 140 ? node : { ...node, rootNodeId: NodeId.make("retry") },
+            ),
+          };
+          expect(pageLiveWork(retried)).toBe(retried);
+          yield* Queue.offer(harness.inputs, snapshot(projection, 4));
+          const update = (sequence: number) =>
+            Queue.offer(harness.inputs, {
+              kind: "event",
+              sequence,
+              event: {
+                id: EventId.make("cmd-" + sequence),
+                type: "turn-item.updated",
+                threadId: THREAD_ID,
+                occurredAt: v2Now,
+                payload: { ...commands.at(-1)!, output: "tick-" + sequence },
+              },
+            });
+          yield* update(5);
+          const held = yield* awaitThreadState(harness.observed, (v) => v.sequence === 5);
+          expect(Option.getOrThrow(held.data).turnItems).toHaveLength(281);
+          reading();
+          yield* update(6);
+          const paged = Option.getOrThrow(
+            (yield* awaitThreadState(harness.observed, (v) => v.sequence === 6)).data,
+          );
+          expect(paged.turnItems).toHaveLength(83);
+          expect(paged.visibleTurnItems.map((r) => r.item.id)).toEqual([
+            "step-0",
+            "step-50",
+            "step-101",
+            ...commands.slice(201).map((c) => c.id),
+          ]);
+          expect(yield* harness.loadWork("step-0")).toEqual({ _tag: "loaded" });
+          const restored = Option.getOrThrow(
+            (yield* SubscriptionRef.get(harness.threadState)).data,
+          );
+          expect(restored.visibleTurnItems.map((r) => r.item.id)).toEqual(
+            [...commands.slice(0, 102), ...commands.slice(201)].map((c) => c.id),
+          );
+          expect(restored.visibleTurnItems[0]?.item.deferredWork).toBeUndefined();
+        }),
     );
     it.effect("loads deferred work on demand and resumes a failed page", () =>
       Effect.gen(function* () {

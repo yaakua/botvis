@@ -190,6 +190,7 @@ export const BOTVIS_HTTP_ROUTES = {
   sshHostExec: `${BOTVIS_HTTP_BASE_PATH}/ssh-hosts/:hostId/exec`,
 
   // Built-in Local Asset Hub (PAH-compatible)
+  dataHub: `${BOTVIS_HTTP_BASE_PATH}/data-hub`,
   assetHubStatus: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/status`,
   assetHubSettings: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/settings`,
   assetHubProjects: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/projects`,

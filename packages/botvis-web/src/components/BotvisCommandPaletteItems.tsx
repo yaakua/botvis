@@ -1,8 +1,10 @@
 import type { Conversation, Schedule } from "@botvis/contracts";
 import {
+  ArrowUpCircleIcon,
   BrainCircuitIcon,
   CalendarClockIcon,
   CheckCheckIcon,
+  CloudUploadIcon,
   CoinsIcon,
   FolderArchiveIcon,
   FolderKanbanIcon,
@@ -15,6 +17,7 @@ import {
   PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
+  StoreIcon,
 } from "lucide-react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -39,9 +42,11 @@ import {
   openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
   openBotvisWelcomeOnboarding,
+  quoteBotvisAssetInComposer,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
+  setBotvisWorkspaceMode,
   subscribeBotvisStore,
 } from "../context/BotvisContext.tsx";
 import {
@@ -370,6 +375,101 @@ export function buildBotvisCommandPaletteItems(
       },
     },
     {
+      id: "botvis:page:bot-store",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Open Bot Store", "打开 Bot 商城"),
+      description: t(
+        "Browse official & certified Bots, clusters, and publish your own",
+        "浏览官方与认证开发者 Bot、协同集群，或上架自建 Bot",
+      ),
+      searchTerms: ["store", "bot store", "marketplace", "商城", "bot 商城", "商店", "市场"],
+      icon: <StoreIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        await navigate({ to: "/$", params: { _splat: "bot-store" } });
+      },
+    },
+    {
+      id: "botvis:action:publish-bot-store",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Publish Bot to Store (/publish-bot)", "上架 Bot 到云端商城 (/publish-bot)"),
+      description: t(
+        "Start /publish-bot in chat to sanitize, draft bilingual copy, and submit",
+        "在对话中触发 /publish-bot，由 Botvis 自动脱敏、生成双语文案并提审上架",
+      ),
+      searchTerms: [
+        "publish-bot",
+        "/publish-bot",
+        "publish",
+        "store",
+        "bot store",
+        "上架",
+        "发布",
+        "商城",
+        "提审",
+      ],
+      icon: <CloudUploadIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        const currentStore = getBotvisStoreSnapshot();
+        const targetBotId =
+          currentStore.selectedBotId ??
+          currentStore.bots.find((b) => b.id === DEFAULT_BOT_ID)?.id ??
+          currentStore.bots[0]?.id ??
+          DEFAULT_BOT_ID;
+        quoteBotvisAssetInComposer({
+          botId: targetBotId,
+          conversationId: currentStore.selectedConversationByBot[targetBotId] ?? null,
+          assetId: "slash-publish-bot",
+          draftText: "/publish-bot ",
+        });
+        setSidebarViewMode("bots");
+        setBotvisWorkspaceMode("bot");
+        await navigate({ to: "/$", params: { _splat: "botvis" } });
+      },
+    },
+    {
+      id: "botvis:action:update-bot-store",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Update Published Bot Version (/update-bot)", "更新已上架 Bot 版本 (/update-bot)"),
+      description: t(
+        "Start /update-bot in chat to diff changes, bump SemVer, and submit",
+        "在对话中触发 /update-bot，自动对比线上差异、推荐版本号并提交新版",
+      ),
+      searchTerms: [
+        "update-bot",
+        "/update-bot",
+        "update",
+        "release",
+        "bump",
+        "store",
+        "更新",
+        "发新版",
+        "升级",
+        "版本",
+        "商城",
+      ],
+      icon: <ArrowUpCircleIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        const currentStore = getBotvisStoreSnapshot();
+        const targetBotId =
+          currentStore.selectedBotId ??
+          currentStore.bots.find((b) => b.id === DEFAULT_BOT_ID)?.id ??
+          currentStore.bots[0]?.id ??
+          DEFAULT_BOT_ID;
+        quoteBotvisAssetInComposer({
+          botId: targetBotId,
+          conversationId: currentStore.selectedConversationByBot[targetBotId] ?? null,
+          assetId: "slash-update-bot",
+          draftText: "/update-bot ",
+        });
+        setSidebarViewMode("bots");
+        setBotvisWorkspaceMode("bot");
+        await navigate({ to: "/$", params: { _splat: "botvis" } });
+      },
+    },
+    {
       id: "botvis:page:inbox",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
@@ -509,7 +609,7 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:page:asset-hub",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Open Asset Center", "打开资产中心"),
+      title: t("Open Data Hub", "打开数据中心"),
       searchTerms: [
         "asset",
         "assets",
@@ -518,6 +618,9 @@ export function buildBotvisCommandPaletteItems(
         "media",
         "packages",
         "staging",
+        "data hub",
+        "数据表",
+        "数据中心",
         "资产中心",
         "资产库",
         "待归档",

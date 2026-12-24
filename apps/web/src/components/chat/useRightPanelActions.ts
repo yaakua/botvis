@@ -154,6 +154,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().openFeature(activeThreadRef, featureSurfaceId);
   };
   const addFeatureSurfaceStable = useStableCallback(addFeatureSurface);
+  const addFleetBoardSurface = () => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "fleet");
+  };
+  const addFleetBoardSurfaceStable = useStableCallback(addFleetBoardSurface);
   const addPullRequestsSurface = () => {
     if (!activeThreadRef || !pullRequestsSurfaceAvailable) return;
     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
@@ -360,6 +365,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addDiffSurfaceStable,
     addFeatureSurfaceStable,
     addFilesSurfaceStable,
+    addFleetBoardSurfaceStable,
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     closePreviewPanelStable,

@@ -28,20 +28,57 @@ export function isProviderDetailSection(value: unknown): value is ProviderDetail
   );
 }
 
+export type ProviderSettingsRelayKind = "botvis" | "gettoken";
+
+export type ProviderSettingsGroupKey = ProviderDriverKind | `relay:${ProviderSettingsRelayKind}`;
+
+export const PROVIDER_SETTINGS_RELAY_LABELS: Readonly<Record<ProviderSettingsRelayKind, string>> = {
+  botvis: "Botvis",
+  gettoken: "GetToken",
+};
+
+export function isProviderSettingsRelayKind(value: unknown): value is ProviderSettingsRelayKind {
+  return value === "botvis" || value === "gettoken";
+}
+
+export function providerSettingsGroupKeyForRelay(
+  relay: ProviderSettingsRelayKind,
+): ProviderSettingsGroupKey {
+  return `relay:${relay}`;
+}
+
+export function parseProviderSettingsRelayGroupKey(
+  value: string | null | undefined,
+): ProviderSettingsRelayKind | null {
+  if (value === "relay:gettoken") return "gettoken";
+  if (value === "relay:botvis") return "botvis";
+  return null;
+}
+
+export function isProviderSettingsGroupKey(value: unknown): value is ProviderSettingsGroupKey {
+  return (
+    typeof value === "string" &&
+    (parseProviderSettingsRelayGroupKey(value) !== null || isProviderDriverKind(value))
+  );
+}
+
 export type ProviderSettingsView =
   | { readonly kind: "overview" }
   | { readonly kind: "import"; readonly driver?: ProviderDriverKind | undefined }
   | { readonly kind: "category"; readonly driver: ProviderDriverKind }
+  | { readonly kind: "relay"; readonly relay: ProviderSettingsRelayKind }
   | {
       readonly kind: "instance";
       readonly instanceId: ProviderInstanceId;
       readonly driver?: ProviderDriverKind | undefined;
+      readonly relay?: ProviderSettingsRelayKind | undefined;
       readonly section?: ProviderDetailSection | undefined;
     };
 
 export function resolveProviderSettingsView(input: {
   readonly view?: "import" | undefined;
   readonly driver?: ProviderDriverKind | undefined;
+  readonly relay?: ProviderSettingsRelayKind | undefined;
   readonly instanceId?: ProviderInstanceId | undefined;
   readonly section?: ProviderDetailSection | undefined;
 }): ProviderSettingsView {
@@ -55,8 +92,12 @@ export function resolveProviderSettingsView(input: {
       kind: "instance",
       instanceId: input.instanceId,
       ...(input.driver !== undefined ? { driver: input.driver } : {}),
+      ...(input.relay !== undefined ? { relay: input.relay } : {}),
       ...(input.section !== undefined ? { section: input.section } : {}),
     };
+  }
+  if (input.relay !== undefined) {
+    return { kind: "relay", relay: input.relay };
   }
   if (input.driver !== undefined) {
     return { kind: "category", driver: input.driver };
@@ -67,14 +108,17 @@ export function resolveProviderSettingsView(input: {
 export function parseProviderSettingsViewSearch(raw: Record<string, unknown>): {
   readonly view?: "import";
   readonly driver?: ProviderDriverKind;
+  readonly relay?: ProviderSettingsRelayKind;
   readonly section?: ProviderDetailSection;
 } {
   const trimmedDriver = typeof raw.driver === "string" ? raw.driver.trim() : "";
+  const trimmedRelay = typeof raw.relay === "string" ? raw.relay.trim() : "";
   return {
     ...(raw.view === "import" ? { view: "import" as const } : {}),
     ...(trimmedDriver.length > 0 && isProviderDriverKind(trimmedDriver)
       ? { driver: trimmedDriver }
       : {}),
+    ...(isProviderSettingsRelayKind(trimmedRelay) ? { relay: trimmedRelay } : {}),
     ...(isProviderDetailSection(raw.section) ? { section: raw.section } : {}),
   };
 }
@@ -394,6 +438,13 @@ export interface ProviderAccountGroup<T> {
   readonly items: ReadonlyArray<T>;
 }
 
+export interface ProviderSettingsGroup<T> {
+  readonly key: ProviderSettingsGroupKey;
+  readonly driver: ProviderDriverKind;
+  readonly relay?: ProviderSettingsRelayKind | undefined;
+  readonly items: ReadonlyArray<T>;
+}
+
 export function groupProviderAccountEntries<T extends { readonly driver: ProviderDriverKind }>(
   entries: ReadonlyArray<T>,
 ): ReadonlyArray<ProviderAccountGroup<T>> {
@@ -407,6 +458,53 @@ export function groupProviderAccountEntries<T extends { readonly driver: Provide
     }
   }
   return Array.from(groups.entries(), ([driver, items]) => ({ driver, items }));
+}
+
+/**
+ * Groups provider settings rows into peer agent providers: native drivers stay grouped by
+ * driver kind, while third-party/managed relay instances (e.g. GetToken, Botvis) form their
+ * own peer provider groups placed alongside native drivers rather than nested under Codex/Claude.
+ */
+export function groupProviderSettingsEntries<
+  T extends {
+    readonly driver: ProviderDriverKind;
+    readonly relayProvider?: ProviderSettingsRelayKind | undefined;
+  },
+>(entries: ReadonlyArray<T>): ReadonlyArray<ProviderSettingsGroup<T>> {
+  const nativeGroups = new Map<ProviderDriverKind, T[]>();
+  const relayGroups = new Map<ProviderSettingsRelayKind, T[]>();
+
+  for (const entry of entries) {
+    if (entry.relayProvider !== undefined) {
+      const existing = relayGroups.get(entry.relayProvider);
+      if (existing) {
+        existing.push(entry);
+      } else {
+        relayGroups.set(entry.relayProvider, [entry]);
+      }
+      continue;
+    }
+    const existing = nativeGroups.get(entry.driver);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      nativeGroups.set(entry.driver, [entry]);
+    }
+  }
+
+  const result: ProviderSettingsGroup<T>[] = [];
+  for (const [driver, items] of nativeGroups) {
+    result.push({ key: driver, driver, items });
+  }
+  for (const [relay, items] of relayGroups) {
+    result.push({
+      key: providerSettingsGroupKeyForRelay(relay),
+      driver: items[0]!.driver,
+      relay,
+      items,
+    });
+  }
+  return result;
 }
 
 export interface ProviderDriverAccountCount {

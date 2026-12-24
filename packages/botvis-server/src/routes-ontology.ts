@@ -277,6 +277,9 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         editedContent?: string;
         editedSummary?: string;
         editedSkillName?: string;
+        editedCategory?: BotMemoryCategory;
+        editedTargetScope?: MemoryProposalTargetScope;
+        editedTargetProjectId?: string | null;
       }>();
       if (body.decision !== "accept" && body.decision !== "reject" && body.decision !== "edit") {
         throw new ValidationError("Field 'decision' must be 'accept', 'reject', or 'edit'");
@@ -288,6 +291,9 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           editedContent: body.editedContent,
           editedSummary: body.editedSummary,
           editedSkillName: body.editedSkillName,
+          editedCategory: body.editedCategory,
+          editedTargetScope: body.editedTargetScope,
+          editedTargetProjectId: body.editedTargetProjectId,
         });
         if (res.memory) {
           ctx.cp.publishDomainEvent("memory", res.memory.id, "memory.saved", {

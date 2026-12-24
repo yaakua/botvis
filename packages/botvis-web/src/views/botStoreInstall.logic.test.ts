@@ -12,6 +12,7 @@ import {
   buildSlotBindingOptions,
   canConfirmBotPackInstall,
   findMatchingInstalledPack,
+  mergeCapabilityTableRows,
   resolveBotStoreCardAction,
   resolveSelectedSlotOptionValue,
   summarizeSlotReadiness,
@@ -532,5 +533,83 @@ describe("botStoreInstall.logic", () => {
       slotBindings,
       locale: "en",
     });
+  });
+
+  it("merges declared capability rows with preflight slots without duplication and appends unmatched slots", () => {
+    const preflightSlots: BotPackCapabilitySlotProbe[] = [
+      {
+        slotKey: "image.generate",
+        label: "图片生成",
+        category: "media",
+        required: false,
+        description: "Probed image desc",
+        status: "reusable",
+        reusable: true,
+        reusableMessage: "可复用本机 MCP",
+        candidates: [
+          {
+            source: "mcp",
+            id: "mcp:forma",
+            label: "forma",
+            detail: "Local MCP",
+          },
+        ],
+        recommendedCandidateId: "mcp:forma",
+      },
+      {
+        slotKey: "mcp.feishu",
+        label: "飞书消息",
+        category: "messaging",
+        required: true,
+        description: "Send alerts",
+        status: "missing_required",
+        reusable: false,
+        reusableMessage: null,
+        candidates: [],
+        recommendedCandidateId: null,
+      },
+    ];
+
+    const merged = mergeCapabilityTableRows(
+      [
+        {
+          code: "image.generate",
+          slotKey: "image.generate",
+          label: "封面底图与关键帧生图",
+          description: "按需生成素材",
+          required: true,
+        },
+        {
+          code: "audio.tts",
+          slotKey: "audio.tts",
+          label: "中英文旁白配音",
+          description: "生成旁白",
+          required: false,
+        },
+      ],
+      preflightSlots,
+    );
+
+    expect(merged).toHaveLength(3);
+    expect(merged[0]).toMatchObject({
+      code: "image.generate",
+      slotKey: "image.generate",
+      label: "封面底图与关键帧生图",
+      description: "按需生成素材",
+      required: false,
+    });
+    expect(merged[0]?.slot?.slotKey).toBe("image.generate");
+    expect(merged[1]).toMatchObject({
+      code: "audio.tts",
+      slotKey: "audio.tts",
+      slot: null,
+    });
+    expect(merged[2]).toMatchObject({
+      code: "mcp.feishu",
+      slotKey: "mcp.feishu",
+      label: "飞书消息",
+      required: true,
+    });
+    expect(merged[2]?.slot?.slotKey).toBe("mcp.feishu");
   });
 });

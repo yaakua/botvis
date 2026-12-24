@@ -1,9 +1,17 @@
 import "~/index.css";
-import { NodeId, ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
+import { requestLocateFleetBatch } from "./fleetLocate";
 import { ParallelSubagentRunCard } from "./ParallelSubagentRunCard";
 import type { ParallelBranchModel } from "./ParallelSubagentRunCard.logic";
 
@@ -125,5 +133,44 @@ describe("ParallelSubagentRunCard", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(onStopAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("expands a collapsed Fleet card when located from the Fleet Board", async () => {
+    const threadRef = {
+      environmentId: EnvironmentId.make("local"),
+      threadId: ThreadId.make("parent-1"),
+    };
+    const fleetBranches: ReadonlyArray<ParallelBranchModel> = [
+      {
+        ...makeBranches()[0]!,
+        swarm: {
+          id: "batch-locate",
+          index: 0,
+          count: 2,
+          projectId: ProjectId.make("proj-1"),
+          projectName: "botvis",
+          goal: "Upgrade asset hub",
+          role: "worker",
+          branch: "refs/heads/main",
+          base: "abc123",
+          checkoutKey: "k1",
+        },
+      },
+    ];
+
+    await using screen = await render(
+      <ParallelSubagentRunCard
+        branches={fleetBranches}
+        environmentId={threadRef.environmentId}
+        threadRef={threadRef}
+        defaultCollapsed
+      />,
+      // Standalone card has no route navigation.
+      { router: false },
+    );
+
+    await expect.element(screen.getByText("Upgrade asset hub")).not.toBeInTheDocument();
+    requestLocateFleetBatch(threadRef, "batch-locate");
+    await expect.element(screen.getByText("Upgrade asset hub")).toBeVisible();
   });
 });

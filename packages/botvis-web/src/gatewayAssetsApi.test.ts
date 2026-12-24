@@ -152,6 +152,21 @@ describe("BotvisApiClient gateway, GetToken, and Asset Hub methods", () => {
       `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.assets}/asset_1/content?download=1`,
     );
 
+    const authedApi = createBotvisApiClient({
+      baseUrl: "http://127.0.0.1:3773",
+      fetchImpl: mockFetch,
+      mediaAuthToken: "desktop-tok-123",
+    });
+    expect(authedApi.assetContentUrl("asset_1")).toBe(
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.assets}/asset_1/content?token=desktop-tok-123`,
+    );
+    expect(authedApi.assetContentUrl("asset_1", true)).toBe(
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.assets}/asset_1/content?download=1&token=desktop-tok-123`,
+    );
+    expect(authedApi.resolveAssetHubMediaUrl("2026/12/hero cover.png")).toBe(
+      `http://127.0.0.1:3773${BOTVIS_HTTP_ROUTES.assetHubMedia.replace(/\*$/, "")}2026/12/hero%20cover.png?token=desktop-tok-123`,
+    );
+
     const relay = await api.relayAssetToBot("asset_1", {
       targetBotId: "bot-video",
       prompt: "制作 5 秒带货视频",

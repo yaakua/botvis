@@ -664,6 +664,73 @@ describe("resolveDefaultProviderModelSelection", () => {
       model: "opencode/deepseek-v4.1-free",
     });
   });
+
+  it("does not silently prefer Botvis relay over native accounts when native Codex is exhausted", () => {
+    const now = Date.parse("2026-12-04T12:00:00.000Z");
+    const codexExhausted = {
+      ...provider({
+        provider: ProviderDriverKind.make("codex"),
+        instanceId: "codex",
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [model("gpt-5.4", false, true)],
+      }),
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          {
+            id: "primary",
+            kind: "session" as const,
+            label: "5h",
+            usedPercent: 100,
+            resetsAt: "2026-12-04T16:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const codexBotvis = provider({
+      provider: ProviderDriverKind.make("codex"),
+      instanceId: "codex_botvis",
+      status: "ready",
+      auth: {
+        status: "authenticated",
+        type: "customEndpoint",
+        endpoint: "https://tokenapi.youidian.com",
+      },
+      models: [model("gpt-5.4", false, true)],
+    });
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        ...DEFAULT_SERVER_SETTINGS.providerInstances,
+        [ProviderInstanceId.make("codex_botvis")]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: { relayProvider: "botvis" },
+        },
+      },
+    };
+
+    expect(
+      resolveProjectDefaultProviderModelSelection(
+        [codexExhausted, codexBotvis],
+        settings,
+        null,
+        now,
+      ),
+    ).toEqual({
+      instanceId: "codex",
+      model: "gpt-5.4",
+    });
+
+    // When Botvis relay is the only healthy provider, it is still selected.
+    expect(resolveProjectDefaultProviderModelSelection([codexBotvis], settings, null, now)).toEqual(
+      {
+        instanceId: "codex_botvis",
+        model: "gpt-5.4",
+      },
+    );
+  });
 });
 
 describe("provider icon metadata", () => {

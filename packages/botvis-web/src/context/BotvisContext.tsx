@@ -9,7 +9,7 @@ import type {
   DomainEvent,
   InboxTask,
 } from "@botvis/contracts";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { PRIMARY_LOCAL_ENVIRONMENT_ID, type EnvironmentId } from "@t3tools/contracts";
 
 import { useOptionalSettingsScope } from "~/components/settings/SettingsScopeContext";
 import {
@@ -24,6 +24,7 @@ import {
   useEnvironmentHttpBaseUrl,
   type EnvironmentPresentation,
 } from "~/state/environments";
+import { usePreparedConnection } from "~/state/session";
 
 import {
   createBotvisApiClient,
@@ -1089,18 +1090,61 @@ export function useBotvisBaseUrl(environmentId?: EnvironmentId | null): string {
   return httpBaseUrl ?? "";
 }
 
+function resolveDesktopBootstrapMediaToken(baseUrl: string): string | null {
+  if (typeof window === "undefined") return null;
+  const bootstraps = window.desktopBridge?.getLocalEnvironmentBootstraps?.();
+  if (!Array.isArray(bootstraps) || bootstraps.length === 0) return null;
+
+  const trimmedBase = baseUrl.trim();
+  if (!trimmedBase) {
+    const primary =
+      bootstraps.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID) ?? bootstraps[0];
+    return typeof primary?.bootstrapToken === "string" && primary.bootstrapToken.trim()
+      ? primary.bootstrapToken.trim()
+      : null;
+  }
+
+  let targetOrigin: string | null = null;
+  try {
+    targetOrigin = new URL(trimmedBase, window.location.href).origin;
+  } catch {
+    return null;
+  }
+
+  for (const entry of bootstraps) {
+    if (!entry.httpBaseUrl || !entry.bootstrapToken) continue;
+    try {
+      if (new URL(entry.httpBaseUrl, window.location.href).origin === targetOrigin) {
+        const tok = entry.bootstrapToken.trim();
+        if (tok) return tok;
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+  return null;
+}
+
 export function useBotvisApi(environmentId?: EnvironmentId | null): BotvisApiClient {
   const activeEnvironmentId = useBotvisEnvironmentId();
   const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(targetEnvironmentId);
+  const preparedConnection = usePreparedConnection(targetEnvironmentId);
   const baseUrl = httpBaseUrl ?? "";
+  const preparedBearerToken =
+    preparedConnection._tag === "Some" &&
+    preparedConnection.value.httpAuthorization?._tag === "Bearer"
+      ? preparedConnection.value.httpAuthorization.token.trim() || null
+      : null;
+  const mediaAuthToken = resolveDesktopBootstrapMediaToken(baseUrl) ?? preparedBearerToken;
   return useMemo(
     () =>
       createBotvisApiClient({
         baseUrl,
         fetchImpl: createEnvironmentFetch(targetEnvironmentId),
+        mediaAuthToken,
       }),
-    [baseUrl, targetEnvironmentId],
+    [baseUrl, mediaAuthToken, targetEnvironmentId],
   );
 }
 

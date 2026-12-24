@@ -23,6 +23,7 @@ import {
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { syncAssetToFeishu } from "./feishuSync.ts";
 import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
+import { serveMediaBufferResponse, serveMediaFileResponse } from "./mediaResponse.ts";
 
 const VALID_KINDS = new Set<string>(BOT_ASSET_KINDS);
 const VALID_STATUSES = new Set<string>(BOT_ASSET_STATUSES);
@@ -343,22 +344,37 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     "assets.content",
     "GET",
     BOTVIS_HTTP_ROUTES.assetContent,
-    ({ cp, params, query }) => {
+    ({ cp, params, query, request }) => {
       const assetId = requireParam(params, "assetId");
       const asset = cp.store.assets.getAsset(assetId);
       if (!asset) throw new NotFoundError(`Asset "${assetId}" not found`);
 
+      const isDownload = query.get("download") === "1" || query.get("download") === "true";
+
+      if (asset.localPath && NodeFS.existsSync(asset.localPath)) {
+        const filename = NodePath.basename(asset.localPath);
+        const ext = NodePath.extname(filename);
+        const rawTitle = asset.title.trim();
+        const downloadName = rawTitle
+          ? ext && rawTitle.toLowerCase().endsWith(ext.toLowerCase())
+            ? rawTitle
+            : `${rawTitle}${ext}`
+          : filename;
+        return serveMediaFileResponse(asset.localPath, {
+          request,
+          mimeType: asset.mimeType,
+          filename: downloadName,
+          download: isDownload,
+        });
+      }
+
       const bytes = cp.store.assets.readAssetBytes(asset);
       if (bytes) {
-        const isDownload = query.get("download") === "1" || query.get("download") === "true";
-        const safeName = encodeURIComponent(bytes.filename);
-        return HttpServerResponse.uint8Array(new Uint8Array(bytes.data), {
-          status: 200,
-          headers: {
-            "content-type": bytes.mimeType,
-            "content-disposition": `${isDownload ? "attachment" : "inline"}; filename*=UTF-8''${safeName}`,
-            "cache-control": "private, max-age=300",
-          },
+        return serveMediaBufferResponse(bytes.data, {
+          request,
+          mimeType: bytes.mimeType,
+          filename: bytes.filename,
+          download: isDownload,
         });
       }
 
@@ -415,7 +431,7 @@ export const BOTVIS_ASSET_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       ...(asset.previewText ? [`- 摘要：${asset.previewText}`] : []),
       "",
       body.prompt?.trim() ||
-        "请基于以上接力资产继续下游创作或加工，并把新产出的成品继续登记到资产中心。",
+        "请基于以上接力资产继续下游创作或加工，并把新产出的成品继续登记到数据中心。",
     ];
 
     const message = ctx.cp.store.inbox.addConversationMessage({

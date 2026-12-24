@@ -8,6 +8,24 @@ export interface BotSystemOnboardingCardProps {
   readonly onSelectManagedSystem: () => void;
   readonly onSelectOneOffScript: () => void;
   readonly onClose?: (() => void) | undefined;
+  readonly layout?: "grid" | "stack" | undefined;
+  readonly submitMode?: "send" | "prefill" | undefined;
+}
+
+type Translator = (en: string, zh: string) => string;
+
+export function buildManagedSystemOnboardingPrompt(t: Translator): string {
+  return t(
+    "I want to build a Botvis Managed System (Golden Stack, botvis_app_create). Please use an interactive form (botvis_ask_form) to ask me about the system name, core use case, and key modules.",
+    "我想搭建一个「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）向我提问，帮我确认系统名称、核心业务场景和主要功能模块。",
+  );
+}
+
+export function buildOneOffScriptOnboardingPrompt(t: Translator): string {
+  return t(
+    "I want to build a one-off script / lightweight prototype (no managed hosting or cross-Bot MCP needed). Please use an interactive form (botvis_ask_form) to ask me about my goal, inputs/outputs, and how I want to run it.",
+    "我想做一个「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。请用交互表单（botvis_ask_form）向我提问，帮我明确目标、输入输出和运行方式。",
+  );
 }
 
 /**
@@ -19,6 +37,8 @@ export function BotSystemOnboardingCard({
   onSelectManagedSystem,
   onSelectOneOffScript,
   onClose,
+  layout = "grid",
+  submitMode = "send",
 }: BotSystemOnboardingCardProps) {
   const t = useBotvisText();
 
@@ -33,10 +53,15 @@ export function BotSystemOnboardingCard({
             {t("How would you like to build this?", "选择搭建方式（2 选 1）")}
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {t(
-              "Pick an option to send right away: the AI will guide you through the details with an interactive form.",
-              "点击任一方案后立即发给 AI，由 AI 通过交互表单向你逐步确认需求细节。",
-            )}
+            {submitMode === "prefill"
+              ? t(
+                  "Pick an option to prefill the composer: send it and the AI will guide you through the details with an interactive form.",
+                  "点击任一方案后填入输入框，发送即可由 AI 通过交互表单向你逐步确认需求细节。",
+                )
+              : t(
+                  "Pick an option to send right away: the AI will guide you through the details with an interactive form.",
+                  "点击任一方案后立即发给 AI，由 AI 通过交互表单向你逐步确认需求细节。",
+                )}
           </p>
         </div>
         {onClose ? (
@@ -52,7 +77,7 @@ export function BotSystemOnboardingCard({
         ) : null}
       </div>
 
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className={`grid gap-2 ${layout === "stack" ? "grid-cols-1" : "sm:grid-cols-2"}`}>
         <button
           type="button"
           onClick={onSelectManagedSystem}

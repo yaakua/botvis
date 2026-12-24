@@ -173,6 +173,8 @@
   display: none;
 }
 /* Every `.cbc` drawing, the character and a portrait's status overlay, stills alike. */
+:root[data-memory-pressure="low"] .cbc[data-detail="compact"] *,
+:root[data-memory-pressure="critical"] .cbc *,
 .cbc[data-paused="true"] *,
 .cbc[data-motion="reduced"] * {
   animation-play-state: paused !important;

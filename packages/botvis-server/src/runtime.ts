@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { discoverDataHub } from "./dataHubOntology.ts";
 import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -18,6 +19,7 @@ import type {
   Conversation,
   ConversationMaintenanceReport,
   ConversationMessage,
+  DataSpace,
   DomainEvent,
   ExternalDataDirStatus,
   MigrationAssetBundle,
@@ -99,7 +101,7 @@ import {
 import { makeMemoryHistory } from "./memoryHistory.ts";
 import { BotvisFeedbackService } from "./feedbackService.ts";
 import { BotvisGatewayService } from "./gatewayAccount.ts";
-import { NotFoundError, ValidationError } from "./errors.ts";
+import { ConflictError, NotFoundError, ValidationError } from "./errors.ts";
 import {
   confirmProjectCandidate,
   runIncrementalRootGroupScan,
@@ -157,6 +159,8 @@ function safeNormalizeWorkspacePath(raw?: string | null): string | null {
   }
 }
 
+type BeforeCommand = (command: string, category?: string) => Promise<void>;
+
 export interface BotvisControlPlaneOptions {
   readonly dataDir?: string | undefined;
   readonly dbPath?: string | undefined;
@@ -199,6 +203,7 @@ export class BotvisControlPlane {
   private readonly now: () => Date;
   private readonly activeScans = new Map<string, AbortController>();
   private readonly scanCheckpoints = new Map<string, ScanCheckpoint>();
+  private readonly pendingQuickCommands = new Set<string>();
   private readonly publishedQuickCommandRunExits = new Set<string>();
   private readonly publishedBackgroundRunExits = new Set<string>();
   private lastConversationMaintenanceReport: ConversationMaintenanceReport | null = null;
@@ -607,6 +612,12 @@ export class BotvisControlPlane {
       discoveredRelations.push(savedRel);
     }
 
+    if (this.assetHub.isEnabled()) {
+      const catalog = this.assetHub.executeData("list_spaces", {}) as { spaces: DataSpace[] };
+      const data = discoverDataHub(this.store.ontology, catalog.spaces);
+      discoveredEntities.push(...data.entities);
+      discoveredRelations.push(...data.relations);
+    }
     this.publishDomainEvent("ontology", "graph", "ontology.discovered", {
       entitiesSynced: synced.entitiesSynced,
       relationsSynced: synced.relationsSynced,
@@ -1056,6 +1067,7 @@ export class BotvisControlPlane {
       }
       this.store.deleteBot(botId);
     });
+    if (this.assetHub.isEnabled()) this.assetHub.requireDataHub().revokeBot(botId);
     this.assetMirror.removeBot(botId);
     this.publishDomainEvent("bot", botId, "bot.deleted", { botId });
     return { ok: true, deletedId: botId };
@@ -2121,6 +2133,38 @@ export class BotvisControlPlane {
     };
   }
 
+  async launchQuickCommand(
+    commandId: string,
+    triggeredBy: QuickCommandTriggeredBy,
+    beforeCommand: BeforeCommand,
+    idempotencyKey: string | null,
+  ) {
+    const command = this.store.quickCommands.getCommand(commandId);
+    if (!command) throw new NotFoundError(`Quick command "${commandId}" not found`);
+    // The persistent idempotency record is written only after the launch returns.
+    const key = idempotencyKey && JSON.stringify([commandId, idempotencyKey]);
+    if (key && this.pendingQuickCommands.has(key)) {
+      throw new ConflictError("Quick command startup is already pending.");
+    }
+    if (key) this.pendingQuickCommands.add(key);
+    try {
+      await beforeCommand(command.command, command.category);
+      const current = this.store.quickCommands.getCommand(commandId);
+      if (
+        current?.command !== command.command ||
+        current.updatedAt !== command.updatedAt ||
+        current.cwd !== command.cwd
+      ) {
+        throw new ConflictError(
+          "Quick command changed during startup. Review it before running again.",
+        );
+      }
+      return this.runQuickCommand(commandId, triggeredBy);
+    } finally {
+      if (key) this.pendingQuickCommands.delete(key);
+    }
+  }
+
   runQuickCommand(
     commandId: string,
     triggeredBy: QuickCommandTriggeredBy = "user",
@@ -2379,6 +2423,7 @@ export class BotvisControlPlane {
   async restartBackgroundRun(
     runId: string,
     triggeredBy?: SessionBackgroundTriggeredBy,
+    beforeCommand?: BeforeCommand,
   ): Promise<SessionBackgroundRun> {
     const existing = this.quickCommandRunner.getBackgroundRun(runId);
     if (!existing) {
@@ -2394,6 +2439,14 @@ export class BotvisControlPlane {
       throw new ValidationError(`Invalid triggeredBy "${String(triggeredBy)}"`);
     }
 
+    // Keep the old process alive while waiting. A stop during the wait wins.
+    if (beforeCommand) {
+      const status = existing.status;
+      await beforeCommand(existing.command);
+      if (this.getBackgroundRun(runId).status !== status) {
+        throw new ConflictError("Background run changed while waiting to restart.");
+      }
+    }
     const run = await this.quickCommandRunner.restartBackgroundRun(
       runId,
       triggeredBy !== undefined ? { triggeredBy } : undefined,

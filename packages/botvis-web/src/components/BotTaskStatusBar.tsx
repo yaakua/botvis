@@ -18,12 +18,14 @@ import {
   GlobeIcon,
   ListTodoIcon,
   Loader2Icon,
+  NetworkIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  ServerIcon,
   ShieldAlertIcon,
   TerminalIcon,
   XCircleIcon,
@@ -45,6 +47,7 @@ import type {
 } from "@botvis/contracts";
 
 import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
+import { swarmBatches, swarmLabels } from "~/components/chat/fleet";
 import { addBrowserSurface } from "~/components/preview/addBrowserSurface";
 import { Button } from "~/components/ui/button";
 import { AnimatedNumber, RadialProgressRing, SlidingTabIndicator } from "~/components/ui/motion";
@@ -52,6 +55,7 @@ import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { readThreadPreviewState } from "~/previewStateStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
+import { useQuietThreadProjection } from "~/state/entities";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -97,6 +101,7 @@ import { OccurrenceStatusBadge, resolveTaskStatusBadge } from "./StatusBadges.ts
 import {
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
+  BOT_SYSTEMS_SURFACE_ID,
   BOT_TASKS_SURFACE_ID,
   INITIAL_IN_PROGRESS_TASKS_LIMIT,
   IN_PROGRESS_TASKS_STEP,
@@ -136,6 +141,7 @@ import {
 export {
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
+  BOT_SYSTEMS_SURFACE_ID,
   BOT_TASKS_SURFACE_ID,
   INITIAL_IN_PROGRESS_TASKS_LIMIT,
   IN_PROGRESS_TASKS_STEP,
@@ -1327,6 +1333,7 @@ export function BotTaskStatusBar({
   onOpenSessionBackgroundLogs,
 }: BotTaskStatusBarProps) {
   const gt = useGT();
+  const t = useBotvisText();
   const [collapsed, setCollapsed] = useState(layout === "composer");
   const [activeTab, setActiveTab] = useState<BotTaskStatusBarTab>("tasks");
   const [quickCommandCreateOpen, setQuickCommandCreateOpen] = useState(false);
@@ -1338,6 +1345,8 @@ export function BotTaskStatusBar({
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, threadRef),
   );
+  const threadSubagents = useQuietThreadProjection(threadRef)?.projection.subagents;
+  const fleetBatch = threadSubagents ? swarmBatches(threadSubagents)[0] : undefined;
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
 
   const isRightPanelOpen = rightPanelState.isOpen;
@@ -1428,6 +1437,9 @@ export function BotTaskStatusBar({
       case "openFiles":
         store.open(threadRef, "files");
         return;
+      case "openFleet":
+        store.open(threadRef, "fleet");
+        return;
       case "openBrowser": {
         const activeTabId = readThreadPreviewState(threadRef).activeTabId;
         if (activeTabId) {
@@ -1471,9 +1483,20 @@ export function BotTaskStatusBar({
       isRightPanelOpen,
       activeRightPanelSurface,
     );
+    const fleetActive = isActivityRailTargetActive(
+      "fleet",
+      isRightPanelOpen,
+      activeRightPanelSurface,
+    );
+    const systemsActive = isActivityRailTargetActive(
+      "systems",
+      isRightPanelOpen,
+      activeRightPanelSurface,
+    );
     const toggleLabel = isRightPanelOpen ? gt("Collapse right panel") : gt("Expand right panel");
     const filesLabel = gt("Files ({shortcut})", { shortcut: "F" });
     const browserLabel = gt("Browser ({shortcut})", { shortcut: "B" });
+    const systemsLabel = t("Managed Systems (S)", "关联系统 (S)");
 
     return (
       <aside
@@ -1549,6 +1572,65 @@ export function BotTaskStatusBar({
 
         <div className="h-px w-5 bg-border/70" aria-hidden="true" />
 
+        {fleetBatch ? (
+          <>
+            {(() => {
+              const phaseText = swarmLabels(gt)[fleetBatch.phase];
+              const queuedSuffix =
+                fleetBatch.queued > 0
+                  ? ` · ${gt("{count} queued", { count: fleetBatch.queued })}`
+                  : "";
+              const fleetLabel = `${gt("Fleet Board")} (Alt+S) · ${phaseText} · ${fleetBatch.done}/${fleetBatch.count}${queuedSuffix}`;
+              const fleetBadgeCount =
+                fleetBatch.phase === "blocked" && fleetBatch.blocked > 0
+                  ? fleetBatch.blocked
+                  : fleetBatch.phase === "working" && fleetBatch.working > 0
+                    ? fleetBatch.working
+                    : null;
+              const fleetBadgeClass =
+                fleetBatch.phase === "blocked"
+                  ? "bg-destructive text-white"
+                  : fleetBatch.phase === "working"
+                    ? "bg-sky-600 text-white dark:bg-sky-500"
+                    : "";
+              const fleetButtonStateClass = fleetActive
+                ? RAIL_BUTTON_ACTIVE_CLASS
+                : fleetBatch.phase === "blocked"
+                  ? RAIL_BUTTON_DESTRUCTIVE_CLASS
+                  : fleetBatch.phase === "waiting"
+                    ? RAIL_BUTTON_WARNING_CLASS
+                    : RAIL_BUTTON_IDLE_CLASS;
+              return (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        onClick={() => handleRailAction("fleet")}
+                        aria-label={fleetLabel}
+                        aria-pressed={fleetActive}
+                        data-botvis-rail-item="fleet"
+                        className={`${RAIL_BUTTON_BASE_CLASS} ${fleetButtonStateClass}`}
+                      />
+                    }
+                  >
+                    <NetworkIcon className="size-3.5" />
+                    {fleetBadgeCount !== null ? (
+                      <span
+                        className={`absolute -top-1 -right-1 flex min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-[9px] font-semibold leading-3.5 tabular-nums ${fleetBadgeClass}`}
+                      >
+                        {fleetBadgeCount}
+                      </span>
+                    ) : null}
+                  </TooltipTrigger>
+                  <TooltipPopup side="left">{fleetLabel}</TooltipPopup>
+                </Tooltip>
+              );
+            })()}
+            <div className="h-px w-5 bg-border/70" aria-hidden="true" />
+          </>
+        ) : null}
+
         {/* Bot operations group: Tasks + Schedules + Quick Commands */}
         {collapsedRailItems.map((item) => {
           const isRunningTasks = item.tab === "tasks" && summary.runningCount > 0;
@@ -1620,6 +1702,28 @@ export function BotTaskStatusBar({
             </Tooltip>
           );
         })}
+
+        {botId ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  onClick={() => handleRailAction("systems")}
+                  aria-label={systemsLabel}
+                  aria-pressed={systemsActive}
+                  data-botvis-rail-item="systems"
+                  className={`${RAIL_BUTTON_BASE_CLASS} ${
+                    systemsActive ? RAIL_BUTTON_ACTIVE_CLASS : RAIL_BUTTON_IDLE_CLASS
+                  }`}
+                />
+              }
+            >
+              <ServerIcon className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup side="left">{systemsLabel}</TooltipPopup>
+          </Tooltip>
+        ) : null}
       </aside>
     );
   }

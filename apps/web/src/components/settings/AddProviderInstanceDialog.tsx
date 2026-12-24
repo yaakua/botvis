@@ -178,6 +178,8 @@ interface AddProviderInstanceDialogProps {
   readonly showMoreProviders?: boolean;
   /** Preselects a specific provider driver when adding another account to that agent group. */
   readonly initialDriver?: ProviderDriverKind | undefined;
+  /** Preselects a third-party relay when adding another account to that relay group. */
+  readonly initialRelay?: "gettoken" | undefined;
 }
 
 export function AddProviderInstanceDialog({
@@ -188,6 +190,7 @@ export function AddProviderInstanceDialog({
   onCreated,
   showMoreProviders: initialShowMoreProviders = false,
   initialDriver,
+  initialRelay,
 }: AddProviderInstanceDialogProps) {
   const gt = useGT();
   const m = useMessages();
@@ -203,21 +206,6 @@ export function AddProviderInstanceDialog({
     reportFailure: false,
   });
 
-  const [wizardStep, setWizardStep] = useState(0);
-  const [selectedRelay, setSelectedRelay] = useState<"gettoken" | null>(null);
-  const [addMode, setAddMode] = useState<"local" | "json" | "custom" | "new">("local");
-  const [customEndpointDraft, setCustomEndpointDraft] = useState<CustomApiEndpointDraft>(
-    DEFAULT_CUSTOM_API_ENDPOINT_DRAFT,
-  );
-  const [jsonFiles, setJsonFiles] = useState<ReadonlyArray<LoadedJsonFile>>([]);
-  const [jsonPastedText, setJsonPastedText] = useState("");
-  const [jsonSelectionOverrides, setJsonSelectionOverrides] = useState<
-    Readonly<Record<string, boolean>>
-  >({});
-  const [isImportingJsonAccounts, setIsImportingJsonAccounts] = useState(false);
-  const [jsonImportResult, setJsonImportResult] =
-    useState<ProviderImportCodexAccountsResult | null>(null);
-  // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
     isManagedDriverAllowed(managedPolicy, option.driverKind),
@@ -232,6 +220,23 @@ export function AddProviderInstanceDialog({
     ProviderDriverKind.make("claudeAgent"),
   );
   const getTokenRelayAllowed = codexAllowed || claudeAllowed;
+
+  const [wizardStep, setWizardStep] = useState(0);
+  const [selectedRelay, setSelectedRelay] = useState<"gettoken" | null>(() =>
+    initialRelay === "gettoken" && getTokenRelayAllowed ? "gettoken" : null,
+  );
+  const [addMode, setAddMode] = useState<"local" | "json" | "custom" | "new">("local");
+  const [customEndpointDraft, setCustomEndpointDraft] = useState<CustomApiEndpointDraft>(
+    DEFAULT_CUSTOM_API_ENDPOINT_DRAFT,
+  );
+  const [jsonFiles, setJsonFiles] = useState<ReadonlyArray<LoadedJsonFile>>([]);
+  const [jsonPastedText, setJsonPastedText] = useState("");
+  const [jsonSelectionOverrides, setJsonSelectionOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
+  const [isImportingJsonAccounts, setIsImportingJsonAccounts] = useState(false);
+  const [jsonImportResult, setJsonImportResult] =
+    useState<ProviderImportCodexAccountsResult | null>(null);
   const [driver, setDriver] = useState<ProviderDriverKind>(() => {
     if (
       initialDriver !== undefined &&
@@ -973,7 +978,7 @@ export function AddProviderInstanceDialog({
                           GetToken
                         </span>
                         <span className="block truncate text-2xs text-muted-foreground">
-                          <T>Sign in to import Codex &amp; Claude Code</T>
+                          <T>Third-party API relay</T>
                         </span>
                       </span>
                       {isGetTokenRelaySelected ? (
@@ -1205,7 +1210,7 @@ export function AddProviderInstanceDialog({
               leading={
                 isGetTokenRelaySelected ? (
                   <span className="text-xs text-muted-foreground">
-                    <T>Creates isolated Codex and Claude Code profiles via GetToken.</T>
+                    <T>Adds GetToken as a third-party relay provider.</T>
                   </span>
                 ) : isImportingLocal ? (
                   <span className="text-xs text-muted-foreground">
@@ -1253,7 +1258,15 @@ export function AddProviderInstanceDialog({
                     {wizardStep === 0 ? gt("Cancel") : gt("Back")}
                   </Button>
                   {isGetTokenRelaySelected ? (
-                    getTokenRelay.phase.kind === "approved" ? (
+                    getTokenRelay.mode === "apikey" ? (
+                      <Button
+                        size="sm"
+                        disabled={!getTokenRelay.canSaveApiKey || !canManageProviders}
+                        onClick={() => void getTokenRelay.submitApiKey()}
+                      >
+                        {getTokenRelay.isImporting ? gt("Adding...") : gt("Add GetToken")}
+                      </Button>
+                    ) : getTokenRelay.phase.kind === "approved" ? (
                       <Button
                         size="sm"
                         disabled={!getTokenRelay.canImport || !canManageProviders}

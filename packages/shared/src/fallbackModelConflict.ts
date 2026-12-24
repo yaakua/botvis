@@ -10,7 +10,11 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 
-import { isAutoSwitchableDriver, selectAutoSwitchSiblingAccount } from "./providerAccountSwitch.ts";
+import {
+  isAutoSwitchableDriver,
+  isAutoSwitchableProviderInstance,
+  selectAutoSwitchSiblingAccount,
+} from "./providerAccountSwitch.ts";
 import {
   differentAntigravityQuotaPools,
   exhaustedUsageWindow,
@@ -74,7 +78,8 @@ export function checkPrimaryFallbackConflict(input: {
   readonly fallback: ModelSlotConfig;
   readonly providers?:
     | ReadonlyArray<
-        Pick<ServerProvider, "instanceId" | "driver"> & Partial<Pick<ServerProvider, "models">>
+        Pick<ServerProvider, "instanceId" | "driver"> &
+          Partial<Pick<ServerProvider, "models" | "auth">>
       >
     | undefined;
   readonly providerInstances?: ServerSettings["providerInstances"] | undefined;
@@ -120,8 +125,29 @@ export function checkPrimaryFallbackConflict(input: {
     }
   }
 
-  // Non-auto-switchable drivers (e.g. distinct ACP Registry agents or custom OpenAI-compatible
-  // endpoints) are independent accounts per instanceId.
+  // Non-auto-switchable drivers and isolated relay/custom-endpoint instances are independent
+  // accounts per instanceId and never auto-switch into or out of first-party driver pools.
+  const settingsLike = input.providerInstances
+    ? { providerInstances: input.providerInstances }
+    : undefined;
+  const primaryProvider = input.providers?.find(
+    (entry) => entry.instanceId === primarySelection.instanceId,
+  );
+  const fallbackProvider = input.providers?.find(
+    (entry) => entry.instanceId === fallbackSelection.instanceId,
+  );
+  const primaryCanAutoSwitch = isAutoSwitchableProviderInstance(
+    primaryProvider ?? { instanceId: primarySelection.instanceId, driver: primaryDriver },
+    settingsLike,
+  );
+  const fallbackCanAutoSwitch = isAutoSwitchableProviderInstance(
+    fallbackProvider ?? { instanceId: fallbackSelection.instanceId, driver: fallbackDriver },
+    settingsLike,
+  );
+  if (!primaryCanAutoSwitch || !fallbackCanAutoSwitch) {
+    return primarySelection.instanceId === fallbackSelection.instanceId ? "same_account" : null;
+  }
+
   const canAutoSwitch = isAutoSwitchableDriver(primaryDriver);
   const primaryMode: ModelAccountSelectionMode = canAutoSwitch
     ? (input.primary.accountMode ?? "auto")
@@ -233,7 +259,13 @@ function resolveScheduleSlotSelection(input: {
       providers,
       providerInstances: settings?.providerInstances,
     });
-  if (!driver || !isAutoSwitchableDriver(driver)) {
+  if (
+    !driver ||
+    !isAutoSwitchableProviderInstance(
+      current ?? { instanceId: selection.instanceId, driver },
+      settings ?? undefined,
+    )
+  ) {
     return null;
   }
 
@@ -264,6 +296,7 @@ function resolveScheduleSlotSelection(input: {
   const firstUsable = providers.find(
     (candidate) =>
       candidate.driver === driver &&
+      isAutoSwitchableProviderInstance(candidate, settings ?? undefined) &&
       isScheduleProviderUsable(
         candidate,
         selection.model,

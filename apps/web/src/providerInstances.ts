@@ -90,6 +90,7 @@ export function detectRelayProvider(input: {
     }
     if (
       host === "api.clawto.link" ||
+      host === "api2.clawto.link" ||
       host === "api.gettoken.dev" ||
       host === "gettoken.dev" ||
       host.endsWith(".gettoken.dev")
@@ -423,9 +424,13 @@ export function resolveProjectDefaultProviderModelSelection(
   now: number = Date.now(),
 ): ModelSelection | null {
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
-  const firstDriverEntries = entries.filter(
-    (candidate) => candidate.driverKind === entries[0]?.driverKind,
-  );
+  const isRelayOrCustom = (candidate: ProviderInstanceEntry): boolean =>
+    candidate.relayProvider !== undefined || candidate.isCustomEndpoint === true;
+  const nativeEntries = entries.filter((candidate) => !isRelayOrCustom(candidate));
+  const firstNativeDriver = nativeEntries[0]?.driverKind;
+  const firstDriverEntries = firstNativeDriver
+    ? nativeEntries.filter((candidate) => candidate.driverKind === firstNativeDriver)
+    : [];
   const isHealthyWithQuota = (candidate: ProviderInstanceEntry): boolean => {
     if (!isProviderInstanceHealthy(candidate)) return false;
     const candidateModel = getDefaultProviderInstanceModel(providers, candidate.instanceId);
@@ -433,12 +438,17 @@ export function resolveProjectDefaultProviderModelSelection(
   };
   // Matches resolveComposerProviderSelection: healthy providers win before degraded fallbacks,
   // and non-exhausted accounts win before rate-limited/exhausted ones within the same driver.
+  // Keep credit-billed relays and custom endpoints out of native driver auto-selection unless
+  // no native provider is healthy.
   const entry =
     firstDriverEntries.find(isHealthyWithQuota) ??
     firstDriverEntries.find(isProviderInstanceHealthy) ??
+    nativeEntries.find(isHealthyWithQuota) ??
+    nativeEntries.find(isProviderInstanceHealthy) ??
     entries.find(isHealthyWithQuota) ??
     entries.find(isProviderInstanceHealthy) ??
     resolveSelectableProviderInstanceEntry(firstDriverEntries, undefined) ??
+    resolveSelectableProviderInstanceEntry(nativeEntries, undefined) ??
     resolveSelectableProviderInstanceEntry(entries, undefined);
   const model = entry ? getDefaultProviderInstanceModel(providers, entry.instanceId) : undefined;
   return entry && model ? { instanceId: entry.instanceId, model } : null;

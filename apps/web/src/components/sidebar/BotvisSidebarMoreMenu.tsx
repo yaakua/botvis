@@ -246,7 +246,7 @@ export function BotvisSidebarMoreMenu({
         />
       </button>
 
-      {/* 3. Primary Workspace Grid (Model Setup, Asset Hub, Usage, Connectors) */}
+      {/* 3. Primary Workspace Grid (Model Setup, Data Hub, Usage, Connectors) */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
@@ -284,10 +284,10 @@ export function BotvisSidebarMoreMenu({
           </span>
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-foreground">
-              <T>Asset Hub</T>
+              <T>Data Hub</T>
             </div>
             <div className="truncate text-2xs text-muted-foreground">
-              <T>Media &amp; Copy</T>
+              <T>Files &amp; Tables</T>
             </div>
           </div>
         </button>

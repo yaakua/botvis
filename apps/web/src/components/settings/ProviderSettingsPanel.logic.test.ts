@@ -1,6 +1,7 @@
 import {
   AuthProvidersManageScope,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_UNIFIED_SETTINGS,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -11,14 +12,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildDefaultAgentModelSelectionForDriver,
+  buildDefaultAgentModelSelectionForGroup,
   buildDefaultAgentModelSelectionForInstance,
   buildDefaultModelSelectionOverridePatch,
   buildDefaultRuntimeModeOverridePatch,
   buildFallbackAgentSelectionForDriver,
+  buildFallbackAgentSelectionForGroup,
   buildProviderInstanceOverridePatch,
+  resolveDefaultModelOptionsForAgent,
   resolveEffectiveDefaultAgentDriver,
+  resolveEffectiveFallbackAgent,
   resolveRemoteOperateAccess,
 } from "./ProviderSettingsPanel.logic";
+import { groupProviderSettingsEntries } from "./providerAccounts.logic";
+import { providerInstanceEntriesFor } from "../../providerInstances";
 
 describe("buildProviderInstanceOverridePatch", () => {
   const projectId = ProjectId.make("project-a");
@@ -443,5 +450,130 @@ describe("default agent settings helpers", () => {
       [projectId]: null,
       [siblingId]: { newWorktreesStartFromOrigin: true },
     });
+  });
+
+  it("treats GetToken relay instances as a peer provider group selectable as default and secondary agent", () => {
+    const getTokenCodexId = ProviderInstanceId.make("codex_gettoken");
+    const getTokenClaudeId = ProviderInstanceId.make("claudeAgent_gettoken");
+    const relaySettings: ServerSettings = {
+      ...baseSettings,
+      providerInstances: {
+        ...baseSettings.providerInstances,
+        [getTokenCodexId]: {
+          driver: codexDriver,
+          displayName: "Codex - GetToken",
+          enabled: true,
+          config: { apiBaseUrl: "https://api.clawto.link", relayProvider: "gettoken" },
+        },
+        [getTokenClaudeId]: {
+          driver: claudeDriver,
+          displayName: "Claude Code - GetToken",
+          enabled: true,
+          config: { apiBaseUrl: "https://api.clawto.link", relayProvider: "gettoken" },
+        },
+      },
+    };
+    const relayProviders: ReadonlyArray<ServerProvider> = [
+      ...providers,
+      {
+        ...makeServerProvider({ instanceId: getTokenCodexId, driver: codexDriver }),
+        displayName: "Codex - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...makeServerProvider({ instanceId: getTokenClaudeId, driver: claudeDriver }),
+        displayName: "Claude Code - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+    ];
+
+    const groups = groupProviderSettingsEntries([
+      { instanceId: codexId, driver: codexDriver },
+      { instanceId: getTokenCodexId, driver: codexDriver, relayProvider: "gettoken" as const },
+      { instanceId: claudeId, driver: claudeDriver },
+      { instanceId: getTokenClaudeId, driver: claudeDriver, relayProvider: "gettoken" as const },
+    ]);
+    expect(groups.map((group) => [group.key, group.items.length])).toEqual([
+      ["codex", 1],
+      ["claudeAgent", 1],
+      ["relay:gettoken", 2],
+    ]);
+
+    const pickedDefault = buildDefaultAgentModelSelectionForGroup({
+      groupKey: "relay:gettoken",
+      settings: relaySettings,
+      serverProviders: relayProviders,
+      projectId: null,
+    });
+    expect(pickedDefault).toEqual({ instanceId: getTokenCodexId, model: "gpt-5.4" });
+
+    const resolvedDefault = resolveEffectiveDefaultAgentDriver({
+      settings: { ...relaySettings, defaultModelSelection: pickedDefault },
+      serverProviders: relayProviders,
+      projectId: null,
+      candidateDrivers: [codexDriver, claudeDriver],
+    });
+    expect(resolvedDefault.groupKey).toBe("relay:gettoken");
+    expect(resolvedDefault.relay).toBe("gettoken");
+
+    const mergedModels = resolveDefaultModelOptionsForAgent({
+      settings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        providerInstances: relaySettings.providerInstances,
+        defaultModelSelection: pickedDefault,
+      },
+      serverProviders: relayProviders,
+      entries: providerInstanceEntriesFor(relayProviders, relaySettings, null),
+      activeInstanceId: getTokenCodexId,
+      activeModel: "gpt-5.4",
+      relay: "gettoken",
+    });
+    expect(mergedModels.map((item) => [item.instanceId, item.slug])).toEqual([
+      [getTokenCodexId, "gpt-5.4"],
+      [getTokenClaudeId, "claude-sonnet-4-6"],
+    ]);
+
+    const fallback = buildFallbackAgentSelectionForGroup({
+      groupKey: "relay:gettoken",
+      primarySelection: { instanceId: codexId, model: "codex-default-model" },
+      primaryDriver: codexDriver,
+      primaryAccountMode: "auto",
+      settings: relaySettings,
+      serverProviders: relayProviders,
+    });
+    expect(fallback).toEqual({
+      selection: { instanceId: getTokenCodexId, model: "gpt-5.4" },
+      accountMode: "manual",
+    });
+
+    const resolvedFallback = resolveEffectiveFallbackAgent({
+      settings: {
+        ...relaySettings,
+        fallbackModelSelection: fallback!.selection,
+        fallbackModelAccountMode: fallback!.accountMode,
+      },
+      serverProviders: relayProviders,
+      candidateDrivers: [codexDriver, claudeDriver],
+    });
+    expect(resolvedFallback.groupKey).toBe("relay:gettoken");
+    expect(resolvedFallback.relay).toBe("gettoken");
   });
 });

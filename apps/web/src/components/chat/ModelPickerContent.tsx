@@ -1,4 +1,6 @@
+import { CheckIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages } from "gt-react";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -25,21 +27,34 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ArrowDownWideNarrowIcon, ChevronRightIcon, CoinsIcon, RefreshCwIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  ArrowDownWideNarrowIcon,
+  ChevronRightIcon,
+  CoinsIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { BotvisIcon, GetTokenIcon } from "../Icons";
 import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
   useBotvisAccountBalance,
 } from "../../state/botvisAccountBalance";
+import { GetTokenMonitorBadges, useGetTokenChannelStats } from "./GetTokenMonitor";
+import { findGetTokenChannelStatsItem, sortGetTokenModelsByHealth } from "./getTokenMonitor.logic";
+import { GetTokenGatewayBar, resolveGetTokenGatewayAccount } from "./GetTokenPickerControls";
+import { ModelFamilyFilter, type ModelFamily } from "./ModelFamilyFilter";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerAccountSwitcher } from "./ModelPickerAccountSwitcher";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import {
+  inferModelVendor,
+  type ModelVendorKey,
   resolveConsumptionSpeed,
   resolveRelayExecutionDriver,
   sortModelsByConsumptionSpeed,
 } from "./modelVendor.logic";
 import {
+  formatModelPickerSourceLabel,
   groupModelPickerInstances,
   isModelPickerGroupSelectable,
   modelPickerGroupKey,
@@ -47,6 +62,7 @@ import {
   resolveGroupSelectedInstance,
   type ModelPickerAccountSelectionMode,
   type ModelPickerProviderGroup,
+  type ModelPickerRelayKind,
 } from "./modelPickerGroups";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
 import { getProviderStatusMessage, hasProviderSetup } from "./ProviderStatusBanner";
@@ -78,6 +94,7 @@ import {
 import {
   useEnvironmentAutoSwitchAccounts,
   useEnvironmentModelPreferences,
+  useEnvironmentProviderInstances,
   useToggleEnvironmentModelFavorite,
 } from "~/hooks/useSettings";
 import { announce } from "~/lib/announce";
@@ -105,6 +122,8 @@ type ModelPickerItem = {
   rateMultiplier?: number;
   rateDescription?: string;
   channelLabel?: string;
+  channelRouteKey?: string;
+  channelBaseModel?: string;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   instanceDisplayName: string;
@@ -117,6 +136,23 @@ type ModelPickerItem = {
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
 };
+
+function getTokenBaseModel(model: ModelPickerItem) {
+  return (
+    model.channelBaseModel ??
+    (model.channelRouteKey && !model.slug.startsWith(model.channelRouteKey + "/")
+      ? model.slug
+      : model.slug.slice(model.slug.indexOf("/") + 1))
+  );
+}
+
+function getTokenLabel(model: ModelPickerItem) {
+  return (
+    model.channelLabel ??
+    model.channelRouteKey ??
+    (model.slug.includes("/") ? model.slug.split("/")[0] : undefined)
+  );
+}
 
 export function resolveModelPickerSelectedModel(input: {
   driverKind: ProviderDriverKind | undefined;
@@ -564,10 +600,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   } = props;
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBySpeed, setSortBySpeed] = useState(false);
+  const [familyByRelay, setFamilyByRelay] = useState<Record<ModelPickerRelayKind, ModelFamily>>({
+    botvis: "all",
+    gettoken: "all",
+  });
+  const widePicker = useMediaQuery(props.docked ? "(min-width: 46rem)" : "(min-width: 33rem)");
+  const [expandedModel, setExpandedModel] = useState("");
+  const [sortMode, setSortMode] = useState<"default" | "speed" | "health">("default");
   const [pendingAccountModeByGroup, setPendingAccountModeByGroup] = useState<
     ReadonlyMap<string, ModelPickerAccountSelectionMode>
   >(() => new Map());
+  const environmentInstances = useEnvironmentProviderInstances(props.environmentId);
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   const selectedInstanceByGroupRef = useRef(new Map<string, ProviderInstanceId>());
@@ -681,6 +724,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   };
 
   const handleSelectInstance = (instanceId: ProviderInstanceId | "favorites") => {
+    setSearchQuery("");
     setSelectedInstanceId(instanceId);
     // Focusing the search on touch raises the on-screen keyboard on every provider tap.
     if (window.matchMedia("(pointer: coarse)").matches) return;
@@ -777,6 +821,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.rateMultiplier !== undefined ? { rateMultiplier: model.rateMultiplier } : {}),
           ...(model.rateDescription ? { rateDescription: model.rateDescription } : {}),
           ...(model.channelLabel ? { channelLabel: model.channelLabel } : {}),
+          ...(model.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
+          ...(model.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
@@ -861,6 +907,22 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return [...available, ...disabled];
   })();
   const sidebarGroups = groupModelPickerInstances(sidebarInstanceEntries);
+  const groupAccountCountByKey = new Map(
+    sidebarGroups.map((group) => [group.key, group.entries.length] as const),
+  );
+  const resolveModelSourceLabel = (model: ModelPickerItem): string | undefined => {
+    const entry = entryByInstanceId.get(model.instanceId);
+    if (!entry) return model.instanceDisplayName;
+    const groupKey = modelPickerGroupKey(entry);
+    return formatModelPickerSourceLabel({
+      entry,
+      hasMultipleAccountsInGroup: (groupAccountCountByKey.get(groupKey) ?? 1) > 1,
+      channelLabel: model.channelLabel,
+      channelRouteKey: model.channelRouteKey,
+      subProvider: model.subProvider,
+      slug: model.slug,
+    });
+  };
   const selectedGroup =
     selectedInstanceId === "favorites"
       ? null
@@ -874,7 +936,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         (entryByInstanceId.has(selectedInstanceId)
           ? modelPickerGroupKey(entryByInstanceId.get(selectedInstanceId)!)
           : "favorites"));
-  const showSidebar = !isSearching && sidebarGroups.length > 0;
   const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
 
   const quotaModelForGroup = (group: ModelPickerProviderGroup) => {
@@ -1036,25 +1097,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     ? new Set(selectedGroup.entries.map((entry) => entry.instanceId))
     : null;
 
-  const filteredModels = (() => {
-    let result = flatModels;
-
-    if (searchQuery.trim()) {
-      const candidates =
-        lockedProvider !== null ? result.filter((m) => matchesLockedProvider(m)) : result;
-      return rankModelPickerSearch(candidates, searchQuery, (model) => ({
-        name: model.name,
-        ...(model.shortName ? { shortName: model.shortName } : {}),
-        ...(model.subProvider ? { subProvider: model.subProvider } : {}),
-        driverKind: model.driverKind,
-        providerDisplayName: model.instanceDisplayName,
-        isFavorite: favoritesSet.has(providerModelKey(model.instanceId, model.slug)),
-      }));
-    }
-
-    if (lockedProvider !== null) {
-      result = result.filter((m) => matchesLockedProvider(m));
-    }
+  const availableModels =
+    lockedProvider === null ? flatModels : flatModels.filter(matchesLockedProvider);
+  const channelsByModel = new Map<string, ModelPickerItem[]>();
+  const groupModels = (() => {
+    let result = availableModels;
 
     if (selectedInstanceId === "favorites") {
       result = result.filter((m) => favoritesSet.has(providerModelKey(m.instanceId, m.slug)));
@@ -1077,35 +1124,166 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         const existingHasRate = resolveConsumptionSpeed(existing) !== null;
         const candidateIsActive = candidate.instanceId === props.activeInstanceId;
         const existingIsActive = existing.instanceId === props.activeInstanceId;
-        if (
+        const preferCandidate =
           (candidateMatchesPreferred && !existingMatchesPreferred) ||
           (candidateMatchesPreferred === existingMatchesPreferred &&
             ((candidateHasRate && !existingHasRate) ||
-              (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)))
-        ) {
-          bySlug.set(key, candidate);
-        }
+              (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)));
+        const winner = preferCandidate ? candidate : existing;
+        const donor = preferCandidate ? existing : candidate;
+        bySlug.set(key, {
+          ...winner,
+          ...(winner.vendor ? {} : donor.vendor ? { vendor: donor.vendor } : {}),
+          ...(winner.rateMultiplier !== undefined
+            ? {}
+            : donor.rateMultiplier !== undefined
+              ? { rateMultiplier: donor.rateMultiplier }
+              : {}),
+          ...(winner.rateDescription
+            ? {}
+            : donor.rateDescription
+              ? { rateDescription: donor.rateDescription }
+              : {}),
+          ...(winner.channelLabel
+            ? {}
+            : donor.channelLabel
+              ? { channelLabel: donor.channelLabel }
+              : {}),
+        });
       }
       result = [...bySlug.values()];
+      if (selectedGroup?.relayKind === "gettoken") {
+        for (const item of result) {
+          const base = getTokenBaseModel(item);
+          const routes = channelsByModel.get(base);
+          if (routes) routes.push(item);
+          else channelsByModel.set(base, [item]);
+        }
+        result = Array.from(
+          channelsByModel,
+          ([base, routes]) =>
+            routes.find(
+              (item) => item.instanceId === props.activeInstanceId && item.slug === activeModelSlug,
+            ) ??
+            routes.find((item) => item.slug === base) ??
+            routes[0]!,
+        );
+      }
     } else {
       result = result.filter((m) => m.instanceId === selectedInstanceId);
     }
 
+    return result;
+  })();
+
+  const relay = selectedGroup?.relayKind;
+  const getTokenGatewayInfo =
+    relay === "gettoken" && selectedGroup !== null
+      ? resolveGetTokenGatewayAccount(
+          selectedGroup.entries,
+          environmentInstances,
+          props.activeInstanceId,
+        )
+      : null;
+  const getTokenMonitorEnabled =
+    relay === "gettoken" &&
+    props.environmentId !== null &&
+    getTokenGatewayInfo?.account !== undefined;
+  const getTokenMonitor = useGetTokenChannelStats({
+    enabled: getTokenMonitorEnabled,
+    environmentId: props.environmentId,
+    instanceId: getTokenGatewayInfo?.account,
+    gateway: getTokenGatewayInfo?.gateway,
+  });
+  const familyCounts = new Map<ModelVendorKey, number>();
+  const requestedFamily = relay ? familyByRelay[relay] : "all";
+  const familyModels: ModelPickerItem[] = [];
+  if (relay) {
+    for (const model of groupModels) {
+      const key = inferModelVendor(model.slug, model.vendor);
+      familyCounts.set(key, (familyCounts.get(key) ?? 0) + 1);
+      if (key === requestedFamily) familyModels.push(model);
+    }
+  }
+  const family = familyCounts.size > 1 && familyModels.length > 0 ? requestedFamily : "all";
+  const familyOptions = family === "all" ? groupModels : familyModels;
+  const globalSearch = isSearching && selectedInstanceId === "favorites";
+  const showSidebar = sidebarGroups.length > 0;
+  const familyControl = () =>
+    pickerContentRef.current?.querySelector<HTMLElement>(
+      '[data-model-families] button[aria-pressed="true"], [data-model-family-select]',
+    );
+  const focusProviders = () => {
+    const sidebar = pickerContentRef.current?.querySelector("[data-model-picker-sidebar]");
+    const button =
+      sidebar?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:not(:disabled)') ??
+      sidebar?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    button?.focus();
+  };
+  const familyFilter =
+    relay && familyCounts.size > 1 && !globalSearch ? (
+      <ModelFamilyFilter
+        compact={!widePicker}
+        counts={familyCounts}
+        total={groupModels.length}
+        value={family}
+        onChange={(value) => {
+          setExpandedModel("");
+          setFamilyByRelay((previous) => ({ ...previous, [relay]: value }));
+        }}
+        onFocusProviders={focusProviders}
+        onFocusSearch={focusSearchInput}
+      />
+    ) : null;
+
+  const effectiveSortMode =
+    sortMode === "health" && (relay !== "gettoken" || getTokenMonitor.stats === null)
+      ? "default"
+      : sortMode;
+
+  const filteredModels = (() => {
+    const result = familyOptions;
+    const applySort = (items: ReadonlyArray<ModelPickerItem>) => {
+      if (effectiveSortMode === "speed") {
+        return sortModelsByConsumptionSpeed(items);
+      }
+      if (effectiveSortMode === "health" && getTokenMonitor.stats) {
+        return sortGetTokenModelsByHealth(items, (item) =>
+          findGetTokenChannelStatsItem(getTokenMonitor.stats, item),
+        );
+      }
+      return [...items];
+    };
+    if (isSearching) {
+      const candidates = globalSearch ? availableModels : result;
+      const ranked = rankModelPickerSearch(candidates, searchQuery, (model) => {
+        const sourceLabel = globalSearch ? resolveModelSourceLabel(model) : undefined;
+        return {
+          name: model.name,
+          ...(model.shortName ? { shortName: model.shortName } : {}),
+          ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          driverKind: model.driverKind,
+          providerDisplayName: sourceLabel
+            ? `${sourceLabel} ${model.instanceDisplayName}`
+            : model.instanceDisplayName,
+          isFavorite: favoritesSet.has(providerModelKey(model.instanceId, model.slug)),
+        };
+      });
+      return !globalSearch ? applySort(ranked) : ranked;
+    }
     const sorted = sortProviderModelItems(result, {
       favoriteModelKeys: favoritesSet,
       groupFavorites: selectedInstanceId !== "favorites",
       instanceOrder: selectedInstanceId === "favorites" ? instanceOrder : [],
     });
-    return sortBySpeed && selectedInstanceId !== "favorites"
-      ? sortModelsByConsumptionSpeed(sorted)
-      : sorted;
+    return selectedInstanceId !== "favorites" ? applySort(sorted) : sorted;
   })();
 
   const hasAnySpeedInfo =
     selectedInstanceId !== "favorites" &&
-    filteredModels.some((model) => resolveConsumptionSpeed(model) !== null);
+    groupModels.some((model) => resolveConsumptionSpeed(model) !== null);
   const showRelayHeader =
-    !isSearching &&
+    !globalSearch &&
     selectedGroup !== null &&
     selectedInstanceId !== "favorites" &&
     (selectedGroup.relayKind !== undefined ||
@@ -1200,9 +1378,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       : [];
 
   const updateRequiredNotices = instanceEntries.flatMap((entry) => {
-    const shown = isSearching
+    const shown = globalSearch
       ? matchesLockedProvider(entry)
-      : entry.instanceId === selectedEntry?.instanceId;
+      : isRelayGroupSelected && selectedGroupInstanceIds !== null
+        ? selectedGroupInstanceIds.has(entry.instanceId)
+        : entry.instanceId === selectedEntry?.instanceId;
     const notice = shown
       ? formatProviderUpdateRequiredNotice(entry.snapshot, searchQuery, messages, locale)
       : null;
@@ -1213,7 +1393,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
     .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
     .map((model) => modelPickerModelKey(model.instanceId, model.slug));
+  const channelItems = new Map<string, ModelPickerItem>(
+    (channelsByModel.get(expandedModel) ?? []).map(
+      (item) => [`channel:${modelPickerModelKey(item.instanceId, item.slug)}`, item] as const,
+    ),
+  );
+  const resolvePickerItem = (key: string) => channelItems.get(key) ?? parseModelPickerModelKey(key);
   const allItemKeys = ((): string[] => [
+    ...channelItems.keys(),
     ...flatModels.map((model) => modelPickerModelKey(model.instanceId, model.slug)),
     ...new Set(
       flatModels
@@ -1237,7 +1424,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         ]),
       ];
     }
-    const modelKeys = visibleModels.map(keyOf);
+    const modelKeys = visibleModels.flatMap((model) =>
+      channelItems.size && getTokenBaseModel(model) === expandedModel
+        ? [keyOf(model), ...channelItems.keys()]
+        : [keyOf(model)],
+    );
     // The toggle trails the list, so expanding it reveals older models above it.
     return legacySection ? [...modelKeys, legacySection.key] : modelKeys;
   })();
@@ -1258,12 +1449,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       .filter((entry) => shouldShowInstanceBadge(entry, instanceEntries))
       .map((entry) => entry.instanceId),
   );
+  const showCrossAgentSourceLabel = selectedInstanceId === "favorites" || globalSearch;
   const modelListExtraData = {
     badgedInstanceIds,
     favoritesSet,
     modelJumpLabelByKey,
     activeModelKey,
     selectedModelKeySet,
+    getTokenMonitorStats: getTokenMonitor.stats,
+    getTokenMonitorLoading: getTokenMonitor.loading,
+    getTokenMonitorError: getTokenMonitor.error,
+    widePicker,
+    showCrossAgentSourceLabel,
   };
 
   const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -1291,7 +1488,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         disabledInstanceIds: lockedDisabledInstanceIds,
         selectableUnavailableInstanceIds,
       });
-      setSearchQuery("");
       handleSelectGroup(nextGroupKey);
       const nextGroup = sidebarGroups.find((group) => group.key === nextGroupKey);
       announce(
@@ -1329,8 +1525,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       <div
         ref={pickerContentRef}
         className={cn(
-          "relative flex w-screen max-w-90 flex-row overflow-hidden",
+          "relative flex w-screen flex-row overflow-hidden",
+          widePicker && familyCounts.size > 1
+            ? relay === "gettoken"
+              ? "max-w-136"
+              : "max-w-126"
+            : "max-w-90",
           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
+          props.docked && familyCounts.size > 1 && "max-sm:w-[min(24rem,calc(100vw-1.5rem))]",
         )}
         // Docked, the popup sets the height; a minimum here would overflow short windows.
         style={
@@ -1350,7 +1552,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           <ModelPickerSidebar
             selectedGroupKey={selectedGroupKey}
             onSelectGroup={handleSelectGroup}
-            onFocusSearch={focusSearchInput}
+            onFocusSearch={() => {
+              const control = familyControl();
+              if (control) control.focus();
+              else focusSearchInput();
+            }}
             groups={sidebarGroups}
             showFavorites
             onOpenProviderSettings={() => {
@@ -1374,6 +1580,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           />
         )}
 
+        {widePicker && familyFilter}
         <Combobox<string, boolean>
           inline
           items={allItemKeys}
@@ -1410,7 +1617,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               toggleSubProviderSection(modelKey);
               return;
             }
-            const model = parseModelPickerModelKey(modelKey);
+            const model = resolvePickerItem(modelKey);
             if (model) {
               handleModelSelect(
                 model.slug,
@@ -1441,39 +1648,82 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     <span className="truncate text-xs font-medium text-foreground">
                       {selectedGroup.label}
                     </span>
-                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                      {gt("{count, plural, one {{count} model} other {{count} models}}", {
-                        count: filteredModels.length,
-                      })}
-                    </span>
+                    {!widePicker && familyFilter ? (
+                      familyFilter
+                    ) : (
+                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                        {gt("{count, plural, one {{count} model} other {{count} models}}", {
+                          count: groupModels.length,
+                        })}
+                      </span>
+                    )}
                   </div>
-                  {hasAnySpeedInfo ? (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            aria-pressed={sortBySpeed}
-                            aria-label={gt("Sort by lowest consumption rate first")}
-                            onClick={() => setSortBySpeed((prev) => !prev)}
-                            className={cn(
-                              "inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-4xs font-medium transition-colors",
-                              sortBySpeed
-                                ? "border-success/35 bg-success/12 text-success-foreground"
-                                : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
-                            )}
-                          >
-                            <ArrowDownWideNarrowIcon className="size-2.5 shrink-0" aria-hidden />
-                            <span>{gt("Rate")}</span>
-                          </button>
-                        }
-                      />
-                      <TooltipPopup side="top" align="end">
-                        {gt("Sort by lowest consumption rate first")}
-                      </TooltipPopup>
-                    </Tooltip>
-                  ) : null}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {relay === "gettoken" && getTokenMonitor.stats !== null ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-pressed={effectiveSortMode === "health"}
+                              aria-label={gt("Sort by 30-minute success rate first")}
+                              onClick={() =>
+                                setSortMode((prev) => (prev === "health" ? "default" : "health"))
+                              }
+                              className={cn(
+                                "inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-4xs font-medium transition-colors",
+                                effectiveSortMode === "health"
+                                  ? "border-success/35 bg-success/12 text-success-foreground"
+                                  : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                              )}
+                            >
+                              <ActivityIcon className="size-2.5 shrink-0" aria-hidden />
+                              <span>{gt("Health")}</span>
+                            </button>
+                          }
+                        />
+                        <TooltipPopup side="top" align="end">
+                          {gt("Sort by 30-minute success rate first")}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
+                    {hasAnySpeedInfo ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-pressed={effectiveSortMode === "speed"}
+                              aria-label={gt("Sort by lowest consumption rate first")}
+                              onClick={() =>
+                                setSortMode((prev) => (prev === "speed" ? "default" : "speed"))
+                              }
+                              className={cn(
+                                "inline-flex h-5.5 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-4xs font-medium transition-colors",
+                                effectiveSortMode === "speed"
+                                  ? "border-success/35 bg-success/12 text-success-foreground"
+                                  : "border-border/70 bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground",
+                              )}
+                            >
+                              <ArrowDownWideNarrowIcon className="size-2.5 shrink-0" aria-hidden />
+                              <span>{gt("Rate")}</span>
+                            </button>
+                          }
+                        />
+                        <TooltipPopup side="top" align="end">
+                          {gt("Sort by lowest consumption rate first")}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
+                  </div>
                 </div>
+                {selectedGroup.relayKind === "gettoken" && props.environmentId !== null ? (
+                  <GetTokenGatewayBar
+                    environmentId={props.environmentId}
+                    entries={selectedGroup.entries}
+                    activeInstanceId={props.activeInstanceId}
+                  />
+                ) : null}
                 {selectedGroup.relayKind === "botvis" && props.environmentId !== null ? (
                   <BotvisRelayCreditsBar
                     environmentId={props.environmentId}
@@ -1484,7 +1734,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   />
                 ) : null}
               </div>
-            ) : !isSearching && selectedGroup !== null && selectedInstanceId !== "favorites" ? (
+            ) : selectedGroup !== null && selectedInstanceId !== "favorites" ? (
               <ModelPickerAccountSwitcher
                 environmentId={props.environmentId}
                 group={selectedGroup}
@@ -1524,19 +1774,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   ((e.key === "ArrowLeft" && !e.shiftKey && searchQuery.length === 0) ||
                     (e.key === "Tab" && e.shiftKey))
                 ) {
-                  const sidebar = e.currentTarget
-                    .closest("[data-model-picker-content]")
-                    ?.querySelector("[data-model-picker-sidebar]");
-                  const button =
-                    sidebar?.querySelector<HTMLButtonElement>(
-                      'button[aria-pressed="true"]:not(:disabled)',
-                    ) ?? sidebar?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-                  if (button) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    button.focus();
-                    return;
-                  }
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const control = familyControl();
+                  if (control) control.focus();
+                  else focusProviders();
+                  return;
                 }
                 if (e.key === "Escape") {
                   e.preventDefault();
@@ -1558,7 +1801,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   // The column shows the selected model's effort, so a highlighted model is picked
                   // first; the owning popup then moves focus to that model's levels.
                   const highlighted = highlightedModelKeyRef.current
-                    ? parseModelPickerModelKey(highlightedModelKeyRef.current)
+                    ? resolvePickerItem(highlightedModelKeyRef.current)
                     : null;
                   const pickedNew =
                     highlighted !== null &&
@@ -1582,7 +1825,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     toggleSubProviderSection(highlightedModelKeyRef.current);
                     return;
                   }
-                  const model = parseModelPickerModelKey(highlightedModelKeyRef.current);
+                  const model = resolvePickerItem(highlightedModelKeyRef.current);
                   if (model) {
                     handleModelSelect(model.slug, model.instanceId, e.shiftKey);
                   }
@@ -1593,8 +1836,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             />
-
             <ModelPickerList
+              key={family}
               listRef={modelListRef}
               itemKeys={filteredItemKeys}
               extraData={modelListExtraData}
@@ -1657,12 +1900,58 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     </ComboboxItem>
                   );
                 }
+                const route = channelItems.get(modelKey);
+                if (route) {
+                  const rate = resolveConsumptionSpeed(route);
+                  const selected = visibleModels.includes(route);
+                  const routeStatsItem = getTokenMonitorEnabled
+                    ? findGetTokenChannelStatsItem(getTokenMonitor.stats, route)
+                    : null;
+                  return (
+                    <ComboboxItem
+                      hideIndicator
+                      index={index}
+                      value={modelKey}
+                      disabled={Boolean(getModelDisabledReason?.(route.instanceId, route.slug))}
+                      className="cursor-pointer"
+                    >
+                      <span className="ml-4 flex min-w-0 flex-1 items-center gap-2 border-l border-border pl-2 text-xs">
+                        <span className="flex size-3 shrink-0 items-center text-primary">
+                          {selected ? <CheckIcon className="size-3" /> : null}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">
+                          {getTokenLabel(route) ?? gt("Default")}
+                        </span>
+                        {rate ? (
+                          <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                            {rate.label}
+                          </span>
+                        ) : null}
+                        {getTokenMonitorEnabled ? (
+                          <GetTokenMonitorBadges
+                            stats={getTokenMonitor.stats}
+                            checkedAtMs={getTokenMonitor.checkedAtMs}
+                            item={routeStatsItem}
+                            loading={getTokenMonitor.loading}
+                            error={getTokenMonitor.error}
+                            compact={!widePicker}
+                            sparklineWidthClass="w-12"
+                          />
+                        ) : null}
+                      </span>
+                    </ComboboxItem>
+                  );
+                }
                 const model = filteredModelByKey.get(modelKey);
                 if (!model) {
                   return null;
                 }
                 const disabledReason =
                   getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                const modelStatsItem =
+                  getTokenMonitorEnabled && !globalSearch && selectedInstanceId !== "favorites"
+                    ? findGetTokenChannelStatsItem(getTokenMonitor.stats, model)
+                    : null;
                 return (
                   <ModelListRow
                     key={modelKey}
@@ -1674,18 +1963,45 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     rateMultiplier={model.rateMultiplier}
                     rateDescription={model.rateDescription}
                     channelLabel={model.channelLabel}
+                    routeLabel={
+                      relay === "gettoken" ? (getTokenLabel(model) ?? gt("Default")) : undefined
+                    }
+                    channelCount={channelsByModel.get(getTokenBaseModel(model))?.length}
+                    expanded={getTokenBaseModel(model) === expandedModel}
+                    onToggleChannels={() =>
+                      setExpandedModel(
+                        expandedModel === getTokenBaseModel(model) ? "" : getTokenBaseModel(model),
+                      )
+                    }
+                    monitorSlot={
+                      getTokenMonitorEnabled &&
+                      !globalSearch &&
+                      selectedInstanceId !== "favorites" ? (
+                        <GetTokenMonitorBadges
+                          stats={getTokenMonitor.stats}
+                          checkedAtMs={getTokenMonitor.checkedAtMs}
+                          item={modelStatsItem}
+                          loading={getTokenMonitor.loading}
+                          error={getTokenMonitor.error}
+                          compact={!widePicker}
+                        />
+                      ) : undefined
+                    }
                     useVendorIcon={
-                      !isSearching &&
+                      !globalSearch &&
                       selectedInstanceId !== "favorites" &&
                       (selectedGroup?.relayKind !== undefined ||
                         selectedGroup?.isCustomEndpointGroup === true)
                     }
                     executionDriver={
-                      !isSearching &&
+                      !globalSearch &&
                       selectedInstanceId !== "favorites" &&
                       selectedGroup?.relayKind !== undefined
                         ? model.driverKind
                         : undefined
+                    }
+                    sourceLabel={
+                      showCrossAgentSourceLabel ? resolveModelSourceLabel(model) : undefined
                     }
                     instanceId={model.instanceId}
                     driverKind={model.driverKind}
@@ -1702,7 +2018,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     }
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={
-                      (selectedInstanceId === "favorites" || isSearching) &&
+                      (selectedInstanceId === "favorites" || globalSearch) &&
                       badgedInstanceIds.has(model.instanceId)
                     }
                     showNewBadge={model.badge === "new"}

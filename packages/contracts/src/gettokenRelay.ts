@@ -2,6 +2,76 @@ import * as Schema from "effect/Schema";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
+export const GETTOKEN_GATEWAYS = {
+  cn: "https://api.clawto.link",
+  backup: "https://api2.clawto.link",
+  global: "https://api.gettoken.dev",
+} as const;
+export type GetTokenGateway = keyof typeof GETTOKEN_GATEWAYS;
+
+export function getTokenGateway(baseUrl: unknown): GetTokenGateway | undefined {
+  if (typeof baseUrl !== "string") return undefined;
+  const origin = baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/i, "").toLowerCase();
+  return (Object.keys(GETTOKEN_GATEWAYS) as GetTokenGateway[]).find(
+    (gateway) => GETTOKEN_GATEWAYS[gateway] === origin,
+  );
+}
+
+export const GetTokenBalanceInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+});
+export type GetTokenBalanceInput = typeof GetTokenBalanceInput.Type;
+
+export const GetTokenBalance = Schema.Struct({
+  kind: Schema.Literals(["wallet", "subscription", "key", "remaining"]),
+  remaining: Schema.Number.check(Schema.isFinite()),
+});
+export type GetTokenBalance = typeof GetTokenBalance.Type;
+
+export const GetTokenChannelStatsInput = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  forceRefresh: Schema.optionalKey(Schema.Boolean),
+});
+export type GetTokenChannelStatsInput = typeof GetTokenChannelStatsInput.Type;
+
+export const GetTokenChannelStatsBin = Schema.Struct({
+  success: NonNegativeInt,
+  failure: NonNegativeInt,
+  ttftMsSum: Schema.optionalKey(Schema.Number.check(Schema.isFinite())),
+  ttftSamples: Schema.optionalKey(NonNegativeInt),
+});
+export type GetTokenChannelStatsBin = typeof GetTokenChannelStatsBin.Type;
+
+export const GetTokenChannelStatsItem = Schema.Struct({
+  model: TrimmedNonEmptyString,
+  routeKey: TrimmedNonEmptyString,
+  routedModel: TrimmedNonEmptyString,
+  attribution: Schema.String,
+  bins: Schema.Array(GetTokenChannelStatsBin),
+  success: NonNegativeInt,
+  failure: NonNegativeInt,
+  successRate: Schema.NullOr(Schema.Number.check(Schema.isFinite())),
+  avgTtftMs: Schema.optionalKey(Schema.NullOr(Schema.Number.check(Schema.isFinite()))),
+  ttftSamples: Schema.optionalKey(NonNegativeInt),
+  avgDurationMs: Schema.optionalKey(Schema.NullOr(Schema.Number.check(Schema.isFinite()))),
+  durationSamples: Schema.optionalKey(NonNegativeInt),
+});
+export type GetTokenChannelStatsItem = typeof GetTokenChannelStatsItem.Type;
+
+export const GetTokenChannelStats = Schema.Struct({
+  generatedAt: TrimmedNonEmptyString,
+  windowStart: TrimmedNonEmptyString,
+  windowEnd: TrimmedNonEmptyString,
+  windowSeconds: NonNegativeInt,
+  bucketSeconds: NonNegativeInt,
+  maxAgeSeconds: Schema.optionalKey(NonNegativeInt),
+  refreshIntervalSeconds: Schema.optionalKey(NonNegativeInt),
+  source: Schema.String,
+  cacheRefreshed: Schema.optionalKey(Schema.Boolean),
+  items: Schema.Array(GetTokenChannelStatsItem),
+});
+export type GetTokenChannelStats = typeof GetTokenChannelStats.Type;
+
 export class GetTokenConnectError extends Schema.TaggedError<GetTokenConnectError>()(
   "GetTokenConnectError",
   {

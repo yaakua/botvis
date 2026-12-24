@@ -502,7 +502,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
     "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Context includes short guardrails plus a bounded summary/topic index; before acting on a listed rule or topic, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
-    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` only when the user explicitly asks for a rule across all Bots and projects, which creates a confirmation proposal). Keep always-loaded rules short (<=240 chars); store longer checklists or procedures as `on_demand` with a clear one-line `summary` and `topics`. Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
+    "- `botvis_save_memory` / `botvis_forget_memory`: save, refine, propose, or forget durable file-backed memories (defaults to this project's shared memory in Project chats; use `scope: \"global\"` only when the user explicitly asks for a rule across all Bots and projects, which opens a confirmation dialog). When you want to suggest saving a rule, preference, or lesson the user has not explicitly asked to save yet, call `botvis_save_memory` with `requireConfirmation: true` so a Save / Don't save confirmation dialog pops up in chat instead of asking the user to reply in plain text. Keep always-loaded rules short (<=240 chars); store longer checklists or procedures as `on_demand` with a clear one-line `summary` and `topics`. Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).",
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
 }
@@ -513,7 +513,8 @@ function buildBotMemoryGuidance(): string {
     "Botvis provides layered memory in three tiers: short locked/core guardrails inline, graph/topic-ranked `[Relevant memories]` summaries, and a bounded `[Other memories in scope]` or `[More memory topics]` index so standing rules stay discoverable without bloating context.",
     "Before making decisions or taking actions that may touch any listed rule, product, workflow, or topic, call `botvis_read_memory` (`id` or batch `ids`) or `botvis_get_memory_topic` / `botvis_search_memories` / `botvis_related_memories` to read the full details first.",
     'When the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in this Bot chat, ALWAYS use `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` only for a project-specific rule) and `botvis_forget_memory` to remove outdated unlocked entries. Write a crisp one-line `summary` and `topics`, and use `recallMode: "on_demand"` for long checklists, manuals, or product-specific rules (>240 chars).',
-    'NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`). Only pass `scope: "global"` to `botvis_save_memory` when the user explicitly asks to share a rule across all Bots and projects (which submits a confirmation proposal), and only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.',
+    'When you want to suggest or offer saving a reusable preference, constraint, or lesson that the user has not explicitly asked to save yet, ALWAYS call `botvis_save_memory` with `requireConfirmation: true` so Botvis pops up a Save / Don\'t save confirmation form dialog in chat. NEVER ask the user in plain text to reply "save it" or "tell me if you want me to remember this".',
+    'NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`). Only pass `scope: "global"` to `botvis_save_memory` when the user explicitly asks to share a rule across all Bots and projects (which opens a confirmation dialog), and only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.',
   ].join("\n");
 }
 
@@ -709,10 +710,10 @@ function buildLocalAssetHubGuidance(cp: BotvisControlPlane): string {
   if (!cp.assetHub.isEnabled()) return "";
   const status = cp.assetHub.getStatus();
   return [
-    "[Botvis Local Asset Hub]",
-    `Built-in local Asset Hub is ENABLED (storage: ${status.effectiveStorageDir}, local API: ${status.localApiUrl}).`,
+    "[Botvis Local Data Hub]",
+    `Built-in local Data Hub is ENABLED (storage: ${status.effectiveStorageDir}, local API: ${status.localApiUrl}).`,
     "Tools: `botvis_asset_hub_list_projects`, `botvis_asset_hub_upsert_project`, `botvis_asset_hub_save_asset`, `botvis_asset_hub_search_assets`, `botvis_asset_hub_save_package`, `botvis_asset_hub_list_packages`, `botvis_asset_hub_record_publish`.",
-    'When the user asks to save to, update, browse, or publish from "资产库" / "asset hub" without specifying another remote asset hub, ALWAYS default to this built-in Local Asset Hub via `botvis_asset_hub_*` tools.',
+    'AI-first Data Hub workflow: use `botvis_data_list_spaces` and `botvis_data_list_tables` to discover stable IDs, then use the generic `botvis_data_*` MCP tools for every user-created space/table. You can create spaces, create or alter typed tables, and perform record CRUD without a per-table tool. New spaces created by a Bot are automatically granted to that Bot with schema-management access; existing spaces and tables still require explicit grants. Preview migrations and destructive schema/record operations before confirming. For files, when the user asks to save to, update, browse, or publish from "数据中心" / "资产库" / "asset hub" without specifying another remote asset hub, ALWAYS default to this built-in Local Data Hub via `botvis_asset_hub_*` tools.',
   ].join("\n");
 }
 
@@ -1055,6 +1056,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     input.createdBy === "user" &&
     input.interactionMode !== "plan" &&
     /^\/fleet(?:\s|$)/iu.test(input.text.trimStart());
+  const trimmedUserText = input.text.trimStart();
+  const explicitPublishBot =
+    input.createdBy === "user" &&
+    /^\/(?:publish-bot|上架(?:-?bot)?)(?:\s|$)/iu.test(trimmedUserText);
+  const explicitUpdateBot =
+    input.createdBy === "user" &&
+    /^\/(?:update-bot|更新(?:-?bot)?|发新版)(?:\s|$)/iu.test(trimmedUserText);
   const dynamicSections: string[] = [];
   if (explicitFleet) {
     const scope =
@@ -1063,6 +1071,41 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
         : "Select a managed projectId for each task via botvis_list_projects.";
     dynamicSections.push(
       `[Botvis Fleet requested for this turn] Use botvis_swarm for the following goal. ${scope} If the goal is missing ask for it. If it cannot be split safely, explain why.`,
+    );
+  }
+  if (explicitPublishBot) {
+    const currentBot = target.kind === "bot" ? target.bot : null;
+    const isSpecificCustomBot = Boolean(currentBot && currentBot.id !== "bot-default");
+    const targetHint = isSpecificCustomBot
+      ? `Default target Bot for this conversation: ${currentBot!.name} (botId: ${currentBot!.id}), unless the user specified other Bot(s) after /publish-bot.`
+      : "If the user did not name specific Bot(s) after /publish-bot, list exportable local Bots from botvis_store_status and let them choose (single Bot or multi-Bot cluster).";
+    dynamicSections.push(
+      `[Botvis Bot Store Publish Command (/publish-bot)] Execute the built-in first-time Bot Store publishing workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot, auto-draft bilingual (ZH/EN) metadata & optional cover/screenshot visuals (demo video is optional; use R2 or ImgTo.link for uploads, or pure text walkthrough if no media is needed), confirm in one botvis_ask_form card, run botvis_store_prepare_pack, and submit via botvis_store_submit (mode: "publish").`,
+    );
+  } else if (explicitUpdateBot) {
+    const currentBot = target.kind === "bot" ? target.bot : null;
+    const isSpecificCustomBot = Boolean(currentBot && currentBot.id !== "bot-default");
+    const linkedPublish = isSpecificCustomBot
+      ? cp.gateway
+          .getLocalBotStoreLinks()
+          .find((link) => link.role === "published" && link.botId === currentBot!.id)
+      : undefined;
+    const targetHint = linkedPublish
+      ? `Current conversation Bot ${currentBot!.name} (botId: ${currentBot!.id}) is linked to published Cloud Store listing slug "${linkedPublish.slug}" (last synced v${linkedPublish.version}). Pass both botIds: ["${currentBot!.id}"] and cloudSlug: "${linkedPublish.slug}" to botvis_store_inspect_bot unless the user specified another listing.`
+      : isSpecificCustomBot
+        ? `Current conversation Bot: ${currentBot!.name} (botId: ${currentBot!.id}). Check botvis_store_status to match its published cloudSlug (or let the user pick which published listing to update).`
+        : "Check botvis_store_status to list published cloud listings and match the target listing/slug specified by the user (or ask them to pick one).";
+    dynamicSections.push(
+      `[Botvis Bot Store Auto-Update Command (/update-bot)] Execute the built-in automated version update workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot (with cloudSlug) to auto-diff local changes against the live version and recommend the next SemVer bump, draft the bilingual changelog & updated copy/optional media, confirm in one botvis_ask_form card, run botvis_store_prepare_pack (mode: "update"), and submit via botvis_store_submit (mode: "update").`,
+    );
+  } else if (
+    input.createdBy === "user" &&
+    /(?:botvis_store_publish_guide|上架.*bot|bot.*上架|发布.*商城|商城.*发布|bot.*发新版|更新.*商城.*版本|publish.*bot.*store|update.*bot.*store)/iu.test(
+      input.text,
+    )
+  ) {
+    dynamicSections.push(
+      "[Bot商城上架引导] 请先调用 botvis_store_publish_guide 与 botvis_store_status，按内置流程自动完成脱敏预检、双语文案、可选封面/截图素材准备及版本变更分析，并通过 botvis_ask_form 让用户一键确认后提交。",
     );
   }
 

@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { applyDataModels } from "./dataHubModels.ts";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -179,6 +180,109 @@ function sampleClusterManifest(version = "1.0.0"): BotPackManifestV2 {
 }
 
 describe("B1 · Unified Bot Pack Installer, Alias Mapping & Isolated Storage", () => {
+  it("requires model approval, scopes table grants to the primary Bot and retains rows on uninstall", async () => {
+    const { cp } = createTestControlPlane();
+    try {
+      const linked = [
+        {
+          id: "a",
+          name: "A",
+          fields: [{ id: "link", name: "Link", type: "relation", targetTableId: "b" }],
+        },
+        { id: "b", name: "B", fields: [{ id: "label", name: "Label", type: "text" }] },
+      ];
+      const run = cp.assetHub.executeData.bind(cp.assetHub);
+      applyDataModels({ models: linked, botId: "linked", confirm: true }, run);
+      const discovery = cp.discoverAndSyncOntology();
+      expect(
+        discovery.discoveredRelations.some(
+          (r) => r.sourceEntityId === "data-hub:hub:a" && r.targetEntityId === "data-hub:hub:b",
+        ),
+      ).toBe(true);
+      const models: NonNullable<BotPackManifestV2["dataModels"]> = [
+        {
+          id: "posts",
+          name: "Posts",
+          access: "write",
+          fields: [{ id: "title", name: "Title", type: "text" }],
+        },
+      ];
+      const manifest = { ...sampleClusterManifest(), dataModels: models };
+      const dataBindings = { posts: { newSpaceName: "Publishing" } };
+      const options = { acceptPermissions: true, platform: "darwin" as const, dataBindings };
+      expect(() => installBotPack(cp, manifest, options)).toThrow(/accept/i);
+      expect(
+        cp.assetHub.executeData("preview_models", { models, bindings: dataBindings }),
+      ).toMatchObject({ preview: true });
+      expect(cp.assetHub.executeData("list_spaces", {})).toMatchObject({ spaces: [{ id: "hub" }] });
+      const installed = installBotPack(cp, manifest, { ...options, acceptedDataModels: models });
+      const bot = installed.primaryBotId;
+      const binding = installed.pack.dataBindings!.posts!;
+      if (!("spaceId" in binding)) throw new Error("Unresolved model");
+      const target = { spaceId: binding.spaceId, tableId: binding.tableId };
+      cp.assetHub.executeData("insert", { ...target, values: { title: "Private draft" } }, bot);
+      expect(cp.assetHub.executeData("list_spaces", {}, installed.bots[1]!.id)).toEqual({
+        spaces: [],
+      });
+      expect(() => cp.assetHub.executeData("query", target, installed.bots[1]!.id)).toThrow(
+        /permission/i,
+      );
+      const next = {
+        ...manifest,
+        version: "1.1.0",
+        dataModels: [
+          {
+            ...models[0]!,
+            access: "read" as const,
+            fields: [
+              ...models[0]!.fields,
+              { id: "notes", name: "Notes", type: "longText" as const },
+            ],
+          },
+        ],
+      };
+      await expect(applyBotPackUpdate(cp, installed.pack.packInstanceId, next)).rejects.toThrow(
+        /review/i,
+      );
+      await expect(
+        applyBotPackUpdate(cp, installed.pack.packInstanceId, next, {
+          confirmStructuralChanges: true,
+        }),
+      ).rejects.toThrow(/review/i);
+      await expect(
+        applyBotPackUpdate(cp, installed.pack.packInstanceId, next, {
+          confirmStructuralChanges: true,
+          acceptedDataModels: models,
+        }),
+      ).rejects.toThrow(/review/i);
+      await applyBotPackUpdate(cp, installed.pack.packInstanceId, next, {
+        acceptedDataModels: next.dataModels,
+        confirmStructuralChanges: true,
+      });
+      expect(() =>
+        cp.assetHub.executeData("insert", { ...target, values: { title: "Denied" } }, bot),
+      ).toThrow(/permission/i);
+      expect(cp.assetHub.executeData("query", target, bot)).toMatchObject({ total: 1 });
+      rollbackBotPackUpdate(cp, installed.pack.packInstanceId);
+      cp.assetHub.executeData(
+        "update",
+        {
+          ...target,
+          id: (cp.assetHub.executeData("query", target, bot) as { rows: { id: string }[] }).rows[0]!
+            .id,
+          values: { title: "Private draft" },
+        },
+        bot,
+      );
+      uninstallBotPack(cp, installed.pack.packInstanceId);
+      expect(cp.assetHub.executeData("list_spaces", {}, bot)).toEqual({ spaces: [] });
+      expect(cp.assetHub.executeData("query", target)).toMatchObject({
+        rows: [{ values: { title: "Private draft" } }],
+      });
+    } finally {
+      cp.close();
+    }
+  });
   effectIt.effect(
     "installs multi-bot cluster, rewrites pack:<logicalKey> aliases without ID collision, creates isolated dataDir, and injects it into TurnContext",
     () =>

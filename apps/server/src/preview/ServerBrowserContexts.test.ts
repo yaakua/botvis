@@ -49,6 +49,7 @@ const makeBrowser = () => {
   const contexts: ReturnType<typeof makeContext>[] = [];
   return {
     created: contexts,
+    disconnect: () => events.emit("disconnected"),
     contexts: () => contexts.filter((context) => !context.isClosed()),
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
     newContext: vi.fn(async () => {
@@ -114,6 +115,29 @@ describe("ServerBrowserContexts", () => {
       await pool.contextFor("default", "later");
       expect(launches.launch).toHaveBeenCalledTimes(2);
       expect(second.newContext).toHaveBeenCalledOnce();
+      await pool.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a late context close from a disconnected browser during idle retirement", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = makeBrowser();
+      const second = makeBrowser();
+      launches.launch
+        .mockResolvedValueOnce(first as unknown as Browser)
+        .mockResolvedValueOnce(second as unknown as Browser);
+      const pool = new ServerBrowserContexts({ ...options(), idleBrowserMs: 10 });
+      const stale = await pool.contextFor("default", "old");
+      first.disconnect();
+      const current = await pool.contextFor("default", "new");
+      await current.close();
+      await vi.advanceTimersByTimeAsync(5);
+      await stale.close();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(second.close).toHaveBeenCalledOnce();
       await pool.close();
     } finally {
       vi.useRealTimers();

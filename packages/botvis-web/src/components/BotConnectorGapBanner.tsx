@@ -34,7 +34,7 @@ const SLOT_LABELS: Readonly<Record<string, { readonly en: string; readonly zh: s
   "audio.asr": { en: "Speech to Text", zh: "语音转文字" },
   slot_asr: { en: "Speech to Text", zh: "语音转文字" },
   "docs.feishu": { en: "Feishu Docs", zh: "飞书文档" },
-  "local.asset_hub": { en: "Local Asset Hub", zh: "本地资产库" },
+  "local.asset_hub": { en: "Local Data Hub", zh: "本地数据中心" },
 };
 
 const SLOT_KEY_TO_CAPABILITY: Readonly<Record<string, string>> = {

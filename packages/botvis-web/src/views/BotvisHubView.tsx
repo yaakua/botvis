@@ -209,7 +209,7 @@ const TEMPLATE_ZH_MAP: Readonly<
     name: "商品视觉出图 Bot",
     role: "电商视觉",
     description:
-      "国内电商商品主图、白底图转高端场景图、SKU 氛围图与详情页首屏视觉一键生成，产物自动归集到资产中心。",
+      "国内电商商品主图、白底图转高端场景图、SKU 氛围图与详情页首屏视觉一键生成，产物自动归集到数据中心。",
   },
   "tpl-ecom-copy": {
     name: "电商卖点与详情文案 Bot",
@@ -1001,7 +1001,7 @@ function BotvisHubViewContent() {
 
   const shellTitle =
     workspaceMode === "assets"
-      ? t("Asset Hub", "资产中心")
+      ? t("Data Hub", "数据中心")
       : workspaceMode === "tasks"
         ? t("Decision Inbox", "决策收件箱")
         : workspaceMode === "projects"
@@ -1313,7 +1313,7 @@ function BotvisHubViewContent() {
             aria-selected={workspaceMode === "assets"}
             onClick={() => {
               rememberCurrentBotChat();
-              setBotvisWorkspaceMode("assets");
+              void navigate({ to: "/$", params: { _splat: "assets" } });
             }}
             className={`relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
               workspaceMode === "assets"
@@ -1322,7 +1322,7 @@ function BotvisHubViewContent() {
             }`}
           >
             <ImageIcon className="size-3.5" />
-            <span>{t("Assets", "资产中心")}</span>
+            <span>{t("Data Hub", "数据中心")}</span>
           </button>
           <button
             type="button"
@@ -1671,7 +1671,7 @@ function BotvisHubViewContent() {
                     setBotvisSettingsOpen(true);
                   }}
                 >
-                  {t("Back to Assets", "返回资产中心")}
+                  {t("Back to Bot files", "返回 Bot 文件")}
                 </Button>
                 <Button size="xs" variant="ghost" onClick={() => clearHighlightedAssetMessage()}>
                   {t("Dismiss", "关闭")}

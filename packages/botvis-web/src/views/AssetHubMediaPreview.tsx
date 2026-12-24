@@ -19,6 +19,12 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from "lucide-react";
+import {
+  AuthenticatedAudio,
+  AuthenticatedImage,
+  AuthenticatedVideo,
+} from "../components/AuthenticatedMedia.tsx";
+import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 
 export interface PreviewableMediaItem {
@@ -172,6 +178,7 @@ function AssetHubPreviewStageInner(props: {
   readonly t: (en: string, zh: string) => string;
 }) {
   const { item, kind, formatBadge, isLightbox, autoPlayVideo, onExpandLightbox, t } = props;
+  const api = useBotvisApi();
 
   // Image state
   const [zoom, setZoom] = useState(1);
@@ -209,14 +216,11 @@ function AssetHubPreviewStageInner(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads plain-text/Markdown file body from local media endpoint
   useEffect(() => {
     if (kind !== "text") return;
-    let cancelled = false;
-    void fetch(item.media_url, { credentials: "same-origin" })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.text();
-      })
+    const controller = new AbortController();
+    void api
+      .fetchMediaText(item.media_url, controller.signal)
       .then((txt) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setTextContent(
             txt.length > 150_000
               ? `${txt.slice(0, 150_000)}\n\n${t("...(truncated; download original file to view full content)", "...（内容较长已截断，请下载原文件查看完整内容）")}`
@@ -226,15 +230,15 @@ function AssetHubPreviewStageInner(props: {
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setTextContent(null);
           setTextLoading(false);
         }
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [kind, item.media_url, t]);
+  }, [api, kind, item.media_url, t]);
 
   if (kind === "video") {
     return (
@@ -302,9 +306,10 @@ function AssetHubPreviewStageInner(props: {
             </div>
           ) : (
             <div className="relative flex w-full items-center justify-center">
-              <video
-                ref={videoRef}
+              <AuthenticatedVideo
+                videoRef={videoRef}
                 src={item.media_url}
+                firstFrameHint={!autoPlayVideo}
                 poster={
                   item.thumbnail_url && item.thumbnail_url !== item.media_url
                     ? item.thumbnail_url
@@ -316,7 +321,7 @@ function AssetHubPreviewStageInner(props: {
                 onPlay={() => setVideoPlaying(true)}
                 onPause={() => setVideoPlaying(false)}
                 onEnded={() => setVideoPlaying(false)}
-                onError={() =>
+                onFinalError={() =>
                   setMediaError(t("Failed to load video stream", "视频加载失败或编码不受支持"))
                 }
                 className={`block w-full bg-black object-contain outline-none ${
@@ -354,8 +359,8 @@ function AssetHubPreviewStageInner(props: {
             {item.file_size_bytes ? ` · ${formatMediaBytes(item.file_size_bytes)}` : ""}
           </div>
         </div>
-        <audio
-          ref={audioRef}
+        <AuthenticatedAudio
+          audioRef={audioRef}
           src={item.media_url}
           controls
           loop={audioLoop}
@@ -506,7 +511,7 @@ function AssetHubPreviewStageInner(props: {
             if (!isLightbox && zoom === 1 && onExpandLightbox) onExpandLightbox();
           }}
         >
-          <img
+          <AuthenticatedImage
             src={item.media_url}
             alt={item.title}
             draggable={false}
@@ -517,6 +522,11 @@ function AssetHubPreviewStageInner(props: {
             className={`max-w-full rounded object-contain ${
               isLightbox ? "max-h-[76vh]" : "max-h-[360px]"
             }`}
+            fallback={
+              <div className="flex flex-col items-center gap-2 py-12 text-xs text-zinc-400">
+                <span>{t("Failed to load image preview", "图片预览加载失败")}</span>
+              </div>
+            }
           />
         </div>
       </div>

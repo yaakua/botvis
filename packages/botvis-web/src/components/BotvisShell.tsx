@@ -147,7 +147,7 @@ export function BotvisShell({
                   }}
                 >
                   <FolderArchiveIcon className="size-3.5" />
-                  <span className="hidden sm:inline">{t("Asset Center", "资产中心")}</span>
+                  <span className="hidden sm:inline">{t("Data Hub", "数据中心")}</span>
                 </Button>
               ) : null}
               {section !== "ontology" && section !== "hub" ? (

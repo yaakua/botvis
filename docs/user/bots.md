@@ -17,6 +17,27 @@ helper" or "Research assistant", and say in the instructions what the job covers
 - By asking: tell a bot or any chat to create a bot, such as "make me a release helper bot".
   The agent creates it with the same settings, and can also change bots when you ask.
 
+## Share tables with Bots
+
+Bots can manage Data Hub through MCP by default. They can discover spaces and tables, create a space for their work, create or alter typed tables, and perform record create, read, update and delete operations with the `botvis_data_*` tools. They do not need a separate MCP tool for every table. A space created by a Bot is automatically granted to that Bot with schema-management access; existing spaces and tables still require explicit access.
+
+For manual management, open **More → Data Hub → Data tables**. Choose a space or create one, then select
+**New table**. For a publishing calendar, add a date, a single-choice status and a
+multiple-assets field. Save temporary files to **Saved Assets** before linking them.
+Use **Import / export** to append records from the first sheet of an Excel file,
+CSV or JSON. Column headers can be field names or IDs.
+
+In **Bot access**, grant a Bot read, write or schema management access. Destructive table and record operations still require the tool's confirmation or preview flow. A table
+setting takes priority over its space setting. For reporting, give the Bot read
+access to the source tables and write access to the report table. Review the
+tables and permissions requested by a Bot pack before installation. Uninstalling
+the Bot leaves the records in Data Hub.
+
+**Analyze & transfer** previews each batch before a copy, merge or migration.
+Choose a matching field when record IDs differ. Only merge updates matching
+records. Source rows stay in place. **Backups** restores all custom tables in
+one space together. Keep separate copies of files and built-in data.
+
 ## Run parallel tasks with Fleet
 
 In a Bot or project chat, type `/fleet` followed by a goal, for example
@@ -31,8 +52,8 @@ back into that worktree’s local branch. Uncommitted changes are not copied to 
 Name another project only when you want tasks there too.
 
 In a Bot chat, the agent picks projects within the Bot’s scope. Each batch starts two to six independent tasks.
-Each child uses the parent’s model and can incur usage charges. Open **Fleet Board** above the
-composer or press **Alt+S** to inspect assignments, results and blockers.
+Each child uses the parent’s model and can incur usage charges. Open **Fleet Board** from the
+parallel fleet card, the right activity rail, or by pressing **Alt+S** to inspect assignments, results and blockers.
 
 Research tasks share the checkout and are instructed to leave it unchanged. Code changes require
 Full access and a Git branch. Each worker gets a separate worktree from the same committed base.

@@ -93,6 +93,10 @@ export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
 
 export const ProviderInstanceMutation = Schema.Union([
   Schema.Struct({
+    operation: Schema.Literal("setGetTokenGateway"),
+    gateway: Schema.Literals(["cn", "backup", "global"]),
+  }),
+  Schema.Struct({
     operation: Schema.Literal("create"),
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,

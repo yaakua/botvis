@@ -1,4 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeUtil from "node:util";
+import { applyDataModels } from "./dataHubModels.ts";
+import { ValidationError } from "./errors.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -807,6 +810,7 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       capabilitySlots,
       dependencies: Array.isArray(rawV2.dependencies) ? rawV2.dependencies : [],
       bots: normalizedBots,
+      dataModels: rawV2.dataModels,
       topology: normalizeCloudTopology(rawV2Record.topology),
       migrations: rawV2.migrations,
       demoVideo: normalizeCloudDemoVideo(rawV2Record.demoVideo),
@@ -1075,12 +1079,12 @@ export function probeLocalCapabilitySlots(
       }
     }
 
-    // 4. Check Local Asset Hub reuse
+    // 4. Check Local Data Hub reuse
     if (keyLower.includes("asset") && localAssetHubEnabled) {
       candidates.push({
         source: "local_asset_hub",
         id: "local_asset_hub",
-        label: "本机内置资产库 (Local Asset Hub)",
+        label: "本机内置数据中心 (Local Data Hub)",
         detail: cp.assetHub.getStatus().effectiveStorageDir,
         domain: "social_content",
         domains: ["social_content"],
@@ -1276,6 +1280,28 @@ export async function preflightBotPack(
 
 // B1 + B3 · Unified Bot Pack Installer (Single Bot & Multi-Bot Cluster)
 
+function bindPackData(
+  cp: BotvisControlPlane,
+  manifest: BotPackManifestV2,
+  botId: string,
+  options: Pick<BotPackInstallInput, "acceptedDataModels" | "dataBindings">,
+  confirm: boolean,
+) {
+  const models = manifest.dataModels;
+  if (models === undefined || (Array.isArray(models) && !models.length)) return {};
+  if (!Array.isArray(models) || !NodeUtil.isDeepStrictEqual(models, options.acceptedDataModels)) {
+    throw new ValidationError("Review and accept the current Data Hub models before installation.");
+  }
+  if (!options.dataBindings || models.some((m) => !Object.hasOwn(options.dataBindings!, m.id))) {
+    throw new ValidationError("Choose a destination for each Data Hub model.");
+  }
+  const result = applyDataModels(
+    { models, botId, bindings: options.dataBindings, confirm },
+    (action, args) => cp.assetHub.executeData(action, args),
+  );
+  return { dataBindings: result.bindings, dataBotId: botId, dataModels: models };
+}
+
 export function installBotPack(
   cp: BotvisControlPlane,
   manifest: BotPackManifestV2,
@@ -1316,6 +1342,7 @@ export function installBotPack(
     manifest.licenseType ??
     (isProtected ? BOTVIS_STORE_PROPRIETARY_LICENSE : null);
 
+  bindPackData(cp, manifest, "preview", options, false);
   const packInstanceId = `pack_${safeSlug(manifest.slug)}_${NodeCrypto.randomUUID().replace(/-/gu, "").slice(0, 8)}`;
   const packRootDir = NodePath.join(cp.dataDirLayout.packsDir, packInstanceId);
   const dataDir = NodePath.join(packRootDir, "data");
@@ -1700,6 +1727,7 @@ export function installBotPack(
     quickCommandIds,
     connectorRefs,
     slotBindings: finalSlotBindings,
+    ...bindPackData(cp, manifest, createdBots[0]!.id, options, true),
     permissionsAccepted: manifest.permissions,
     guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS },
     rollbackSnapshots: [],
@@ -2339,6 +2367,15 @@ export async function planBotPackUpdate(
   const prevDirs = new Set(lock.permissionsAccepted.directories);
   const prevSecrets = new Set(lock.permissionsAccepted.secrets.map((s) => s.key));
   const addedPermissions: string[] = [];
+  if (!NodeUtil.isDeepStrictEqual(lock.dataModels ?? [], targetManifest.dataModels ?? [])) {
+    for (const model of targetManifest.dataModels ?? []) {
+      addedPermissions.push(
+        `Data Hub · ${model.name} (${model.access ?? "read"}) · ${model.fields.map((f) => f.name + " / " + f.type).join(", ")}`,
+      );
+    }
+    if (!targetManifest.dataModels?.length)
+      addedPermissions.push("Data Hub · remove model bindings");
+  }
   for (const d of targetManifest.permissions.outboundDomains) {
     if (!prevDomains.has(d)) addedPermissions.push(`outbound:${d}`);
   }
@@ -2513,6 +2550,28 @@ export async function applyBotPackUpdate(
     throw new Error(
       "STRUCTURAL_CONFIRM_REQUIRED: Update includes permission, connector, or cluster membership changes that require explicit confirmation.",
     );
+  }
+
+  const dataChanged = !NodeUtil.isDeepStrictEqual(
+    lock.dataModels ?? [],
+    targetManifest.dataModels ?? [],
+  );
+  const dataBotId = lock.dataBotId ?? Object.values(lock.memberMap)[0]?.botId;
+  const nextModels = targetManifest.dataModels ?? [];
+  const dataOptions = {
+    acceptedDataModels: nextModels,
+    dataBindings: Object.fromEntries(
+      nextModels.map((m) => [m.id, lock.dataBindings?.[m.id] ?? { spaceId: "hub" }]),
+    ),
+  };
+  if (dataChanged) {
+    if (
+      input.confirmStructuralChanges !== true ||
+      !NodeUtil.isDeepStrictEqual(nextModels, input.acceptedDataModels) ||
+      !dataBotId
+    )
+      throw new ValidationError("Review Data Hub changes before upgrading.");
+    bindPackData(cp, targetManifest, dataBotId, dataOptions, false);
   }
 
   // Automatic 1-second rollback snapshot BEFORE touching anything!
@@ -2960,8 +3019,20 @@ export async function applyBotPackUpdate(
     writeBaseSnapshot(lock.baseSnapshotDir, targetManifest, nextSnapshotMembers);
   }
 
+  const dataUpdate =
+    dataChanged && dataBotId ? bindPackData(cp, targetManifest, dataBotId, dataOptions, true) : {};
+  if (dataChanged && dataBotId) {
+    for (const [id, old] of Object.entries(lock.dataBindings ?? {})) {
+      if (!Object.hasOwn(dataOptions.dataBindings, id) && "spaceId" in old && old.tableId) {
+        cp.assetHub.requireDataHub().revokeTable(dataBotId, old.spaceId, old.tableId);
+      }
+    }
+  }
   const nextLock: BotPackLockRecord = {
     ...lock,
+    ...(dataChanged
+      ? { dataBindings: undefined, dataModels: undefined, dataBotId: undefined, ...dataUpdate }
+      : {}),
     name: targetManifest.name,
     version: targetManifest.version,
     updatedAt: nowIso,
@@ -3090,6 +3161,31 @@ export function rollbackBotPackUpdate(
   if (NodeFS.existsSync(dataBackupDir)) {
     NodeFS.rmSync(lock.dataDir, { recursive: true, force: true });
     NodeFS.cpSync(dataBackupDir, lock.dataDir, { recursive: true });
+  }
+
+  if (!NodeUtil.isDeepStrictEqual(lock.dataModels ?? [], payload.lock.dataModels ?? [])) {
+    if (lock.dataBotId) {
+      for (const binding of Object.values(lock.dataBindings ?? {})) {
+        if ("spaceId" in binding && binding.tableId) {
+          cp.assetHub
+            .requireDataHub()
+            .revokeTable(lock.dataBotId, binding.spaceId, binding.tableId);
+        }
+      }
+    }
+    if (payload.lock.dataBotId) {
+      for (const model of payload.lock.dataModels ?? []) {
+        const binding = payload.lock.dataBindings?.[model.id];
+        if (binding && "spaceId" in binding && binding.tableId) {
+          cp.assetHub.executeData("set_grant", {
+            botId: payload.lock.dataBotId,
+            spaceId: binding.spaceId,
+            tableId: binding.tableId,
+            access: model.access ?? "read",
+          });
+        }
+      }
+    }
   }
 
   const restoredLock: BotPackLockRecord = {

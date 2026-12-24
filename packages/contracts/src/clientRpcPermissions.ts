@@ -21,6 +21,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   [WS_METHODS.providerDiscoverLocalAccounts]: AuthProvidersManageScope,
   [WS_METHODS.providerImportCodexAccounts]: AuthProvidersManageScope,
+  [WS_METHODS.providerGetTokenBalance]: AuthProvidersManageScope,
+  [WS_METHODS.providerGetTokenChannelStats]: AuthProvidersManageScope,
   [WS_METHODS.providerGetTokenConnectStart]: AuthProvidersManageScope,
   [WS_METHODS.providerGetTokenConnectPoll]: AuthProvidersManageScope,
   [WS_METHODS.providerGetTokenConnectImport]: AuthProvidersManageScope,

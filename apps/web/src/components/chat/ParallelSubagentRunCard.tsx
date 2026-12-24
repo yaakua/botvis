@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type OrchestrationV2SubagentStep,
   type OrchestrationV2SubagentStepKind,
+  type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -30,6 +31,7 @@ import {
   GlobeIcon,
   LayersIcon,
   Loader2Icon,
+  LocateFixedIcon,
   MessagesSquareIcon,
   NetworkIcon,
   RotateCcwIcon,
@@ -40,7 +42,7 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
-import { lazy, memo, Suspense, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { cn } from "~/lib/utils";
@@ -69,6 +71,7 @@ import {
   type ParallelRunHeaderState,
   type ResolvedParallelBranch,
 } from "./ParallelSubagentRunCard.logic";
+import { subscribeLocateFleetBatch } from "./fleetLocate";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
 import { SubagentElapsed } from "./V2LifecycleRow";
 
@@ -211,34 +214,49 @@ function HeaderStatusPill({ state }: { readonly state: ParallelRunHeaderState })
   switch (state.kind) {
     case "approval":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warning/35 bg-warning/10 px-2.5 py-0.5 text-2xs font-medium text-warning tabular-nums">
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warning/35 bg-warning/10 px-2.5 py-0.5 text-2xs font-medium text-warning tabular-nums"
+        >
           <span className="size-1.5 rounded-full bg-warning animate-status-pulse motion-reduce:animate-none" />
           {gt("{count} needs approval", { count: state.count })}
         </span>
       );
     case "working":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info/10 px-2.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info/10 px-2.5 py-0.5 text-2xs font-medium text-info tabular-nums"
+        >
           <span className="size-1.5 rounded-full bg-info animate-status-pulse motion-reduce:animate-none" />
           {gt("{count} working", { count: state.count })}
         </span>
       );
     case "failed":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-destructive/30 bg-destructive/10 px-2.5 py-0.5 text-2xs font-medium text-destructive tabular-nums">
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-destructive/30 bg-destructive/10 px-2.5 py-0.5 text-2xs font-medium text-destructive tabular-nums"
+        >
           <span className="size-1.5 rounded-full bg-destructive" />
           {gt("{count} failed", { count: state.failedCount })}
         </span>
       );
     case "stopped":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground">
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground"
+        >
           {gt("Stopped")}
         </span>
       );
     case "done":
       return (
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-success/30 bg-success/10 px-2.5 py-0.5 text-2xs font-medium text-success">
+        <span
+          role="status"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-success/30 bg-success/10 px-2.5 py-0.5 text-2xs font-medium text-success"
+        >
           <CheckIcon aria-hidden className="size-3" />
           {gt("Done")}
         </span>
@@ -313,6 +331,8 @@ function ParallelBranchDetailHeader({
   readonly openSession: (() => void) | null;
 }) {
   const gt = useGT();
+  const active =
+    phase === "working" || phase === "approval" || phase === "retrying" || phase === "queued";
 
   return (
     <DialogHeader>
@@ -370,6 +390,18 @@ function ParallelBranchDetailHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {branch.onStop && active ? (
+            <button
+              type="button"
+              disabled={branch.stopping}
+              onClick={branch.onStop}
+              aria-label={gt("Stop")}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+            >
+              <SquareIcon aria-hidden className="size-2.5 fill-current" />
+            </button>
+          ) : null}
+
           {branch.onRetry ? (
             <Button
               type="button"
@@ -715,6 +747,7 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
   resolved,
   isLast,
   expanded,
+  extraContent,
   onToggleExpand,
   onInspectDetail,
   onOpenThread,
@@ -722,6 +755,7 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
   readonly resolved: ResolvedParallelBranch;
   readonly isLast: boolean;
   readonly expanded: boolean;
+  readonly extraContent?: ReactNode | undefined;
   readonly onToggleExpand: () => void;
   readonly onInspectDetail: () => void;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
@@ -735,7 +769,9 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
       ? () => onOpenThread(openTarget.threadId, openTarget.environmentId)
       : null;
   const hasSteps = visibleSteps.length > 0;
-  const canToggleSteps = hasSteps || active;
+  const hasExtra = extraContent !== undefined && extraContent !== null && extraContent !== false;
+  const trimmedPrompt = branch.prompt?.trim() ?? "";
+  const canToggleSteps = hasSteps || active || hasExtra || trimmedPrompt.length > 0;
   const lineTone = branchLineClass(phase);
   const showSteps = expanded && canToggleSteps;
   const showOutcome = outcomeSummary !== null && (!showSteps || !active);
@@ -781,6 +817,11 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
           <span className="min-w-0 truncate text-xs font-medium text-foreground">
             {branch.title}
           </span>
+          {branch.badgeLabel ? (
+            <span className="shrink-0 rounded bg-info/12 px-1 py-0.5 font-mono text-3xs font-medium text-info">
+              {branch.badgeLabel}
+            </span>
+          ) : null}
           {branch.targetLabel ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 text-3xs text-muted-foreground">
               {branch.targetKind === "bot" ? (
@@ -802,6 +843,18 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
           <span className="mr-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
             <SubagentElapsed agent={branchTiming(branch)} />
           </span>
+
+          {branch.onStop && active ? (
+            <button
+              type="button"
+              disabled={branch.stopping}
+              onClick={branch.onStop}
+              aria-label={gt("Stop")}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+            >
+              <SquareIcon aria-hidden className="size-2.5 fill-current" />
+            </button>
+          ) : null}
 
           {branch.onRetry ? (
             <button
@@ -910,6 +963,20 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
                 </div>
               );
             })
+          ) : trimmedPrompt.length > 0 ? (
+            <div className="relative flex min-h-5 items-center gap-2">
+              {active ? (
+                <Loader2Icon
+                  aria-hidden
+                  className="size-3 shrink-0 animate-spin text-info/70 motion-reduce:animate-none"
+                />
+              ) : (
+                <FileTextIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/75" />
+              )}
+              <span className="min-w-0 flex-1 truncate text-2xs leading-snug text-muted-foreground">
+                {trimmedPrompt}
+              </span>
+            </div>
           ) : (
             <div className="relative flex min-h-5 items-center gap-2">
               <span
@@ -923,6 +990,7 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
               <span className="h-2 w-28 rounded-full bg-muted animate-skeleton motion-reduce:animate-none" />
             </div>
           )}
+          {hasExtra ? <div className="pt-1">{extraContent}</div> : null}
         </div>
       ) : null}
 
@@ -967,15 +1035,21 @@ const ParallelBranchItem = memo(function ParallelBranchItem({
 export interface ParallelSubagentRunCardProps {
   readonly branches: ReadonlyArray<ParallelBranchModel>;
   readonly environmentId?: EnvironmentId | undefined;
+  readonly threadRef?: ScopedThreadRef | undefined;
   readonly liveActivityById?: ReadonlyMap<string, ExtractedSubagentActivity> | undefined;
   readonly presentation?: "agents" | "sessions" | undefined;
   readonly goalLabel?: string | null | undefined;
   readonly canStop?: boolean | undefined;
   readonly stopping?: boolean | undefined;
   readonly onStopAll?: (() => void) | undefined;
+  readonly onRetryFailed?: (() => void) | undefined;
+  readonly retrying?: boolean | undefined;
+  readonly onLocateInChat?: (() => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId, environmentId?: EnvironmentId) => void) | undefined;
   readonly onOpenFleetBoard?: (() => void) | undefined;
   readonly onLayoutChange?: (() => void) | undefined;
+  readonly renderBranchExtra?: ((branch: ParallelBranchModel) => ReactNode) | undefined;
+  readonly className?: string | undefined;
   readonly defaultCollapsed?: boolean | undefined;
   readonly initialExpandedBranchIds?: ReadonlyArray<string> | undefined;
 }
@@ -983,20 +1057,27 @@ export interface ParallelSubagentRunCardProps {
 export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
   branches,
   environmentId,
+  threadRef,
   liveActivityById,
   presentation = "agents",
   goalLabel,
   canStop = false,
   stopping = false,
   onStopAll,
+  onRetryFailed,
+  retrying = false,
+  onLocateInChat,
   onOpenThread,
   onOpenFleetBoard,
   onLayoutChange,
+  renderBranchExtra,
+  className,
   defaultCollapsed = false,
   initialExpandedBranchIds,
 }: ParallelSubagentRunCardProps) {
   const gt = useGT();
   const [cardCollapsed, setCardCollapsed] = useState(defaultCollapsed);
+  const [locateHighlighted, setLocateHighlighted] = useState(false);
   const [detailBranchId, setDetailBranchId] = useState<string | null>(null);
   const [userOverrides, setUserOverrides] = useState<ReadonlyMap<string, boolean>>(() => {
     if (!initialExpandedBranchIds || initialExpandedBranchIds.length === 0) {
@@ -1029,6 +1110,27 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
     setCardCollapsed((previous) => !previous);
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Fleet Board locate requests to expand and briefly highlight the matching card.
+  useEffect(() => {
+    const batchId = summary.fleetBatchId;
+    if (!threadRef || !batchId) return;
+    let highlightTimer: number | null = null;
+    const unsubscribe = subscribeLocateFleetBatch(threadRef, (targetBatchId) => {
+      if (targetBatchId !== batchId) return;
+      setCardCollapsed(false);
+      setLocateHighlighted(true);
+      if (highlightTimer !== null) window.clearTimeout(highlightTimer);
+      highlightTimer = window.setTimeout(() => {
+        highlightTimer = null;
+        setLocateHighlighted(false);
+      }, 1600);
+    });
+    return () => {
+      unsubscribe();
+      if (highlightTimer !== null) window.clearTimeout(highlightTimer);
+    };
+  }, [threadRef, summary.fleetBatchId]);
+
   const activeRanks: number[] = [];
   let nextActiveRank = 0;
   for (const candidate of summary.branches) {
@@ -1044,12 +1146,17 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
     <section
       data-subagent-group
       data-parallel-run-card
+      data-fleet-batch-id={summary.fleetBatchId ?? undefined}
       aria-label={
         isSessions
           ? gt("{count} sessions in parallel", { count: totalBranchCount })
           : gt("{count} agents in parallel", { count: totalBranchCount })
       }
-      className="my-1.5 rounded-2xl border border-border/75 bg-muted/35 p-2.5 shadow-2xs dark:bg-card/55"
+      className={cn(
+        "my-1.5 overflow-hidden rounded-2xl border border-border/75 bg-muted/35 p-2.5 shadow-2xs transition-[box-shadow,border-color] duration-300 dark:bg-card/55",
+        locateHighlighted && "border-info/70 ring-2 ring-info/35",
+        className,
+      )}
     >
       {/* Top header */}
       <div className="flex items-center gap-2.5 px-1 pb-2">
@@ -1156,6 +1263,7 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
                     resolved={resolved}
                     isLast={isLast}
                     expanded={expanded}
+                    extraContent={renderBranchExtra?.(resolved.branch)}
                     onToggleExpand={() => toggleBranch(resolved.branch.id, expanded)}
                     onInspectDetail={() => setDetailBranchId(resolved.branch.id)}
                     onOpenThread={onOpenThread}
@@ -1211,7 +1319,30 @@ export const ParallelSubagentRunCard = memo(function ParallelSubagentRunCard({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onLocateInChat ? (
+                <button
+                  type="button"
+                  onClick={onLocateInChat}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-2xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+                >
+                  <LocateFixedIcon aria-hidden className="size-3 text-muted-foreground" />
+                  {gt("Locate in chat")}
+                </button>
+              ) : null}
+
+              {onRetryFailed ? (
+                <button
+                  type="button"
+                  disabled={retrying}
+                  onClick={onRetryFailed}
+                  className="inline-flex items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2.5 py-1 text-2xs font-medium text-info transition-colors hover:bg-info/15 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+                >
+                  <RotateCcwIcon aria-hidden className="size-3" />
+                  {gt("Retry failed")}
+                </button>
+              ) : null}
+
               {summary.hasFleet && onOpenFleetBoard ? (
                 <button
                   type="button"

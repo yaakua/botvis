@@ -78,57 +78,36 @@ function formatCreatedTimestamp(iso: string | null | undefined, locale: "en" | "
   });
 }
 
-function SessionStatusBadge({
-  status,
-  needsConfirmation = false,
-  t,
-}: {
-  readonly status: BotSidebarStatusKind;
-  readonly needsConfirmation?: boolean | undefined;
-  readonly t: (en: string, zh: string) => string;
-}) {
-  if (status === "attention") {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/14 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
-        <span>{needsConfirmation ? t("To confirm", "待确认") : t("Needs action", "待处理")}</span>
-      </span>
-    );
-  }
-  if (status === "unread") {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/14 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400">
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-        <span>{t("Unread", "未读")}</span>
-      </span>
-    );
-  }
-  if (status === "running") {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/14 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-400">
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-sky-500" />
-        <span>{t("Processing", "处理中")}</span>
-      </span>
-    );
-  }
-  if (status === "waiting") {
-    return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/70" />
-        <span>{t("Waiting", "等待中")}</span>
-      </span>
-    );
-  }
+export const sessionStatusColors = {
+  attention: "text-[var(--botvis-signal,#e54826)]",
+  unread: "text-emerald-700 dark:text-emerald-400",
+  running: "text-blue-600 dark:text-blue-400",
+  waiting: "text-amber-700 dark:text-amber-400",
+  idle: "text-muted-foreground",
+} satisfies Record<BotSidebarStatusKind, string>;
+
+export function SessionStatusLabel({ item }: { readonly item: AllBotSessionItem }) {
+  const t = useBotvisText();
+  const labels = {
+    attention: t("Needs action", "待处理"),
+    unread: t("Unread", "未读"),
+    running: t("Running", "运行中"),
+    waiting: t("Waiting", "等待中"),
+    idle: t("Read", "已读"),
+  };
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-[10.5px] text-muted-foreground">
-      {t("Read", "已读")}
+    <span
+      className={`inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium ${sessionStatusColors[item.status]}`}
+    >
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+      {item.needsConfirmation ? t("To confirm", "待确认") : labels[item.status]}
     </span>
   );
 }
 
 export function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem }) {
   return (
-    <div className="relative mt-0.5 shrink-0">
+    <div className="mt-0.5 shrink-0">
       {item.bot ? (
         <BotvisBotAvatar
           avatar={item.bot.avatar}
@@ -150,20 +129,6 @@ export function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem 
           <FolderGit2Icon className="size-4" />
         </div>
       )}
-      {item.status !== "idle" ? (
-        <span
-          aria-hidden="true"
-          className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${
-            item.status === "attention"
-              ? "bg-amber-500"
-              : item.status === "unread"
-                ? "bg-emerald-500"
-                : item.status === "running"
-                  ? "bg-sky-500"
-                  : "bg-muted-foreground"
-          }`}
-        />
-      ) : null}
     </div>
   );
 }
@@ -228,7 +193,8 @@ function SessionRow({
       <SessionOwnerAvatar item={item} />
 
       <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <SessionStatusLabel item={item} />
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="max-w-[55%] truncate text-sm font-semibold text-foreground">
               {item.ownerName}
@@ -258,11 +224,6 @@ function SessionRow({
               </span>
             ) : null}
           </div>
-          <SessionStatusBadge
-            status={item.status}
-            needsConfirmation={item.needsConfirmation}
-            t={t}
-          />
         </div>
 
         <p

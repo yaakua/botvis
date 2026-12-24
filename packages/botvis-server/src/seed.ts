@@ -55,11 +55,11 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       "video.generate",
     ],
     description:
-      "一键部署 3 个专职电商 Bot 协同集群：视觉主图出图 → 高转化详情文案 → 抖音/短视频音视频加工，所有产物经由资产中心自动接力。",
+      "一键部署 3 个专职电商 Bot 协同集群：视觉主图出图 → 高转化详情文案 → 抖音/短视频音视频加工，所有产物经由数据中心自动接力。",
     overview:
-      "面向淘宝/天猫/抖音/小红书电商团队的开箱即用多 Bot 协同集群。启用后将一次性创建「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」，三者共享资产中心血缘链路：先产出高点击场景主图，再自动沉淀详情页分屏文案，最后将定稿主图与口播素材一键接力成带货短视频。",
+      "面向淘宝/天猫/抖音/小红书电商团队的开箱即用多 Bot 协同集群。启用后将一次性创建「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」，三者共享数据中心血缘链路：先产出高点击场景主图，再自动沉淀详情页分屏文案，最后将定稿主图与口播素材一键接力成带货短视频。",
     highlights: [
-      "一次部署 3 个专职角色，自动打通资产中心跨 Bot 接力与血缘追踪",
+      "一次部署 3 个专职角色，自动打通数据中心跨 Bot 接力与血缘追踪",
       "全链路原生联动 Botvis 官方积分连接器（也支持按能力切换自定义 BYOK Key）",
       "支持本机 ffmpeg / yt-dlp 依赖实时检测与在线一键安装",
       "所有主图、详情文案、人声轨与短视频自动归集、并排对比与一键打包下载",
@@ -70,12 +70,12 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       durationSec: 112,
       title: "3 分钟跑通新品从白底图到带货短视频全流程",
       summary:
-        "完整演示商品视觉出图 Bot 生成 3 张高点击主图 → 资产中心定稿接力 → 卖点文案 Bot 输出 8 屏详情文案 → 音视频加工 Bot 拆解抖音爆款并生成 1080p 带货短视频。",
+        "完整演示商品视觉出图 Bot 生成 3 张高点击主图 → 数据中心定稿接力 → 卖点文案 Bot 输出 8 屏详情文案 → 音视频加工 Bot 拆解抖音爆款并生成 1080p 带货短视频。",
       chapters: [
         {
           timeLabel: "00:00",
           title: "① 商品主图与详情首屏出图",
-          description: "上传白底图或卖点，批量生成 1:1 场景主图与竖版首屏海报并自动入库资产中心。",
+          description: "上传白底图或卖点，批量生成 1:1 场景主图与竖版首屏海报并自动入库数据中心。",
           capability: "image.generate",
         },
         {
@@ -103,7 +103,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
         order: 1,
         responsibility: "生成商品主图、白底转高端场景图、SKU 氛围图与详情页首屏视觉",
         handoffTo:
-          "商品主图定稿后经资产中心接力给「电商卖点与详情文案 Bot」与「带货音视频加工 Bot」",
+          "商品主图定稿后经数据中心接力给「电商卖点与详情文案 Bot」与「带货音视频加工 Bot」",
         linkedCapabilities: ["image.generate"],
       },
       {
@@ -182,7 +182,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     ],
     instructions:
-      "你是国内电商全链路爆款集群总协调官，负责统筹「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」三方协作，并通过资产中心串联主图、文案与视频资产血缘。",
+      "你是国内电商全链路爆款集群总协调官，负责统筹「商品视觉出图 Bot」「电商卖点与详情文案 Bot」「带货音视频加工 Bot」三方协作，并通过数据中心串联主图、文案与视频资产血缘。",
     projectScope: { mode: "all" },
     defaultProvider: "claude",
     defaultModel: "claude-sonnet-4-5",
@@ -325,20 +325,20 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     category: "ecommerce",
     linkedCapabilities: ["image.generate"],
     description:
-      "国内电商商品主图、白底图转高端场景图、SKU 多角度氛围图与详情页首屏视觉一键生成，产物自动归集到资产中心。",
+      "国内电商商品主图、白底图转高端场景图、SKU 多角度氛围图与详情页首屏视觉一键生成，产物自动归集到数据中心。",
     overview:
-      "专为国内电商视觉设计的出图 Bot。内置淘宝/天猫/抖音/小红书高点击构图规范，自动调用 `botvis_generate_image` 生图并沉淀至资产中心，支持 2 图并排对比、标星定稿以及一键接力到短视频 Bot。",
+      "专为国内电商视觉设计的出图 Bot。内置淘宝/天猫/抖音/小红书高点击构图规范，自动调用 `botvis_generate_image` 生图并沉淀至数据中心，支持 2 图并排对比、标星定稿以及一键接力到短视频 Bot。",
     highlights: [
       "原生调用官方积分生图或自定义 BYOK 生图接口，开箱即用无需写复杂提示词",
-      "出图自动归集至资产中心，支持灯箱放大、并排对比与批量打包下载",
-      "支持从资产中心一键定位原对话继续局部精修",
+      "出图自动归集至数据中心，支持灯箱放大、并排对比与批量打包下载",
+      "支持从数据中心一键定位原对话继续局部精修",
     ],
     demoVideo: {
       url: null,
       posterUrl: null,
       durationSec: 54,
       title: "商品白底图一键生成 3 套高点击场景主图",
-      summary: "演示输入商品卖点 → 自动出图 → 资产中心并排对比定稿的完整流程。",
+      summary: "演示输入商品卖点 → 自动出图 → 数据中心并排对比定稿的完整流程。",
       chapters: [
         {
           timeLabel: "00:00",
@@ -348,8 +348,8 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
         },
         {
           timeLabel: "00:24",
-          title: "资产中心并排对比与标星定稿",
-          description: "在资产中心并排检视多版主图，标记定稿并一键接力给短视频 Bot。",
+          title: "数据中心并排对比与标星定稿",
+          description: "在数据中心并排检视多版主图，标记定稿并一键接力给短视频 Bot。",
         },
       ],
     },
@@ -369,7 +369,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     ],
     chatIntro:
-      "发我商品图、卖点或类目需求，我会直接调用内置生图能力出图，并自动归集到资产中心供你并排对比、定稿或接力给带货短视频 Bot。",
+      "发我商品图、卖点或类目需求，我会直接调用内置生图能力出图，并自动归集到数据中心供你并排对比、定稿或接力给带货短视频 Bot。",
     starterPrompts: [
       {
         label: "高端场景主图",
@@ -638,7 +638,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     },
     instructions:
-      "你是国内电商商品视觉出图专家。优先使用内置工具 `botvis_generate_image` 直接产出高质量商品主图、场景图、氛围图与详情视觉（默认优先考虑淘宝/天猫/抖音/小红书高点击率构图与留白规范）。每次出图说明画面构图、适用投放位，并提示用户可在「资产中心」并排对比、标星定稿，或一键接力给「带货音视频加工 Bot」生成短视频。",
+      "你是国内电商商品视觉出图专家。优先使用内置工具 `botvis_generate_image` 直接产出高质量商品主图、场景图、氛围图与详情视觉（默认优先考虑淘宝/天猫/抖音/小红书高点击率构图与留白规范）。每次出图说明画面构图、适用投放位，并提示用户可在「数据中心」并排对比、标星定稿，或一键接力给「带货音视频加工 Bot」生成短视频。",
     projectScope: { mode: "all" },
     defaultProvider: "claude",
     defaultModel: "claude-sonnet-4-5",
@@ -661,7 +661,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       "专注国内主流电商与内容平台的高转化文案引擎，自动遵守广告法合规底线，输出标准 Markdown 结构化详情页分屏方案、多平台 SEO 标题与口播话术，并自动登记为可复用的文本资产。",
     highlights: [
       "覆盖淘宝/天猫 SEO 标题、8 屏详情页文案、抖音口播与小红书种草正文",
-      "结构化 Markdown 产物自动归档至资产中心，支持在线预览与一键接力",
+      "结构化 Markdown 产物自动归档至数据中心，支持在线预览与一键接力",
       "零本地重型依赖，开箱即用",
     ],
     demoVideo: {
@@ -679,14 +679,14 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
         },
         {
           timeLabel: "00:22",
-          title: "输出结构化分屏详情并入库资产中心",
+          title: "输出结构化分屏详情并入库数据中心",
           description: "自动沉淀 Markdown 文档资产，方便同步视觉团队或接力给视频 Bot。",
         },
       ],
     },
     dependencies: [],
     chatIntro:
-      "告诉我你的商品参数、目标人群、价格带或竞品链接，我来帮你拆解核心痛点、FABE 卖点矩阵与整套高转化详情页文案，并自动存入资产中心。",
+      "告诉我你的商品参数、目标人群、价格带或竞品链接，我来帮你拆解核心痛点、FABE 卖点矩阵与整套高转化详情页文案，并自动存入数据中心。",
     starterPrompts: [
       {
         label: "整套详情页分屏",
@@ -705,7 +705,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     ],
     instructions:
-      "你是国内电商高转化文案与卖点策划专家。输出必须结构清晰（使用标准 Markdown 标题与分屏模块）、去空话套话、强场景与强对比，并遵守广告法极限词合规底线。只有当用户明确要求保存成正式交付文案时，才调用 `botvis_register_asset`（kind='copy' 或 'markdown'）存入「资产中心」，日常讨论回复无需重复保存。",
+      "你是国内电商高转化文案与卖点策划专家。输出必须结构清晰（使用标准 Markdown 标题与分屏模块）、去空话套话、强场景与强对比，并遵守广告法极限词合规底线。只有当用户明确要求保存成正式交付文案时，才调用 `botvis_register_asset`（kind='copy' 或 'markdown'）存入「数据中心」，日常讨论回复无需重复保存。",
     projectScope: { mode: "all" },
     defaultProvider: "claude",
     defaultModel: "claude-sonnet-4-5",
@@ -729,14 +729,14 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
     highlights: [
       "内置抖音/YouTube 爆款链接解析，自动提取前 3 秒钩子与逐字稿",
       "一键人声/伴奏分离，分别输出纯净人声轨与 BGM 伴奏轨",
-      "承接资产中心商品主图生成 1080p 带货视频，完整保留父子资产血缘",
+      "承接数据中心商品主图生成 1080p 带货视频，完整保留父子资产血缘",
     ],
     demoVideo: {
       url: null,
       posterUrl: null,
       durationSec: 68,
       title: "抖音爆款拆解 + 人声分离 + 主图生成带货短视频",
-      summary: "完整演示三大内置音视频工具的联动调用与资产中心在线播放/下载。",
+      summary: "完整演示三大内置音视频工具的联动调用与数据中心在线播放/下载。",
       chapters: [
         {
           timeLabel: "00:00",
@@ -787,7 +787,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     ],
     chatIntro:
-      "贴一条抖音/YouTube 爆款链接给我拆解结构，发音频让我做人声/伴奏分离，或直接让我基于商品主图生成带货短视频素材，成品全部自动入库资产中心。",
+      "贴一条抖音/YouTube 爆款链接给我拆解结构，发音频让我做人声/伴奏分离，或直接让我基于商品主图生成带货短视频素材，成品全部自动入库数据中心。",
     starterPrompts: [
       {
         label: "拆解抖音爆款",
@@ -797,7 +797,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       {
         label: "人声伴奏分离",
         prompt:
-          "帮我对这段口播素材执行人声与背景音乐分离，分别输出纯净人声和伴奏音轨并归档到资产中心。",
+          "帮我对这段口播素材执行人声与背景音乐分离，分别输出纯净人声和伴奏音轨并归档到数据中心。",
       },
       {
         label: "商品图转带货视频",
@@ -806,7 +806,7 @@ export const BOT_TEMPLATES: ReadonlyArray<BotTemplate> = [
       },
     ],
     instructions:
-      "你是国内电商带货短视频与音频加工专家。遇到抖音/YouTube 链接时优先调用 `botvis_parse_video` 提取视频信息与字幕文案；需要提取干声/去 BGM 时调用 `botvis_vocal_separate`；需要生成商品展示或 B-roll 短视频时调用 `botvis_generate_video`（若来自「资产中心」接力的商品主图，自动带入 `parentAssetId` 保留血缘）。所有产出自动进入「资产中心」便于播放、标星定稿与打包下载。",
+      "你是国内电商带货短视频与音频加工专家。遇到抖音/YouTube 链接时优先调用 `botvis_parse_video` 提取视频信息与字幕文案；需要提取干声/去 BGM 时调用 `botvis_vocal_separate`；需要生成商品展示或 B-roll 短视频时调用 `botvis_generate_video`（若来自「数据中心」接力的商品主图，自动带入 `parentAssetId` 保留血缘）。所有产出自动进入「数据中心」便于播放、标星定稿与打包下载。",
     projectScope: { mode: "all" },
     defaultProvider: "claude",
     defaultModel: "claude-sonnet-4-5",

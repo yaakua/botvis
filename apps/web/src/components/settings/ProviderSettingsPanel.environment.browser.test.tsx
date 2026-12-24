@@ -1060,4 +1060,136 @@ describe("EnvironmentProviderSettings default agent", () => {
       .not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Skip for now" })).toBeVisible();
   });
+
+  it("renders GetToken as a peer provider group that can be disabled and selected as default agent", async () => {
+    await setup();
+    const getTokenCodexId = ProviderInstanceId.make("codex_gettoken");
+    const getTokenClaudeId = ProviderInstanceId.make("claudeAgent_gettoken");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [getTokenCodexId]: {
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex - GetToken",
+          enabled: true,
+          config: { apiBaseUrl: "https://api.clawto.link", relayProvider: "gettoken" },
+        },
+        [getTokenClaudeId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude Code - GetToken",
+          enabled: true,
+          config: { apiBaseUrl: "https://api.clawto.link", relayProvider: "gettoken" },
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: getTokenCodexId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+        models: [
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: getTokenClaudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Claude Code - GetToken",
+        auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(panel());
+
+    // No standalone top-level integration banner.
+    await expect.element(screen.getByText("One-click Relay")).not.toBeInTheDocument();
+
+    // GetToken renders as its own peer group in the providers list.
+    const getTokenGroup = screen.container.querySelector('[data-provider-group="relay:gettoken"]');
+    expect(getTokenGroup).not.toBeNull();
+    expect(getTokenGroup?.textContent).toContain("GetToken");
+
+    // GetToken is selectable as Default agent.
+    await userEvent.click(screen.getByRole("combobox", { name: "Default agent" }));
+    await userEvent.click(page.getByRole("option", { name: "GetToken", exact: true }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: { instanceId: getTokenCodexId, model: "gpt-5.4" },
+      defaultModelAccountMode: "manual",
+    });
+
+    // Updating state to GetToken as default shows Default badge on GetToken and merges both Codex & Claude models.
+    state.settings = {
+      ...state.settings,
+      defaultModelSelection: { instanceId: getTokenCodexId, model: "gpt-5.4" },
+      defaultModelAccountMode: "manual",
+    };
+    await screen.rerender(panel());
+    expect(
+      screen.container.querySelector('[data-provider-group="relay:gettoken"]')?.textContent,
+    ).toContain("Default");
+    expect(
+      screen.container.querySelector('[data-provider-group="codex"]')?.textContent,
+    ).not.toContain("Default");
+
+    state.updateSettings.mockClear();
+    await userEvent.click(screen.getByRole("combobox", { name: "Default model" }));
+    await userEvent.click(page.getByRole("option", { name: "Claude Sonnet 4.6" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      defaultModelSelection: { instanceId: getTokenClaudeId, model: "claude-sonnet-4-6" },
+    });
+
+    // GetToken group can be turned off with its group switch.
+    state.mutateProviderInstance.mockClear();
+    await userEvent.click(screen.getByRole("switch", { name: "Enable all GetToken accounts" }));
+    await vi.waitFor(() => {
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        {
+          operation: "upsert",
+          instanceId: getTokenCodexId,
+          instance: expect.objectContaining({ enabled: false }),
+        },
+        {},
+      );
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        {
+          operation: "upsert",
+          instanceId: getTokenClaudeId,
+          instance: expect.objectContaining({ enabled: false }),
+        },
+        {},
+      );
+    });
+  });
 });

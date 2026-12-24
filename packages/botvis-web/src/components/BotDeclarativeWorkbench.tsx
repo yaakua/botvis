@@ -28,6 +28,7 @@ import {
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { AuthenticatedImage } from "./AuthenticatedMedia.tsx";
 import { formatCapabilityModelSourceLabel } from "./capabilityModelDisplay.logic.ts";
 import {
   buildInitialTabValues,
@@ -212,7 +213,7 @@ export function BotDeclarativeWorkbench({
         const modelLabel = invoked.modelDisplayName || invoked.model;
         setNotice(
           t(
-            `Generated via ${modelLabel} (${invoked.mode === "byok" ? "BYOK · 0 credits" : `${invoked.chargedCredits} credits`}) and archived to Asset Center below.`,
+            `Generated via ${modelLabel} (${invoked.mode === "byok" ? "BYOK · 0 credits" : `${invoked.chargedCredits} credits`}) and archived to Data Hub below.`,
             `已通过「${modelLabel}」生成并自动归集至下方资产瀑布流（${invoked.mode === "byok" ? "自定义 BYOK · 0 积分" : `消耗 ${invoked.chargedCredits} 积分`}）。`,
           ),
         );
@@ -516,7 +517,7 @@ export function BotDeclarativeWorkbench({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                 <ImageIcon className="size-3.5 text-primary" />
-                <span>{t("Asset Center Waterfall", "资产中心产出瀑布流")}</span>
+                <span>{t("Data Hub Waterfall", "数据中心产出瀑布流")}</span>
                 <Badge variant="outline" size="sm">
                   {visibleAssets.length}
                 </Badge>
@@ -565,11 +566,16 @@ export function BotDeclarativeWorkbench({
                     >
                       <div className="relative aspect-square bg-muted/40">
                         {asset.kind === "image" ? (
-                          <img
+                          <AuthenticatedImage
                             src={contentUrl}
                             alt={asset.title}
                             className="size-full object-cover"
                             loading="lazy"
+                            fallback={
+                              <div className="flex size-full items-center justify-center text-muted-foreground">
+                                <ImageIcon className="size-6 opacity-60" />
+                              </div>
+                            }
                           />
                         ) : asset.kind === "video" ? (
                           <div className="flex size-full flex-col items-center justify-center gap-1 text-muted-foreground">

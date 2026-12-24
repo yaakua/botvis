@@ -33,11 +33,10 @@ it("keeps expanded assignments open through a live update in a narrow board", as
     );
   };
   await using screen = await render(board(false));
-  await screen.getByText("Web", { exact: true }).click();
   await expect.element(screen.getByText("Inspect Web")).toBeVisible();
   await screen.rerender(board(true));
   await expect.element(screen.getByText("Checked Web")).toBeVisible();
-  await expect.element(screen.getByRole("status")).toHaveTextContent("Completed");
+  await expect.element(screen.getByRole("status")).toHaveTextContent("Done");
   const panel = screen.container.querySelector("section")!;
   expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
 });
@@ -127,6 +126,7 @@ it("shows queued slots, nested L2 sub-batches, and triggers retry on failed task
     } as OrchestrationV2Subagent,
   ];
 
+  const onLocateBatch = vi.fn();
   const childMap = new Map([[l1ThreadId, swarmBatches(l2Tasks)]]);
   await using screen = await render(
     <div style={{ width: 280 }}>
@@ -135,12 +135,15 @@ it("shows queued slots, nested L2 sub-batches, and triggers retry on failed task
         batches={swarmBatches(parentTasks)}
         childBatchesByThreadId={childMap}
         onRetryTasks={onRetryTasks}
+        onLocateBatch={onLocateBatch}
       />
     </div>,
   );
 
-  await expect.element(screen.getByText("Queued (2)")).toBeVisible();
+  await expect.element(screen.getByText("2 more tasks queued")).toBeVisible();
   await expect.element(screen.getByText("L2 · 2")).toBeVisible();
+  await screen.getByRole("button", { name: "Locate in chat" }).click();
+  expect(onLocateBatch).toHaveBeenCalledWith("wave-big");
   await screen.getByText("Shard A", { exact: true }).click();
   await expect.element(screen.getByText("Sub-batch A1")).toBeVisible();
   await screen.getByRole("button", { name: "Retry failed" }).click();

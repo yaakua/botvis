@@ -25,7 +25,11 @@ import {
   type AllBotSessionItem,
   type AllBotSessionsModel,
 } from "./BotAllSessionsDialog.logic.ts";
-import { SessionOwnerAvatar } from "./BotAllSessionsDialog.tsx";
+import {
+  SessionOwnerAvatar,
+  SessionStatusLabel,
+  sessionStatusColors,
+} from "./BotAllSessionsDialog.tsx";
 import type { BotSidebarStatusSummary } from "./BotvisSidebarSection.logic.ts";
 import {
   clampRecentSessionsHeight,
@@ -38,14 +42,6 @@ import {
 
 const EXPANDED_KEY = "botvis:recent-sessions-expanded";
 const KEYBOARD_RESIZE_STEP_PX = 24;
-
-const statusColors = {
-  attention: "text-[var(--botvis-signal,#e54826)]",
-  unread: "text-emerald-700 dark:text-emerald-400",
-  running: "text-sky-700 dark:text-sky-400",
-  waiting: "text-sidebar-muted-foreground",
-  idle: "text-sidebar-muted-foreground",
-};
 
 interface RecentSessionsProps {
   readonly compact: boolean;
@@ -106,7 +102,7 @@ export function RecentSessions({
               aria-hidden="true"
               className={cn(
                 "absolute top-1 right-1 flex items-center text-[11px] font-medium tabular-nums",
-                statusColors[pinnedStatus.kind],
+                sessionStatusColors[pinnedStatus.kind],
               )}
             >
               <span className="size-1.5 shrink-0 rounded-full bg-current" />
@@ -184,7 +180,7 @@ export function RecentSessions({
               aria-hidden="true"
               className={cn(
                 "flex min-w-0 items-center gap-1 text-[11px] font-medium tabular-nums",
-                statusColors[pinnedStatus.kind],
+                sessionStatusColors[pinnedStatus.kind],
               )}
             >
               <span className="size-1.5 shrink-0 rounded-full bg-current" />
@@ -388,14 +384,6 @@ function RecentSessionsPanel({
     [effectiveCustomHeight, measureMaxHeight, resetHeight, rows.length],
   );
 
-  const labels = {
-    attention: t("Needs action", "待处理"),
-    unread: t("Unread", "未读"),
-    running: t("Processing", "处理中"),
-    waiting: t("Waiting", "等待中"),
-    idle: t("Read", "已读"),
-  };
-
   const viewHistoryButton = (
     <button
       type="button"
@@ -437,9 +425,6 @@ function RecentSessionsPanel({
           >
             {rows.map((item) => {
               const title = item.title.trim() || item.ownerName;
-              const status = item.needsConfirmation
-                ? t("To confirm", "待确认")
-                : labels[item.status];
               return (
                 <Tooltip key={item.id}>
                   <TooltipTrigger
@@ -459,17 +444,17 @@ function RecentSessionsPanel({
                       >
                         <SessionOwnerAvatar item={item} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[13px] font-medium text-sidebar-foreground">
-                            {title}
-                          </span>
-                          <span className="flex items-center gap-1.5 text-[11px] text-sidebar-muted-foreground">
-                            {title !== item.ownerName && (
-                              <span className="min-w-0 flex-1 truncate">{item.ownerName}</span>
-                            )}
-                            <span className={cn("ml-auto truncate", statusColors[item.status])}>
-                              {status}
+                          <span className="flex items-center gap-2">
+                            <SessionStatusLabel item={item} />
+                            <span className="truncate text-[13px] font-medium text-sidebar-foreground">
+                              {title}
                             </span>
                           </span>
+                          {title !== item.ownerName && (
+                            <span className="block truncate text-[11px] text-sidebar-muted-foreground">
+                              {item.ownerName}
+                            </span>
+                          )}
                         </span>
                       </button>
                     }

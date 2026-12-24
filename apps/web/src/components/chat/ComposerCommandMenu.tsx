@@ -16,7 +16,9 @@ import {
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import {
+  ArrowUpCircleIcon,
   BlocksIcon,
+  CloudUploadIcon,
   FolderIcon,
   MessagesSquareIcon,
   NetworkIcon,
@@ -216,6 +218,8 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isFleet = props.item.type === "slash-command" && props.item.command === "fleet";
+  const isPublishBot = props.item.type === "slash-command" && props.item.command === "publish-bot";
+  const isUpdateBot = props.item.type === "slash-command" && props.item.command === "update-bot";
   const isSlashSkill =
     props.triggerKind === "slash-command" && props.item.type === "skill" ? props.item.skill : null;
   const pullRequestPresentation =
@@ -293,6 +297,12 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         />
       ) : null}
       {isFleet && <NetworkIcon aria-hidden="true" className="size-4 shrink-0 text-info" />}
+      {isPublishBot && (
+        <CloudUploadIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+      )}
+      {isUpdateBot && (
+        <ArrowUpCircleIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+      )}
       <span
         className={cn(
           "flex min-w-0 flex-1",

@@ -1088,6 +1088,8 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       acceptPermissions: body.acceptPermissions,
       allowIncompatibleOs: body.allowIncompatibleOs,
       slotBindings: body.slotBindings,
+      dataBindings: body.dataBindings,
+      acceptedDataModels: body.acceptedDataModels,
       locale: body.locale,
       protectionMode:
         body.protectionMode ??
@@ -1164,6 +1166,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const result = await applyBotPackUpdate(ctx.cp, packInstanceId, targetManifest, {
         resolutions: body.resolutions,
         confirmStructuralChanges: body.confirmStructuralChanges,
+        acceptedDataModels: body.acceptedDataModels,
       });
       if (result.pack.source === "cloud" && result.pack.listingId) {
         const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
@@ -1295,7 +1298,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         botIds: body.botIds ?? [],
       }).manifest;
     assertManifestExportable(manifest);
-    const published = await ctx.cp.gateway.publishBotPackToCloudStore(manifest);
+    const published = await ctx.cp.gateway.publishBotPackToCloudStore(manifest, body.botIds);
     return jsonResponse(published, 201);
   }),
 

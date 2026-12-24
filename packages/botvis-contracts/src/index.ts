@@ -5,3 +5,4 @@ export * from "./rpc.ts";
 export * from "./http.ts";
 export * from "./asset-hub.ts";
 export * from "./os-platform.ts";
+export * from "./data-hub.ts";

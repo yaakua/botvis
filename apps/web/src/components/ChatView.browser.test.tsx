@@ -963,12 +963,13 @@ it("selecting /fleet in a project keeps the goal in the current thread", async (
     },
   } satisfies OrchestrationV2Subagent;
   await act(() => emitThreadEvent(thread.id, { type: "subagent.updated", payload: worker }));
-  const banner = page.getByRole("button", { name: /Fleet Board.*0\/2/ });
-  await banner.click();
+  const fleetRailButton = page.getByRole("button", { name: /Fleet Board.*0\/2/ });
+  await expect.element(fleetRailButton).toHaveAttribute("data-project-rail-item", "fleet");
+  await fleetRailButton.click();
   await expect.element(page.getByText(worker.title, { exact: true }).last()).toBeVisible();
-  await expect.element(banner).toHaveAttribute("aria-expanded", "true");
+  await expect.element(fleetRailButton).toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Alt>}s{/Alt}");
-  await expect.element(banner).toHaveAttribute("aria-expanded", "false");
+  await expect.element(fleetRailButton).toHaveAttribute("aria-pressed", "false");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

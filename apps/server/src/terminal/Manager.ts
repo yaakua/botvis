@@ -117,6 +117,7 @@ const CLOSE_IDLE_QUERY_TIMEOUT = { posix: "1 second", win32: "1500 millis" } as 
 const QUIET_SUBPROCESS_SNAPSHOT_EVERY_TICKS = 30;
 const DEFAULT_PROCESS_KILL_GRACE_MS = 1_000;
 const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 128;
+const DEFAULT_MAX_INACTIVE_HISTORY_BYTES = 64 * 1024 * 1024;
 const DEFAULT_OPEN_COLS = 120;
 const DEFAULT_OPEN_ROWS = 30;
 // The tmux/screen/Zellij keys name the multiplexer pane that launched the server,
@@ -1140,6 +1141,19 @@ export class BoundedTerminalHistory {
     }
   }
 
+  get retainedBytes(): number {
+    return this.byteLength;
+  }
+
+  // Exited sessions clear history before restarting. Keep only the snapshot for replay and persistence.
+  compact(): void {
+    if (this.chunks.length <= 1) return;
+    this.chunks = [
+      { data: this.value(), byteLength: this.byteLength, lineBreaks: this.lineBreaks },
+    ];
+    this.start = 0;
+  }
+
   clear(): void {
     this.generation += 1;
     this.appendedLength = 0;
@@ -1685,6 +1699,7 @@ interface TerminalManagerOptions {
   subprocessPollIntervalMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
+  maxInactiveHistoryBytes?: number;
   registerTerminalProcesses?: (input: {
     readonly threadId: string;
     readonly terminalId: string;
@@ -1962,6 +1977,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const processKillGraceMs = options.processKillGraceMs ?? DEFAULT_PROCESS_KILL_GRACE_MS;
   const maxRetainedInactiveSessions =
     options.maxRetainedInactiveSessions ?? DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS;
+  const maxInactiveHistoryBytes =
+    options.maxInactiveHistoryBytes ?? DEFAULT_MAX_INACTIVE_HISTORY_BYTES;
   const registerTerminalProcesses = options.registerTerminalProcesses ?? (() => Effect.void);
   const unregisterTerminal = options.unregisterTerminal ?? (() => Effect.void);
 
@@ -2586,7 +2603,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         const inactiveSessions = [...state.sessions.values()].filter(
           (session) => session.status !== "running",
         );
-        if (inactiveSessions.length <= maxRetainedInactiveSessions) {
+        let retainedBytes = inactiveSessions.reduce(
+          (total, session) =>
+            total + (session.status === "starting" ? 0 : session.history.retainedBytes),
+          0,
+        );
+        if (
+          inactiveSessions.length <= maxRetainedInactiveSessions &&
+          retainedBytes <= maxInactiveHistoryBytes
+        ) {
           return [undefined, state] as const;
         }
 
@@ -2599,8 +2624,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
         const sessions = new Map(state.sessions);
 
-        const toEvict = inactiveSessions.length - maxRetainedInactiveSessions;
-        for (const session of inactiveSessions.slice(0, toEvict)) {
+        let remaining = inactiveSessions.length;
+        for (const session of inactiveSessions) {
+          if (remaining <= maxRetainedInactiveSessions && retainedBytes <= maxInactiveHistoryBytes)
+            break;
+          if (session.status === "starting") continue;
+          if (remaining <= maxRetainedInactiveSessions && session.history.retainedBytes === 0)
+            continue;
+          retainedBytes -= session.history.retainedBytes;
+          remaining--;
           const key = toSessionKey(session.threadId, session.terminalId);
           sessions.delete(key);
           closedSessionKeys.add(key);
@@ -2669,6 +2701,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         session.hasRunningSubprocess = false;
         session.childCommandLabel = null;
         session.status = "exited";
+        session.history.compact();
         session.pendingHistoryControlSequence = "";
         session.pendingProcessEvents = [];
         session.pendingProcessEventIndex = 0;
@@ -2729,7 +2762,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
   });
 
-  const stopProcess = Effect.fn("terminal.stopProcess")(function* (session: TerminalSessionState) {
+  const stopProcess = Effect.fn("terminal.stopProcess")(function* (
+    session: TerminalSessionState,
+    nextStatus: "starting" | "exited",
+  ) {
     const process = session.process;
     if (!process) return;
 
@@ -2740,7 +2776,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.pid = null;
       session.hasRunningSubprocess = false;
       session.childCommandLabel = null;
-      session.status = "exited";
+      session.status = nextStatus;
       session.pendingHistoryControlSequence = "";
       session.pendingProcessEvents = [];
       session.pendingProcessEventIndex = 0;
@@ -2755,7 +2791,6 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       terminalId: session.terminalId,
     });
     yield* startKillEscalation(process, session.threadId, session.terminalId);
-    yield* evictInactiveSessionsIfNeeded();
   });
 
   const trySpawn = Effect.fn("terminal.trySpawn")(function* (
@@ -2860,7 +2895,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalStartInput,
     eventType: "started" | "restarted",
   ) {
-    yield* stopProcess(session);
+    yield* stopProcess(session, "starting");
     yield* Effect.annotateCurrentSpan({
       "terminal.thread_id": session.threadId,
       "terminal.id": session.terminalId,
@@ -3012,6 +3047,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       yield* modifyManagerState((state) => {
         cleanupProcessHandles(session);
         session.status = "error";
+        session.history.compact();
         session.startupError = message;
         session.pid = null;
         session.process = null;
@@ -3056,7 +3092,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
 
     if (Option.isSome(session)) {
-      yield* stopProcess(session.value);
+      yield* stopProcess(session.value, "exited");
       yield* unregisterTerminal({ threadId, terminalId });
       yield* persistHistory(threadId, terminalId, session.value.history);
     }
@@ -3391,18 +3427,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       runtimeEnvChanged ||
       liveSession.worktreePath !== nextWorktreePath;
 
-    if (launchContextChanged) {
-      yield* stopProcess(liveSession);
+    if (launchContextChanged || liveSession.status === "exited" || liveSession.status === "error") {
+      // Reserve the session through the async reset so another thread cannot evict it mid-restart.
+      if (liveSession.process) yield* stopProcess(liveSession, "starting");
+      else liveSession.status = "starting";
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
-      liveSession.runtimeEnv = nextRuntimeEnv;
-      liveSession.history.clear();
-      liveSession.pendingHistoryControlSequence = "";
-      liveSession.pendingProcessEvents = [];
-      liveSession.pendingProcessEventIndex = 0;
-      liveSession.processEventDrainRunning = false;
-      yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
-    } else if (liveSession.status === "exited" || liveSession.status === "error") {
       liveSession.runtimeEnv = nextRuntimeEnv;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.history.clear();

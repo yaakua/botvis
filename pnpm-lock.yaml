@@ -1524,6 +1524,9 @@ importers:
       gt-react:
         specifier: 11.4.18
         version: 11.4.18(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      jszip:
+        specifier: 3.10.1
+        version: 3.10.1
       lucide-react:
         specifier: ^0.564.0
         version: 0.564.0(react@19.3.0)

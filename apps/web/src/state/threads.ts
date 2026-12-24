@@ -40,7 +40,9 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
 );
-export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime, {
+  pageLiveWork: true,
+});
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );
@@ -101,12 +103,14 @@ function isDetailDone<E>(result: AsyncResult.AsyncResult<EnvironmentThreadState,
   );
 }
 
-/** Keeps stopped threads mounted until their independent detail stream is live and also reports stopped. */
+// Views subscribe independently. Modern shells already carry activity, latest message and
+// pending request summaries. Only requests need full cards when no one is viewing the thread.
+// Older shells without that field still need the original stop handshake.
+type ActivityShell = Pick<OrchestrationV2ThreadShell, "id" | "status"> &
+  Partial<Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest">>;
 export function createRunningThreadKeepAliveAtom<E>(input: {
   readonly environmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
-  readonly threadsAtom: (
-    environmentId: EnvironmentId,
-  ) => Atom.Atom<ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "status">>>;
+  readonly threadsAtom: (environmentId: EnvironmentId) => Atom.Atom<ReadonlyArray<ActivityShell>>;
   readonly stateAtom: (
     environmentId: EnvironmentId,
     threadId: ThreadId,
@@ -115,9 +119,14 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
   const runningThreadIdsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ThreadId> = [];
     return Atom.make((get) => {
-      const running = get(input.threadsAtom(environmentId)).flatMap((thread) =>
-        isRunning(thread.status) ? [thread.id] : [],
-      );
+      const running: ThreadId[] = [];
+      for (const thread of get(input.threadsAtom(environmentId))) {
+        const needsDetails =
+          thread.pendingRuntimeRequest === undefined
+            ? isRunning(thread.status)
+            : thread.pendingRuntimeRequest !== null;
+        if (needsDetails) running.push(thread.id);
+      }
       if (arrayElementsEqual(previous, running)) return previous;
       previous = running;
       return running;
@@ -131,6 +140,10 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
       const threadIds = new Set(get(runningThreadIdsAtom(environmentId)));
       for (const threadId of previous?.get(environmentId) ?? []) {
         if (threadIds.has(threadId)) continue;
+        // The request may resolve while its run continues. Don't pin a full stream until
+        // the end of the run just because the shell cleared the card first.
+        const shell = get.once(input.threadsAtom(environmentId)).find((t) => t.id === threadId);
+        if (!shell || shell.pendingRuntimeRequest === null) continue;
         const stateAtom = input.stateAtom(environmentId, threadId);
         // A get dependency would hold stopped streams open until another change rebuilds this atom.
         if (isDetailDone(get.once(stateAtom))) continue;

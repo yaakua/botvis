@@ -25,6 +25,65 @@ afterEach(async () => {
 });
 
 describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
+  it("checks both sides of a transfer and resolves linked fields from the saved schema", async () => {
+    const mgr = new LocalAssetHubManager({
+      botvisDataDir: makeTempDir("dh-access-"),
+      disableHttpServer: true,
+      defaultStorageDir: makeTempDir("dh-spaces-"),
+    });
+    managers.push(mgr);
+    const run = mgr.executeData.bind(mgr);
+    const source = { spaceId: "hub", tableId: "posts" };
+    const target = { spaceId: "reports", tableId: "daily" };
+    const botId = "analyst";
+    run("create_space", { id: target.spaceId, name: "Reports" });
+    for (const ref of [source, target]) {
+      run("create_table", {
+        ...ref,
+        name: "Posts",
+        fields: [
+          { id: "name", name: "Name", type: "text", required: true },
+          { id: "project", name: "Project", type: "project" },
+        ],
+      });
+      run("set_grant", { ...ref, botId, access: "read" });
+    }
+    run("insert", { ...source, values: { name: "First" } });
+    const plan = { source, target, confirm: true };
+    expect(() => run("copy", plan, botId)).toThrow(/permission/);
+    run("set_grant", { ...target, botId, access: "write" });
+    expect(() => run("set_grant", { ...source, botId, access: "write" }, botId)).toThrow(/owner/);
+    expect(() => run("copy", { target: source, source: target, confirm: true }, botId)).toThrow(
+      /permission/,
+    );
+    const project = mgr.requireStore().createProject({ name: "Brand" });
+    expect(() =>
+      run(
+        "insert",
+        { ...target, fields: [], values: { name: "Test", project: project.id } },
+        botId,
+      ),
+    ).toThrow(/permission/);
+    const preview = () =>
+      run("copy", { ...plan, confirm: false }, botId) as { written: number; planId: string };
+    expect(preview()).toMatchObject({ written: 0 });
+    expect(() => run("copy", plan, botId)).toThrow(/preview/i);
+    expect(run("copy", { ...plan, planId: preview().planId }, botId)).toMatchObject({ written: 1 });
+    expect(run("copy", { ...plan, planId: preview().planId }, botId)).toMatchObject({
+      written: 0,
+      counts: { unchanged: 1 },
+    });
+    expect(() => run("list_backups", target, botId)).toThrow(/permission/);
+    expect(() =>
+      run("import_rows", { ...target, rows: [{ name: "OK" }, {}], confirm: true }),
+    ).toThrow(/invalid/i);
+    expect(run("query", target)).toMatchObject({ total: 1 });
+    expect(run("import_rows", { ...target, rows: [{ name: "OK" }], confirm: true })).toMatchObject({
+      written: 1,
+    });
+    expect(run("query", target)).toMatchObject({ total: 2 });
+    expect(run("query", source)).toMatchObject({ total: 1 });
+  });
   it("serves PAH browser-extension endpoints, signed media with Range, and stops cleanly when disabled", async () => {
     const dataDir = makeTempDir("botvis-ah-mgr-data-");
     const storageDir = makeTempDir("botvis-ah-mgr-store-");
@@ -119,6 +178,32 @@ describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
       },
     );
     const assetId = assetReply.result.asset.id;
+
+    const dataCall = (action: string, input: Record<string, unknown>, auth = true) =>
+      fetch(origin + "/api/data-hub", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(auth ? { Authorization: "Bearer " + token } : {}),
+        },
+        body: JSON.stringify({ action, input }),
+      });
+    expect((await dataCall("list_spaces", {}, false)).status).toBe(401);
+    const assets = await dataCall("query", { spaceId: "hub", tableId: "assets" });
+    expect(await assets.json()).toMatchObject({
+      rows: [{ id: assetId, values: { title: "Cover Image" } }],
+    });
+    const created = await dataCall("create_table", {
+      spaceId: "hub",
+      name: "Posts",
+      fields: [{ id: "cover", type: "asset", name: "Cover" }],
+    });
+    const { table } = (await created.json()) as { table: { id: string } };
+    const target = { spaceId: "hub", tableId: table.id };
+    expect((await dataCall("insert", { ...target, values: { cover: assetId } })).status).toBe(200);
+    expect(await (await dataCall("query", target)).json()).toMatchObject({
+      rows: [{ values: { cover: assetId } }],
+    });
 
     // Download signed media without auth headers + Range request
     const mediaRes = await fetch(`${origin}${assetReply.result.asset.media_url}`);
@@ -223,7 +308,7 @@ describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
     expect(mutatedEvents).toContain("asset_hub.publish_record_created");
     expect(mutatedEvents).toContain("asset_hub.mcp_mutated");
 
-    // Disable Asset Hub -> server stops & requireStore throws
+    // Disable Data Hub -> server stops & requireStore throws
     const disabledStatus = await liveMgr.updateSettings({ enabled: false });
     expect(disabledStatus.enabled).toBe(false);
     expect(disabledStatus.serverListening).toBe(false);

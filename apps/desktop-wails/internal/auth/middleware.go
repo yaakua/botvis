@@ -134,8 +134,8 @@ func (s *Service) authenticateRequest(r *http.Request) (*Principal, error) {
 		return s.authenticateToken(r.Context(), cookie.Value)
 	}
 
-	// 5. Query param token for EventSource/WebSocket clients that cannot set custom headers.
-	if allowsQueryToken(r.URL.Path) {
+	// 5. Query param token for EventSource/WebSocket/media clients that cannot set custom headers.
+	if allowsQueryToken(r.Method, r.URL.Path) {
 		if qTok := firstNonEmpty(r.URL.Query().Get("token"), r.URL.Query().Get("access_token")); qTok != "" {
 			return s.authenticateToken(r.Context(), qTok)
 		}
@@ -287,8 +287,24 @@ func isReadOnlyPostRoute(method string, path string) bool {
 	return false
 }
 
-func allowsQueryToken(path string) bool {
-	return path == "/api/extensions/botvis.core/events/stream" || path == "/ws" || strings.HasPrefix(path, "/ws/")
+func allowsQueryToken(method string, path string) bool {
+	if path == "/api/extensions/botvis.core/events/stream" || path == "/ws" || strings.HasPrefix(path, "/ws/") {
+		return true
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m != http.MethodGet && m != http.MethodHead {
+		return false
+	}
+	if strings.HasPrefix(path, "/api/extensions/botvis.core/asset-hub/media/") {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/extensions/botvis.core/assets/") && strings.HasSuffix(path, "/content") {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/extensions/botvis.core/artifacts/") {
+		return true
+	}
+	return false
 }
 
 func extractBearerToken(header string) string {

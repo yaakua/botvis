@@ -20,7 +20,6 @@ import {
   NetworkIcon,
   RotateCcwIcon,
   SendIcon,
-  ServerIcon,
   SparklesIcon,
   XIcon,
 } from "lucide-react";
@@ -84,6 +83,7 @@ import {
   createBotvisApiClient,
   type BotRosterItem,
   type BotvisApiClient,
+  type ResolveMemoryProposalRequest,
   type ResolveQuickCommandProposalInput,
 } from "../api.ts";
 import {
@@ -130,7 +130,6 @@ import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
 import { BotFormCardView } from "./BotFormCard.tsx";
 import { extractMessageFormCard } from "./BotFormCard.logic.ts";
-import { BotSystemOnboardingCard } from "./BotSystemOnboardingCard.tsx";
 import {
   BotSystemReleaseCardView,
   extractMessageSystemReleaseCard,
@@ -156,6 +155,17 @@ import {
   setBotRightPanelBridgeState,
   type BotRightPanelBridgeState,
 } from "./botRightPanelBridge.ts";
+import { MemoryProposalDialog } from "./MemoryProposalDialog.tsx";
+import {
+  clearRequestedMemoryProposalDialog,
+  getMemoryProposalDialogSessionSnapshot,
+  markMemoryProposalDismissedInSession,
+  pickAutoOpenMemoryProposal,
+  requestOpenMemoryProposalDialog,
+  resolveMessageMemoryProposals,
+  shouldUseGlobalProposalResolve,
+  subscribeMemoryProposalDialogSession,
+} from "./MemoryProposalDialog.logic.ts";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
 import { extractMessageQuickCommandProposal } from "./quickCommands.logic.ts";
 import {
@@ -1611,7 +1621,8 @@ export function BotModeSidebarStatusPanel(props: {
 function MemoryProposalsInlineBar(props: {
   readonly proposals: ReadonlyArray<MemoryProposal>;
   readonly busyId: string | null;
-  readonly onResolve: (proposal: MemoryProposal, decision: "accept" | "reject") => void;
+  readonly onOpenDialog: (proposal: MemoryProposal) => void;
+  readonly onResolve: (proposal: MemoryProposal, input: ResolveMemoryProposalRequest) => void;
 }) {
   const t = useBotvisText();
   if (props.proposals.length === 0) return null;
@@ -1628,7 +1639,7 @@ function MemoryProposalsInlineBar(props: {
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex items-center gap-1.5 font-medium text-foreground">
                 <SparklesIcon className="size-3.5 shrink-0 text-primary" />
-                <span>{t("Memory proposal", "待确认记忆提议")}</span>
+                <span>{t("Save to memory?", "待确认保存记忆")}</span>
                 <Badge variant="outline" size="sm">
                   {getProposalScopeLabel(proposal.targetScope, t)}
                 </Badge>
@@ -1643,20 +1654,29 @@ function MemoryProposalsInlineBar(props: {
                 size="xs"
                 variant="default"
                 disabled={busy}
-                onClick={() => props.onResolve(proposal, "accept")}
+                onClick={() => props.onOpenDialog(proposal)}
               >
                 <CheckIcon className="size-3" />
-                {t("Approve", "同意")}
+                {t("Review & Save", "打开保存表单")}
               </Button>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
                 disabled={busy}
-                onClick={() => props.onResolve(proposal, "reject")}
+                onClick={() => props.onResolve(proposal, { decision: "accept" })}
+              >
+                {t("Save", "直接保存")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => props.onResolve(proposal, { decision: "reject" })}
               >
                 <XIcon className="size-3" />
-                {t("Reject", "拒绝")}
+                {t("Don't save", "不保存")}
               </Button>
             </div>
           </div>
@@ -1682,9 +1702,13 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     props.environmentId,
   );
   const [busyMemoryId, setBusyMemoryId] = useState<string | null>(null);
+  const [memoryDialogError, setMemoryDialogError] = useState<string | null>(null);
   const [busyQuickCommandId, setBusyQuickCommandId] = useState<string | null>(null);
-  const [systemOnboardingOpenKey, setSystemOnboardingOpenKey] = useState<string | null>(null);
-  const systemOnboardingOpen = systemOnboardingOpenKey === rawThreadId;
+  const memoryDialogSession = useSyncExternalStore(
+    subscribeMemoryProposalDialogSession,
+    getMemoryProposalDialogSessionSnapshot,
+    getMemoryProposalDialogSessionSnapshot,
+  );
   const projectsById = useMemo(
     () => new Map(snapshot.projects.map((project) => [project.id, project] as const)),
     [snapshot.projects],
@@ -1702,6 +1726,23 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   const overlayThreadShells = useQuietThreadShells();
 
   const summary = useMemo(() => summarizeThreadOverlayContext(context), [context]);
+
+  const activeMemoryDialogProposal = useMemo(() => {
+    if (memoryDialogSession.requestedProposalId) {
+      const explicit = summary.pendingMemoryProposals.find(
+        (proposal) => proposal.id === memoryDialogSession.requestedProposalId,
+      );
+      if (explicit) return explicit;
+    }
+    return pickAutoOpenMemoryProposal(
+      summary.pendingMemoryProposals,
+      memoryDialogSession.dismissedIds,
+    );
+  }, [
+    memoryDialogSession.dismissedIds,
+    memoryDialogSession.requestedProposalId,
+    summary.pendingMemoryProposals,
+  ]);
 
   const overlayLinkedTasks = useMemo(() => {
     const existingThreadIds = new Set<string>();
@@ -1731,19 +1772,42 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     t,
   ]);
 
-  const handleResolveMemory = async (proposal: MemoryProposal, decision: "accept" | "reject") => {
+  const handleResolveMemory = async (
+    proposal: MemoryProposal,
+    input: ResolveMemoryProposalRequest,
+  ) => {
     setBusyMemoryId(proposal.id);
+    setMemoryDialogError(null);
     try {
-      if (proposal.botId) {
-        await api.resolveBotMemoryProposal(proposal.botId, proposal.id, { decision });
+      if (shouldUseGlobalProposalResolve(proposal)) {
+        await api.resolveGlobalMemoryProposal(proposal.id, input);
       } else {
-        await api.resolveGlobalMemoryProposal(proposal.id, { decision });
+        await api.resolveBotMemoryProposal(proposal.botId, proposal.id, input);
       }
+      clearRequestedMemoryProposalDialog(proposal.id);
       bumpBotvisEventVersion();
       await refresh();
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title:
+            input.decision === "reject"
+              ? t("Memory not saved", "已选择不保存记忆")
+              : t("Memory saved", "记忆已保存"),
+        }),
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : t("Failed to resolve memory proposal", "保存记忆失败");
+      setMemoryDialogError(message);
     } finally {
       setBusyMemoryId(null);
     }
+  };
+
+  const handleDismissMemoryDialog = (proposal: MemoryProposal) => {
+    markMemoryProposalDismissedInSession(proposal.id);
+    setMemoryDialogError(null);
   };
 
   const handleResolveQuickCommand = async (
@@ -1837,64 +1901,16 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     (effectiveBotId ? botsById.get(effectiveBotId)?.name : undefined) ??
     t("Bot", "Bot");
 
-  if (
-    !props.isBotMode &&
-    !hasProjectThreadOverlayContent(context) &&
-    overlayLinkedTasks.length === 0
-  ) {
+  if (props.isBotMode) {
+    if (summary.pendingMemoryProposals.length === 0) {
+      return null;
+    }
+  } else if (!hasProjectThreadOverlayContent(context) && overlayLinkedTasks.length === 0) {
     return null;
   }
 
   return (
     <div className="mb-2 space-y-2" data-botvis-thread-composer-overlay="">
-      {props.isBotMode ? (
-        <div className="space-y-2" data-botvis-bot-composer-quick-actions="">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <button
-              type="button"
-              aria-expanded={systemOnboardingOpen}
-              onClick={() =>
-                setSystemOnboardingOpenKey((current) =>
-                  current === rawThreadId ? null : rawThreadId,
-                )
-              }
-              data-botvis-quick-entry="build-managed-system"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 font-medium transition-colors ${
-                systemOnboardingOpen
-                  ? "border-primary/45 bg-primary/8 text-foreground"
-                  : "border-border/70 bg-card/70 text-muted-foreground hover:border-primary/40 hover:text-foreground"
-              }`}
-            >
-              <ServerIcon className="size-3 text-primary" />
-              <span>{t("Build Managed System", "搭建托管业务系统")}</span>
-            </button>
-          </div>
-          {systemOnboardingOpen ? (
-            <BotSystemOnboardingCard
-              onClose={() => setSystemOnboardingOpenKey(null)}
-              onSelectManagedSystem={() => {
-                setSystemOnboardingOpenKey(null);
-                props.onSendPrompt(
-                  t(
-                    "I want to build a Botvis Managed System (Golden Stack, botvis_app_create). Please use an interactive form (botvis_ask_form) to ask me about the system name, core use case, and key modules.",
-                    "我想搭建一个「Botvis 托管业务系统（黄金栈，botvis_app_create）」。请用交互表单（botvis_ask_form）向我提问，帮我确认系统名称、核心业务场景和主要功能模块。",
-                  ),
-                );
-              }}
-              onSelectOneOffScript={() => {
-                setSystemOnboardingOpenKey(null);
-                props.onSendPrompt(
-                  t(
-                    "I want to build a one-off script / lightweight prototype (no managed hosting or cross-Bot MCP needed). Please use an interactive form (botvis_ask_form) to ask me about my goal, inputs/outputs, and how I want to run it.",
-                    "我想做一个「一次性脚本 / 轻量原型」（无需后台托管与跨 Bot MCP）。请用交互表单（botvis_ask_form）向我提问，帮我明确目标、输入输出和运行方式。",
-                  ),
-                );
-              }}
-            />
-          ) : null}
-        </div>
-      ) : null}
-
       {!props.isBotMode ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-xs"
@@ -1976,8 +1992,35 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
       <MemoryProposalsInlineBar
         proposals={summary.pendingMemoryProposals}
         busyId={busyMemoryId}
-        onResolve={(proposal, decision) => void handleResolveMemory(proposal, decision)}
+        onOpenDialog={(proposal) => {
+          setMemoryDialogError(null);
+          requestOpenMemoryProposalDialog(proposal.id);
+        }}
+        onResolve={(proposal, input) => void handleResolveMemory(proposal, input)}
       />
+
+      {activeMemoryDialogProposal ? (
+        <MemoryProposalDialog
+          key={activeMemoryDialogProposal.id}
+          open
+          proposal={activeMemoryDialogProposal}
+          pendingCount={summary.pendingMemoryProposals.length}
+          botName={
+            activeMemoryDialogProposal.botId && activeMemoryDialogProposal.botId !== "global"
+              ? (botsById.get(activeMemoryDialogProposal.botId)?.name ?? effectiveBotName)
+              : null
+          }
+          projects={snapshot.projects}
+          defaultProjectId={context?.project?.id ?? rawProjectId}
+          submitting={busyMemoryId === activeMemoryDialogProposal.id}
+          error={memoryDialogError}
+          onDismiss={() => handleDismissMemoryDialog(activeMemoryDialogProposal)}
+          onSave={(input) => void handleResolveMemory(activeMemoryDialogProposal, input)}
+          onReject={() =>
+            void handleResolveMemory(activeMemoryDialogProposal, { decision: "reject" })
+          }
+        />
+      ) : null}
 
       {!props.isBotMode && summary.pendingQuickCommandProposals.length > 0 ? (
         <div className="space-y-2">
@@ -2078,6 +2121,11 @@ function useFooterDetails(props: ThreadFooterProps) {
     return directProposal;
   }, [directProposal, quickCommandProposalsList, targetQuickCommandProposalId]);
 
+  const messageMemoryProposals = useMemo(
+    () => resolveMessageMemoryProposals(enrichment?.memoryProposalIds, context.memoryProposals),
+    [context.memoryProposals, enrichment?.memoryProposalIds],
+  );
+
   const targetActionMessageId = useBotAction
     ? legacyFallback.messageId
     : (enrichment?.messageId ?? rawMessageId);
@@ -2088,7 +2136,8 @@ function useFooterDetails(props: ThreadFooterProps) {
     formCard !== null ||
     systemReleaseCard !== null ||
     quickCommandProposal !== null ||
-    projectAction !== null;
+    projectAction !== null ||
+    messageMemoryProposals.length > 0;
   if (!hasDetails && !enrichment?.dispatchedTaskIds?.length) return null;
   return {
     enrichment,
@@ -2099,6 +2148,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     systemReleaseCard,
     quickCommandProposal,
     projectAction,
+    messageMemoryProposals,
     targetActionMessageId,
     hasDetails,
     threadTitle: projection?.thread.title?.trim(),
@@ -2123,6 +2173,7 @@ function ThreadMessageFooterView(
     systemReleaseCard,
     quickCommandProposal,
     projectAction,
+    messageMemoryProposals,
     targetActionMessageId,
     hasDetails,
     threadTitle,
@@ -2501,6 +2552,122 @@ function ThreadMessageFooterView(
             })
           }
         />
+      ) : null}
+
+      {messageMemoryProposals.length > 0 ? (
+        <div className="space-y-2">
+          {messageMemoryProposals.map((proposal) => {
+            if (proposal.status === "rejected") {
+              return (
+                <div
+                  key={proposal.id}
+                  data-botvis-message-memory-proposal={proposal.id}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground"
+                >
+                  <BrainIcon className="size-3.5 shrink-0" />
+                  <span>{t("Memory not saved", "已选择不保存记忆")}</span>
+                </div>
+              );
+            }
+            if (proposal.status === "accepted" || proposal.status === "edited") {
+              return (
+                <div
+                  key={proposal.id}
+                  data-botvis-message-memory-proposal={proposal.id}
+                  className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-1.5 text-xs text-emerald-700 dark:text-emerald-300"
+                >
+                  <CheckIcon className="size-3.5 shrink-0" />
+                  <span className="font-medium">
+                    {t("Saved to long-term memory", "已保存为长期记忆")}
+                  </span>
+                  <Badge variant="outline" size="sm">
+                    {getProposalScopeLabel(proposal.targetScope, t)}
+                  </Badge>
+                  <span className="truncate text-[11px] opacity-85">
+                    {proposal.proposedSummary ?? proposal.proposedContent}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                key={proposal.id}
+                data-botvis-message-memory-proposal={proposal.id}
+                className="mt-2.5 space-y-2 workspace-card p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    <BrainIcon className="size-3.5 shrink-0 text-primary" />
+                    <span>{t("Save to long-term memory?", "建议保存为长期记忆")}</span>
+                  </div>
+                  <Badge variant="outline" size="sm">
+                    {getProposalScopeLabel(proposal.targetScope, t)}
+                  </Badge>
+                </div>
+                <p className="line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
+                  {proposal.proposedContent}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    disabled={busyAction}
+                    onClick={() => requestOpenMemoryProposalDialog(proposal.id)}
+                  >
+                    <CheckIcon className="size-3" />
+                    {t("Review & Save", "打开保存表单")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busyAction}
+                    onClick={() => {
+                      setBusyAction(true);
+                      const req = shouldUseGlobalProposalResolve(proposal)
+                        ? api.resolveGlobalMemoryProposal(proposal.id, { decision: "accept" })
+                        : api.resolveBotMemoryProposal(proposal.botId, proposal.id, {
+                            decision: "accept",
+                          });
+                      void req
+                        .then(() => {
+                          bumpBotvisEventVersion();
+                          return refresh();
+                        })
+                        .finally(() => setBusyAction(false));
+                    }}
+                  >
+                    {t("Save", "直接保存")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={busyAction}
+                    onClick={() => {
+                      setBusyAction(true);
+                      const req = shouldUseGlobalProposalResolve(proposal)
+                        ? api.resolveGlobalMemoryProposal(proposal.id, { decision: "reject" })
+                        : api.resolveBotMemoryProposal(proposal.botId, proposal.id, {
+                            decision: "reject",
+                          });
+                      void req
+                        .then(() => {
+                          bumpBotvisEventVersion();
+                          return refresh();
+                        })
+                        .finally(() => setBusyAction(false));
+                    }}
+                  >
+                    <XIcon className="size-3" />
+                    {t("Don't save", "不保存")}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
       {projectAction ? (

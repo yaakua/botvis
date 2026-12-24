@@ -2072,6 +2072,8 @@ function ScheduledTaskEditorForm({
     const isMultiAccountAutoEntry =
       matchedEntry !== undefined &&
       isAutoSwitchableDriver(matchedEntry.driverKind) &&
+      matchedEntry.relayProvider === undefined &&
+      matchedEntry.isCustomEndpoint !== true &&
       instanceEntries.filter(
         (candidate) => modelPickerGroupKey(candidate) === modelPickerGroupKey(matchedEntry),
       ).length > 1;

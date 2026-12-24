@@ -36,6 +36,7 @@ import "~/index.css";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { ChangedFilesCard } from "./ChangedFilesTree";
+import { ComposerSurface } from "./ComposerSurface";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
@@ -231,6 +232,46 @@ const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
 describe("MessagesTimeline work rows", () => {
+  it("shows a paging control for live work without a completed turn fold", async () => {
+    const props = baseProps();
+    const container = document.createElement("div");
+    container.style.cssText = "height: 400px; width: 800px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        isWorking
+        timelineEntries={[message("Active task", {}, "request")]}
+        workHistoryRows={[{ sourceItemId: "work-1", item: { deferredWork: { itemCount: 100 } } }]}
+      />,
+      { container },
+    );
+    await expect.element(screen.getByRole("button", { name: /Load more.*99/ })).toBeVisible();
+  });
+
+  it("removes the compositor filter under pressure and restores it after recovery", async () => {
+    const root = document.documentElement;
+    const previous = root.dataset.memoryPressure;
+    onTestFinished(() => {
+      if (previous === undefined) delete root.dataset.memoryPressure;
+      else root.dataset.memoryPressure = previous;
+    });
+    await using screen = await render(
+      <ComposerSurface.Shell>
+        <ComposerSurface.Host>Input</ComposerSurface.Host>
+      </ComposerSurface.Shell>,
+    );
+    const shell = screen.getByText("Input").element().closest('[data-slot="composer-shell"]')!;
+    const filter = () => getComputedStyle(shell, "::before").backdropFilter;
+    root.dataset.memoryPressure = "normal";
+    expect(filter()).toContain("blur(");
+    root.dataset.memoryPressure = "low";
+    expect(filter()).toBe("none");
+    root.dataset.memoryPressure = "critical";
+    expect(filter()).toBe("none");
+    root.dataset.memoryPressure = "normal";
+    expect(filter()).toContain("blur(");
+  });
+
   it("keeps a tall HTML preview in place when its last accordion opens at the bottom", async () => {
     const props = baseProps();
     const html = injectHtmlRenderBootstrap(`<div style="height:1400px">Earlier preview content</div>

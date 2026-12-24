@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { dataToolNames } from "./dataHubTools.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -423,7 +424,7 @@ const DOMAIN_CLASSIFICATION_RULES: ReadonlyArray<{
   {
     domain: "social_content",
     namePattern:
-      /(?:^|[-_.])(tikhub|tiktok|xiaohongshu|xhs|douyin|instagram|twitter|wechat|pah|asset[-_]?hub|social|blogger|wecom)(?:$|[-_.])|小红书|抖音|社媒|资产库|内容包/i,
+      /(?:^|[-_.])(tikhub|tiktok|xiaohongshu|xhs|douyin|instagram|twitter|wechat|pah|asset[-_]?hub|social|blogger|wecom)(?:$|[-_.])|小红书|抖音|社媒|资产库|数据中心|内容包/i,
     contentPattern:
       /\b(xiaohongshu|tiktok|instagram|douyin|hashtag|content_package|publish_platform|social_account|botvis_asset_hub)\b/i,
   },
@@ -1840,15 +1841,15 @@ export function buildMcpConnectorsInventory(
     });
   }
 
-  // 3. Official Built-in Local Asset Hub MCP
+  // 3. Official Built-in Local Data Hub MCP
   officialConnectors.push({
     id: "official:local-asset-hub",
     name: "botvis-asset-hub",
-    titleEn: "Local Asset Hub MCP",
-    titleZh: "本地资产库 MCP",
+    titleEn: "Local Data Hub MCP",
+    titleZh: "本地数据中心 MCP",
     descriptionEn:
-      "Local PAH-compatible media & content-package repository with search, storage, and publish logs.",
-    descriptionZh: "本地音视频素材与内容包资产库，提供检索、入库、打包与发布记录工具。",
+      "Manage files, content packages and business tables, including cross-space queries and migration.",
+    descriptionZh: "本地音视频素材与内容包管理，支持业务表、跨库查询和迁移。",
     category: "platform",
     domain: "social_content",
     domains: ["social_content"],
@@ -1856,11 +1857,12 @@ export function buildMcpConnectorsInventory(
     providerLabel: "Botvis Official",
     transport: "builtin",
     status: assetHubEnabled ? "ready" : "disabled",
-    statusReason: assetHubEnabled ? null : "Local Asset Hub is currently disabled",
+    statusReason: assetHubEnabled ? null : "Local Data Hub is currently disabled",
     endpointOrCommand: assetHubEnabled
       ? assetHubStatus.localApiUrl || `http://127.0.0.1:${assetHubStatus.apiPort}`
       : "builtin://botvis/asset-hub",
     toolNames: [
+      ...dataToolNames,
       "botvis_asset_hub_list_projects",
       "botvis_asset_hub_upsert_project",
       "botvis_asset_hub_save_asset",
@@ -1905,8 +1907,8 @@ export function buildMcpConnectorsInventory(
     titleEn: "Feishu Bitable / Doc Sync",
     titleZh: "飞书多维表格 / 云文档同步",
     descriptionEn:
-      "Sync Asset Hub images, videos, and copy directly to Feishu Bitable or Cloud Docs.",
-    descriptionZh: "通过飞书 Open API 将资产中心的图片、视频与文案同步写入飞书多维表格或云文档。",
+      "Sync Data Hub images, videos, and copy directly to Feishu Bitable or Cloud Docs.",
+    descriptionZh: "通过飞书 Open API 将数据中心的图片、视频与文案同步写入飞书多维表格或云文档。",
     category: "platform",
     domain: "docs_collab",
     domains: ["docs_collab"],

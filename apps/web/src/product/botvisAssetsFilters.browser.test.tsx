@@ -8,10 +8,12 @@ import "~/index.css";
 import { render } from "../../test/render";
 
 const mockListAssets = vi.fn();
+const mockFetchMediaBlob = vi.fn();
 const mockApi = {
   listAssets: mockListAssets,
   getAssetHubStatus: vi.fn().mockResolvedValue({ stagingRetentionDays: 14 }),
-  assetContentUrl: (id: string) => `/api/assets/${id}/content`,
+  assetContentUrl: (id: string) => `/api/extensions/botvis.core/assets/${id}/content`,
+  fetchMediaBlob: mockFetchMediaBlob,
   updateAsset: vi.fn(),
   deleteAsset: vi.fn(),
   saveAssetToPermanent: vi.fn(),
@@ -329,5 +331,107 @@ describe("BotvisAssetsContent filter controls", () => {
     await userEvent.click(dialog.getByRole("button", { name: /音子 AI 助手/ }));
     await expect.element(page.elementLocator(botTrigger!)).toHaveTextContent("音子 AI 助手");
     await expect.element(page.elementLocator(convTrigger!)).toHaveTextContent("全部会话");
+  });
+
+  it("falls back to authenticated fetch blob preview when direct media load fails and hints first video frame", async () => {
+    const svgBlob = new Blob(
+      [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#2563eb"/><text x="20" y="96" fill="#fff" font-size="22">Preview OK</text></svg>`,
+      ],
+      { type: "image/svg+xml" },
+    );
+    mockFetchMediaBlob.mockReset();
+    mockFetchMediaBlob.mockResolvedValue(svgBlob);
+
+    mockListAssets.mockReset();
+    mockListAssets.mockResolvedValue([
+      {
+        id: "asset-img-preview",
+        title: "qa_contact_sheet.png",
+        kind: "image",
+        status: "draft",
+        lifecycle: "staging",
+        expiresAt: "2027-01-07T00:00:00Z",
+        savedAt: null,
+        hubAssetId: null,
+        mimeType: "image/png",
+        botId: "bot-video",
+        conversationId: "conv-1",
+        messageId: "msg-1",
+        runId: null,
+        parentAssetId: null,
+        capabilityCode: null,
+        modelCode: null,
+        sourceUrl: null,
+        localPath: "/tmp/qa_contact_sheet.png",
+        relativePath: "staging/asset-img-preview.png",
+        byteSize: 1_048_576,
+        sha256: null,
+        previewText: null,
+        contentText: null,
+        tags: [],
+        metadata: {},
+        feishuSync: { status: "idle" },
+        createdAt: "2026-12-24T06:13:00Z",
+        updatedAt: "2026-12-24T06:13:00Z",
+      },
+      {
+        id: "asset-vid-preview",
+        title: "botvis_memory_bilibili_4k_zh.mp4",
+        kind: "video",
+        status: "draft",
+        lifecycle: "staging",
+        expiresAt: "2027-01-07T00:00:00Z",
+        savedAt: null,
+        hubAssetId: null,
+        mimeType: "video/mp4",
+        botId: "bot-video",
+        conversationId: "conv-1",
+        messageId: "msg-2",
+        runId: null,
+        parentAssetId: null,
+        capabilityCode: null,
+        modelCode: null,
+        sourceUrl: null,
+        localPath: "/tmp/botvis_memory_bilibili_4k_zh.mp4",
+        relativePath: "staging/asset-vid-preview.mp4",
+        byteSize: 35_500_000,
+        sha256: null,
+        previewText: null,
+        contentText: null,
+        tags: [],
+        metadata: {},
+        feishuSync: { status: "idle" },
+        createdAt: "2026-12-24T06:13:00Z",
+        updatedAt: "2026-12-24T06:13:00Z",
+      },
+    ]);
+
+    await using screen = await render(
+      <GTProvider locale="zh" translations={{}}>
+        <div className="min-h-screen bg-background p-4">
+          <BotvisAssetsContent bots={SAMPLE_BOTS} conversations={SAMPLE_CONVERSATIONS} />
+        </div>
+      </GTProvider>,
+      { router: "/botvis/assets" },
+    );
+
+    await vi.waitFor(() => {
+      const img = screen.container.querySelector<HTMLImageElement>(
+        'img[alt="qa_contact_sheet.png"]',
+      );
+      expect(img).not.toBeNull();
+      expect(img!.src.startsWith("blob:")).toBe(true);
+      expect(img!.complete && img!.naturalWidth > 0).toBe(true);
+    });
+    expect(mockFetchMediaBlob).toHaveBeenCalledWith(
+      "/api/extensions/botvis.core/assets/asset-img-preview/content",
+      expect.any(AbortSignal),
+    );
+
+    const video = screen.container.querySelector<HTMLVideoElement>("video");
+    expect(video).not.toBeNull();
+    expect(video!.playsInline).toBe(true);
+    expect(video!.getAttribute("src")).toContain("#t=0.001");
   });
 });

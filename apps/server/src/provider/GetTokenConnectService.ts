@@ -1,6 +1,15 @@
 import * as NodeOS from "node:os";
 import {
   GetTokenConnectError,
+  GETTOKEN_GATEWAYS,
+  getTokenGateway,
+  type GetTokenBalance,
+  type GetTokenBalanceInput,
+  type GetTokenChannelStats,
+  type GetTokenChannelStatsBin,
+  type GetTokenChannelStatsInput,
+  type GetTokenChannelStatsItem,
+  type GetTokenGateway,
   NonNegativeInt,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -24,7 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type * as ServerSettingsService from "../serverSettings.ts";
 import {
   formatRelayBaseModelName,
@@ -38,6 +47,10 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const FLOW_TTL_MS = 15 * 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const INSTANCE_ID_MAX_CHARS = 64;
+const CHANNEL_STATS_CACHE_TTL_MS = 30_000;
+const CHANNEL_STATS_EXPECTED_WINDOW_SECONDS = 1_800;
+const CHANNEL_STATS_EXPECTED_BUCKET_SECONDS = 60;
+const CHANNEL_STATS_EXPECTED_BIN_COUNT = 30;
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -69,6 +82,19 @@ interface ActiveGetTokenConnectFlow {
 export interface GetTokenConnectFlowStore {
   readonly flows: Map<string, ActiveGetTokenConnectFlow>;
 }
+
+export interface GetTokenChannelStatsCache {
+  readonly entries: Map<
+    string,
+    { readonly fetchedAtMs: number; readonly data: GetTokenChannelStats }
+  >;
+}
+
+export function createGetTokenChannelStatsCache(): GetTokenChannelStatsCache {
+  return { entries: new Map() };
+}
+
+const defaultChannelStatsCache = createGetTokenChannelStatsCache();
 
 export interface ImportGetTokenProvidersDeps {
   readonly serverSettings: Pick<
@@ -182,6 +208,265 @@ const executeJsonRequest = Effect.fn("GetTokenConnect.executeJsonRequest")(funct
 
   const payload = yield* response.json.pipe(Effect.orElseSucceed(() => undefined));
   return { status: response.status, payload };
+});
+
+function parseBalance(payload: unknown): GetTokenBalance | null {
+  const data = unwrapApiData(payload);
+  if (!data || data.unit !== "USD") return null;
+  const remaining = data.balance ?? data.remaining;
+  if (typeof remaining !== "number" || !Number.isFinite(remaining)) return null;
+  const extra = nonEmptyString(data.extra);
+  const kind =
+    data.balance !== undefined || extra?.startsWith("Wallet balance:")
+      ? "wallet"
+      : data.planName
+        ? "subscription"
+        : extra?.startsWith("API key quota:")
+          ? "key"
+          : "remaining";
+  return { kind, remaining };
+}
+
+const resolveGetTokenInstanceAuth = Effect.fn("GetTokenConnect.resolveInstanceAuth")(function* (
+  instanceId: ProviderInstanceId,
+  serverSettings: Pick<ImportGetTokenProvidersDeps["serverSettings"], "getSettings">,
+): Effect.fn.Return<
+  { readonly gateway: GetTokenGateway; readonly credential: string } | null,
+  ServerSettingsError
+> {
+  const instance = (yield* serverSettings.getSettings).providerInstances[instanceId];
+  if (!instance || instance.enabled === false || instance.removed || !isRecord(instance.config)) {
+    return null;
+  }
+  const gateway = getTokenGateway(instance.config.apiBaseUrl);
+  if (!gateway) return null;
+  const variables = instance.environment;
+  const read = (name: string) =>
+    nonEmptyString(variables?.find((item) => item.name === name)?.value);
+  const credential =
+    instance.driver === CODEX_DRIVER
+      ? read("OPENAI_API_KEY")
+      : instance.driver === CLAUDE_DRIVER
+        ? (read("ANTHROPIC_AUTH_TOKEN") ?? read("ANTHROPIC_API_KEY"))
+        : undefined;
+  if (!credential) return null;
+  return { gateway, credential };
+});
+
+function nonNegativeSafeInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+    return value;
+  }
+  return undefined;
+}
+
+function nonNegativeFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseChannelStatsBin(value: unknown): GetTokenChannelStatsBin | null {
+  if (!isRecord(value)) return null;
+  const success = nonNegativeSafeInt(value.success);
+  const failure = nonNegativeSafeInt(value.failure);
+  if (success === undefined || failure === undefined) return null;
+  if (!Number.isSafeInteger(success + failure)) return null;
+  const ttftMsSum = nonNegativeFiniteNumber(value.ttft_ms_sum);
+  const ttftSamples = nonNegativeSafeInt(value.ttft_samples);
+  return {
+    success: NonNegativeInt.make(success),
+    failure: NonNegativeInt.make(failure),
+    ...(ttftMsSum !== undefined ? { ttftMsSum } : {}),
+    ...(ttftSamples !== undefined ? { ttftSamples: NonNegativeInt.make(ttftSamples) } : {}),
+  };
+}
+
+function parseChannelStatsItem(value: unknown): GetTokenChannelStatsItem | null {
+  if (!isRecord(value)) return null;
+  const model = nonEmptyString(value.model);
+  const routeKey = nonEmptyString(value.route_key);
+  const routedModel = nonEmptyString(value.routed_model);
+  if (!model || !routeKey || !routedModel) return null;
+  if (!Array.isArray(value.bins) || value.bins.length !== CHANNEL_STATS_EXPECTED_BIN_COUNT) {
+    return null;
+  }
+  const bins: GetTokenChannelStatsBin[] = [];
+  let sumSuccess = 0;
+  let sumFailure = 0;
+  for (const rawBin of value.bins) {
+    const parsedBin = parseChannelStatsBin(rawBin);
+    if (!parsedBin) return null;
+    bins.push(parsedBin);
+    sumSuccess += parsedBin.success;
+    sumFailure += parsedBin.failure;
+  }
+  const success = nonNegativeSafeInt(value.success) ?? sumSuccess;
+  const failure = nonNegativeSafeInt(value.failure) ?? sumFailure;
+  const successRate =
+    value.success_rate === null
+      ? null
+      : typeof value.success_rate === "number" &&
+          Number.isFinite(value.success_rate) &&
+          value.success_rate >= 0 &&
+          value.success_rate <= 1
+        ? value.success_rate
+        : null;
+  const hasAvgTtft = "avg_ttft_ms" in value;
+  const avgTtftMs = hasAvgTtft
+    ? value.avg_ttft_ms === null
+      ? null
+      : (nonNegativeFiniteNumber(value.avg_ttft_ms) ?? null)
+    : undefined;
+  const ttftSamples = nonNegativeSafeInt(value.ttft_samples);
+  const hasAvgDuration = "avg_duration_ms" in value;
+  const avgDurationMs = hasAvgDuration
+    ? value.avg_duration_ms === null
+      ? null
+      : (nonNegativeFiniteNumber(value.avg_duration_ms) ?? null)
+    : undefined;
+  const durationSamples = nonNegativeSafeInt(value.duration_samples);
+
+  return {
+    model,
+    routeKey,
+    routedModel,
+    attribution: nonEmptyString(value.attribution) ?? "partial",
+    bins,
+    success: NonNegativeInt.make(success),
+    failure: NonNegativeInt.make(failure),
+    successRate,
+    ...(hasAvgTtft ? { avgTtftMs: avgTtftMs ?? null } : {}),
+    ...(ttftSamples !== undefined ? { ttftSamples: NonNegativeInt.make(ttftSamples) } : {}),
+    ...(hasAvgDuration ? { avgDurationMs: avgDurationMs ?? null } : {}),
+    ...(durationSamples !== undefined
+      ? { durationSamples: NonNegativeInt.make(durationSamples) }
+      : {}),
+  };
+}
+
+function parseChannelStats(payload: unknown): GetTokenChannelStats | null {
+  if (!isRecord(payload) || payload.code !== 0) return null;
+  const data = unwrapApiData(payload);
+  if (!data) return null;
+  const generatedAt = nonEmptyString(data.generated_at);
+  const windowStart = nonEmptyString(data.window_start);
+  const windowEnd = nonEmptyString(data.window_end) ?? generatedAt;
+  if (
+    !generatedAt ||
+    !windowStart ||
+    !windowEnd ||
+    !Number.isFinite(Date.parse(generatedAt)) ||
+    !Number.isFinite(Date.parse(windowStart)) ||
+    !Number.isFinite(Date.parse(windowEnd))
+  ) {
+    return null;
+  }
+  const windowSeconds = nonNegativeSafeInt(data.window_seconds);
+  const bucketSeconds = nonNegativeSafeInt(data.bucket_seconds);
+  if (
+    windowSeconds !== CHANNEL_STATS_EXPECTED_WINDOW_SECONDS ||
+    bucketSeconds !== CHANNEL_STATS_EXPECTED_BUCKET_SECONDS ||
+    !Array.isArray(data.items)
+  ) {
+    return null;
+  }
+  const items: GetTokenChannelStatsItem[] = [];
+  for (const rawItem of data.items) {
+    const parsedItem = parseChannelStatsItem(rawItem);
+    if (!parsedItem) return null;
+    items.push(parsedItem);
+  }
+  const maxAgeSeconds = nonNegativeSafeInt(data.max_age_seconds);
+  const refreshIntervalSeconds = nonNegativeSafeInt(data.refresh_interval_seconds);
+  return {
+    generatedAt,
+    windowStart,
+    windowEnd,
+    windowSeconds: NonNegativeInt.make(windowSeconds),
+    bucketSeconds: NonNegativeInt.make(bucketSeconds),
+    ...(maxAgeSeconds !== undefined ? { maxAgeSeconds: NonNegativeInt.make(maxAgeSeconds) } : {}),
+    ...(refreshIntervalSeconds !== undefined
+      ? { refreshIntervalSeconds: NonNegativeInt.make(refreshIntervalSeconds) }
+      : {}),
+    source: nonEmptyString(data.source) ?? "channel_monitor",
+    ...(typeof data.cache_refreshed === "boolean" ? { cacheRefreshed: data.cache_refreshed } : {}),
+    items,
+  };
+}
+
+function channelStatsCacheKey(gateway: GetTokenGateway, credential: string): string {
+  return `${gateway}\0${credential}`;
+}
+
+export const getTokenBalance = Effect.fn("GetTokenConnect.balance")(function* (
+  { instanceId }: GetTokenBalanceInput,
+  serverSettings: Pick<ImportGetTokenProvidersDeps["serverSettings"], "getSettings">,
+) {
+  const auth = yield* resolveGetTokenInstanceAuth(instanceId, serverSettings);
+  if (!auth) return null;
+
+  const request = HttpClientRequest.get(`${GETTOKEN_GATEWAYS[auth.gateway]}/v1/user/balance`).pipe(
+    HttpClientRequest.bearerToken(auth.credential),
+  );
+  return yield* executeJsonRequest(request, "GetToken balance unavailable").pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+    Effect.timeout(Duration.seconds(6)),
+    Effect.map(({ status, payload }) => (status === 200 ? parseBalance(payload) : null)),
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+export const getTokenChannelStats = Effect.fn("GetTokenConnect.channelStats")(function* (
+  { instanceId, forceRefresh }: GetTokenChannelStatsInput,
+  serverSettings: Pick<ImportGetTokenProvidersDeps["serverSettings"], "getSettings">,
+  options?: { readonly cache?: GetTokenChannelStatsCache },
+) {
+  const auth = yield* resolveGetTokenInstanceAuth(instanceId, serverSettings);
+  if (!auth) return null;
+
+  const cache = options?.cache ?? defaultChannelStatsCache;
+  const cacheKey = channelStatsCacheKey(auth.gateway, auth.credential);
+  const nowMs = yield* Clock.currentTimeMillis;
+
+  if (forceRefresh !== true) {
+    const cached = cache.entries.get(cacheKey);
+    if (cached && nowMs - cached.fetchedAtMs < CHANNEL_STATS_CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
+  const query =
+    forceRefresh === true
+      ? "window_minutes=30&source=channel_monitor&force_refresh=true"
+      : "window_minutes=30&source=channel_monitor";
+  let request = HttpClientRequest.get(
+    `${GETTOKEN_GATEWAYS[auth.gateway]}/v1/model-channels/stats?${query}`,
+  ).pipe(
+    HttpClientRequest.setHeader("accept", "application/json"),
+    HttpClientRequest.bearerToken(auth.credential),
+  );
+  if (forceRefresh === true) {
+    request = HttpClientRequest.setHeader(request, "cache-control", "no-cache, no-store");
+  }
+
+  const fetched = yield* executeJsonRequest(request, "GetToken channel stats unavailable").pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+    Effect.timeout(Duration.seconds(12)),
+    Effect.map(({ status, payload }) => (status === 200 ? parseChannelStats(payload) : null)),
+    Effect.orElseSucceed(() => null),
+  );
+
+  if (!fetched) return null;
+
+  const completedMs = yield* Clock.currentTimeMillis;
+  const existing = cache.entries.get(cacheKey);
+  if (existing && Date.parse(fetched.generatedAt) < Date.parse(existing.data.generatedAt)) {
+    return existing.data;
+  }
+  cache.entries.set(cacheKey, { fetchedAtMs: completedMs, data: fetched });
+  return fetched;
 });
 
 function pruneExpiredFlows(store: GetTokenConnectFlowStore, nowMs: number) {

@@ -1539,6 +1539,23 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:import-codex-accounts",
       tag: WS_METHODS.providerImportCodexAccounts,
     }),
+    getTokenBalance: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-balance",
+      tag: WS_METHODS.providerGetTokenBalance,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.instanceId]),
+      },
+    }),
+    getTokenChannelStats: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:gettoken-channel-stats",
+      tag: WS_METHODS.providerGetTokenChannelStats,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.instanceId, input.forceRefresh === true]),
+      },
+    }),
     startGetTokenConnect: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider:gettoken-connect-start",
       tag: WS_METHODS.providerGetTokenConnectStart,

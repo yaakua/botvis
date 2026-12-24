@@ -375,7 +375,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
     },
     {
       ...BOTVIS_WEB_FEATURE_META.settings[4],
-      label: msg("Asset Hub"),
+      label: msg("Data Hub"),
       icon: FolderArchiveIcon,
       load: () =>
         import("./views/BotvisAssetHubView.tsx").then((module) => ({

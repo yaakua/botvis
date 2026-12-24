@@ -45,7 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import {
-  isAutoSwitchableDriver,
+  isAutoSwitchableProviderInstance,
   selectAutoSwitchSiblingAccount,
 } from "@t3tools/shared/providerAccountSwitch";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
@@ -846,7 +846,7 @@ const make = Effect.gen(function* () {
       projectId: ProjectId,
     ): ModelSelection | null => {
       const current = providers.find((entry) => entry.instanceId === selection.instanceId);
-      if (!current || !isAutoSwitchableDriver(current.driver)) return null;
+      if (!current || !isAutoSwitchableProviderInstance(current, currentSettings)) return null;
       if (exhaustedUsageWindow(current, nowMs, selection.model) === undefined) return null;
       const sibling = selectAutoSwitchSiblingAccount({
         currentInstanceId: selection.instanceId,

@@ -1,7 +1,9 @@
 import { ProviderSignInTimelineRow } from "./ProviderSignInTimelineRow";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
-import { threadEnvironment } from "../../state/threads";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { findFleetBatchTimelineRowIndex, subscribeLocateFleetBatch } from "./fleetLocate";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
@@ -365,6 +367,10 @@ interface MessagesTimelineProps {
   /** Composer space to center the empty state against; held steady through collapse. */
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
+  workHistoryRows?: ReadonlyArray<{
+    sourceItemId: string;
+    item: { deferredWork?: { itemCount: number } | undefined };
+  }>;
   historyControls?: MessagesTimelineHistoryControls | undefined;
   findExpanded?: boolean;
   findQuery?: string;
@@ -472,6 +478,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  workHistoryRows,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -956,6 +963,41 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onAnchorSizeChanged(anchorMessageId, size);
     }
   };
+
+  const handleLocateFleetBatch = useStableCallback((batchId: string) => {
+    if (!citationThreadRef) return;
+    const subagents =
+      appAtomRegistry.get(environmentThreadDetails.threadAtom(citationThreadRef))?.projection
+        .subagents ?? [];
+    const index = findFleetBatchTimelineRowIndex(rows, subagents, batchId);
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (index >= 0) {
+      navigateTimeline();
+      void listRef.current?.scrollToIndex({
+        index,
+        animated: !reducedMotion,
+        viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+      });
+      return;
+    }
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(batchId)
+        : batchId.replace(/"/g, '\\"');
+    const card = timelineViewportElement?.querySelector<HTMLElement>(
+      `[data-fleet-batch-id="${escaped}"]`,
+    );
+    if (card) {
+      navigateTimeline();
+      card.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Fleet Board locate requests to scroll the timeline to the matching parallel fleet card.
+  useEffect(() => {
+    if (!citationThreadRef) return;
+    return subscribeLocateFleetBatch(citationThreadRef, handleLocateFleetBatch);
+  }, [citationThreadRef, handleLocateFleetBatch]);
   const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
     rows,
     anchorMessageId,
@@ -1337,10 +1379,31 @@ const ConversationTimeline = memo(function ConversationTimeline({
         </div>
       </div>
     );
+  // Completed folds have their own loader. Live, interrupted and failed runs may
+  // have no fold, so expose the newest outstanding page alongside older history.
+  const workPage = (() => {
+    if (!workHistoryRows?.some((row) => row.item.deferredWork)) return undefined;
+    const folded = new Set<string>();
+    for (const row of rows) {
+      if (row.kind !== "turn-fold" && row.kind !== "attempt-fold") continue;
+      for (const id of row.deferredWorkItemIds ?? []) folded.add(id);
+    }
+    return workHistoryRows.findLast(
+      (row) => row.item.deferredWork && !folded.has(row.sourceItemId),
+    );
+  })();
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
+      {workPage?.item.deferredWork && citationThreadRef ? (
+        <WorkPageControl
+          key={workPage.sourceItemId}
+          thread={citationThreadRef}
+          anchor={workPage.sourceItemId}
+          count={workPage.item.deferredWork.itemCount - 1}
+        />
+      ) : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );
@@ -1637,6 +1700,44 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
 });
+
+function WorkPageControl({
+  thread,
+  anchor,
+  count,
+}: {
+  thread: NonNullable<ReturnType<typeof parseScopedThreadKey>>;
+  anchor: string;
+  count: number;
+}) {
+  const gt = useGT();
+  const load = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
+  const [state, setState] = useState<"ready" | "loading" | "error">("ready");
+  const loadPage = async () => {
+    setState("loading");
+    const result = await load({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.threadId, workAnchorId: anchor },
+    });
+    setState(result._tag === "Failure" || result.value._tag === "error" ? "error" : "ready");
+  };
+  return (
+    <div className="messages-timeline-row-frame">
+      <button
+        type="button"
+        className="w-full cursor-pointer py-1.5 text-xs text-muted-foreground hover:text-foreground"
+        disabled={state === "loading"}
+        onClick={() => void loadPage()}
+      >
+        {state === "loading"
+          ? gt("Loading work history")
+          : state === "error"
+            ? gt("Couldn't load work. Click to retry.")
+            : gt("Load more ({count})", { count })}
+      </button>
+    </div>
+  );
+}
 
 function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
   const gt = useGT();

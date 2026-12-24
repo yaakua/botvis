@@ -115,8 +115,8 @@ const COMMON_SLOT_PRESETS: ReadonlyArray<CommonCapabilitySlotPreset> = [
   },
   {
     slotKey: "local.asset_hub",
-    labelEn: "Local Asset Hub",
-    labelZh: "本地资产库",
+    labelEn: "Local Data Hub",
+    labelZh: "本地数据中心",
     category: "connector",
     expectedDomain: "social_content",
   },

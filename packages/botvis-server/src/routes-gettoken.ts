@@ -67,7 +67,11 @@ const getTokenConfigureRoute = defineHttpRouteContribution({
           throw new ValidationError("Field 'apiKey' is required");
         }
         const routePreset: GetTokenRoutePreset =
-          body.routePreset === "global" || body.routePreset === "custom" ? body.routePreset : "cn";
+          body.routePreset === "backup" ||
+          body.routePreset === "global" ||
+          body.routePreset === "custom"
+            ? body.routePreset
+            : "cn";
         const baseUrl = resolveGetTokenBaseUrl(routePreset, body.baseUrl);
         const configureCodex = body.configureCodex !== false;
         const configureClaude = body.configureClaude !== false;
@@ -193,7 +197,11 @@ export const BOTVIS_GETTOKEN_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const result = await testGetTokenConnectivity({
         apiKey: body.apiKey,
         routePreset:
-          body.routePreset === "global" || body.routePreset === "custom" ? body.routePreset : "cn",
+          body.routePreset === "backup" ||
+          body.routePreset === "global" ||
+          body.routePreset === "custom"
+            ? body.routePreset
+            : "cn",
         baseUrl: body.baseUrl,
         claudeAuthHeader: body.claudeAuthHeader,
       });

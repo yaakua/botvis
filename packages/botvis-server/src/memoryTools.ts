@@ -35,6 +35,7 @@ export interface BotvisSaveMemoryArgs {
   readonly topics?: ReadonlyArray<string> | undefined;
   readonly memoryId?: string | undefined;
   readonly reason?: string | undefined;
+  readonly requireConfirmation?: boolean | undefined;
 }
 
 export interface BotvisForgetMemoryArgs {
@@ -130,6 +131,15 @@ function assertWritableMemoryOwnership(
   throw new Error("Memories can only be changed from an active Bot or Project chat.");
 }
 
+function proposalSourceKey(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 function normalizeTopics(raw: ReadonlyArray<string> | undefined): string[] | undefined {
   if (!raw) return undefined;
   const cleaned = raw
@@ -188,6 +198,44 @@ export function saveBotvisMemory(
     }
     assertWritableMemoryOwnership(cp, caller, bot, existing, "edit");
     const effectiveUpdateCategory = category ?? existing.category ?? "fact";
+    if (args.requireConfirmation) {
+      const proposalScope = existing.scope === "task" ? "bot" : existing.scope;
+      const proposalSourceRef = `${sourceRef}:update:${proposalSourceKey(`${existing.id}:${normalizedMemoryText(content)}`)}`;
+      try {
+        const proposal = cp.store.governance.createMemoryProposal({
+          botId: bot?.id ?? existing.botId ?? "global",
+          conversationId: caller.conversationId ?? existing.conversationId ?? null,
+          sourceRef: proposalSourceRef,
+          action: "update",
+          targetScope: proposalScope,
+          targetProjectId: existing.projectId,
+          targetMemoryId: existing.id,
+          proposedContent: content,
+          proposedSummary: summary ?? existing.summary ?? content.slice(0, 120),
+          category: effectiveUpdateCategory,
+          reason: args.reason?.trim() || "Suggested memory update awaiting user confirmation.",
+        });
+        cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", {
+          proposal,
+        });
+        return {
+          status: "pending_proposal" as const,
+          scope: proposalScope,
+          proposalId: proposal.id,
+          proposal,
+          message:
+            "Submitted a memory update confirmation popup in this chat. Let the user click Save or Don't save in the dialog without asking them to type a confirmation reply.",
+        };
+      } catch (error) {
+        if (error instanceof PlaintextSecretError) {
+          throw new Error(
+            "Rejected memory content: plaintext secret detected. Save credentials in Botvis Secret Vault via botvis_save_secret instead.",
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    }
     const { mode: updateRecallMode, foldedNote } = resolveBotWriteRecallMode(
       effectiveUpdateCategory,
       existing.recallMode,
@@ -249,74 +297,6 @@ export function saveBotvisMemory(
 
   const effectiveCategory = category ?? inferMemoryCategory(content);
   const normalized = normalizedMemoryText(content);
-
-  // Global memories always require user confirmation via a proposal so models never silently
-  // pollute global rules behind the user's back.
-  if (targetScope === "global") {
-    const activeGlobals = cp.store.governance.listBotMemories({
-      scope: "global",
-      status: "active",
-    });
-    const existingGlobal = activeGlobals.find(
-      (entry) => normalizedMemoryText(entry.content ?? entry.summary ?? "") === normalized,
-    );
-    if (existingGlobal) {
-      return {
-        status: "unchanged" as const,
-        memory: summarizeEntry(cp, existingGlobal),
-      };
-    }
-    const pendingGlobals = cp.store.governance.listMemoryProposals({
-      targetScope: "global",
-      status: "pending",
-    });
-    const existingProposal = pendingGlobals.find(
-      (p) => normalizedMemoryText(p.proposedContent) === normalized,
-    );
-    if (existingProposal) {
-      return {
-        status: "pending_proposal" as const,
-        scope: "global" as const,
-        proposalId: existingProposal.id,
-        message:
-          "A matching global memory proposal is already pending confirmation in Settings -> Memories (or Ontology & Memory).",
-      };
-    }
-    try {
-      const proposal = cp.store.governance.createMemoryProposal({
-        botId: bot?.id ?? "global",
-        conversationId: caller.conversationId,
-        sourceRef,
-        action: "add",
-        targetScope: "global",
-        targetProjectId: null,
-        proposedContent: content,
-        proposedSummary: summary ?? content.slice(0, 120),
-        category: effectiveCategory,
-        reason:
-          args.reason?.trim() ||
-          "Explicit request to share a rule or memory globally across Bots and projects.",
-      });
-      cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", {
-        proposal,
-      });
-      return {
-        status: "pending_proposal" as const,
-        scope: "global" as const,
-        proposalId: proposal.id,
-        message:
-          "Submitted a global memory proposal awaiting user confirmation in Settings -> Memories (or Ontology & Memory). Once accepted, it will be saved under assets/memories/global/ and loaded in every conversation.",
-      };
-    } catch (error) {
-      if (error instanceof PlaintextSecretError) {
-        throw new Error(
-          "Rejected memory content: plaintext secret detected. Save credentials in Botvis Secret Vault via botvis_save_secret instead.",
-          { cause: error },
-        );
-      }
-      throw error;
-    }
-  }
 
   let targetProjectId: string | null = null;
   let targetBotId: string | null = null;
@@ -382,7 +362,10 @@ export function saveBotvisMemory(
   }
 
   const existingActive = cp.store.governance.listBotMemories({
-    botId: targetScope === "project" && shareProject ? undefined : (targetBotId ?? bot?.id),
+    botId:
+      targetScope === "global" || (targetScope === "project" && shareProject)
+        ? undefined
+        : (targetBotId ?? bot?.id),
     scope: targetScope as BotMemoryScope,
     projectId: targetProjectId,
     conversationId: targetConversationId,
@@ -397,6 +380,76 @@ export function saveBotvisMemory(
       status: "unchanged" as const,
       memory: summarizeEntry(cp, duplicate),
     };
+  }
+
+  // Global memories always require user confirmation via a proposal so models never silently
+  // pollute global rules behind the user's back. Callers can also pass requireConfirmation: true
+  // for bot/project/conversation suggestions so the chat pops up a Save / Don't save form dialog.
+  if (targetScope === "global" || args.requireConfirmation) {
+    const proposalBotId = bot?.id ?? "global";
+    const pendingProposals = cp.store.governance.listMemoryProposals({
+      ...(targetScope === "global" ? {} : { botId: proposalBotId }),
+      targetScope,
+      status: "pending",
+    });
+    const existingProposal = pendingProposals.find(
+      (p) =>
+        (targetScope !== "project" || p.targetProjectId === targetProjectId) &&
+        (targetScope !== "conversation" || p.conversationId === targetConversationId) &&
+        normalizedMemoryText(p.proposedContent) === normalized,
+    );
+    if (existingProposal) {
+      return {
+        status: "pending_proposal" as const,
+        scope: targetScope,
+        proposalId: existingProposal.id,
+        proposal: existingProposal,
+        message:
+          targetScope === "global"
+            ? "A matching global memory proposal is already pending confirmation in this chat and in Settings -> Memories (or Ontology & Memory)."
+            : "A matching memory confirmation popup is already pending in this chat. Wait for the user to click Save or Don't save.",
+      };
+    }
+    const proposalSourceRef = `${sourceRef}:${targetScope}:${proposalSourceKey(`${targetProjectId ?? ""}:${normalized}`)}`;
+    try {
+      const proposal = cp.store.governance.createMemoryProposal({
+        botId: proposalBotId,
+        conversationId: targetConversationId ?? caller.conversationId,
+        sourceRef: proposalSourceRef,
+        action: "add",
+        targetScope,
+        targetProjectId,
+        proposedContent: content,
+        proposedSummary: summary ?? content.slice(0, 120),
+        category: effectiveCategory,
+        reason:
+          args.reason?.trim() ||
+          (targetScope === "global"
+            ? "Explicit request to share a rule or memory globally across Bots and projects."
+            : "Suggested durable memory awaiting user confirmation."),
+      });
+      cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", {
+        proposal,
+      });
+      return {
+        status: "pending_proposal" as const,
+        scope: targetScope,
+        proposalId: proposal.id,
+        proposal,
+        message:
+          targetScope === "global"
+            ? "Submitted a global memory proposal awaiting user confirmation via the confirmation popup in this chat (and in Settings -> Memories / Ontology & Memory). Once saved, it will be stored under assets/memories/global/ and loaded in every conversation."
+            : "Presented a memory confirmation form dialog in this chat so the user can directly click Save or Don't save. Briefly mention the suggestion and end your turn without asking them to type a confirmation reply.",
+      };
+    } catch (error) {
+      if (error instanceof PlaintextSecretError) {
+        throw new Error(
+          "Rejected memory content: plaintext secret detected. Save credentials in Botvis Secret Vault via botvis_save_secret instead.",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
 
   const { mode: saveRecallMode, foldedNote } = resolveBotWriteRecallMode(effectiveCategory);

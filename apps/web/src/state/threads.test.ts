@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   MessageId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -20,7 +21,11 @@ const LOCAL = EnvironmentId.make("local");
 const REMOTE = EnvironmentId.make("remote");
 
 type Status = "running" | "starting" | "preparing" | "queued" | "waiting" | "idle";
-function shell(id: string, status: Status | null) {
+function shell(
+  id: string,
+  status: Status | null,
+): Pick<OrchestrationV2ThreadShell, "id" | "status"> &
+  Partial<Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest">> {
   return { id: ThreadId.make(id), status: status ?? "idle" } satisfies Pick<
     OrchestrationV2ThreadShell,
     "id" | "status"
@@ -111,6 +116,32 @@ function makeHarness() {
 }
 
 describe("createRunningThreadKeepAliveAtom", () => {
+  it("uses summaries for background runs and releases request details while a run continues", () => {
+    const h = makeHarness();
+    const background = Array.from({ length: 20 }, (_, i) => ({
+      ...shell(String(i), "running"),
+      pendingRuntimeRequest: null,
+    }));
+    h.registry.set(h.threads(LOCAL), background);
+    expect(h.openStreams()).toEqual([]);
+    const release = h.registry.mount(h.stateAtom(LOCAL, "0"));
+    const request = {
+      ...shell("1", "waiting"),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("request"),
+        kind: "command" as const,
+        createdAt: makeThreadProjectionFixture().updatedAt,
+      },
+    };
+    h.registry.set(h.threads(LOCAL), [background[0]!, request]);
+    h.registry.set(h.stateAtom(LOCAL, "1"), detail("1", "running"));
+    expect(h.openStreams()).toEqual(["local:0", "local:1"]);
+    h.registry.set(h.threads(LOCAL), background);
+    expect(h.openStreams()).toEqual(["local:0"]);
+    release();
+    expect(h.openStreams()).toEqual([]);
+  });
+
   it("keeps running threads open across shell updates and thread view visits", () => {
     const h = makeHarness();
     h.registry.set(h.threads(LOCAL), [shell("a", "running"), shell("b", "idle"), shell("c", null)]);

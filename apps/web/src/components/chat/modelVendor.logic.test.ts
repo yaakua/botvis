@@ -14,6 +14,9 @@ describe("inferModelVendor", () => {
     expect(inferModelVendor("MiniMax-M4", "anthropic")).toBe("minimax");
     expect(inferModelVendor("fast/claude-sonnet-4-6", "openai")).toBe("anthropic");
     expect(inferModelVendor("gemini-2.5-pro", "openai")).toBe("google");
+    expect(inferModelVendor("china/hy4flash", "openai")).toBe("tencent");
+    expect(inferModelVendor("china/hy4std", "openai")).toBe("tencent");
+    expect(inferModelVendor("hunyuan-turbo", "openai")).toBe("tencent");
     expect(inferModelVendor("glm-5", "openai")).toBe("zhipu");
     expect(inferModelVendor("qwen3-coder-plus", "openai")).toBe("qwen");
     expect(inferModelVendor("kimi-k2", "openai")).toBe("moonshot");

@@ -5,6 +5,7 @@ export type ProjectActivityRailTarget =
   | { readonly kind: "diff" }
   | { readonly kind: "device" }
   | { readonly kind: "side-chat" }
+  | { readonly kind: "fleet" }
   | { readonly kind: "feature"; readonly featureSurfaceId: string };
 
 export interface ProjectActivityRailSurfaceLike {
@@ -35,6 +36,8 @@ function matchesProjectActivityRailTarget(
       return surface.kind === "device";
     case "side-chat":
       return surface.kind === "side-chat";
+    case "fleet":
+      return surface.kind === "fleet";
     case "feature":
       return surface.kind === "feature" && surface.featureSurfaceId === target.featureSurfaceId;
   }

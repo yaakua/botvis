@@ -120,6 +120,25 @@ describe("fallbackModelConflict", () => {
         providers,
       }),
     ).toBe("same_account");
+
+    // Botvis/GetToken relays and custom endpoints do not overlap with native driver auto-switch.
+    const codexBotvis = makeProvider("codex_botvis", "codex", [
+      { slug: "gpt-5.4", name: "GPT-5.4" },
+    ]);
+    expect(
+      checkPrimaryFallbackConflict({
+        primary: { selection: { instanceId: codexA.instanceId }, accountMode: "auto" },
+        fallback: { selection: { instanceId: codexBotvis.instanceId }, accountMode: "manual" },
+        providers: [...providers, codexBotvis],
+      }),
+    ).toBeNull();
+    expect(
+      checkPrimaryFallbackConflict({
+        primary: { selection: { instanceId: codexBotvis.instanceId }, accountMode: "manual" },
+        fallback: { selection: { instanceId: codexBotvis.instanceId }, accountMode: "manual" },
+        providers: [...providers, codexBotvis],
+      }),
+    ).toBe("same_account");
   });
 
   it("prevents persisting conflicting primary/fallback pairs via applyServerSettingsPatch", () => {

@@ -2663,7 +2663,7 @@ export interface BotvisCapabilityInvokeResponse {
   registeredAssets: BotAssetRecord[];
 }
 
-export type GetTokenRoutePreset = "cn" | "global" | "custom";
+export type GetTokenRoutePreset = "cn" | "backup" | "global" | "custom";
 
 export interface GetTokenIntegrationStatus {
   configuredCodexInstanceId: string | null;

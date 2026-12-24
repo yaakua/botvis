@@ -162,8 +162,11 @@ export function useLiveThreadSessionSnapshots(
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   const { item, visibility } = row.projectedItem;
-  if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
-    return <V2SubagentGroup key={row.id} row={row} />;
+  if (item.type === "subagent") {
+    if ((row.subagents?.length ?? 1) > 1) {
+      return <V2SubagentGroup key={row.id} row={row} />;
+    }
+    return <V2SingleSubagentRow key={row.id} row={row} />;
   }
   if (item.type === "thread_created" && (row.createdThreads?.length ?? 1) > 1) {
     return <V2CreatedThreadsGroup key={row.id} row={row} />;
@@ -196,6 +199,37 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     />
   );
 }
+
+const V2SingleSubagentRow = memo(function V2SingleSubagentRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "event" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const { item } = row.projectedItem;
+  const isFleet = useAtomValue(
+    environmentThreadDetails.threadAtom(
+      scopeThreadRef(ctx.activeThreadEnvironmentId, item.threadId),
+    ),
+    (thread) =>
+      item.type === "subagent" &&
+      thread?.projection.subagents.some(
+        (agent) => agent.id === item.subagentId && agent.swarm !== undefined,
+      ) === true,
+  );
+  if (isFleet) {
+    return <V2SubagentGroup row={row} />;
+  }
+  return (
+    <V2LifecycleRow
+      environmentId={ctx.activeThreadEnvironmentId}
+      item={item}
+      resourceSummary={row.resourceSummary}
+      runs={ctx.runs}
+      onOpenThread={ctx.onOpenThread}
+    />
+  );
+});
 
 const V2SubagentGroup = memo(function V2SubagentGroup({
   row,
@@ -294,6 +328,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
       <ParallelSubagentRunCard
         branches={branches}
         environmentId={ctx.activeThreadEnvironmentId}
+        threadRef={ctx.threadRef ?? undefined}
         liveActivityById={liveActivityById}
         canStop={ctx.canOperateThread}
         stopping={stopping}
@@ -376,6 +411,7 @@ const V2CreatedThreadsGroup = memo(function V2CreatedThreadsGroup({
       <ParallelSubagentRunCard
         branches={branches}
         environmentId={ctx.activeThreadEnvironmentId}
+        threadRef={ctx.threadRef ?? undefined}
         liveActivityById={liveActivityById}
         presentation="sessions"
         canStop={ctx.canOperateThread}

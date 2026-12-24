@@ -20,6 +20,7 @@ export const RECENT_SCHEDULE_OCCURRENCES_LIMIT = 3;
 export const BOT_TASKS_SURFACE_ID = "botvis.bot-tasks";
 export const BOT_SCHEDULES_SURFACE_ID = "botvis.bot-schedules";
 export const BOT_QUICK_COMMANDS_SURFACE_ID = "botvis.quick-commands";
+export const BOT_SYSTEMS_SURFACE_ID = "botvis.bot-systems";
 
 export type BotTaskStatusBarTab = "tasks" | "schedules" | "commands";
 export type BotTaskStatusBarFilter = "all" | "running" | "pending" | "done";
@@ -27,15 +28,18 @@ export type BotActivityRailTarget =
   | "toggle"
   | "files"
   | "browser"
+  | "fleet"
   | "tasks"
   | "schedules"
-  | "commands";
+  | "commands"
+  | "systems";
 
 export type BotActivityRailAction =
   | { readonly kind: "close" }
   | { readonly kind: "toggleVisibility" }
   | { readonly kind: "openFiles" }
   | { readonly kind: "openBrowser" }
+  | { readonly kind: "openFleet" }
   | { readonly kind: "openFeature"; readonly featureSurfaceId: string };
 
 export type ActivityRailSurfaceLike =
@@ -58,6 +62,8 @@ export function isActivityRailTargetActive(
       return activeSurface.kind === "files" || activeSurface.kind === "file";
     case "browser":
       return activeSurface.kind === "preview";
+    case "fleet":
+      return activeSurface.kind === "fleet";
     case "tasks":
       return (
         activeSurface.kind === "feature" && activeSurface.featureSurfaceId === BOT_TASKS_SURFACE_ID
@@ -71,6 +77,11 @@ export function isActivityRailTargetActive(
       return (
         activeSurface.kind === "feature" &&
         activeSurface.featureSurfaceId === BOT_QUICK_COMMANDS_SURFACE_ID
+      );
+    case "systems":
+      return (
+        activeSurface.kind === "feature" &&
+        activeSurface.featureSurfaceId === BOT_SYSTEMS_SURFACE_ID
       );
   }
 }
@@ -91,12 +102,16 @@ export function resolveActivityRailAction(
       return { kind: "openFiles" };
     case "browser":
       return { kind: "openBrowser" };
+    case "fleet":
+      return { kind: "openFleet" };
     case "tasks":
       return { kind: "openFeature", featureSurfaceId: BOT_TASKS_SURFACE_ID };
     case "schedules":
       return { kind: "openFeature", featureSurfaceId: BOT_SCHEDULES_SURFACE_ID };
     case "commands":
       return { kind: "openFeature", featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID };
+    case "systems":
+      return { kind: "openFeature", featureSurfaceId: BOT_SYSTEMS_SURFACE_ID };
   }
 }
 

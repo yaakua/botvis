@@ -28,9 +28,10 @@ export function updateThreadMemoryBudget(sample: MemorySample | null) {
         : total <= 8192 * MiB
           ? medium
           : normal;
-  if (next === budget) return;
+  if (next === budget) return pressure;
   budget = next;
   for (const trim of activePools) trim();
+  return pressure;
 }
 
 // Estimate on unmount only. Avoid serializing a second copy of large tool results.

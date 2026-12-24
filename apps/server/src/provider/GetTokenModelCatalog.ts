@@ -123,7 +123,7 @@ export function parseGetTokenModelChannelsPayload(
     const routeKey = nonEmptyString(item.route_key);
     const routedModel =
       nonEmptyString(item.routed_model) ?? (routeKey ? `${routeKey}/${model}` : model);
-    const channel = nonEmptyString(item.channel);
+    const channel = nonEmptyString(item.description) ?? nonEmptyString(item.channel);
     const platform = nonEmptyString(item.platform)?.toLowerCase() ?? "";
     const rateMultiplier =
       nonNegativeFiniteNumber(item.multiplier) ?? nonNegativeFiniteNumber(item.rate_multiplier);
@@ -223,11 +223,28 @@ export function resolveModelPlazaUrl(baseUrl: string | undefined): string | unde
   return url.toString();
 }
 
+const DEFAULT_BOTVIS_MODEL_PRICING_URL = "https://tokenapi.youidian.com/v1/model-pricing";
+
+const BOTVIS_OFFICIAL_HOSTS = new Set(["tokenapi.youidian.com", "api.botvis.dev"]);
+
+export function isBotvisOfficialEndpointUrl(baseUrl: string | undefined): boolean {
+  const trimmed = nonEmptyString(baseUrl);
+  if (!trimmed) return false;
+  const parsed = URL.parse(trimmed);
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return false;
+  return BOTVIS_OFFICIAL_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
 export function resolveModelPricingUrl(baseUrl: string | undefined): string | undefined {
   const trimmed = nonEmptyString(baseUrl);
   if (!trimmed) return undefined;
   const parsed = URL.parse(trimmed);
   if (!parsed || !/^https?:$/.test(parsed.protocol)) return undefined;
+  // Legacy Botvis gateway host `api.botvis.dev` serves the admin SPA at `/v1/model-pricing`;
+  // the public JSON pricing table lives on `tokenapi.youidian.com`.
+  if (parsed.hostname.toLowerCase() === "api.botvis.dev") {
+    return DEFAULT_BOTVIS_MODEL_PRICING_URL;
+  }
   const url = new URL(parsed.toString());
   const normalizedPath = url.pathname
     .replace(/\/+$/, "")
@@ -248,6 +265,7 @@ export function parseModelPricingTableMetadata(
   if (!rawModels) return undefined;
 
   const byModel = new Map<string, ModelPlazaMetadataEntry>();
+  const aliasEntries: Array<readonly [string, ModelPlazaMetadataEntry]> = [];
   for (const item of rawModels) {
     if (!isRecord(item)) continue;
     const code = nonEmptyString(item.modelCode) ?? nonEmptyString(item.model_code);
@@ -257,14 +275,31 @@ export function parseModelPricingTableMetadata(
       nonNegativeFiniteNumber(item.consumptionSpeed) ??
       nonNegativeFiniteNumber(item.consumption_speed);
     const rateDescription =
-      nonEmptyString(item.rateDescription) ?? nonEmptyString(item.rate_multiplier_description);
+      nonEmptyString(item.rateDescription) ??
+      nonEmptyString(item.rate_description) ??
+      nonEmptyString(item.rate_multiplier_description);
     const channelLabel = nonEmptyString(item.channelSource) ?? nonEmptyString(item.channel_source);
-    byModel.set(code.toLowerCase(), {
+    const entry: ModelPlazaMetadataEntry = {
       ...(vendor ? { vendor } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
       ...(rateDescription ? { rateDescription } : {}),
       ...(channelLabel ? { channelLabel } : {}),
-    });
+    };
+    byModel.set(code.toLowerCase(), entry);
+    if (Array.isArray(item.aliases)) {
+      for (const rawAlias of item.aliases) {
+        const alias = nonEmptyString(rawAlias);
+        if (alias) {
+          aliasEntries.push([alias.toLowerCase(), entry]);
+        }
+      }
+    }
+  }
+  // Primary modelCode entries take precedence over aliases.
+  for (const [aliasKey, entry] of aliasEntries) {
+    if (!byModel.has(aliasKey)) {
+      byModel.set(aliasKey, entry);
+    }
   }
   return byModel.size > 0 ? byModel : undefined;
 }

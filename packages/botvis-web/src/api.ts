@@ -310,6 +310,16 @@ export interface BotUpsertInput {
   readonly locale?: "zh" | "en" | undefined;
 }
 
+export interface ResolveMemoryProposalRequest {
+  readonly decision: "accept" | "reject" | "edit";
+  readonly editedContent?: string | undefined;
+  readonly editedSummary?: string | undefined;
+  readonly editedSkillName?: string | undefined;
+  readonly editedCategory?: BotMemoryCategory | undefined;
+  readonly editedTargetScope?: MemoryProposalTargetScope | undefined;
+  readonly editedTargetProjectId?: string | null | undefined;
+}
+
 export interface ResolveMemoryProposalResponse {
   readonly proposal: MemoryProposal;
   readonly memory: BotMemoryEntry | null;
@@ -741,6 +751,7 @@ export interface BotvisApiClientOptions {
   readonly fetchImpl?: typeof fetch;
   readonly idempotencyKeyFactory?: () => string;
   readonly headers?: () => Record<string, string>;
+  readonly mediaAuthToken?: string | null | undefined;
 }
 
 export function fillRoute(template: string, params: Readonly<Record<string, string>>): string {
@@ -1041,6 +1052,29 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const nextIdempotencyKey = options.idempotencyKeyFactory ?? defaultIdempotencyKey;
+  const mediaAuthToken = options.mediaAuthToken?.trim() || null;
+
+  function appendMediaAuthQuery(
+    url: string,
+    extraParams?: Readonly<Record<string, string>>,
+  ): string {
+    const hashIdx = url.indexOf("#");
+    const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+    const withoutHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+    const queryIdx = withoutHash.indexOf("?");
+    const pathname = queryIdx >= 0 ? withoutHash.slice(0, queryIdx) : withoutHash;
+    const params = new URLSearchParams(queryIdx >= 0 ? withoutHash.slice(queryIdx + 1) : "");
+    if (extraParams) {
+      for (const [key, value] of Object.entries(extraParams)) {
+        params.set(key, value);
+      }
+    }
+    if (mediaAuthToken && !params.has("token") && !params.has("access_token")) {
+      params.set("token", mediaAuthToken);
+    }
+    const qs = params.toString();
+    return `${pathname}${qs ? `?${qs}` : ""}${hash}`;
+  }
 
   async function request<T>(
     path: string,
@@ -1990,12 +2024,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async resolveBotMemoryProposal(
       botId: string,
       proposalId: string,
-      input: {
-        readonly decision: "accept" | "reject" | "edit";
-        readonly editedContent?: string | undefined;
-        readonly editedSummary?: string | undefined;
-        readonly editedSkillName?: string | undefined;
-      },
+      input: ResolveMemoryProposalRequest,
       idempotencyKey?: string,
     ): Promise<ResolveMemoryProposalResponse> {
       return request<ResolveMemoryProposalResponse>(
@@ -3296,12 +3325,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async resolveGlobalMemoryProposal(
       proposalId: string,
-      input: {
-        readonly decision: "accept" | "reject" | "edit";
-        readonly editedContent?: string | undefined;
-        readonly editedSummary?: string | undefined;
-        readonly editedSkillName?: string | undefined;
-      },
+      input: ResolveMemoryProposalRequest,
       idempotencyKey?: string,
     ): Promise<ResolveMemoryProposalResponse> {
       return request<ResolveMemoryProposalResponse>(
@@ -3729,6 +3753,12 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       });
     },
 
+    async callDataHub(action: string, input: Record<string, unknown>): Promise<unknown> {
+      return request<unknown>(BOTVIS_HTTP_ROUTES.dataHub, {
+        method: "POST",
+        body: { action, input },
+      });
+    },
     async getAssetHubStatus(): Promise<LocalAssetHubStatus> {
       const raw = await request<Record<string, unknown>>(BOTVIS_HTTP_ROUTES.assetHubStatus);
       return (raw.status ?? raw) as LocalAssetHubStatus;
@@ -4043,7 +4073,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         .map((seg) => encodeURIComponent(seg))
         .join("/");
       const prefix = BOTVIS_HTTP_ROUTES.assetHubMedia.replace(/\*$/, "");
-      return `${baseUrl}${prefix}${encoded}`;
+      return appendMediaAuthQuery(`${baseUrl}${prefix}${encoded}`);
     },
 
     async importMigrationBundle(
@@ -4700,7 +4730,37 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     assetContentUrl(assetId: string, download = false): string {
       const route = fillRoute(BOTVIS_HTTP_ROUTES.assetContent, { assetId });
-      return `${baseUrl}${route}${download ? "?download=1" : ""}`;
+      return appendMediaAuthQuery(`${baseUrl}${route}`, download ? { download: "1" } : undefined);
+    },
+
+    async fetchMediaBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+      const headers: Record<string, string> = {
+        ...(options.headers ? options.headers() : {}),
+      };
+      const res = await fetchImpl(url, {
+        method: "GET",
+        headers,
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        throw createApiError(`Media request failed (HTTP ${res.status})`, res.status, false);
+      }
+      return res.blob();
+    },
+
+    async fetchMediaText(url: string, signal?: AbortSignal): Promise<string> {
+      const headers: Record<string, string> = {
+        ...(options.headers ? options.headers() : {}),
+      };
+      const res = await fetchImpl(url, {
+        method: "GET",
+        headers,
+        ...(signal ? { signal } : {}),
+      });
+      if (!res.ok) {
+        throw createApiError(`Media request failed (HTTP ${res.status})`, res.status, false);
+      }
+      return res.text();
     },
 
     async downloadAssetsBundle(assetIds: ReadonlyArray<string>): Promise<Blob> {

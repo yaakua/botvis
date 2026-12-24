@@ -64,6 +64,7 @@ import {
   exceedsThreadWindow,
   isSettledRunStatus,
   OPEN_THREAD_WINDOW,
+  pageLiveWork,
   type ThreadOpenWindowPolicy,
   type ThreadWindowBudget,
   threadWindowHasMountedView,
@@ -264,6 +265,7 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 }
 
 export interface EnvironmentThreadStateOptions {
+  readonly pageLiveWork?: boolean;
   readonly snapshotWindow?: BoundedThreadSnapshotWindowOptions | undefined;
   readonly cachedWindow?: ThreadWindowBudget | undefined;
   readonly openWindow?: ThreadOpenWindowPolicy | undefined;
@@ -575,6 +577,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     OrchestrationV2ThreadStreamItem,
     { kind: "event" | "unknown-event" }
   >;
+  // Amortize scans of long projections across batches of completed tools. Settlement
+  // always takes a final pass, even if the thread grew by fewer than 24 rows.
+  let nextWorkScan = 0;
   // Per-batch streaming spans add trace volume without a useful timing boundary.
   const applyEventsLocked = Effect.fnUntraced(function* (items: ReadonlyArray<SequencedItem>) {
     const appliedSequence = yield* SubscriptionRef.get(lastSequence);
@@ -677,6 +682,32 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           current = next;
           if (applied._tag !== "noop") result = applied;
           if (applied._tag === "delete") break;
+        }
+        if (
+          options?.pageLiveWork &&
+          canTrim &&
+          result._tag === "applied" &&
+          !result.history.expanded &&
+          !result.history.loading &&
+          (settlesRun ||
+            (result.projection.visibleTurnItems.length >= nextWorkScan &&
+              fresh.some(
+                ({ event }) =>
+                  event.type === "turn-item.updated" && event.payload.status === "completed",
+              )))
+        ) {
+          const key = threadKey({ environmentId, threadId });
+          if (!threadWindowHasMountedView(key) || threadWindowViewsAllowTrim(key)) {
+            const projection = pageLiveWork(result.projection);
+            nextWorkScan =
+              settlesRun || projection !== result.projection
+                ? 0
+                : projection.visibleTurnItems.length + 24;
+            if (projection !== result.projection) {
+              result = { ...result, projection };
+              current = { ...current, data: Option.some(projection) };
+            }
+          }
         }
         // Loaded earlier pages mean the user reads old turns; those stay until the thread closes.
         // A load in flight would no longer match the moved cursor and stay stuck as loading.

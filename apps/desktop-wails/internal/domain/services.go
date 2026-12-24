@@ -629,10 +629,13 @@ type CreateMemoryProposalInput struct {
 }
 
 type ResolveMemoryProposalInput struct {
-	Decision        string  `json:"decision"`
-	EditedContent   *string `json:"editedContent,omitempty"`
-	EditedSummary   *string `json:"editedSummary,omitempty"`
-	EditedSkillName *string `json:"editedSkillName,omitempty"`
+	Decision              string  `json:"decision"`
+	EditedContent         *string `json:"editedContent,omitempty"`
+	EditedSummary         *string `json:"editedSummary,omitempty"`
+	EditedSkillName       *string `json:"editedSkillName,omitempty"`
+	EditedCategory        *string `json:"editedCategory,omitempty"`
+	EditedTargetScope     *string `json:"editedTargetScope,omitempty"`
+	EditedTargetProjectID *string `json:"editedTargetProjectId,omitempty"`
 }
 
 type ResolveMemoryProposalResult struct {

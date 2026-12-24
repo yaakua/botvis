@@ -292,6 +292,18 @@ describe("detectComposerTrigger", () => {
     (text) => expect(detectComposerTrigger(text, text.length)).toBeNull(),
   );
 
+  it.each(["/publish-bot", "/update-bot", "/上架", "/更新"])(
+    "detects Bot Store slash triggers for %j",
+    (text) => {
+      expect(detectComposerTrigger(text, text.length)).toEqual({
+        kind: "slash-command",
+        query: text.slice(1),
+        rangeStart: 0,
+        rangeEnd: text.length,
+      });
+    },
+  );
+
   it("does not keep a subcommand trigger active after /model arguments", () => {
     const text = "/model spark";
     const trigger = detectComposerTrigger(text, text.length);

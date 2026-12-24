@@ -73,6 +73,8 @@ export interface AppModelOption {
   rateMultiplier?: number;
   rateDescription?: string;
   channelLabel?: string;
+  channelRouteKey?: string;
+  channelBaseModel?: string;
   isCustom: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
@@ -116,6 +118,8 @@ function toAppModelOption(
   if (model.rateMultiplier !== undefined) option.rateMultiplier = model.rateMultiplier;
   if (model.rateDescription) option.rateDescription = model.rateDescription;
   if (model.channelLabel) option.channelLabel = model.channelLabel;
+  if (model.channelBaseModel) option.channelBaseModel = model.channelBaseModel;
+  if (model.channelRouteKey) option.channelRouteKey = model.channelRouteKey;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;
   return option;

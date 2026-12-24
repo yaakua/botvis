@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthProvidersManageScope,
   ProviderDriverKind,
+  ProviderInstanceId,
   WS_METHODS,
   clientRpcRequiredScopes,
   type ProviderInstanceConfig,
@@ -20,7 +21,10 @@ import { discoverClaudeCustomEndpointModels } from "./ClaudeCustomEndpointModels
 import { discoverCodexCustomEndpointModels } from "./CodexCustomEndpointModels.ts";
 import {
   cancelGetTokenConnect,
+  createGetTokenChannelStatsCache,
   createGetTokenConnectFlowStore,
+  getTokenBalance,
+  getTokenChannelStats,
   importGetTokenProviders,
   pollGetTokenConnect,
   startGetTokenConnect,
@@ -65,7 +69,8 @@ const SAMPLE_MODEL_CHANNELS = {
       // Non-default channel for the same model MUST stay with route_key prefix.
       {
         model: "gpt-5.4",
-        channel: "Fast Line",
+        channel: "fast-internal",
+        description: "Fast Line",
         route_key: "fast",
         routed_model: "fast/gpt-5.4",
         platform: "openai",
@@ -130,7 +135,7 @@ function makeFakeServerSettings(initialInstances: Record<string, ProviderInstanc
         mutations.push(mutation);
         if (mutation.operation === "remove") {
           instances.delete(mutation.instanceId);
-        } else {
+        } else if (mutation.operation !== "setGetTokenGateway") {
           instances.set(mutation.instanceId, mutation.instance);
         }
         return {} as Effect.Success<
@@ -239,6 +244,9 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
         ["gpt-5.4", "gemini-2.5-pro", "fast/gpt-5.4", "ds/deepseek-r1"],
       );
       assert.strictEqual(codexModels?.[0]?.vendor, "openai");
+      assert.strictEqual(codexModels?.[0]?.channelRouteKey, "openai");
+      assert.strictEqual(codexModels?.[2]?.channelRouteKey, "fast");
+      assert.strictEqual(claudeModels?.[1]?.channelRouteKey, "bedrock");
       assert.strictEqual(codexModels?.[0]?.rateMultiplier, 1);
       assert.strictEqual(codexModels?.[2]?.rateMultiplier, 1.2);
       assert.strictEqual(codexModels?.[2]?.channelLabel, "Fast Line");
@@ -304,36 +312,114 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
     }),
   );
 
-  it.effect("parses cached /v1/model-pricing table metadata from botvis-sub2api", () =>
-    Effect.sync(() => {
-      const metadata = parseModelPricingTableMetadata({
-        baselineModelCode: "gpt-6.3",
-        models: [
+  it.effect(
+    "parses cached /v1/model-pricing table metadata from botvis-sub2api including aliases and legacy api.botvis.dev fallback",
+    () =>
+      Effect.gen(function* () {
+        const pricingPayload = {
+          baselineModelCode: "minimax-m4",
+          models: [
+            {
+              modelCode: "MiniMax-M4",
+              vendor: "minimax",
+              channelSource: "tencent_tokenhub",
+              consumptionSpeed: 0.25,
+              rateDescription: "0.25×",
+            },
+            {
+              modelCode: "deepseek-v4.1-flash",
+              vendor: "deepseek",
+              channelSource: "tencent_tokenhub",
+              consumptionSpeed: 0.2,
+              rateDescription: "0.2×",
+              aliases: ["deepseek-v4.1-flash-1214", "deepseek/deepseek-flash"],
+            },
+          ],
+        };
+        const metadata = parseModelPricingTableMetadata(pricingPayload);
+        assert.ok(metadata);
+        const enriched = applyModelPlazaMetadata(
+          [
+            { slug: "MiniMax-M4", name: "MiniMax M4" },
+            { slug: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash" },
+            { slug: "deepseek/deepseek-flash", name: "DeepSeek Flash" },
+          ],
+          metadata,
+        );
+        assert.deepStrictEqual(enriched, [
           {
-            modelCode: "MiniMax-M4",
+            slug: "MiniMax-M4",
+            name: "MiniMax M4",
             vendor: "minimax",
-            channelSource: "tencent_tokenhub",
-            consumptionSpeed: 0.25,
+            rateMultiplier: 0.25,
             rateDescription: "0.25×",
+            channelLabel: "tencent_tokenhub",
           },
-        ],
-      });
-      assert.ok(metadata);
-      const enriched = applyModelPlazaMetadata(
-        [{ slug: "MiniMax-M4", name: "MiniMax M4" }],
-        metadata,
-      );
-      assert.deepStrictEqual(enriched, [
-        {
-          slug: "MiniMax-M4",
-          name: "MiniMax M4",
-          vendor: "minimax",
-          rateMultiplier: 0.25,
-          rateDescription: "0.25×",
-          channelLabel: "tencent_tokenhub",
-        },
-      ]);
-    }),
+          {
+            slug: "deepseek-v4.1-flash-1214",
+            name: "DeepSeek V4.1 Flash",
+            vendor: "deepseek",
+            rateMultiplier: 0.2,
+            rateDescription: "0.2×",
+            channelLabel: "tencent_tokenhub",
+          },
+          {
+            slug: "deepseek/deepseek-flash",
+            name: "DeepSeek Flash",
+            vendor: "deepseek",
+            rateMultiplier: 0.2,
+            rateDescription: "0.2×",
+            channelLabel: "tencent_tokenhub",
+          },
+        ]);
+
+        const requested: Array<{ url: string; auth: string | undefined }> = [];
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requested.push({ url: request.url, auth: request.headers.authorization });
+            if (request.url.endsWith("/models")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  object: "list",
+                  data: [{ id: "deepseek-v4.1-flash-1214" }],
+                }),
+              );
+            }
+            if (request.url === "https://tokenapi.youidian.com/v1/model-pricing") {
+              return HttpClientResponse.fromWeb(request, Response.json(pricingPayload));
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 }));
+          }),
+        );
+
+        // Even without explicit relayProvider, legacy api.botvis.dev resolves pricing on tokenapi.youidian.com without forwarding auth cross-origin.
+        const codexModels = yield* discoverCodexCustomEndpointModels({
+          config: {},
+          environment: { OPENAI_API_KEY: "sk-botvis-secret" },
+          fallbackBaseUrl: "https://api.botvis.dev/v1/llm",
+          nativeModels: [],
+          mapCapabilities: () => createModelCapabilities({ optionDescriptors: [] }),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+        const claudeModels = yield* discoverClaudeCustomEndpointModels({
+          baseUrl: "https://tokenapi.youidian.com/v1",
+          authToken: "sk-botvis-secret",
+          builtInModels: [],
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+        assert.strictEqual(codexModels?.[0]?.rateMultiplier, 0.2);
+        assert.strictEqual(codexModels?.[0]?.rateDescription, "0.2×");
+        assert.strictEqual(codexModels?.[0]?.vendor, "deepseek");
+        assert.strictEqual(claudeModels?.[0]?.rateMultiplier, 0.2);
+        assert.strictEqual(claudeModels?.[0]?.rateDescription, "0.2×");
+        const crossOriginPricingReq = requested.find(
+          (entry) =>
+            entry.url === "https://tokenapi.youidian.com/v1/model-pricing" &&
+            entry.auth === undefined,
+        );
+        assert.isDefined(crossOriginPricingReq);
+      }),
   );
 });
 
@@ -344,8 +430,182 @@ const testSecureRandom = SecureRandom.make((size) => {
 });
 
 describe("GetTokenConnectService", () => {
+  it.effect(
+    "reads the selected gateway balance without confusing key and subscription limits with cash",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("claudeAgent_gettoken");
+        const instance = {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          config: { apiBaseUrl: "https://api2.clawto.link/v1/" },
+          environment: [{ name: "ANTHROPIC_AUTH_TOKEN", value: "test-only", sensitive: true }],
+        };
+        const { serverSettings, instances } = makeFakeServerSettings({ [instanceId]: instance });
+        const requests: string[] = [];
+        let payload: unknown;
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requests.push(request.url);
+            assert.strictEqual(request.headers.authorization, "Bearer test-only");
+            return HttpClientResponse.fromWeb(request, Response.json(payload));
+          }),
+        );
+        const read = getTokenBalance({ instanceId }, serverSettings).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        payload = { remaining: 0, unit: "USD", extra: "Wallet balance: $0.00" };
+        assert.deepStrictEqual(yield* read, { kind: "wallet", remaining: 0 });
+        payload = { remaining: 5, unit: "USD", planName: "Pro" };
+        assert.deepStrictEqual(yield* read, { kind: "subscription", remaining: 5 });
+        payload = { remaining: 1.2, unit: "USD", extra: "API key quota: $1.00 used" };
+        assert.deepStrictEqual(yield* read, { kind: "key", remaining: 1.2 });
+        payload = { error: "unavailable" };
+        assert.isNull(yield* read);
+        instances.set(instanceId, {
+          ...instance,
+          config: { apiBaseUrl: "https://custom.example" },
+        });
+        assert.isNull(yield* read);
+        assert.deepStrictEqual(requests, Array(4).fill("https://api2.clawto.link/v1/user/balance"));
+      }),
+  );
+
+  it.effect(
+    "fetches, caches, and force-refreshes 30-minute GetToken channel monitoring stats without skewing backwards",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("codex_gettoken");
+        const instance = {
+          driver: ProviderDriverKind.make("codex"),
+          config: { apiBaseUrl: "https://api.clawto.link/v1" },
+          environment: [{ name: "OPENAI_API_KEY", value: "gt-stats-key", sensitive: true }],
+        };
+        const { serverSettings, instances } = makeFakeServerSettings({ [instanceId]: instance });
+        const cache = createGetTokenChannelStatsCache();
+        const requests: Array<{ url: string; cacheControl: string | undefined }> = [];
+        const bins = Array.from({ length: 30 }, (_, index) => ({
+          success: index % 5 === 0 ? 4 : 1,
+          failure: index === 29 ? 1 : 0,
+          ttft_ms_sum: 800,
+          ttft_samples: 2,
+        }));
+        let generatedAt = "2026-10-09T12:30:00Z";
+        let cacheRefreshed = false;
+        let avgTtftMs: number | null = 420.5;
+        let responseCode = 0;
+
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requests.push({
+              url: request.url,
+              cacheControl: request.headers["cache-control"],
+            });
+            assert.strictEqual(request.headers.authorization, "Bearer gt-stats-key");
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                code: responseCode,
+                message: "success",
+                data: {
+                  generated_at: generatedAt,
+                  window_start: "2026-10-09T12:00:00Z",
+                  window_end: generatedAt,
+                  window_seconds: 1800,
+                  bucket_seconds: 60,
+                  max_age_seconds: 180,
+                  refresh_interval_seconds: 30,
+                  source: "channel_monitor",
+                  cache_refreshed: cacheRefreshed,
+                  items: [
+                    {
+                      model: "gpt-6.3-astra",
+                      route_key: "main",
+                      routed_model: "main/gpt-6.3-astra",
+                      attribution: "exact",
+                      bins,
+                      success: 48,
+                      failure: 1,
+                      success_rate: 48 / 49,
+                      avg_ttft_ms: avgTtftMs,
+                      ttft_samples: 40,
+                      avg_duration_ms: 4200,
+                      duration_samples: 48,
+                    },
+                  ],
+                },
+              }),
+            );
+          }),
+        );
+
+        const first = yield* getTokenChannelStats({ instanceId }, serverSettings, { cache }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        assert.isNotNull(first);
+        assert.strictEqual(first?.generatedAt, "2026-10-09T12:30:00Z");
+        assert.strictEqual(first?.items[0]?.routedModel, "main/gpt-6.3-astra");
+        assert.strictEqual(first?.items[0]?.avgTtftMs, 420.5);
+        assert.strictEqual(first?.items[0]?.avgDurationMs, 4200);
+        assert.strictEqual(first?.items[0]?.bins.length, 30);
+
+        // Cached within 30s TTL: does not re-hit upstream.
+        const second = yield* getTokenChannelStats({ instanceId }, serverSettings, { cache }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        assert.strictEqual(requests.length, 1);
+        assert.deepStrictEqual(second, first);
+
+        // Force refresh bypasses cache, sets no-cache headers, and preserves null avg_ttft_ms (never 0).
+        generatedAt = "2026-10-09T12:31:00Z";
+        cacheRefreshed = true;
+        avgTtftMs = null;
+        const refreshed = yield* getTokenChannelStats(
+          { instanceId, forceRefresh: true },
+          serverSettings,
+          { cache },
+        ).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        assert.strictEqual(requests.length, 2);
+        assert.strictEqual(
+          requests[1]?.url,
+          "https://api.clawto.link/v1/model-channels/stats?window_minutes=30&source=channel_monitor&force_refresh=true",
+        );
+        assert.strictEqual(requests[1]?.cacheControl, "no-cache, no-store");
+        assert.strictEqual(refreshed?.generatedAt, "2026-10-09T12:31:00Z");
+        assert.strictEqual(refreshed?.cacheRefreshed, true);
+        assert.isNull(refreshed?.items[0]?.avgTtftMs);
+
+        // Replica skew: an older snapshot returned on force refresh never regresses the cached newer snapshot.
+        generatedAt = "2026-10-09T12:29:00Z";
+        const skewSafe = yield* getTokenChannelStats(
+          { instanceId, forceRefresh: true },
+          serverSettings,
+          { cache },
+        ).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        assert.strictEqual(skewSafe?.generatedAt, "2026-10-09T12:31:00Z");
+
+        // Non-zero API code or non-GetToken custom URL fails gracefully to null.
+        responseCode = 1;
+        assert.isNull(
+          yield* getTokenChannelStats({ instanceId, forceRefresh: true }, serverSettings, {
+            cache,
+          }).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+        );
+        instances.set(instanceId, {
+          ...instance,
+          config: { apiBaseUrl: "https://other.example/v1" },
+        });
+        assert.isNull(
+          yield* getTokenChannelStats({ instanceId }, serverSettings, { cache }).pipe(
+            Effect.provideService(HttpClient.HttpClient, http),
+          ),
+        );
+      }),
+  );
+
   it("guards all GetToken connect RPCs with AuthProvidersManageScope", () => {
     for (const method of [
+      WS_METHODS.providerGetTokenBalance,
+      WS_METHODS.providerGetTokenChannelStats,
       WS_METHODS.providerGetTokenConnectStart,
       WS_METHODS.providerGetTokenConnectPoll,
       WS_METHODS.providerGetTokenConnectImport,

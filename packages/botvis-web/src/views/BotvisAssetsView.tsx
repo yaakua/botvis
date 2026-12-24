@@ -67,6 +67,11 @@ import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
 import type { BotRosterItem } from "../api.ts";
+import {
+  AuthenticatedAudio,
+  AuthenticatedImage,
+  AuthenticatedVideo,
+} from "../components/AuthenticatedMedia.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
@@ -1216,26 +1221,34 @@ export function BotvisAssetsContent({
                     <button
                       type="button"
                       onClick={() => setPreviewAsset(asset)}
-                      className="size-full cursor-pointer"
+                      className="flex size-full cursor-pointer items-center justify-center"
                     >
-                      <img
+                      <AuthenticatedImage
                         src={mediaSrc}
                         alt={asset.title}
                         className="size-full object-cover"
                         loading="lazy"
+                        fallback={
+                          <div className="flex flex-col items-center justify-center gap-1.5 p-4 text-center text-muted-foreground">
+                            <ImageIcon className="size-7 opacity-60" />
+                            <span className="max-w-44 truncate text-[11px]">{asset.title}</span>
+                          </div>
+                        }
                       />
                     </button>
                   ) : asset.kind === "video" && mediaSrc ? (
-                    <video
+                    <AuthenticatedVideo
                       src={mediaSrc}
                       controls
-                      className="size-full object-cover"
+                      playsInline
+                      firstFrameHint
+                      className="size-full bg-black object-contain"
                       preload="metadata"
                     />
                   ) : asset.kind === "audio" && mediaSrc ? (
                     <div className="flex w-full flex-col items-center gap-2 px-4">
                       <FileAudioIcon className="size-8 text-primary/70" />
-                      <audio src={mediaSrc} controls className="w-full" />
+                      <AuthenticatedAudio src={mediaSrc} controls className="w-full" />
                     </div>
                   ) : asset.kind === "document" ? (
                     <button
@@ -1639,7 +1652,7 @@ export function BotvisAssetsContent({
               </DialogHeader>
               <DialogPanel className="max-h-[65vh] overflow-y-auto scrollbar-gutter-both">
                 {previewAsset.kind === "image" ? (
-                  <img
+                  <AuthenticatedImage
                     src={
                       previewAsset.localPath
                         ? api.assetContentUrl(previewAsset.id)
@@ -1647,19 +1660,32 @@ export function BotvisAssetsContent({
                     }
                     alt={previewAsset.title}
                     className="mx-auto max-h-[58vh] rounded-lg object-contain"
+                    fallback={
+                      <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-border bg-muted/35 py-12 text-center text-muted-foreground">
+                        <ImageIcon className="size-8 opacity-60" />
+                        <span className="text-xs">
+                          {t(
+                            "Preview unavailable. Download to view locally.",
+                            "暂无法在线预览，请下载查看。",
+                          )}
+                        </span>
+                      </div>
+                    }
                   />
                 ) : previewAsset.kind === "video" ? (
-                  <video
+                  <AuthenticatedVideo
                     src={
                       previewAsset.localPath
                         ? api.assetContentUrl(previewAsset.id)
                         : (previewAsset.sourceUrl ?? "")
                     }
                     controls
-                    className="mx-auto max-h-[58vh] w-full rounded-lg"
+                    playsInline
+                    firstFrameHint
+                    className="mx-auto max-h-[58vh] w-full rounded-lg bg-black"
                   />
                 ) : previewAsset.kind === "audio" ? (
-                  <audio
+                  <AuthenticatedAudio
                     src={
                       previewAsset.localPath
                         ? api.assetContentUrl(previewAsset.id)
@@ -1774,10 +1800,15 @@ export function BotvisAssetsContent({
             <div className="grid gap-4 sm:grid-cols-2">
               {compareAssets.slice(0, 2).map((item) => (
                 <div key={item.id} className="space-y-2 rounded-xl border border-border p-3">
-                  <img
+                  <AuthenticatedImage
                     src={item.localPath ? api.assetContentUrl(item.id) : (item.sourceUrl ?? "")}
                     alt={item.title}
                     className="h-72 w-full rounded-lg bg-muted/30 object-contain"
+                    fallback={
+                      <div className="flex h-72 w-full items-center justify-center rounded-lg bg-muted/30 text-muted-foreground">
+                        <ImageIcon className="size-8 opacity-60" />
+                      </div>
+                    }
                   />
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
@@ -1885,7 +1916,7 @@ export function BotvisAssetsContent({
 export default function BotvisAssetsView() {
   const t = useBotvisText();
   return (
-    <BotvisShell section="assets" title={t("Asset Center", "资产中心")}>
+    <BotvisShell section="assets" title={t("Data Hub", "数据中心")}>
       <BotvisAssetsContent />
     </BotvisShell>
   );

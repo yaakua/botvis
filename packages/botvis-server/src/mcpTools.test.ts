@@ -54,6 +54,7 @@ import {
   updateBotvisSchedule,
 } from "./mcpTools.ts";
 import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
+import { dataToolNames } from "./dataHubTools.ts";
 
 function setupControlPlaneWithProjects() {
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-mcp-tools-"));
@@ -80,6 +81,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name)).toEqual(
         expect.arrayContaining([
+          ...dataToolNames,
           "botvis_manage_webhook",
           "botvis_list_memory_topics",
           "botvis_get_memory_topic",
@@ -135,18 +137,23 @@ describe("botvis MCP tools & clean prompt builders", () => {
           initializePayload: { protocolVersion, capabilities: {}, clientInfo: info },
           getClient: Effect.die("unused"),
         });
-        const call = (threadId: ThreadId) =>
+        const call = (
+          threadId: ThreadId,
+          data?: { name: string; arguments: Record<string, unknown> },
+        ) =>
           Effect.gen(function* () {
             const server = yield* McpServer.McpServer;
             return yield* server
-              .callTool({
-                name: "botvis_manage_webhook",
-                arguments: {
-                  action: "create",
-                  name: "Deploy",
-                  promptTemplate: "Check {{body.domain}}",
+              .callTool(
+                data ?? {
+                  name: "botvis_manage_webhook",
+                  arguments: {
+                    action: "create",
+                    name: "Deploy",
+                    promptTemplate: "Check {{body.domain}}",
+                  },
                 },
-              })
+              )
               .pipe(
                 Effect.provideService(McpInvocationContext, {
                   environmentId: EnvironmentId.make("local"),
@@ -193,6 +200,83 @@ describe("botvis MCP tools & clean prompt builders", () => {
           ),
         );
         yield* Effect.gen(function* () {
+          const botThread = ThreadId.make("botvis:conv:" + id);
+          const query = {
+            name: "botvis_data_query",
+            arguments: { spaceId: "hub", tableId: "projects" },
+          };
+          expect((yield* call(botThread, query)).isError).toBe(true);
+          cp.assetHub.executeData("set_grant", { ...query.arguments, botId, access: "read" });
+          const allowed = yield* call(botThread, query);
+          expect(allowed.content).toEqual([
+            { type: "text", text: expect.stringContaining('"total":') },
+          ]);
+          const dataCall = (action: string, args: Record<string, unknown>) =>
+            call(botThread, { name: `botvis_data_${action}`, arguments: args });
+          const created = yield* dataCall("create_space", { name: "Publishing" });
+          expect(created.isError).not.toBe(true);
+          const content = created.content[0];
+          if (content?.type !== "text") throw new Error("Missing Data Hub result");
+          const { space } = JSON.parse(content.text) as { space: { id: string } };
+          const ref = { spaceId: space.id, tableId: "posts" };
+          const fields = [{ id: "title", name: "Title", type: "text" }];
+          expect((yield* dataCall("list_spaces", {})).content).toEqual([
+            { type: "text", text: expect.stringContaining(space.id) },
+          ]);
+          expect(
+            (yield* dataCall("create_table", {
+              spaceId: "hub",
+              id: "denied",
+              name: "Denied",
+              fields,
+            })).isError,
+          ).toBe(true);
+          expect(
+            (yield* dataCall("create_table", {
+              ...ref,
+              id: ref.tableId,
+              name: "Posts",
+              fields,
+            })).isError,
+          ).not.toBe(true);
+          expect((yield* dataCall("describe_table", ref)).content).toEqual([
+            { type: "text", text: expect.stringContaining('"title"') },
+          ]);
+          expect(
+            (yield* dataCall("insert", {
+              ...ref,
+              values: { title: "First post" },
+            })).isError,
+          ).not.toBe(true);
+          const page = yield* dataCall("query", ref);
+          const pageContent = page.content[0];
+          if (pageContent?.type !== "text") throw new Error("Missing records");
+          const { rows } = JSON.parse(pageContent.text) as { rows: { id: string }[] };
+          const row = { ...ref, id: rows[0]!.id };
+          expect(
+            (yield* dataCall("update", {
+              ...row,
+              values: { title: "Revised post" },
+            })).isError,
+          ).not.toBe(true);
+          expect(
+            (yield* dataCall("alter_table", {
+              ...ref,
+              name: "Calendar",
+              fields: [...fields, { id: "status", name: "Status", type: "text" }],
+            })).isError,
+          ).not.toBe(true);
+          expect((yield* dataCall("query", ref)).content).toEqual([
+            { type: "text", text: expect.stringContaining("Revised post") },
+          ]);
+          expect((yield* dataCall("delete", row)).isError).not.toBe(true);
+          expect((yield* dataCall("delete_table", { ...ref, confirm: false })).isError).toBe(true);
+          expect((yield* dataCall("delete_table", { ...ref, confirm: true })).isError).not.toBe(
+            true,
+          );
+          expect(
+            (yield* dataCall("delete_space", { spaceId: space.id, confirm: true })).isError,
+          ).not.toBe(true);
           const result = yield* call(ThreadId.make("botvis:conv:" + id));
           expect(result.content).toEqual([
             { type: "text", text: expect.stringContaining('"botId":"bot-default"') },
@@ -1729,6 +1813,86 @@ describe("botvis MCP tools & clean prompt builders", () => {
             expect(longPayload.status).toBe("saved");
             expect(longPayload.memory.recallMode).toBe("on_demand");
             expect(longPayload.note).toContain("on_demand");
+
+            // 5b. requireConfirmation: true creates pending proposals for bot/project/update
+            // without saving immediately, links memoryProposalIds to thread context, and allows
+            // multiple distinct proposals in the same thread.
+            const confirmFirst = yield* invoke(
+              "botvis_save_memory",
+              {
+                content: "竖屏 App 演示一律采用 756x1644 Hero 全画幅大手机布局（禁小框分栏）",
+                summary: "竖屏 App 演示布局规范",
+                category: "constraint",
+                reason: "将本次验证过的竖屏布局沉淀为长期规则",
+                requireConfirmation: true,
+              },
+              botThreadId,
+            );
+            expect(confirmFirst.isError).toBe(false);
+            const confirmFirstPayload = JSON.parse(
+              (confirmFirst.content[0] as { text: string }).text,
+            ) as { status: string; scope: string; proposalId: string };
+            expect(confirmFirstPayload.status).toBe("pending_proposal");
+            expect(confirmFirstPayload.scope).toBe("bot");
+            expect(
+              cp.store.governance.getMemoryProposal(confirmFirstPayload.proposalId)?.status,
+            ).toBe("pending");
+            // Repeating the exact same proposal deduplicates to the existing pending proposal
+            const confirmDup = yield* invoke(
+              "botvis_save_memory",
+              {
+                content: "竖屏 App 演示一律采用 756x1644 Hero 全画幅大手机布局（禁小框分栏）",
+                requireConfirmation: true,
+              },
+              botThreadId,
+            );
+            expect(confirmDup.isError).toBe(false);
+            const confirmDupPayload = JSON.parse(
+              (confirmDup.content[0] as { text: string }).text,
+            ) as { proposalId: string };
+            expect(confirmDupPayload.proposalId).toBe(confirmFirstPayload.proposalId);
+
+            // A second distinct proposal in the same thread gets its own proposal ID (no sourceRef collision)
+            const confirmSecond = yield* invoke(
+              "botvis_save_memory",
+              {
+                content: "导出演示视频前必须做首帧和尾帧清晰度抽检",
+                category: "constraint",
+                requireConfirmation: true,
+              },
+              botThreadId,
+            );
+            expect(confirmSecond.isError).toBe(false);
+            const confirmSecondPayload = JSON.parse(
+              (confirmSecond.content[0] as { text: string }).text,
+            ) as { status: string; proposalId: string };
+            expect(confirmSecondPayload.status).toBe("pending_proposal");
+            expect(confirmSecondPayload.proposalId).not.toBe(confirmFirstPayload.proposalId);
+
+            // Both proposal IDs are attached to the thread's turn enrichment
+            const botTurnEnrichments = cp.store.inbox.listThreadTurnContexts(String(botThreadId));
+            const linkedProposalIds = botTurnEnrichments.flatMap((e) => e.memoryProposalIds ?? []);
+            expect(linkedProposalIds).toContain(confirmFirstPayload.proposalId);
+            expect(linkedProposalIds).toContain(confirmSecondPayload.proposalId);
+
+            // Update proposal via memoryId + requireConfirmation: true does not overwrite until accepted
+            const confirmUpdate = yield* invoke(
+              "botvis_save_memory",
+              {
+                memoryId: savedPayload.memory.id,
+                content: "视频封面统一使用 3:4 亮色编辑风格并内嵌 1.25 秒片头",
+                requireConfirmation: true,
+              },
+              botThreadId,
+            );
+            expect(confirmUpdate.isError).toBe(false);
+            const confirmUpdatePayload = JSON.parse(
+              (confirmUpdate.content[0] as { text: string }).text,
+            ) as { status: string; proposalId: string };
+            expect(confirmUpdatePayload.status).toBe("pending_proposal");
+            expect(
+              cp.store.governance.getMemoryProposal(confirmUpdatePayload.proposalId)?.action,
+            ).toBe("update");
 
             // 6. Rejects secrets, locked edits/forgets, plan mode, subagents, and webhooks
             const secretRes = yield* invoke(

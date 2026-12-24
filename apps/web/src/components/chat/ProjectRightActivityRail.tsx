@@ -4,6 +4,7 @@ import {
   Files,
   Globe2,
   MessagesSquare,
+  NetworkIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
   Smartphone,
@@ -16,11 +17,14 @@ import { withoutHiddenProductSurfaces } from "~/product/productFlags";
 import { useShownProductRightPanelSurfaces } from "~/product/ProductSlots";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { hiddenFeatureSurfaceIdsForMode } from "../RightPanelTabs";
+import { swarmLabels, type swarmBatches } from "./fleet";
 import {
   isProjectActivityRailTargetActive,
   resolveProjectActivityRailAction,
   type ProjectActivityRailTarget,
 } from "./ProjectRightActivityRail.logic";
+
+type FleetBatchSummary = ReturnType<typeof swarmBatches>[number];
 
 const RAIL_BUTTON_BASE_CLASS =
   "relative flex size-7 cursor-pointer items-center justify-center rounded-md border transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100";
@@ -28,6 +32,10 @@ const RAIL_BUTTON_ACTIVE_CLASS =
   "border-primary/50 bg-primary/10 text-primary shadow-2xs hover:bg-primary/15";
 const RAIL_BUTTON_IDLE_CLASS =
   "border-border/70 bg-background/80 text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground";
+const RAIL_BUTTON_DESTRUCTIVE_CLASS =
+  "border-destructive/45 bg-destructive/10 text-destructive hover:border-destructive/65 hover:bg-destructive/15";
+const RAIL_BUTTON_WARNING_CLASS =
+  "border-warning/45 bg-warning/10 text-warning hover:border-warning/65 hover:bg-warning/15";
 
 const UNAVAILABLE_HINTS = {
   browser: msg("Only available in the desktop app."),
@@ -61,6 +69,8 @@ export interface ProjectRightActivityRailProps {
   readonly onAddDiff: () => void;
   readonly onAddDevice: () => void;
   readonly onAddSideChat?: (() => void) | undefined;
+  readonly onAddFleetBoard?: (() => void) | undefined;
+  readonly fleetBatch?: FleetBatchSummary | undefined;
   readonly onAddFeatureSurface: (featureSurfaceId: string) => void;
   readonly browserAvailable: boolean;
   readonly terminalAvailable: boolean;
@@ -201,6 +211,9 @@ export function ProjectRightActivityRail(props: ProjectRightActivityRailProps) {
       case "side-chat":
         props.onAddSideChat?.();
         return;
+      case "fleet":
+        props.onAddFleetBoard?.();
+        return;
       case "feature":
         props.onAddFeatureSurface(target.featureSurfaceId);
         return;
@@ -208,6 +221,66 @@ export function ProjectRightActivityRail(props: ProjectRightActivityRailProps) {
   };
 
   const toggleLabel = props.open ? gt("Collapse right panel") : gt("Expand right panel");
+
+  const renderFleetButton = () => {
+    const batch = props.fleetBatch;
+    if (!batch || !props.onAddFleetBoard) return null;
+    const active = isProjectActivityRailTargetActive(
+      { kind: "fleet" },
+      props.open,
+      props.activeSurface,
+    );
+    const phaseText = swarmLabels(gt)[batch.phase];
+    const queuedSuffix =
+      batch.queued > 0 ? ` · ${gt("{count} queued", { count: batch.queued })}` : "";
+    const tooltipLabel = `${gt("Fleet Board")} (Alt+S) · ${phaseText} · ${batch.done}/${batch.count}${queuedSuffix}`;
+    const badgeCount =
+      batch.phase === "blocked" && batch.blocked > 0
+        ? batch.blocked
+        : batch.phase === "working" && batch.working > 0
+          ? batch.working
+          : null;
+    const badgeClass =
+      batch.phase === "blocked"
+        ? "bg-destructive text-white"
+        : batch.phase === "working"
+          ? "bg-info text-white"
+          : "";
+    const buttonStateClass = active
+      ? RAIL_BUTTON_ACTIVE_CLASS
+      : batch.phase === "blocked"
+        ? RAIL_BUTTON_DESTRUCTIVE_CLASS
+        : batch.phase === "waiting"
+          ? RAIL_BUTTON_WARNING_CLASS
+          : RAIL_BUTTON_IDLE_CLASS;
+
+    return (
+      <Tooltip key="fleet">
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={() => handleSelectTarget({ kind: "fleet" })}
+              aria-label={tooltipLabel}
+              aria-pressed={active}
+              data-project-rail-item="fleet"
+              className={`${RAIL_BUTTON_BASE_CLASS} ${buttonStateClass}`}
+            />
+          }
+        >
+          <NetworkIcon className="size-3.5" />
+          {badgeCount !== null ? (
+            <span
+              className={`absolute -top-1 -right-1 flex min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-3xs font-semibold leading-3.5 tabular-nums ${badgeClass}`}
+            >
+              {badgeCount}
+            </span>
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup side="left">{tooltipLabel}</TooltipPopup>
+      </Tooltip>
+    );
+  };
 
   const renderRailButton = (item: RailItem) => {
     const active = isProjectActivityRailTargetActive(item.target, props.open, props.activeSurface);
@@ -271,6 +344,13 @@ export function ProjectRightActivityRail(props: ProjectRightActivityRailProps) {
       <div className="h-px w-5 bg-border/70" aria-hidden="true" />
 
       {workspaceCoreItems.map(renderRailButton)}
+
+      {props.fleetBatch && props.onAddFleetBoard ? (
+        <>
+          <div className="h-px w-5 bg-border/70" aria-hidden="true" />
+          {renderFleetButton()}
+        </>
+      ) : null}
 
       {secondaryItems.length > 0 ? (
         <>

@@ -40,6 +40,7 @@ import type {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 
+import { DataModelPicker, type DataApproval } from "./DataModelPicker.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -52,6 +53,7 @@ import {
   buildDefaultSlotBindings,
   buildSlotBindingOptions,
   canConfirmBotPackInstall,
+  mergeCapabilityTableRows,
   resolveSelectedSlotOptionValue,
   summarizeSlotReadiness,
 } from "./botStoreInstall.logic.ts";
@@ -180,6 +182,7 @@ export function BotStoreDetailPageView({
       typeof api.getCloudBotStoreListing === "function",
     ),
   );
+  const [dataApproval, setDataApproval] = useState<DataApproval | null>(null);
   const [permissionsAccepted, setPermissionsAccepted] = useState(true);
   const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
   const [connectorGapsAcknowledged, setConnectorGapsAcknowledged] = useState(false);
@@ -368,15 +371,10 @@ export function BotStoreDetailPageView({
           ready: true,
           label:
             probed.reasonCode === "ready_byok"
-              ? t("Ready · Custom Connector", "已满足 · 自定义连接器")
+              ? t("Ready · Custom", "已满足 · 自定义")
               : probed.reasonCode === "ready_gateway"
-                ? t("Ready · Official Connector", "已满足 · 官方连接器")
-                : probed.targetLabel
-                  ? t(
-                      `Ready · Local (${probed.targetLabel})`,
-                      `已满足 · 本机 (${probed.targetLabel})`,
-                    )
-                  : t("Ready · Local Reuse", "已满足 · 复用本机能力"),
+                ? t("Ready · Official", "已满足 · 官方")
+                : t("Ready · Local", "已满足 · 本机"),
           detail: probed.reasonText,
         };
       }
@@ -384,10 +382,10 @@ export function BotStoreDetailPageView({
         ready: false,
         label:
           probed.reasonCode === "deferred_lazy"
-            ? t("Gap · Deferred (Lazy)", "缺口 · 延迟绑定")
+            ? t("Gap · Deferred", "缺口 · 延迟绑定")
             : probed.reasonCode === "mcp_offline"
-              ? t("Gap · MCP Offline", "缺口 · 本机 MCP 离线")
-              : t("Gap · Needs Connector Setup", "缺口 · 待配置连接器"),
+              ? t("Gap · MCP Offline", "缺口 · MCP 离线")
+              : t("Gap · Needs Setup", "缺口 · 待配置"),
         detail: probed.reasonText,
       };
     }
@@ -428,10 +426,15 @@ export function BotStoreDetailPageView({
           required: true,
         }));
 
+  const mergedCapabilityRows = useMemo(
+    () => mergeCapabilityTableRows(capabilityRows, preflight?.capabilitySlots),
+    [capabilityRows, preflight?.capabilitySlots],
+  );
+
   const connectorsCount = detailMeta?.connectors.length ?? 0;
   const capabilitiesAndMcpCount = Math.max(
     slotReadiness.totalCount,
-    capabilityRows.length + connectorsCount,
+    mergedCapabilityRows.length + connectorsCount,
   );
   const systemsAndInterfacesCount =
     (detailMeta?.embeddedSystems.length ?? 0) +
@@ -511,7 +514,9 @@ export function BotStoreDetailPageView({
     },
   ];
 
+  const models = preflight?.manifest.dataModels;
   const installDisabled =
+    Boolean(models?.length && dataApproval?.acceptedDataModels !== models) ||
     installingId !== null ||
     !canConfirmBotPackInstall({
       checkingDeps,
@@ -589,6 +594,7 @@ export function BotStoreDetailPageView({
             disabled={installDisabled}
             onClick={() =>
               void onDeploy(template, {
+                ...dataApproval,
                 acceptPermissions: permissionsAccepted,
                 allowIncompatibleOs: Boolean(
                   preflight && !preflight.osCompatible && allowIncompatibleOs,
@@ -613,6 +619,9 @@ export function BotStoreDetailPageView({
         </div>
       </div>
 
+      {models?.length ? (
+        <DataModelPicker key={JSON.stringify(models)} models={models} onChange={setDataApproval} />
+      ) : null}
       {/* Fixed Hero Summary Card */}
       <section className="space-y-4 workspace-card p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -975,12 +984,24 @@ export function BotStoreDetailPageView({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-5 py-3">
                 <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                   <PlayCircleIcon className="size-4 text-primary" />
-                  <span>{t("Demo Video & Walkthrough Breakdown", "演示视频与流程明细表")}</span>
+                  <span>
+                    {effectiveTemplate.demoVideo.url
+                      ? t("Demo Video & Walkthrough Breakdown", "演示视频与流程明细表")
+                      : t("Preview & Walkthrough Breakdown", "效果预览与流程明细表")}
+                  </span>
                 </div>
-                <span className="rounded bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                  {t("Duration", "总时长")} ·{" "}
-                  {formatDuration(effectiveTemplate.demoVideo.durationSec)}
-                </span>
+                {effectiveTemplate.demoVideo.url ? (
+                  <span className="rounded bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                    {t("Duration", "总时长")} ·{" "}
+                    {formatDuration(effectiveTemplate.demoVideo.durationSec)}
+                  </span>
+                ) : (
+                  <span className="rounded bg-background px-2 py-0.5 text-xs text-muted-foreground">
+                    {effectiveTemplate.demoVideo.posterUrl
+                      ? t("No demo video · Cover preview", "暂无演示视频 · 封面/截图预览")
+                      : t("No demo video yet", "暂无演示视频")}
+                  </span>
+                )}
               </div>
 
               <div className="space-y-4 p-5">
@@ -991,11 +1012,19 @@ export function BotStoreDetailPageView({
                     src={effectiveTemplate.demoVideo.url}
                     className="aspect-video w-full max-w-4xl rounded-xl border border-border bg-black object-cover"
                   />
+                ) : effectiveTemplate.demoVideo.posterUrl ? (
+                  <div className="relative overflow-hidden rounded-xl border border-border bg-muted/20">
+                    <img
+                      src={effectiveTemplate.demoVideo.posterUrl}
+                      alt={effectiveTemplate.demoVideo.title ?? title}
+                      className="aspect-video w-full max-w-4xl object-cover"
+                    />
+                  </div>
                 ) : (
                   <div className="relative flex aspect-[24/8] flex-col justify-between overflow-hidden rounded-xl border border-border bg-gradient-to-br from-primary/10 via-card to-muted/70 p-5">
                     <div className="flex items-center justify-between gap-2">
                       <Badge variant="default" size="sm">
-                        {activeChapter?.timeLabel ?? "00:00"}
+                        {activeChapter?.timeLabel ?? t("Text Preview", "纯文本预览")}
                       </Badge>
                       {activeChapter?.capability && CAPABILITY_META[activeChapter.capability] ? (
                         <Badge variant="secondary" size="sm">
@@ -1009,7 +1038,11 @@ export function BotStoreDetailPageView({
                         <Badge variant="secondary" size="sm">
                           {activeChapter.capability}
                         </Badge>
-                      ) : null}
+                      ) : (
+                        <Badge variant="outline" size="sm">
+                          {t("No demo video yet", "暂无演示视频")}
+                        </Badge>
+                      )}
                     </div>
                     <div className="my-auto space-y-1.5 py-2">
                       <div className="text-base font-semibold text-foreground">
@@ -1028,7 +1061,7 @@ export function BotStoreDetailPageView({
                       <span className="font-mono tabular-nums">
                         {chapters.length > 0
                           ? `${activeChapterIdx + 1}/${chapters.length}`
-                          : formatDuration(effectiveTemplate.demoVideo.durationSec)}
+                          : t("No demo video yet", "暂无演示视频")}
                       </span>
                     </div>
                   </div>
@@ -1289,23 +1322,33 @@ export function BotStoreDetailPageView({
             </div>
           </section>
 
-          {/* Linked Capabilities Detail Table */}
+          {/* Unified Capabilities Detail & Inline Binding Table */}
           <section data-bot-store-capabilities-table="" className="space-y-4 workspace-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                <CpuIcon className="size-4 text-primary" />
-                <span>{t("Linked Capabilities Detail Table", "关联能力明细表与通道状态")}</span>
-                <Badge variant="secondary" size="sm">
-                  {capabilityRows.length}
-                </Badge>
-                {slotReadiness.gapCount > 0 ? (
-                  <Badge variant="warning" size="sm">
-                    {t(`${slotReadiness.gapCount} Gap(s)`, `缺口 ${slotReadiness.gapCount} 项`)}
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
+                  <CpuIcon className="size-4 text-primary" />
+                  <span>{t("Linked Capabilities & Slot Bindings", "关联能力明细与绑定调整")}</span>
+                  <Badge variant="secondary" size="sm">
+                    {mergedCapabilityRows.length}
                   </Badge>
-                ) : capabilityRows.length > 0 ? (
-                  <Badge variant="success" size="sm">
-                    {t("All Ready", "全部已满足")}
-                  </Badge>
+                  {slotReadiness.gapCount > 0 ? (
+                    <Badge variant="warning" size="sm">
+                      {t(`${slotReadiness.gapCount} Gap(s)`, `缺口 ${slotReadiness.gapCount} 项`)}
+                    </Badge>
+                  ) : mergedCapabilityRows.length > 0 ? (
+                    <Badge variant="success" size="sm">
+                      {t("All Ready", "全部已满足")}
+                    </Badge>
+                  ) : null}
+                </div>
+                {mergedCapabilityRows.length > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      "Auto-probed against local MCP servers & connectors. Adjust each capability's binding directly in the table before installing.",
+                      "已基于本机 MCP 与连接器自动探测，可在表格中直接调整每个能力的绑定方式（复用本机 MCP、官方连接器或延迟绑定）。",
+                    )}
+                  </p>
                 ) : null}
               </div>
               <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
@@ -1314,7 +1357,7 @@ export function BotStoreDetailPageView({
               </Button>
             </div>
 
-            {capabilityRows.length > 0 ? (
+            {mergedCapabilityRows.length > 0 ? (
               <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
@@ -1322,42 +1365,90 @@ export function BotStoreDetailPageView({
                       <th className="px-4 py-2.5 whitespace-nowrap">
                         {t("Capability", "能力名称")}
                       </th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Code", "能力代码")}</th>
                       <th className="px-4 py-2.5 whitespace-nowrap">
                         {t("Requirement", "必需 / 可选")}
                       </th>
                       <th className="px-4 py-2.5">{t("Usage", "用途说明")}</th>
                       <th className="px-4 py-2.5 whitespace-nowrap">
-                        {t("Local Readiness", "本机满足状态")}
+                        {t("Local Status", "本机状态")}
                       </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Binding", "绑定方式")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
-                    {capabilityRows.map((item) => {
+                    {mergedCapabilityRows.map((item) => {
                       const meta = CAPABILITY_META[item.code];
                       const status = resolveCapabilityStatus(item.slotKey, item.code);
+                      const slot = item.slot;
+                      const options = slot ? buildSlotBindingOptions(slot, installLocale) : [];
+                      const currentBinding = slot ? slotBindings[slot.slotKey] : undefined;
+                      const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
+                      const showInlineSelect = Boolean(slot && options.length > 0);
                       return (
-                        <tr key={`${item.slotKey}-${item.code}`} className="hover:bg-muted/25">
-                          <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
-                            {item.label || (meta ? t(meta.en, meta.zh) : item.code)}
-                          </td>
-                          <td className="px-4 py-3 align-top font-mono text-xs text-primary whitespace-nowrap">
-                            {item.code}
+                        <tr
+                          key={`${item.slotKey}-${item.code}`}
+                          data-capability-slot={slot?.slotKey ?? item.slotKey}
+                          className="hover:bg-muted/25"
+                        >
+                          <td className="px-4 py-3 align-top whitespace-nowrap">
+                            <div className="font-medium text-foreground">
+                              {item.label || (meta ? t(meta.en, meta.zh) : item.code)}
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-primary">
+                              {item.code}
+                            </div>
                           </td>
                           <td className="px-4 py-3 align-top whitespace-nowrap">
                             <Badge variant={item.required ? "secondary" : "outline"} size="sm">
                               {item.required ? t("Required", "必需") : t("Optional", "可选")}
                             </Badge>
                           </td>
-                          <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
+                          <td className="min-w-[180px] px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
                             {item.description || meta?.descZh || "-"}
                           </td>
-                          <td className="px-4 py-3 align-top space-y-1 whitespace-nowrap">
+                          <td className="px-4 py-3 align-top whitespace-nowrap">
                             <Badge variant={status.ready ? "success" : "warning"} size="sm">
                               {status.label}
                             </Badge>
-                            {status.detail ? (
-                              <div className="max-w-xs whitespace-normal text-[11px] text-muted-foreground">
+                          </td>
+                          <td className="min-w-[240px] max-w-[340px] px-4 py-3 align-top space-y-1">
+                            {showInlineSelect && slot ? (
+                              <select
+                                aria-label={t(
+                                  `Binding for ${item.label || slot.label}`,
+                                  `${item.label || slot.label} 能力槽位绑定方式`,
+                                )}
+                                data-slot-binding-select={slot.slotKey}
+                                value={selectedValue}
+                                onChange={(e) => {
+                                  const picked = options.find(
+                                    (opt) => opt.value === e.target.value,
+                                  );
+                                  if (!picked) return;
+                                  setSlotBindings((prev) => ({
+                                    ...prev,
+                                    [slot.slotKey]: picked.binding,
+                                  }));
+                                }}
+                                className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+                              >
+                                {options.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : checkingDeps ? (
+                              <span className="text-[11px] text-muted-foreground">
+                                {t("Probing local connectors...", "正在探测本机连接器...")}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">
+                                {status.detail || t("Auto-matched", "自动匹配")}
+                              </span>
+                            )}
+                            {showInlineSelect && !status.ready && status.detail ? (
+                              <div className="text-[11px] text-amber-700 dark:text-amber-300">
                                 {status.detail}
                               </div>
                             ) : null}
@@ -1377,111 +1468,6 @@ export function BotStoreDetailPageView({
               </div>
             )}
           </section>
-
-          {/* Interactive Capability Slot Bindings (Local Reuse / Official Connector / Lazy) */}
-          {preflight && preflight.capabilitySlots.length > 0 ? (
-            <section className="space-y-4 workspace-card p-5">
-              <div>
-                <div className="text-sm font-semibold text-foreground">
-                  {t(
-                    "Local Capability Slot Binding & Reuse Override",
-                    "本机能力槽位自动探测与绑定调整",
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {t(
-                    "Choose whether each capability slot reuses a locally detected MCP connector, routes through the Botvis Official Connector, or binds lazily on first use.",
-                    "你可以在安装前为每个能力槽位单独调整绑定方式：优先复用本机已安装的 MCP 连接器、走 Botvis 官方连接器，或保持可选延迟绑定。",
-                  )}
-                </p>
-              </div>
-              <div className="grid gap-3 md:grid-cols-2">
-                {preflight.capabilitySlots.map((slot) => {
-                  const options = buildSlotBindingOptions(slot, installLocale);
-                  const currentBinding = slotBindings[slot.slotKey];
-                  const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
-                  const effectiveMode = currentBinding?.mode;
-                  const badgeVariant =
-                    effectiveMode === "reused_local" || effectiveMode === "official_gateway"
-                      ? "success"
-                      : effectiveMode === "deferred_lazy"
-                        ? "secondary"
-                        : slot.status === "reusable" || slot.status === "ready"
-                          ? "success"
-                          : slot.status === "lazy_optional"
-                            ? "secondary"
-                            : "warning";
-                  const badgeLabel =
-                    effectiveMode === "reused_local"
-                      ? t("Reuse Local", "复用本机已有能力")
-                      : effectiveMode === "official_gateway"
-                        ? t("Official Connector", "Botvis 官方连接器")
-                        : effectiveMode === "deferred_lazy"
-                          ? t("Lazy Binding", "延迟绑定")
-                          : slot.status === "reusable"
-                            ? t("Reuse Local", "可复用本机已有能力")
-                            : slot.status === "ready"
-                              ? t("Ready", "已就绪")
-                              : slot.status === "lazy_optional"
-                                ? t("Lazy Binding", "延迟绑定")
-                                : t("Needs Setup", "待配置");
-
-                  return (
-                    <div
-                      key={slot.slotKey}
-                      data-capability-slot={slot.slotKey}
-                      className="space-y-2 rounded-xl border border-border/80 bg-background/60 p-3.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-foreground">
-                            {slot.label}{" "}
-                            <span className="font-mono text-[10px] text-muted-foreground">
-                              ({slot.required ? t("Required", "必选") : t("Optional", "可选")})
-                            </span>
-                          </div>
-                          {slot.reusableMessage ? (
-                            <div className="mt-0.5 truncate text-[11px] text-emerald-600 dark:text-emerald-400">
-                              {slot.reusableMessage}
-                            </div>
-                          ) : null}
-                        </div>
-                        <Badge variant={badgeVariant} size="sm" className="shrink-0">
-                          {badgeLabel}
-                        </Badge>
-                      </div>
-
-                      {options.length > 0 ? (
-                        <select
-                          aria-label={t(
-                            `Binding for ${slot.label}`,
-                            `${slot.label} 能力槽位绑定方式`,
-                          )}
-                          data-slot-binding-select={slot.slotKey}
-                          value={selectedValue}
-                          onChange={(e) => {
-                            const picked = options.find((opt) => opt.value === e.target.value);
-                            if (!picked) return;
-                            setSlotBindings((prev) => ({
-                              ...prev,
-                              [slot.slotKey]: picked.binding,
-                            }));
-                          }}
-                          className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-                        >
-                          {options.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
           {/* Referenced MCP Services & External Connectors Table */}
           <section data-bot-store-mcp-connectors="" className="space-y-4 workspace-card p-5">

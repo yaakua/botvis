@@ -87,6 +87,7 @@ import {
   sanitizeBotForClient,
   sanitizeCloudListingForClient,
 } from "./botPackProtection.ts";
+import { toCloudStoreManifestPayload } from "./botStorePublisher.ts";
 import { computeStagingExpiresAt } from "./assetAutoCollect.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
@@ -4547,11 +4548,15 @@ export class BotvisGatewayService {
     };
   }
 
-  async publishBotPackToCloudStore(manifest: BotPackManifestV2): Promise<{
+  async publishBotPackToCloudStore(
+    manifest: BotPackManifestV2,
+    localBotIds?: ReadonlyArray<string>,
+  ): Promise<{
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
   }> {
     assertManifestExportable(manifest);
+    const cloudManifest = toCloudStoreManifestPayload(manifest);
     const body = {
       slug: manifest.slug,
       name: manifest.name,
@@ -4564,9 +4569,11 @@ export class BotvisGatewayService {
       overview: manifest.overview || manifest.description,
       version: manifest.version || "1.0.0",
       changelog: manifest.changelog || "Initial release",
+      manifest: cloudManifest,
+      ...(cloudManifest.i18n ? { i18n: cloudManifest.i18n } : {}),
       templatePayload: {
-        ...manifest,
-        manifest,
+        ...cloudManifest,
+        manifest: cloudManifest,
       },
     };
     const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
@@ -4593,7 +4600,123 @@ export class BotvisGatewayService {
     }
     const listing = normalizeCloudListing(payload.listing);
     const version = normalizeCloudVersion(payload.version);
+    for (const botId of localBotIds ?? []) {
+      const trimmed = botId.trim();
+      if (!trimmed) continue;
+      this.upsertLocalBotStoreLink({
+        botId: trimmed,
+        role: "published",
+        listingId: listing.id,
+        slug: listing.slug,
+        version: version.version || listing.latestVersion,
+        syncedAt: this.now().toISOString(),
+      });
+    }
     return { listing, version };
+  }
+
+  async updateBotPackInCloudStore(
+    slugOrId: string,
+    manifest: BotPackManifestV2,
+    localBotIds?: ReadonlyArray<string>,
+  ): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+  }> {
+    assertManifestExportable(manifest);
+    const cloudManifest = toCloudStoreManifestPayload(manifest);
+    const body = {
+      name: manifest.name,
+      customRoleLabel:
+        manifest.customRoleLabel || (manifest.kind === "cluster" ? "Cluster" : "Bot"),
+      avatar: manifest.avatar || "sparkles",
+      category: manifest.category || "general",
+      kind: manifest.kind,
+      description: manifest.description,
+      overview: manifest.overview || manifest.description,
+      version: manifest.version || "1.0.0",
+      changelog: manifest.changelog || `Updated to v${manifest.version || "1.0.0"}`,
+      manifest: cloudManifest,
+      ...(cloudManifest.i18n ? { i18n: cloudManifest.i18n } : {}),
+      templatePayload: {
+        ...cloudManifest,
+        manifest: cloudManifest,
+      },
+    };
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!response.ok || !payload.listing) {
+      const code = String(payload.code ?? "BOT_STORE_UPDATE_FAILED");
+      throw new BotvisGatewayError(
+        code,
+        buildFriendlyGatewayErrorMessage({
+          status: response.status,
+          code,
+          rawMessage: String(
+            payload.error ?? `Failed to update Bot Pack (HTTP ${response.status})`,
+          ),
+          webUrl: this.getWebUrl(),
+          details: payload,
+        }),
+        response.status,
+        payload,
+      );
+    }
+    const listing = normalizeCloudListing(payload.listing);
+    const version = normalizeCloudVersion(payload.version);
+    for (const botId of localBotIds ?? []) {
+      const trimmed = botId.trim();
+      if (!trimmed) continue;
+      this.upsertLocalBotStoreLink({
+        botId: trimmed,
+        role: "published",
+        listingId: listing.id,
+        slug: listing.slug,
+        version: version.version || listing.pendingVersion || listing.latestVersion,
+        syncedAt: this.now().toISOString(),
+      });
+    }
+    return { listing, version };
+  }
+
+  async uploadBotStoreMedia(input: {
+    readonly slug: string;
+    readonly kind: "poster" | "screenshot" | "video";
+    readonly filename: string;
+    readonly contentType: string;
+    readonly buffer: Buffer;
+  }): Promise<{ readonly url: string }> {
+    const form = new FormData();
+    form.set("slug", input.slug);
+    form.set("kind", input.kind);
+    form.set(
+      "file",
+      new Blob([new Uint8Array(input.buffer)], { type: input.contentType }),
+      input.filename,
+    );
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
+      "/v1/bot-store/media/upload",
+      {
+        method: "POST",
+        body: form,
+      },
+    );
+    const url = typeof payload.url === "string" ? payload.url.trim() : "";
+    if (!response.ok || !url) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_MEDIA_UPLOAD_FAILED"),
+        String(payload.error ?? `Bot Store media upload failed (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    return { url };
   }
 
   async listCloudBotStoreListings(opts?: {

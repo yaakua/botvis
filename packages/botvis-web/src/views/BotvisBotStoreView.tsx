@@ -5,14 +5,17 @@ import {
   ArrowUpCircleIcon,
   BoxesIcon,
   CheckCircle2Icon,
+  CheckIcon,
   CloudIcon,
   CloudUploadIcon,
+  CopyIcon,
   CpuIcon,
   DownloadIcon,
   ExternalLinkIcon,
   EyeIcon,
   FolderUpIcon,
   LockIcon,
+  MessageSquarePlusIcon,
   PlayCircleIcon,
   PlayIcon,
   PlusIcon,
@@ -20,6 +23,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
   ShoppingBagIcon,
+  SparklesIcon,
   StoreIcon,
   Trash2Icon,
   UnlinkIcon,
@@ -41,13 +45,13 @@ import type {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { Textarea } from "~/components/ui/textarea";
 
 import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   bumpBotvisEventVersion,
+  quoteBotvisAssetInComposer,
   selectBotvisBot,
   setBotvisDraftConversation,
   setBotvisSettingsOpen,
@@ -63,6 +67,7 @@ import {
   BotPackUninstallModal,
   BotPackUpdateMergeModal,
 } from "./BotPackModals.tsx";
+import { DataModelPicker, type DataApproval } from "./DataModelPicker.tsx";
 import { BotStoreDetailPageView } from "./BotStoreDetailPageView.tsx";
 import {
   type BotStoreDeployOptions,
@@ -75,9 +80,9 @@ import {
   cloudListingToBotTemplate,
   resolveStoreTemplateCategory,
 } from "./botStoreCatalog.logic.ts";
+import { type BotStorePromptMode, buildBotStoreAssistantPrompt } from "./botStorePrompts.logic.ts";
 import {
   type StorePublisherFilter,
-  buildStorePublishSuccessNotice,
   matchesPublisherFilter,
   partitionExportableBots,
   resolveListingReviewDisplay,
@@ -85,14 +90,6 @@ import {
   resolveTemplateProtectionMode,
   resolveTemplatePublisherType,
 } from "./botStoreRoles.logic.ts";
-
-function nextPatchVersion(version: string): string {
-  const parts = version.replace(/^v/i, "").split(".");
-  const major = Number.parseInt(parts[0] ?? "1", 10) || 1;
-  const minor = Number.parseInt(parts[1] ?? "0", 10) || 0;
-  const patch = Number.parseInt(parts[2] ?? "0", 10) || 0;
-  return `${major}.${minor}.${patch + 1}`;
-}
 
 const CAPABILITY_META: Readonly<
   Record<string, { readonly en: string; readonly zh: string; readonly descZh: string }>
@@ -168,21 +165,10 @@ export function BotvisBotStoreContent({
     initialDetailTemplateId,
   );
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
-  const [updatingListing, setUpdatingListing] = useState<CloudBotStoreListing | null>(null);
-  const [publishBotId, setPublishBotId] = useState<string>("");
-  const [publishSlug, setPublishSlug] = useState<string>("");
-  const [publishAvatar, setPublishAvatar] = useState<string>("sparkles");
-  const [publishCategory, setPublishCategory] = useState<string>("general");
-  const [publishVersion, setPublishVersion] = useState<string>("1.0.0");
-  const [publishNameZh, setPublishNameZh] = useState<string>("");
-  const [publishRoleZh, setPublishRoleZh] = useState<string>("");
-  const [publishDescriptionZh, setPublishDescriptionZh] = useState<string>("");
-  const [publishNameEn, setPublishNameEn] = useState<string>("");
-  const [publishRoleEn, setPublishRoleEn] = useState<string>("");
-  const [publishDescriptionEn, setPublishDescriptionEn] = useState<string>("");
-  const [publishDemoVideoUrl, setPublishDemoVideoUrl] = useState<string>("");
-  const [publishChangelog, setPublishChangelog] = useState<string>("");
-  const [publishing, setPublishing] = useState(false);
+  const [publishPromptMode, setPublishPromptMode] = useState<BotStorePromptMode>("publish");
+  const [selectedPromptBotIds, setSelectedPromptBotIds] = useState<string[]>([]);
+  const [selectedUpdateSlug, setSelectedUpdateSlug] = useState<string>("");
+  const [promptCopied, setPromptCopied] = useState(false);
 
   // B1-B7: Installed Packs, 3-Way Update Merge, Smoke Test, Clean Uninstall, .botpack Export/Import, Deep Link
   const [installedPacks, setInstalledPacks] = useState<BotPackLockRecord[]>([]);
@@ -270,19 +256,30 @@ export function BotvisBotStoreContent({
     return () => window.removeEventListener("hashchange", handleDeepLink);
   }, [api, cloudListings, t]);
 
-  const handleImportBotpackFile = async (file: File) => {
+  type ImportPreview = Awaited<ReturnType<typeof api.previewImportBotPack>>;
+  const [pendingFile, setPendingFile] = useState<ImportPreview | null>(null);
+  const [fileApproval, setFileApproval] = useState<DataApproval | null>(null);
+  const handleImportBotpackFile = async (file: File | ImportPreview) => {
     setError(null);
     setNotice(null);
     try {
-      const rawJson = await file.text();
-      const parsed = await api.previewImportBotPack({ rawJson });
+      const parsed =
+        "manifest" in file ? file : await api.previewImportBotPack({ rawJson: await file.text() });
+      if (parsed.manifest.dataModels?.length && !("manifest" in file)) {
+        setFileApproval(null);
+        setPendingFile(parsed);
+        return;
+      }
+      setInstallingId(parsed.manifest.slug);
       const installed = await api.installBotPack({
+        ...("manifest" in file ? fileApproval : null),
         manifest: parsed.manifest,
         source: "file",
         acceptPermissions: true,
         allowIncompatibleOs: !parsed.report.osCompatible,
         locale: locale === "zh" ? "zh" : "en",
       });
+      setPendingFile(null);
       bumpBotvisEventVersion();
       await loadTemplates();
       setNotice(
@@ -293,6 +290,8 @@ export function BotvisBotStoreContent({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingId(null);
     }
   };
 
@@ -440,169 +439,113 @@ export function BotvisBotStoreContent({
     [allTemplates, selectedTemplateId],
   );
 
-  const openPublishDialog = () => {
+  const openPublishDialog = (initialBotIds?: ReadonlyArray<string>) => {
     const defaultBot = exportableBots.find((b) => b.id !== "bot-default") ?? exportableBots[0];
-    setUpdatingListing(null);
-    setPublishBotId(defaultBot?.id ?? "");
-    setPublishSlug("");
-    setPublishAvatar(defaultBot?.avatar ?? "sparkles");
-    setPublishCategory("general");
-    setPublishVersion("1.0.0");
-    setPublishNameZh(defaultBot?.name ?? "");
-    setPublishRoleZh(defaultBot?.customRoleLabel ?? "");
-    setPublishDescriptionZh(defaultBot?.description ?? "");
-    setPublishNameEn("");
-    setPublishRoleEn("");
-    setPublishDescriptionEn("");
-    setPublishDemoVideoUrl("");
-    setPublishChangelog("Initial release");
+    setPublishPromptMode("publish");
+    setSelectedPromptBotIds(
+      initialBotIds && initialBotIds.length > 0
+        ? [...initialBotIds]
+        : defaultBot
+          ? [defaultBot.id]
+          : [],
+    );
+    setSelectedUpdateSlug(myPublishedListings[0]?.slug ?? "");
+    setPromptCopied(false);
     setPublishDialogOpen(true);
   };
 
   const openUpdateDialog = (listing: CloudBotStoreListing) => {
     const linked = publishedLinkBySlug.get(listing.slug);
     const linkedExportable = linked ? exportableBots.find((b) => b.id === linked.botId) : undefined;
-    const manifestObj =
-      listing.manifest && typeof listing.manifest === "object"
-        ? (listing.manifest as Record<string, unknown>)
-        : {};
-    const i18nObj =
-      manifestObj.i18n && typeof manifestObj.i18n === "object"
-        ? (manifestObj.i18n as Record<string, Record<string, unknown>>)
-        : {};
-    const zhMeta = i18nObj.zh ?? {};
-    const enMeta = i18nObj.en ?? {};
-    const demoObj =
-      manifestObj.demoVideo && typeof manifestObj.demoVideo === "object"
-        ? (manifestObj.demoVideo as Record<string, unknown>)
-        : {};
-    setUpdatingListing(listing);
-    setPublishBotId(linkedExportable?.id ?? exportableBots[0]?.id ?? "");
-    setPublishSlug(listing.slug);
-    setPublishAvatar(listing.avatar || "sparkles");
-    setPublishCategory(listing.category || "general");
-    setPublishVersion(nextPatchVersion(listing.latestVersion));
-    setPublishNameZh(typeof zhMeta.name === "string" ? zhMeta.name : listing.name);
-    setPublishRoleZh(
-      typeof zhMeta.customRoleLabel === "string" ? zhMeta.customRoleLabel : listing.customRoleLabel,
-    );
-    setPublishDescriptionZh(
-      typeof zhMeta.description === "string" ? zhMeta.description : listing.description,
-    );
-    setPublishNameEn(typeof enMeta.name === "string" ? enMeta.name : "");
-    setPublishRoleEn(typeof enMeta.customRoleLabel === "string" ? enMeta.customRoleLabel : "");
-    setPublishDescriptionEn(typeof enMeta.description === "string" ? enMeta.description : "");
-    setPublishDemoVideoUrl(typeof demoObj.url === "string" ? demoObj.url : "");
-    setPublishChangelog("");
+    setPublishPromptMode("update");
+    setSelectedUpdateSlug(listing.slug);
+    setSelectedPromptBotIds(linkedExportable ? [linkedExportable.id] : []);
+    setPromptCopied(false);
     setPublishDialogOpen(true);
   };
 
-  const handleSubmitPublishOrUpdate = async () => {
-    if (!publishCapability.canPublish) {
-      setError(
-        t(
-          "Only Certified Developers or Admins can publish to Bot Store. Apply at botvis.dev/account or export an offline .botpack instead.",
-          "仅认证开发者或管理员可上架到官方商城。你可以前往官网 /account 申请认证开发者，或使用本地 .botpack 离线导出分享。",
-        ),
-      );
-      return;
-    }
-    const nameZh = publishNameZh.trim();
-    const descZh = publishDescriptionZh.trim();
-    const nameEn = publishNameEn.trim();
-    const descEn = publishDescriptionEn.trim();
-    if (!nameZh || !descZh || !nameEn || !descEn) {
-      setError(
-        t(
-          "Both Chinese and English titles and descriptions are required before publishing to Bot Store.",
-          "上架商城必须同时填写中文和英文的 Bot 名称与简介说明。",
-        ),
-      );
-      return;
-    }
-    setPublishing(true);
-    setError(null);
-    setNotice(null);
-    const uiLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
-    const i18nPayload = {
-      en: {
-        name: nameEn,
-        customRoleLabel: publishRoleEn.trim() || undefined,
-        description: descEn,
-        overview: descEn,
-      },
-      zh: {
-        name: nameZh,
-        customRoleLabel: publishRoleZh.trim() || undefined,
-        description: descZh,
-        overview: descZh,
-      },
-    };
-    const demoVideoPayload = publishDemoVideoUrl.trim()
-      ? { url: publishDemoVideoUrl.trim() }
-      : undefined;
+  const activeUpdateListing = useMemo(
+    () => myPublishedListings.find((item) => item.slug === selectedUpdateSlug) ?? null,
+    [myPublishedListings, selectedUpdateSlug],
+  );
+
+  const selectedPromptBots = useMemo(
+    () =>
+      selectedPromptBotIds
+        .map((id) => exportableBots.find((b) => b.id === id))
+        .filter((b): b is (typeof exportableBots)[number] => Boolean(b))
+        .map((b) => ({ id: b.id, name: b.name })),
+    [exportableBots, selectedPromptBotIds],
+  );
+
+  const generatedStorePrompt = useMemo(
+    () =>
+      buildBotStoreAssistantPrompt({
+        mode: publishPromptMode,
+        locale: activeUiLocale,
+        selectedBots: selectedPromptBots,
+        targetListing: activeUpdateListing
+          ? {
+              slug: activeUpdateListing.slug,
+              name: activeUpdateListing.name,
+              latestVersion: activeUpdateListing.latestVersion,
+              pendingVersion: activeUpdateListing.pendingVersion,
+            }
+          : null,
+        publisherMode: publishCapability.mode,
+      }),
+    [
+      activeUiLocale,
+      activeUpdateListing,
+      publishCapability.mode,
+      publishPromptMode,
+      selectedPromptBots,
+    ],
+  );
+
+  const togglePromptBot = (botId: string) => {
+    setSelectedPromptBotIds((prev) =>
+      prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId],
+    );
+    setPromptCopied(false);
+  };
+
+  const handleCopyStorePrompt = async () => {
     try {
-      if (updatingListing) {
-        const res = await api.updateCloudBotStoreListing(updatingListing.slug, {
-          botId: publishBotId || undefined,
-          name: nameZh,
-          customRoleLabel: publishRoleZh.trim() || undefined,
-          avatar: publishAvatar.trim() || undefined,
-          category: publishCategory,
-          description: descZh,
-          overview: descZh,
-          version: publishVersion.trim() || undefined,
-          changelog: publishChangelog.trim() || `Updated to v${publishVersion.trim()}`,
-          i18n: i18nPayload,
-          demoVideo: demoVideoPayload,
-        });
-        setNotice(
-          buildStorePublishSuccessNotice({
-            listing: res.listing,
-            version: res.version,
-            role: publishCapability.role,
-            isUpdate: true,
-            locale: uiLocale,
-          }),
-        );
-      } else {
-        if (!publishBotId) {
-          throw new Error(
-            t("Select an exportable local Bot to publish.", "请选择要上架的本地自建 Bot。"),
-          );
-        }
-        const res = await api.publishBotToCloudStore({
-          botId: publishBotId,
-          slug: publishSlug.trim() || undefined,
-          name: nameZh,
-          customRoleLabel: publishRoleZh.trim() || undefined,
-          avatar: publishAvatar.trim() || undefined,
-          category: publishCategory,
-          description: descZh,
-          overview: descZh,
-          version: publishVersion.trim() || "1.0.0",
-          changelog: publishChangelog.trim() || "Initial release",
-          i18n: i18nPayload,
-          demoVideo: demoVideoPayload,
-        });
-        setNotice(
-          buildStorePublishSuccessNotice({
-            listing: res.listing,
-            version: res.version,
-            role: publishCapability.role,
-            isUpdate: false,
-            locale: uiLocale,
-          }),
-        );
-      }
-      setPublishDialogOpen(false);
-      setUpdatingListing(null);
-      await loadTemplates();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPublishing(false);
+      await navigator.clipboard.writeText(generatedStorePrompt);
+      setPromptCopied(true);
+      setNotice(
+        t(
+          "Copied Bot Store prompt. Paste it into any Botvis chat to let Botvis prepare assets and submit for you.",
+          "已复制上架提示词！粘贴发送给 Botvis 即可自动准备素材并完成提审上架。",
+        ),
+      );
+    } catch {
+      setError(
+        t(
+          "Clipboard access unavailable. Please select and copy the prompt manually.",
+          "无法访问剪贴板，请直接选中上方提示词手动复制。",
+        ),
+      );
     }
+  };
+
+  const handleLaunchStorePromptInChat = () => {
+    const targetBotId = bots.find((b) => b.id === "bot-default")?.id ?? bots[0]?.id ?? null;
+    if (!targetBotId) {
+      void handleCopyStorePrompt();
+      return;
+    }
+    quoteBotvisAssetInComposer({
+      botId: targetBotId,
+      conversationId: null,
+      assetId: `store-prompt-${publishPromptMode}`,
+      draftText: generatedStorePrompt,
+    });
+    setPublishDialogOpen(false);
+    setBotvisSettingsOpen(false);
+    setBotvisWorkspaceMode("bot");
+    void navigate({ to: "/$", params: { _splat: "botvis" } });
   };
 
   const handleOpenBot = (botId: string) => {
@@ -621,6 +564,8 @@ export function BotvisBotStoreContent({
       acceptPermissions: options?.acceptPermissions ?? true,
       allowIncompatibleOs: options?.allowIncompatibleOs ?? false,
       slotBindings: options?.slotBindings,
+      dataBindings: options?.dataBindings,
+      acceptedDataModels: options?.acceptedDataModels,
     };
     try {
       if (typeof api.installBotPack === "function") {
@@ -705,6 +650,30 @@ export function BotvisBotStoreContent({
 
   const clusterCount = allTemplates.filter((tpl) => tpl.kind === "cluster").length;
 
+  if (pendingFile?.manifest.dataModels?.length) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-4 p-6">
+        <h2>{pendingFile.manifest.name}</h2>
+        <DataModelPicker models={pendingFile.manifest.dataModels} onChange={setFileApproval} />
+        {error ? (
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex gap-2">
+          <Button variant="outline" disabled={!!installingId} onClick={() => setPendingFile(null)}>
+            {t("Cancel", "取消")}
+          </Button>
+          <Button
+            disabled={!fileApproval || !!installingId}
+            onClick={() => void handleImportBotpackFile(pendingFile)}
+          >
+            {t("Install", "安装")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
   if (selectedTemplate) {
     return (
       <BotStoreDetailPageView
@@ -1434,32 +1403,36 @@ export function BotvisBotStoreContent({
           aria-modal="true"
           data-bot-store-publish-dialog=""
         >
-          <div className="flex w-full max-w-lg flex-col gap-4 workspace-card p-5 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CloudUploadIcon className="size-4 text-primary" />
-                <h3 className="text-sm font-semibold text-foreground">
-                  {updatingListing
-                    ? t(
-                        `Update "${updatingListing.name}"`,
-                        `更新云端 Bot「${updatingListing.name}」`,
-                      )
-                    : t("Publish Bot to Cloud Bot Store", "上架我的 Bot 到云端商城")}
-                </h3>
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto workspace-card p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <SparklesIcon className="size-4 text-primary" />
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {publishPromptMode === "update"
+                      ? t("Update Bot Version via Botvis Chat", "通过 Botvis 对话自动化更新版本")
+                      : t("Publish My Bot via Botvis Chat", "通过 Botvis 对话一键上架 Bot")}
+                  </h3>
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t(
+                    "No manual forms needed. Copy the prompt below (or send it directly to Botvis) and Botvis will inspect your Bot, draft bilingual copy & optional visuals, run privacy sanitization, and submit for you.",
+                    "无需手工填写繁琐表单。复制下方提示词发给 Botvis（或直接一键发送），Botvis 会用内置能力自动完成脱敏预检、双语文案、封面/截图素材准备与提交审核。",
+                  )}
+                </p>
               </div>
               <Button
                 size="icon-xs"
                 variant="ghost"
                 onClick={() => {
                   setPublishDialogOpen(false);
-                  setUpdatingListing(null);
                 }}
               >
                 <XIcon className="size-4" />
               </Button>
             </div>
 
-            <div className="space-y-3 text-xs">
+            <div className="space-y-3.5 text-xs">
               {publishCapability.mode === "developer_role_required" ? (
                 <div
                   data-publish-dialog-role-locked=""
@@ -1512,228 +1485,311 @@ export function BotvisBotStoreContent({
                   {publishCapability.mode === "review_required" ? (
                     <div className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-[11px] text-muted-foreground">
                       {t(
-                        "🟦 Certified Developer: Submissions enter admin review before publication. Existing live versions remain unaffected during review.",
-                        "🟦 认证开发者：提交后将进入管理员审核（审核期间线上旧版不受影响），可在「我的发布」查看审核状态。",
+                        "🟦 Certified Developer: Botvis submits to admin review before publication. Existing live versions stay unaffected during update review.",
+                        "🟦 认证开发者通道：Botvis 提交后进入管理员审核（发新版审核期间线上旧版不受影响），可在「我的发布」追踪进度。",
                       )}
                     </div>
                   ) : publishCapability.mode === "official_direct" ? (
                     <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-[11px] text-emerald-700 dark:text-emerald-300">
                       {t(
-                        "👑 Official Admin: Publishes directly without review as Botvis Official.",
-                        "👑 管理员免审通道：提交后直接以「👑 官方出品」身份生效上架。",
+                        "👑 Official Admin: Botvis publishes directly without review as Botvis Official.",
+                        "👑 管理员免审通道：Botvis 提交后直接以「👑 官方出品」身份生效上架。",
                       )}
                     </div>
                   ) : null}
 
-                  <div>
-                    <label className="mb-1 block font-medium text-foreground">
-                      {t("Source Local Bot", "选择本地自建 Bot（受保护商城包禁止二次上架）")}
-                    </label>
-                    <select
-                      value={publishBotId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setPublishBotId(nextId);
-                        const picked = exportableBots.find((b) => b.id === nextId);
-                        if (picked && !updatingListing) {
-                          if (!publishNameZh.trim()) setPublishNameZh(picked.name);
-                          if (!publishRoleZh.trim()) setPublishRoleZh(picked.customRoleLabel ?? "");
-                          if (!publishDescriptionZh.trim()) {
-                            setPublishDescriptionZh(picked.description ?? "");
-                          }
-                          setPublishAvatar(picked.avatar ?? "sparkles");
-                        }
+                  {/* Workflow Mode Switcher: First-Time Publish vs Automated Version Update */}
+                  <div
+                    data-bot-store-prompt-mode-tabs=""
+                    className="grid grid-cols-2 gap-1.5 rounded-xl border border-border/80 bg-muted/25 p-1"
+                  >
+                    <button
+                      type="button"
+                      data-prompt-mode-btn="publish"
+                      onClick={() => {
+                        setPublishPromptMode("publish");
+                        setPromptCopied(false);
                       }}
-                      className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                      className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                        publishPromptMode === "publish"
+                          ? "bg-primary text-primary-foreground shadow-xs"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      }`}
                     >
-                      {exportableBots.map((bot) => (
-                        <option key={bot.id} value={bot.id}>
-                          {bot.name} ({bot.id})
-                        </option>
-                      ))}
-                      {protectedBots.map((bot) => (
-                        <option key={bot.id} value={bot.id} disabled>
-                          🔒 {bot.name} ({t("Protected · Non-Exportable", "受保护包 · 不可再发布")})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="mb-1 block font-medium text-foreground">
-                        {t("Store Slug", "唯一标识 Slug")}
-                      </label>
-                      <Input
-                        size="sm"
-                        disabled={Boolean(updatingListing)}
-                        value={publishSlug}
-                        onChange={(e) => setPublishSlug(e.target.value)}
-                        placeholder="e.g. video-studio"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block font-medium text-foreground">
-                        {t("Version (SemVer)", "版本号")}
-                      </label>
-                      <Input
-                        size="sm"
-                        value={publishVersion}
-                        onChange={(e) => setPublishVersion(e.target.value)}
-                        placeholder="1.0.0"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block font-medium text-foreground">
-                        {t("Bot Icon", "Bot 图标")}
-                      </label>
-                      <select
-                        value={publishAvatar}
-                        onChange={(e) => setPublishAvatar(e.target.value)}
-                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground"
-                      >
-                        <option value="video">{t("Video", "视频 (video)")}</option>
-                        <option value="sparkles">{t("Sparkles", "星光 (sparkles)")}</option>
-                        <option value="store">{t("Store", "电商 (store)")}</option>
-                        <option value="image">{t("Image", "视觉 (image)")}</option>
-                        <option value="code">{t("Code", "研发 (code)")}</option>
-                        <option value="rocket">{t("Rocket", "发布 (rocket)")}</option>
-                        <option value="search">{t("Search", "分析 (search)")}</option>
-                        <option value="file-text">{t("Document", "文案 (file-text)")}</option>
-                        <option value="shield-check">{t("Audit", "审计 (shield-check)")}</option>
-                        <option value="globe">{t("Globe", "站点 (globe)")}</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-foreground">
-                      {t("Category", "分类")}
-                    </label>
-                    <select
-                      value={publishCategory}
-                      onChange={(e) => setPublishCategory(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                      <CloudUploadIcon className="size-3.5" />
+                      <span>{t("Publish New Bot / Cluster", "首次上架 Bot / 集群")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-prompt-mode-btn="update"
+                      onClick={() => {
+                        setPublishPromptMode("update");
+                        const targetSlug = selectedUpdateSlug || myPublishedListings[0]?.slug || "";
+                        if (targetSlug) {
+                          setSelectedUpdateSlug(targetSlug);
+                          const linked = publishedLinkBySlug.get(targetSlug);
+                          const linkedExportable = linked
+                            ? exportableBots.find((b) => b.id === linked.botId)
+                            : undefined;
+                          setSelectedPromptBotIds(linkedExportable ? [linkedExportable.id] : []);
+                        } else {
+                          setSelectedPromptBotIds([]);
+                        }
+                        setPromptCopied(false);
+                      }}
+                      className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                        publishPromptMode === "update"
+                          ? "bg-primary text-primary-foreground shadow-xs"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      }`}
                     >
-                      <option value="media">{t("Video & Media", "音视频创作")}</option>
-                      <option value="ecommerce">{t("E-Commerce", "电商实战")}</option>
-                      <option value="engineering">{t("Dev & Ops", "研发与运维")}</option>
-                      <option value="general">{t("General", "通用助手")}</option>
-                    </select>
+                      <ArrowUpCircleIcon className="size-3.5" />
+                      <span>
+                        {t(
+                          `Auto Version Update${myPublishedListings.length > 0 ? ` (${myPublishedListings.length})` : ""}`,
+                          `自动化版本更新${myPublishedListings.length > 0 ? ` (${myPublishedListings.length})` : ""}`,
+                        )}
+                      </span>
+                    </button>
                   </div>
 
-                  {/* Bilingual Required Fields: Chinese + English */}
-                  <div className="grid gap-3 rounded-lg border border-border/80 bg-muted/20 p-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <div className="text-[11px] font-semibold text-foreground">
-                        {t("Chinese Listing (Required)", "中文信息（必填）")}
+                  {/* Optional Quick Target Picker */}
+                  {publishPromptMode === "update" ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          {t("Target Published Listing", "选择要发新版的云端商城包")}
+                        </label>
+                        <select
+                          data-update-listing-select=""
+                          value={selectedUpdateSlug}
+                          onChange={(e) => {
+                            const slug = e.target.value;
+                            setSelectedUpdateSlug(slug);
+                            const linked = publishedLinkBySlug.get(slug);
+                            setSelectedPromptBotIds(linked ? [linked.botId] : []);
+                            setPromptCopied(false);
+                          }}
+                          className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                        >
+                          <option value="">
+                            {t("Let Botvis list & pick in chat", "不指定（让 Botvis 列出后选择）")}
+                          </option>
+                          {myPublishedListings.map((item) => (
+                            <option key={item.slug} value={item.slug}>
+                              {item.name} ({item.slug} · v{item.latestVersion})
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                      <Input
-                        size="sm"
-                        value={publishNameZh}
-                        onChange={(e) => setPublishNameZh(e.target.value)}
-                        placeholder={t("Chinese Bot Name", "中文名称，如：全平台视频制作专家")}
-                      />
-                      <Input
-                        size="sm"
-                        value={publishRoleZh}
-                        onChange={(e) => setPublishRoleZh(e.target.value)}
-                        placeholder={t("Chinese Role Label", "中文角色标签，如：视频制作与质检")}
-                      />
-                      <Textarea
-                        rows={2}
-                        value={publishDescriptionZh}
-                        onChange={(e) => setPublishDescriptionZh(e.target.value)}
-                        placeholder={t("Chinese summary...", "中文简介说明...")}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <div className="text-[11px] font-semibold text-foreground">
-                        {t("English Listing (Required)", "英文信息（必填）")}
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          {t("Linked Local Bot (Optional)", "关联本地自建 Bot（可选）")}
+                        </label>
+                        <select
+                          value={selectedPromptBotIds[0] ?? ""}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setSelectedPromptBotIds(id ? [id] : []);
+                            setPromptCopied(false);
+                          }}
+                          className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                        >
+                          <option value="">
+                            {t("Auto-match by Botvis", "让 Botvis 自动匹配")}
+                          </option>
+                          {exportableBots.map((bot) => (
+                            <option key={bot.id} value={bot.id}>
+                              {bot.name} ({bot.id})
+                            </option>
+                          ))}
+                        </select>
                       </div>
-                      <Input
-                        size="sm"
-                        value={publishNameEn}
-                        onChange={(e) => setPublishNameEn(e.target.value)}
-                        placeholder="English Bot Name, e.g. Video Production Studio"
-                      />
-                      <Input
-                        size="sm"
-                        value={publishRoleEn}
-                        onChange={(e) => setPublishRoleEn(e.target.value)}
-                        placeholder="English Role Label, e.g. Video Production & QC"
-                      />
-                      <Textarea
-                        rows={2}
-                        value={publishDescriptionEn}
-                        onChange={(e) => setPublishDescriptionEn(e.target.value)}
-                        placeholder="English summary describing what this Bot does..."
-                      />
                     </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-foreground">
-                      {t("Demo Video URL (Optional)", "演示视频链接（可选）")}
-                    </label>
-                    <Input
-                      size="sm"
-                      value={publishDemoVideoUrl}
-                      onChange={(e) => setPublishDemoVideoUrl(e.target.value)}
-                      placeholder="https://.../demo.mp4"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block font-medium text-foreground">
-                      {t("Release Changelog", "版本更新日志")}
-                    </label>
-                    <Input
-                      size="sm"
-                      value={publishChangelog}
-                      onChange={(e) => setPublishChangelog(e.target.value)}
-                      placeholder={t(
-                        "What changed in this version?",
-                        "本次上架或升级的变更说明...",
+                  ) : (
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label className="font-medium text-foreground">
+                          {t(
+                            "Select Local Bot(s) (Optional · Multi-select for Cluster)",
+                            "预选本地自建 Bot（可选，多选将自动按协同集群上架）",
+                          )}
+                        </label>
+                        {selectedPromptBotIds.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPromptBotIds([]);
+                              setPromptCopied(false);
+                            }}
+                            className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            {t("Clear (let Botvis ask)", "清空（让 Botvis 帮我选）")}
+                          </button>
+                        ) : null}
+                      </div>
+                      {exportableBots.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {exportableBots.map((bot) => {
+                            const selected = selectedPromptBotIds.includes(bot.id);
+                            return (
+                              <button
+                                key={bot.id}
+                                type="button"
+                                data-prompt-bot-chip={bot.id}
+                                onClick={() => togglePromptBot(bot.id)}
+                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] transition-colors ${
+                                  selected
+                                    ? "border-primary bg-primary/12 font-medium text-foreground"
+                                    : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                                }`}
+                              >
+                                <span
+                                  className={`size-2 rounded-full ${selected ? "bg-primary" : "bg-muted-foreground/40"}`}
+                                />
+                                <span>{bot.name}</span>
+                              </button>
+                            );
+                          })}
+                          {protectedBots.map((bot) => (
+                            <span
+                              key={bot.id}
+                              aria-label={t(
+                                `${bot.name} (Protected store package cannot be re-published)`,
+                                `${bot.name}（受保护商城包禁止二次上架）`,
+                              )}
+                              className="inline-flex items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground/70"
+                            >
+                              <LockIcon className="size-3" />
+                              <span>{bot.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                          {t(
+                            "No exportable local Bots found yet. You can still copy the prompt to ask Botvis to guide you.",
+                            "暂未发现可上架的本地自建 Bot（受保护商城包不可二次上架），你仍可先复制提示词让 Botvis 引导创建并上架。",
+                          )}
+                        </div>
                       )}
-                    />
+                    </div>
+                  )}
+
+                  {/* Built-in Capabilities Strip */}
+                  <div className="grid gap-2 rounded-xl border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
+                    <div className="flex items-start gap-2 text-[11px] text-muted-foreground">
+                      <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                      <span>
+                        {t(
+                          "Auto privacy sanitization & security audit preflight",
+                          "内置脱敏引擎 + 云端同款安全审计前置预检",
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-2 text-[11px] text-muted-foreground">
+                      <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                      <span>
+                        {t(
+                          "Auto EN/ZH listing copy, highlights & starter prompts",
+                          "自动生成中英文双语简介、核心亮点与开箱示例",
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-2 text-[11px] text-muted-foreground">
+                      <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                      <span>
+                        {t(
+                          "Optional visuals: cover/screenshot via R2 or ImgTo.link (video optional)",
+                          "素材按需准备：封面/截图自动走 R2 或 ImgTo.link，演示视频非必须",
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-2 text-[11px] text-muted-foreground">
+                      <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+                      <span>
+                        {t(
+                          "Auto version diff, SemVer bump & bilingual changelog",
+                          "发新版自动对比线上差异、推荐版本号并生成更新日志",
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Ready-to-copy Prompt Preview */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-medium text-foreground">
+                        {t(
+                          "Ready-to-Use Prompt for Botvis",
+                          "专属提示词（复制发给 Botvis 即可全程自动办理）",
+                        )}
+                      </label>
+                      <Badge variant="outline" size="sm">
+                        {publishPromptMode === "update"
+                          ? t("Auto Update Prompt", "自动发新版提示词")
+                          : t("Auto Publish Prompt", "自动上架提示词")}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t(
+                        "Tip: You can also type /publish-bot or /update-bot directly in any Bot or project chat box.",
+                        "小提示：也可以在任意 Bot 对话框或项目聊天框中直接输入 /publish-bot 或 /update-bot（支持 /上架、/更新）立即触发。",
+                      )}
+                    </p>
+                    <pre
+                      data-bot-store-prompt-preview=""
+                      className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-background/90 p-3.5 font-mono text-[11px] leading-relaxed text-foreground select-all"
+                    >
+                      {generatedStorePrompt}
+                    </pre>
                   </div>
                 </>
               )}
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
               <Button
                 size="xs"
                 variant="outline"
-                disabled={publishing}
                 onClick={() => {
                   setPublishDialogOpen(false);
-                  setUpdatingListing(null);
                 }}
               >
-                {t("Cancel", "取消")}
+                {t("Close", "关闭")}
               </Button>
               {publishCapability.canPublish ? (
-                <Button
-                  size="xs"
-                  disabled={publishing || (!updatingListing && !publishBotId)}
-                  data-bot-store-publish-submit=""
-                  onClick={() => void handleSubmitPublishOrUpdate()}
-                >
-                  <CloudUploadIcon className="size-3.5" />
-                  <span>
-                    {publishing
-                      ? t("Submitting...", "提交中...")
-                      : publishCapability.mode === "official_direct"
-                        ? updatingListing
-                          ? t("Publish Official Update", "免审发布官方新版")
-                          : t("Publish Official Pack", "免审上架 👑 官方出品")
-                        : updatingListing
-                          ? t("Submit Update for Review", "提交新版审核")
-                          : t("Submit for Review", "提交上架审核")}
-                  </span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    data-bot-store-copy-prompt=""
+                    onClick={() => void handleCopyStorePrompt()}
+                  >
+                    {promptCopied ? (
+                      <CheckIcon className="size-3.5 text-emerald-500" />
+                    ) : (
+                      <CopyIcon className="size-3.5" />
+                    )}
+                    <span>
+                      {promptCopied
+                        ? t("Prompt Copied!", "已复制提示词")
+                        : t("Copy Prompt", "一键复制提示词")}
+                    </span>
+                  </Button>
+                  <Button
+                    size="xs"
+                    data-bot-store-launch-chat=""
+                    onClick={handleLaunchStorePromptInChat}
+                  >
+                    <MessageSquarePlusIcon className="size-3.5" />
+                    <span>
+                      {publishPromptMode === "update"
+                        ? t("Open Botvis to Update", "一键发给 Botvis 开始更新")
+                        : t("Open Botvis to Publish", "一键发给 Botvis 开始上架")}
+                    </span>
+                  </Button>
+                </div>
               ) : null}
             </div>
           </div>
@@ -1746,6 +1802,10 @@ export function BotvisBotStoreContent({
           canPublishCloud={publishCapability.canPublish}
           accountState={accountState}
           onClose={() => setExportWizardOpen(false)}
+          onSwitchToAssistantPublish={(botIds) => {
+            setExportWizardOpen(false);
+            openPublishDialog(botIds);
+          }}
           onPublished={async (msg) => {
             setNotice(msg);
             await loadTemplates();

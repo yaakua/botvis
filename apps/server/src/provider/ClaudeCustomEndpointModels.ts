@@ -1,7 +1,8 @@
-import type {
-  CustomEndpointModelFilter,
-  ModelCapabilities,
-  ServerProviderModel,
+import {
+  getTokenGateway,
+  type CustomEndpointModelFilter,
+  type ModelCapabilities,
+  type ServerProviderModel,
 } from "@t3tools/contracts";
 import { createModelCapabilities, formatModelSlugName } from "@t3tools/shared/model";
 import * as Duration from "effect/Duration";
@@ -13,6 +14,7 @@ import { customClaudeApiEndpointHost } from "./Drivers/ClaudeSkills.ts";
 import {
   applyModelPlazaMetadata,
   extractCustomModelPricingMetadata,
+  isBotvisOfficialEndpointUrl,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
   parseModelPlazaMetadata,
@@ -186,7 +188,9 @@ function parseClaudeGetTokenModelChannelsResponse(
       ...(item.vendor ? { vendor: item.vendor } : {}),
       ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
       ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
-      ...(!item.isDefaultChannel && item.channel ? { channelLabel: item.channel } : {}),
+      ...(item.channel ? { channelLabel: item.channel } : {}),
+      ...(item.routeKey ? { channelRouteKey: item.routeKey } : {}),
+      ...(!item.isDefaultChannel ? { channelBaseModel: item.baseModel } : {}),
       ...(item.isDefaultChannel && builtIn?.isDefault ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
@@ -231,7 +235,9 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
       ...((apiKey ?? authToken) ? { "x-api-key": (apiKey ?? authToken)! } : {}),
     };
 
-    const isGetTokenRelay = input.relayProvider?.trim().toLowerCase() === "gettoken";
+    const isGetTokenRelay =
+      input.relayProvider?.trim().toLowerCase() === "gettoken" ||
+      getTokenGateway(input.baseUrl) !== undefined;
     const getTokenChannelsUrl = isGetTokenRelay
       ? resolveGetTokenModelChannelsUrl(input.baseUrl)
       : undefined;
@@ -297,8 +303,12 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
         );
 
         if (models && models.length > 0) {
+          const effectiveBaseUrl = input.baseUrl ?? url;
+          const isBotvisRelay =
+            input.relayProvider?.trim().toLowerCase() === "botvis" ||
+            isBotvisOfficialEndpointUrl(effectiveBaseUrl);
           const needsMeta =
-            input.relayProvider?.trim().toLowerCase() === "botvis" &&
+            isBotvisRelay &&
             models.some(
               (model) =>
                 (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
@@ -306,14 +316,20 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
           if (!needsMeta) {
             return models;
           }
+          const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
           const fetchMeta = (
             targetUrl: string | undefined,
             parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
           ) => {
             if (!targetUrl) return Effect.undefined;
-            let req = HttpClientRequest.get(targetUrl);
-            for (const [key, value] of Object.entries(headers)) {
-              req = HttpClientRequest.setHeader(req, key, value);
+            let req = HttpClientRequest.get(targetUrl).pipe(
+              HttpClientRequest.setHeader("accept", "application/json"),
+            );
+            const targetOrigin = URL.parse(targetUrl)?.origin;
+            if (sourceOrigin && targetOrigin === sourceOrigin) {
+              for (const [key, value] of Object.entries(headers)) {
+                req = HttpClientRequest.setHeader(req, key, value);
+              }
             }
             return http.execute(req).pipe(
               Effect.flatMap((response) =>
@@ -324,10 +340,10 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
           };
           const pricingMeta =
             (yield* fetchMeta(
-              resolveModelPricingUrl(input.baseUrl ?? url),
+              resolveModelPricingUrl(effectiveBaseUrl),
               parseModelPricingTableMetadata,
             )) ??
-            (yield* fetchMeta(resolveModelPlazaUrl(input.baseUrl ?? url), parseModelPlazaMetadata));
+            (yield* fetchMeta(resolveModelPlazaUrl(effectiveBaseUrl), parseModelPlazaMetadata));
           return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
         }
       }

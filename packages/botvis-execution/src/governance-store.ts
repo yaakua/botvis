@@ -351,6 +351,9 @@ export interface ResolveMemoryProposalInput {
   editedContent?: string | undefined;
   editedSummary?: string | undefined;
   editedSkillName?: string | undefined;
+  editedCategory?: BotMemoryCategory | undefined;
+  editedTargetScope?: MemoryProposalTargetScope | undefined;
+  editedTargetProjectId?: string | null | undefined;
   actor?: string | undefined;
 }
 
@@ -1918,6 +1921,39 @@ export class GovernanceStore {
           : finalContent !== current.proposedContent
             ? finalContent.slice(0, 120)
             : (current.proposedSummary ?? finalContent.slice(0, 120));
+      const validEditedCategory =
+        input.decision === "edit" &&
+        (input.editedCategory === "preference" ||
+          input.editedCategory === "constraint" ||
+          input.editedCategory === "fact" ||
+          input.editedCategory === "lesson")
+          ? input.editedCategory
+          : undefined;
+      const finalCategory: BotMemoryCategory = validEditedCategory ?? current.category ?? "fact";
+      const validEditedScope =
+        input.decision === "edit" &&
+        (current.action === "add" || current.action === "promote_memory") &&
+        (input.editedTargetScope === "global" ||
+          input.editedTargetScope === "bot" ||
+          input.editedTargetScope === "project" ||
+          input.editedTargetScope === "conversation")
+          ? input.editedTargetScope
+          : undefined;
+      if (
+        (validEditedScope === "bot" || validEditedScope === "conversation") &&
+        (!current.botId || current.botId === "global")
+      ) {
+        throw new Error(
+          `Cannot save memory proposal "${proposalId}" to scope "${validEditedScope}" without a target Bot.`,
+        );
+      }
+      const finalTargetScope: MemoryProposalTargetScope = validEditedScope ?? current.targetScope;
+      const finalTargetProjectId: string | null =
+        finalTargetScope === "project"
+          ? input.decision === "edit" && input.editedTargetProjectId !== undefined
+            ? input.editedTargetProjectId?.trim() || null
+            : current.targetProjectId
+          : null;
       const finalStatus: MemoryProposalStatus =
         input.decision === "reject"
           ? "rejected"
@@ -1931,7 +1967,11 @@ export class GovernanceStore {
       if (finalStatus !== "rejected") {
         const sourceRef = current.sourceRef ?? `proposal:${current.id}`;
         const sourceBotId =
-          current.botId === "global" && current.targetScope === "project" ? null : current.botId;
+          current.botId === "global" && finalTargetScope === "project"
+            ? null
+            : current.botId === "global"
+              ? null
+              : current.botId;
         if (current.action === "forget") {
           if (current.targetMemoryId) {
             memory = this.updateBotMemory(
@@ -1956,7 +1996,7 @@ export class GovernanceStore {
           });
         } else if (current.action === "promote_memory") {
           const targetScope: BotMemoryScope =
-            current.targetScope === "skill" ? "bot" : current.targetScope;
+            finalTargetScope === "skill" ? "bot" : finalTargetScope;
           const sourceMem = current.targetMemoryId
             ? this.getBotMemory(current.targetMemoryId)
             : null;
@@ -1966,10 +2006,10 @@ export class GovernanceStore {
             scope: targetScope,
             projectId:
               targetScope === "project"
-                ? (current.targetProjectId ?? sourceMem?.projectId ?? null)
+                ? (finalTargetProjectId ?? sourceMem?.projectId ?? null)
                 : null,
             conversationId: targetScope === "conversation" ? current.conversationId : null,
-            category: current.category ?? "lesson",
+            category: validEditedCategory ?? current.category ?? "lesson",
             recallMode: sourceMem?.recallMode,
             userLocked: sourceMem?.userLocked,
             summary: finalSummary,
@@ -1989,7 +2029,7 @@ export class GovernanceStore {
           }
           // Updates stay with the original entry. Proposal scopes cannot represent a task.
           const scope: BotMemoryScope =
-            target?.scope ?? (current.targetScope === "skill" ? "bot" : current.targetScope);
+            target?.scope ?? (finalTargetScope === "skill" ? "bot" : finalTargetScope);
           memory = this.saveBotMemory({
             botId: target ? target.botId : scope === "global" ? null : sourceBotId,
             sourceBotId,
@@ -1997,7 +2037,7 @@ export class GovernanceStore {
             projectId: target
               ? target.projectId
               : scope === "project"
-                ? current.targetProjectId
+                ? finalTargetProjectId
                 : null,
             conversationId: target
               ? target.conversationId
@@ -2006,7 +2046,7 @@ export class GovernanceStore {
                 : null,
             taskId: target?.taskId,
             ownerId: target?.ownerId,
-            category: current.category ?? "preference",
+            category: validEditedCategory ?? current.category ?? "preference",
             recallMode: target?.recallMode,
             userLocked: target?.userLocked,
             topics: target?.topics,
@@ -2023,8 +2063,7 @@ export class GovernanceStore {
           }
         } else {
           // action === "add"
-          const scope: BotMemoryScope =
-            current.targetScope === "skill" ? "bot" : current.targetScope;
+          const scope: BotMemoryScope = finalTargetScope === "skill" ? "bot" : finalTargetScope;
           const linkedEntityIds = current.linkedEntityIds?.filter((id) =>
             this.db
               .prepare(
@@ -2037,9 +2076,9 @@ export class GovernanceStore {
             sourceBotId,
             linkedEntityIds,
             scope,
-            projectId: scope === "project" ? current.targetProjectId : null,
+            projectId: scope === "project" ? finalTargetProjectId : null,
             conversationId: scope === "conversation" ? current.conversationId : null,
-            category: current.category ?? "fact",
+            category: finalCategory,
             summary: finalSummary,
             sourceRef,
             contentRef: `inline:${id("memref")}`,
@@ -2051,6 +2090,9 @@ export class GovernanceStore {
 
       const resolved: MemoryProposal = {
         ...current,
+        targetScope: finalTargetScope,
+        targetProjectId: finalTargetProjectId,
+        category: finalCategory,
         proposedContent: finalContent,
         proposedSummary: finalSummary,
         status: finalStatus,
@@ -2060,10 +2102,13 @@ export class GovernanceStore {
       this.db
         .prepare(
           `UPDATE bot_memory_proposals
-           SET proposed_content = ?, proposed_summary = ?, status = ?, resolved_at = ?
+           SET target_scope = ?, target_project_id = ?, category = ?, proposed_content = ?, proposed_summary = ?, status = ?, resolved_at = ?
            WHERE id = ?`,
         )
         .run(
+          resolved.targetScope,
+          resolved.targetProjectId,
+          resolved.category ?? "fact",
           resolved.proposedContent,
           resolved.proposedSummary ?? null,
           resolved.status,

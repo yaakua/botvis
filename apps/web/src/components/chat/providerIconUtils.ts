@@ -13,6 +13,8 @@ export type ModelEsque = {
   rateMultiplier?: number | undefined;
   rateDescription?: string | undefined;
   channelLabel?: string | undefined;
+  channelRouteKey?: string | undefined;
+  channelBaseModel?: string | undefined;
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
 };

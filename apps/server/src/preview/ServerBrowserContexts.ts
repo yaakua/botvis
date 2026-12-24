@@ -65,7 +65,7 @@ interface Options {
   readonly env?: NodeJS.ProcessEnv;
   /** Names Chrome in the browser's own user agent, which is all a service worker ever sends. */
   readonly chrome: { readonly version: string; readonly platform: NodeJS.Platform };
-  /** Closes the shared browser once it has held no context for this long. */
+  /** Closes an empty shared browser or a pageless persistent profile after this delay. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
 }
@@ -191,13 +191,18 @@ export class ServerBrowserContexts {
         );
         stubWorkerBadges(browser);
         browser.on("disconnected", () => {
-          if (this.browser === launched) this.browser = undefined;
+          if (this.browser !== launched) return;
+          clearTimeout(this.idleTimer);
+          this.pendingSharedContexts = 0;
+          this.browser = undefined;
         });
         return browser;
       });
       this.browser = launched;
       void launched.catch(() => {
-        if (this.browser === launched) this.browser = undefined;
+        if (this.browser !== launched) return;
+        this.pendingSharedContexts = 0;
+        this.browser = undefined;
       });
     }
     return this.browser;
@@ -212,14 +217,20 @@ export class ServerBrowserContexts {
       context.on("close", () => this.retireWhenIdle(launched));
       return context;
     } finally {
-      this.pendingSharedContexts--;
+      if (this.browser === launched) this.pendingSharedContexts--;
       this.retireWhenIdle(launched);
     }
   }
 
   private retireWhenIdle(launched: Promise<Browser>) {
     const delay = this.options.idleBrowserMs;
-    if (delay === undefined || this.closing || this.pendingSharedContexts > 0) return;
+    if (
+      this.browser !== launched ||
+      delay === undefined ||
+      this.closing ||
+      this.pendingSharedContexts > 0
+    )
+      return;
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => void this.retire(launched), delay);
     this.idleTimer.unref();

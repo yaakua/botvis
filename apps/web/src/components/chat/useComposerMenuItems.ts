@@ -284,6 +284,24 @@ export function useComposerMenuItems({
                 "Enter a goal after /fleet to run 2–6 agents in this project. Track progress in this chat's Fleet Board. Edits require Full access and use separate worktrees. Verified changes merge into this thread's local branch.",
               ),
         },
+        {
+          id: "slash:publish-bot",
+          type: "slash-command",
+          command: "publish-bot",
+          label: "/publish-bot",
+          description: gt(
+            "Publish a local Bot or cluster to the Botvis Bot Store with auto-sanitization, bilingual copy, and optional visuals.",
+          ),
+        },
+        {
+          id: "slash:update-bot",
+          type: "slash-command",
+          command: "update-bot",
+          label: "/update-bot",
+          description: gt(
+            "Automate a Bot Store version update: diff local changes against the live version, bump SemVer, draft changelog, and submit.",
+          ),
+        },
         ...(sideChatAvailable
           ? ([
               {
@@ -342,12 +360,16 @@ export function useComposerMenuItems({
           (skill.scope ? gt("{scope} skill", { scope: skill.scope }) : ""),
       }));
       // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
-      const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
-        (item) =>
-          item.command.name.trim().toLowerCase() !== "fleet" &&
+      const visibleProviderSlashCommandItems = providerSlashCommandItems.filter((item) => {
+        const normalized = item.command.name.trim().toLowerCase();
+        return (
+          normalized !== "fleet" &&
+          normalized !== "publish-bot" &&
+          normalized !== "update-bot" &&
           (item.command.name !== "compact" || compactSlashCommandAvailable) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
-      );
+          (item.command.name !== "clear" || !freshSessionAvailable)
+        );
+      });
       return searchSlashCommandItems(
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
         query,

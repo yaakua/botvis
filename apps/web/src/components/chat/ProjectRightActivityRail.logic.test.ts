@@ -13,6 +13,7 @@ describe("ProjectRightActivityRail.logic", () => {
     { id: "file:src/index.ts", kind: "file" },
     { id: "files", kind: "files" },
     { id: "diff", kind: "diff" },
+    { id: "fleet", kind: "fleet" },
     {
       id: "feature:botvis.quick-commands",
       kind: "feature",
@@ -24,18 +25,20 @@ describe("ProjectRightActivityRail.logic", () => {
     expect(isProjectActivityRailTargetActive({ kind: "files" }, true, surfaces[2])).toBe(true);
     expect(isProjectActivityRailTargetActive({ kind: "files" }, true, surfaces[3])).toBe(true);
     expect(isProjectActivityRailTargetActive({ kind: "files" }, false, surfaces[3])).toBe(false);
+    expect(isProjectActivityRailTargetActive({ kind: "fleet" }, true, surfaces[5])).toBe(true);
+    expect(isProjectActivityRailTargetActive({ kind: "fleet" }, false, surfaces[5])).toBe(false);
     expect(
       isProjectActivityRailTargetActive(
         { kind: "feature", featureSurfaceId: "botvis.quick-commands" },
         true,
-        surfaces[5],
+        surfaces[6],
       ),
     ).toBe(true);
     expect(
       isProjectActivityRailTargetActive(
         { kind: "feature", featureSurfaceId: "botvis.handoff" },
         true,
-        surfaces[5],
+        surfaces[6],
       ),
     ).toBe(false);
   });
@@ -43,6 +46,9 @@ describe("ProjectRightActivityRail.logic", () => {
   it("closes the panel when clicking the already-active target", () => {
     expect(
       resolveProjectActivityRailAction({ kind: "terminal" }, true, surfaces[1], surfaces),
+    ).toEqual({ kind: "close" });
+    expect(
+      resolveProjectActivityRailAction({ kind: "fleet" }, true, surfaces[5], surfaces),
     ).toEqual({ kind: "close" });
   });
 
@@ -53,6 +59,9 @@ describe("ProjectRightActivityRail.logic", () => {
     expect(
       resolveProjectActivityRailAction({ kind: "files" }, false, surfaces[0], surfaces),
     ).toEqual({ kind: "activate", surfaceId: "files" });
+    expect(
+      resolveProjectActivityRailAction({ kind: "fleet" }, false, surfaces[0], surfaces),
+    ).toEqual({ kind: "activate", surfaceId: "fleet" });
     expect(
       resolveProjectActivityRailAction(
         { kind: "feature", featureSurfaceId: "botvis.quick-commands" },

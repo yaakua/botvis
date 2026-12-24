@@ -13,7 +13,10 @@ import type {
 
 import { getMcpDomainLabel } from "./botvisConnectors.logic.ts";
 
-export interface BotStoreDeployOptions {
+export interface BotStoreDeployOptions extends Pick<
+  BotPackInstallInput,
+  "dataBindings" | "acceptedDataModels"
+> {
   readonly acceptPermissions: boolean;
   readonly allowIncompatibleOs: boolean;
   readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
@@ -57,6 +60,23 @@ export interface SlotBindingOption {
   readonly compatibility: McpConnectorCompatibility;
   readonly domain?: McpConnectorDomain | undefined;
   readonly binding: BotPackCapabilitySlotBinding;
+}
+
+export interface BotStoreCapabilityTableRowInput {
+  readonly code: string;
+  readonly slotKey: string;
+  readonly label: string;
+  readonly description: string;
+  readonly required: boolean;
+}
+
+export interface BotStoreMergedCapabilityRow {
+  readonly code: string;
+  readonly slotKey: string;
+  readonly label: string;
+  readonly description: string;
+  readonly required: boolean;
+  readonly slot: BotPackCapabilitySlotProbe | null;
 }
 
 export type BotStoreCardPrimaryAction =
@@ -494,6 +514,51 @@ export function resolveSelectedSlotOptionValue(
 }
 
 /**
+ * Merges declared template capability rows with live preflight capability slot probes
+ * into a single deduplicated list so each capability renders once with inline binding controls.
+ */
+export function mergeCapabilityTableRows(
+  capabilityRows: ReadonlyArray<BotStoreCapabilityTableRowInput>,
+  preflightSlots: ReadonlyArray<BotPackCapabilitySlotProbe> | undefined,
+): BotStoreMergedCapabilityRow[] {
+  const slots = preflightSlots ?? [];
+  const slotByKey = new Map<string, BotPackCapabilitySlotProbe>();
+  for (const slot of slots) {
+    slotByKey.set(slot.slotKey, slot);
+  }
+
+  const matchedSlotKeys = new Set<string>();
+  const merged: BotStoreMergedCapabilityRow[] = capabilityRows.map((item) => {
+    const slot = slotByKey.get(item.slotKey) ?? slotByKey.get(item.code) ?? null;
+    if (slot) {
+      matchedSlotKeys.add(slot.slotKey);
+    }
+    return {
+      code: item.code,
+      slotKey: slot?.slotKey ?? item.slotKey,
+      label: item.label || slot?.label || item.code,
+      description: item.description || slot?.description || "",
+      required: slot ? slot.required : item.required,
+      slot,
+    };
+  });
+
+  for (const slot of slots) {
+    if (matchedSlotKeys.has(slot.slotKey)) continue;
+    merged.push({
+      code: slot.slotKey,
+      slotKey: slot.slotKey,
+      label: slot.label || slot.slotKey,
+      description: slot.description || "",
+      required: slot.required,
+      slot,
+    });
+  }
+
+  return merged;
+}
+
+/**
  * Builds the unified `api.installBotPack(...)` payload for both built-in and cloud templates.
  */
 export function buildBotPackInstallPayload(
@@ -507,6 +572,8 @@ export function buildBotPackInstallPayload(
 
   if (tpl.source === "cloud" && tpl.storeSlug) {
     return {
+      dataBindings: options.dataBindings,
+      acceptedDataModels: options.acceptedDataModels,
       cloudSlug: tpl.storeSlug,
       source: "cloud",
       listingId: tpl.storeListingId ?? null,
@@ -518,6 +585,8 @@ export function buildBotPackInstallPayload(
   }
 
   return {
+    dataBindings: options.dataBindings,
+    acceptedDataModels: options.acceptedDataModels,
     templateId: tpl.id,
     source: "builtin",
     acceptPermissions: options.acceptPermissions,

@@ -1,7 +1,7 @@
 import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { memo } from "react";
-import { CheckIcon, StarIcon } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
 import { ClaudeAI, OpenAI } from "../Icons";
 import { getDisplayModelName } from "./providerIconUtils";
 import { ComboboxItem } from "../ui/combobox";
@@ -38,9 +38,16 @@ export const ModelListRow = memo(function ModelListRow(props: {
   rateMultiplier?: number | undefined;
   rateDescription?: string | undefined;
   channelLabel?: string | undefined;
+  routeLabel?: string | undefined;
+  channelCount?: number | undefined;
+  expanded?: boolean;
+  onToggleChannels?: () => void;
+  monitorSlot?: ReactNode;
   useVendorIcon?: boolean | undefined;
   /** When set inside a unified relay tab, annotates the model with the underlying agent that runs it. */
   executionDriver?: ProviderDriverKind | undefined;
+  /** Cross-agent source subtitle (e.g. "Codex · C2", "GetToken · Codex · Fast Line") shown under the model name. */
+  sourceLabel?: string | undefined;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   providerDisplayName: string;
@@ -61,9 +68,24 @@ export const ModelListRow = memo(function ModelListRow(props: {
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
+  const effectiveRouteLabel =
+    props.routeLabel ??
+    (props.sourceLabel
+      ? (props.channelLabel ??
+        (props.relayProvider === "gettoken" && props.slug.includes("/")
+          ? props.slug.slice(0, props.slug.indexOf("/"))
+          : undefined))
+      : undefined);
+  const routeSuffix = effectiveRouteLabel ? ` · ${effectiveRouteLabel}` : "";
+  const name =
+    routeSuffix && props.name.endsWith(routeSuffix)
+      ? props.name.slice(0, -routeSuffix.length)
+      : effectiveRouteLabel && props.name === props.slug && props.slug.includes("/")
+        ? props.slug.slice(props.slug.indexOf("/") + 1)
+        : props.name;
   const model = {
     slug: props.slug,
-    name: props.name,
+    name,
     subProvider: props.subProvider,
   };
   const resolvedVendor = inferModelVendor(props.slug, props.vendor);
@@ -130,114 +152,165 @@ export const ModelListRow = memo(function ModelListRow(props: {
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 text-left">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div
+              className="min-w-0 truncate text-sm font-normal leading-snug"
+              // Names the row in full on hover only when it is cut off.
+              onPointerEnter={(event) => {
+                const name = event.currentTarget;
+                name.title = name.scrollWidth > name.clientWidth ? getDisplayModelName(model) : "";
+              }}
+            >
+              {getDisplayModelName(model)}
+              {/* The logo is decorative, so name the provider/vendor for screen readers. */}
+              <span className="sr-only">
+                , {props.useVendorIcon ? vendorLabel : props.providerDisplayName}
+                {props.routeLabel
+                  ? `, ${gt("Channel: {channel}", { channel: props.routeLabel })}`
+                  : null}
+                {executionAgentLabel
+                  ? `, ${gt("runs on {agent}", { agent: executionAgentLabel })}`
+                  : ""}
+              </span>
+            </div>
+            {props.isSelected ? (
+              <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : null}
+            {!props.sourceLabel && props.subProvider ? (
+              <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
+                {props.subProvider}
+              </span>
+            ) : null}
+            {props.showNewBadge ? (
+              <span
+                className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
+                aria-label={gt("New model")}
+              >
+                {gt("New", { $context: "badge on a newly added model" })}
+              </span>
+            ) : null}
+            {props.unavailable ? (
+              <Badge variant="outline" size="sm">
+                <T context="badge on a model that cannot be selected">Unavailable</T>
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {consumptionSpeed ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      data-model-consumption-speed={consumptionSpeed.tier}
+                      aria-label={speedTooltip ?? consumptionSpeed.label}
+                      className={cn(
+                        "inline-flex h-4.5 min-w-9.5 shrink-0 items-center justify-center rounded border px-1 font-mono text-4xs font-medium leading-none tabular-nums",
+                        SPEED_BADGE_CLASS_BY_TIER[consumptionSpeed.tier],
+                      )}
+                    >
+                      {consumptionSpeed.label}
+                    </span>
+                  }
+                />
+                <TooltipPopup side="top" align="center">
+                  {speedTooltip ?? consumptionSpeed.label}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      props.onToggleFavorite(props.instanceId, props.slug);
+                    }}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                    }}
+                    disabled={Boolean(props.disabledReason)}
+                    aria-label={
+                      props.isFavorite ? gt("Remove from favorites") : gt("Add to favorites")
+                    }
+                  >
+                    <StarIcon
+                      className={cn(
+                        "size-3.5 sm:size-3",
+                        props.isFavorite && "fill-current text-warning",
+                        (!props.isFavorite || props.favoriteStarOnHover) &&
+                          "opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 in-focus-visible:opacity-100 pointer-coarse:opacity-100",
+                      )}
+                    />
+                  </Button>
+                }
+              />
+              <TooltipPopup side="top" align="center">
+                {props.isFavorite ? gt("Remove from favorites") : gt("Add to favorites")}
+              </TooltipPopup>
+            </Tooltip>
+            {props.jumpLabel ? <Kbd>{props.jumpLabel}</Kbd> : null}
+          </div>
+        </div>
+        {props.sourceLabel ? (
           <div
-            className="min-w-0 truncate text-sm font-normal leading-snug"
-            // Names the row in full on hover only when it is cut off.
+            data-model-source-label="true"
+            className="min-w-0 truncate text-2xs leading-tight text-muted-foreground/85"
             onPointerEnter={(event) => {
-              const name = event.currentTarget;
-              name.title = name.scrollWidth > name.clientWidth ? getDisplayModelName(model) : "";
+              const label = event.currentTarget;
+              label.title = label.scrollWidth > label.clientWidth ? (props.sourceLabel ?? "") : "";
             }}
           >
-            {getDisplayModelName(model)}
-            {/* The logo is decorative, so name the provider/vendor for screen readers. */}
-            <span className="sr-only">
-              , {props.useVendorIcon ? vendorLabel : props.providerDisplayName}
-              {executionAgentLabel
-                ? `, ${gt("runs on {agent}", { agent: executionAgentLabel })}`
-                : ""}
-            </span>
+            {props.sourceLabel}
           </div>
-          {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
-          {props.subProvider ? (
-            <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
-              {props.subProvider}
-            </span>
-          ) : null}
-          {props.showNewBadge ? (
-            <span
-              className="shrink-0 rounded border border-update/35 bg-update/15 px-0.5 py-px text-3xs font-bold uppercase leading-none tracking-wide text-update-foreground"
-              aria-label={gt("New model")}
-            >
-              {gt("New", { $context: "badge on a newly added model" })}
-            </span>
-          ) : null}
-          {props.unavailable ? (
-            <Badge variant="outline" size="sm">
-              <T context="badge on a model that cannot be selected">Unavailable</T>
-            </Badge>
-          ) : null}
-        </div>
-        {executionAgentLabel && props.executionDriver ? (
+        ) : (executionAgentLabel && props.executionDriver) || props.monitorSlot ? (
           <div
             data-model-execution-agent={props.executionDriver}
-            className="flex min-w-0 items-center gap-1 text-4xs leading-none text-muted-foreground/80"
-            aria-hidden="true"
+            className="flex min-w-0 items-center justify-between gap-2 text-4xs leading-none text-muted-foreground/80"
           >
-            {props.executionDriver === "claudeAgent" ? (
-              <ClaudeAI className="size-2.5 shrink-0" />
-            ) : (
-              <OpenAI className="size-2.5 shrink-0 text-muted-foreground" />
-            )}
-            <span className="truncate">{executionAgentLabel}</span>
+            <div className="flex min-w-0 items-center gap-1">
+              {executionAgentLabel && props.executionDriver ? (
+                <>
+                  {props.executionDriver === "claudeAgent" ? (
+                    <ClaudeAI className="size-2.5 shrink-0" />
+                  ) : (
+                    <OpenAI className="size-2.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span aria-hidden className="shrink-0">
+                    {executionAgentLabel}
+                  </span>
+                </>
+              ) : null}
+              {props.channelCount && props.channelCount > 1 ? (
+                <button
+                  type="button"
+                  aria-expanded={props.expanded}
+                  aria-label={`${gt("Model channel")} · ${name} · ${props.routeLabel}`}
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-3xs text-foreground/80 hover:bg-foreground/10"
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onToggleChannels?.();
+                  }}
+                >
+                  <span className="truncate">{props.routeLabel}</span>
+                  <ChevronDownIcon
+                    className={cn("size-3 shrink-0", props.expanded && "rotate-180")}
+                  />
+                </button>
+              ) : props.routeLabel ? (
+                <span aria-hidden className="truncate">
+                  · {props.routeLabel}
+                </span>
+              ) : null}
+            </div>
+            {props.monitorSlot ? <div className="shrink-0">{props.monitorSlot}</div> : null}
           </div>
         ) : null}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-1.5">
-        {consumptionSpeed ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span
-                  data-model-consumption-speed={consumptionSpeed.tier}
-                  aria-label={speedTooltip ?? consumptionSpeed.label}
-                  className={cn(
-                    "inline-flex h-4.5 min-w-9.5 shrink-0 items-center justify-center rounded border px-1 font-mono text-4xs font-medium leading-none tabular-nums",
-                    SPEED_BADGE_CLASS_BY_TIER[consumptionSpeed.tier],
-                  )}
-                >
-                  {consumptionSpeed.label}
-                </span>
-              }
-            />
-            <TooltipPopup side="top" align="center">
-              {speedTooltip ?? consumptionSpeed.label}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onToggleFavorite(props.instanceId, props.slug);
-                }}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                }}
-                disabled={Boolean(props.disabledReason)}
-                aria-label={props.isFavorite ? gt("Remove from favorites") : gt("Add to favorites")}
-              >
-                <StarIcon
-                  className={cn(
-                    "size-3.5 sm:size-3",
-                    props.isFavorite && "fill-current text-warning",
-                    (!props.isFavorite || props.favoriteStarOnHover) &&
-                      "opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100 in-focus-visible:opacity-100 pointer-coarse:opacity-100",
-                  )}
-                />
-              </Button>
-            }
-          />
-          <TooltipPopup side="top" align="center">
-            {props.isFavorite ? gt("Remove from favorites") : gt("Add to favorites")}
-          </TooltipPopup>
-        </Tooltip>
-        {props.jumpLabel ? <Kbd>{props.jumpLabel}</Kbd> : null}
       </div>
     </ComboboxItem>
   );

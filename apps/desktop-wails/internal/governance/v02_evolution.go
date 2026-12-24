@@ -469,6 +469,28 @@ func (s *Service) ResolveMemoryProposal(
 				sCopy := effectiveSummary
 				prop.ProposedSummary = &sCopy
 			}
+			if input.EditedCategory != nil {
+				switch strings.TrimSpace(*input.EditedCategory) {
+				case "preference", "constraint", "fact", "lesson":
+					prop.Category = strings.TrimSpace(*input.EditedCategory)
+				}
+			}
+			if (prop.Action == "add" || prop.Action == "promote_memory") && input.EditedTargetScope != nil {
+				switch strings.TrimSpace(*input.EditedTargetScope) {
+				case "global", "bot", "project", "conversation":
+					prop.TargetScope = strings.TrimSpace(*input.EditedTargetScope)
+				}
+				if prop.TargetScope != "project" {
+					prop.TargetProjectID = nil
+				} else if input.EditedTargetProjectID != nil {
+					trimmed := strings.TrimSpace(*input.EditedTargetProjectID)
+					if trimmed == "" {
+						prop.TargetProjectID = nil
+					} else {
+						prop.TargetProjectID = &trimmed
+					}
+				}
+			}
 		} else {
 			prop.Status = "accepted"
 		}

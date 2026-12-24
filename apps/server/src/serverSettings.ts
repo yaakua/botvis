@@ -1,6 +1,8 @@
 import {
   DEFAULT_CUSTOM_INSTRUCTIONS,
   DEFAULT_SERVER_SETTINGS,
+  GETTOKEN_GATEWAYS,
+  getTokenGateway,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -197,7 +199,25 @@ export function applyProviderInstanceMutation(
   mutation: ProviderInstanceMutation,
 ): ServerSettings {
   const providerInstances = { ...settings.providerInstances };
-  if (mutation.operation === "upsert" || mutation.operation === "create") {
+  if (mutation.operation === "setGetTokenGateway") {
+    for (const id of Object.keys(providerInstances) as ProviderInstanceId[]) {
+      const instance = providerInstances[id]!;
+      const config = instance.config;
+      if (
+        instance.removed ||
+        (instance.driver !== "codex" && instance.driver !== "claudeAgent") ||
+        !config ||
+        typeof config !== "object" ||
+        !("apiBaseUrl" in config) ||
+        !getTokenGateway(config.apiBaseUrl)
+      )
+        continue;
+      providerInstances[id] = {
+        ...instance,
+        config: { ...config, apiBaseUrl: GETTOKEN_GATEWAYS[mutation.gateway] },
+      };
+    }
+  } else if (mutation.operation === "upsert" || mutation.operation === "create") {
     providerInstances[mutation.instanceId] = mutation.instance;
   } else {
     delete providerInstances[mutation.instanceId];

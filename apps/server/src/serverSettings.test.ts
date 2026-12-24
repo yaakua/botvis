@@ -3506,3 +3506,39 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("switches GetToken gateways together and leaves custom endpoints and credentials alone", () => {
+  const codex = ProviderInstanceId.make("codex_gettoken");
+  const claude = ProviderInstanceId.make("claudeAgent_gettoken");
+  const custom = ProviderInstanceId.make("custom");
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      [codex]: {
+        driver: ProviderDriverKind.make("codex"),
+        config: { apiBaseUrl: "https://api.clawto.link", setupMode: "existing" },
+        environment: [{ name: "OPENAI_API_KEY", value: "", redacted: true, sensitive: true }],
+      },
+      [claude]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        config: { apiBaseUrl: "https://api.gettoken.dev/v1", relayProvider: "gettoken" },
+      },
+      [custom]: {
+        driver: ProviderDriverKind.make("codex"),
+        config: { apiBaseUrl: "https://custom.example", relayProvider: "gettoken" },
+      },
+    },
+  };
+  const next = ServerSettingsModule.applyProviderInstanceMutation(settings, {
+    operation: "setGetTokenGateway",
+    gateway: "backup",
+  });
+  for (const id of [codex, claude]) {
+    const previous = settings.providerInstances[id]!;
+    assert.deepStrictEqual(next.providerInstances[id], {
+      ...previous,
+      config: { ...previous.config, apiBaseUrl: "https://api2.clawto.link" },
+    });
+  }
+  assert.deepStrictEqual(next.providerInstances[custom], settings.providerInstances[custom]);
+});

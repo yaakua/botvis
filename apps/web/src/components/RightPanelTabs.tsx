@@ -168,6 +168,8 @@ export interface RightPanelTabsProps {
   hiddenFeatureSurfaceIds?: ReadonlyArray<string> | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Present only when the active thread has a Fleet batch. */
+  onAddFleetBoard?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -404,6 +406,8 @@ function RightPanelEmptyState(props: {
   featureActions: readonly FeatureSurfaceAction[];
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Present only when the active thread has a Fleet batch. */
+  onAddFleetBoard?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -487,6 +491,18 @@ function RightPanelEmptyState(props: {
             disabledReason:
               props.sideChatDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.sideChat),
             onClick: props.onAddSideChat,
+          },
+        ]
+      : []),
+    ...(props.onAddFleetBoard
+      ? [
+          {
+            label: msg("Fleet Board"),
+            icon: NetworkIcon,
+            shortcut: "Alt+S",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddFleetBoard,
           },
         ]
       : []),
@@ -1334,6 +1350,18 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddFleetBoard
+      ? [
+          {
+            label: msg("Fleet Board"),
+            icon: NetworkIcon,
+            shortcut: "Alt+S",
+            available: true,
+            disabledReason: "",
+            onClick: props.onAddFleetBoard,
+          },
+        ]
+      : []),
   ] as const);
   const addSurfaceActions = [...coreAddSurfaceActions, ...featureActions];
 
@@ -1771,6 +1799,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             featureActions={featureActions}
             onAddSideChat={props.onAddSideChat}
+            onAddFleetBoard={props.onAddFleetBoard}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

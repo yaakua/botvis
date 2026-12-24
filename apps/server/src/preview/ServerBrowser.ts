@@ -93,6 +93,7 @@ import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
+import * as ToolLaunch from "../resourceTelemetry/ToolLaunch.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
@@ -611,10 +612,20 @@ const make = Effect.gen(function* () {
   let hostConnectionId: string | null = null;
   let viewerResizeOrder = 0;
 
+  const toolLaunch = yield* ToolLaunch.ToolLaunch;
   const contexts = new ServerBrowserContexts({
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
-    idleBrowserMs: 5 * 60_000,
-    executable: () => runPromise(previewBrowser.executable),
+    idleBrowserMs: 60_000,
+    // Only a new browser process needs admission. Reused contexts and pages never wait.
+    executable: async () => {
+      const executable = await runPromise(previewBrowser.executable);
+      if (!(await runPromise(toolLaunch.admit("browser")))) {
+        throw new Error(
+          "Browser startup deferred because memory is low. Retry when memory is available.",
+        );
+      }
+      return executable;
+    },
     chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
     // An agent scope keeps Chrome out of the server's memory protection and OOM score.
     launcher: async (executable) => {

@@ -11,6 +11,7 @@ import type {
 import {
   BOT_QUICK_COMMANDS_SURFACE_ID,
   BOT_SCHEDULES_SURFACE_ID,
+  BOT_SYSTEMS_SURFACE_ID,
   BOT_TASKS_SURFACE_ID,
   INITIAL_IN_PROGRESS_TASKS_LIMIT,
   IN_PROGRESS_TASKS_STEP,
@@ -710,6 +711,11 @@ describe("BotTaskStatusBar logic", () => {
       kind: "feature" as const,
       featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID,
     };
+    const systemsSurface = {
+      id: `feature:${BOT_SYSTEMS_SURFACE_ID}` as const,
+      kind: "feature" as const,
+      featureSurfaceId: BOT_SYSTEMS_SURFACE_ID,
+    };
 
     // Panel closed: nothing active; clicking any target opens it
     expect(isActivityRailTargetActive("files", false, filesSurface)).toBe(false);
@@ -727,6 +733,10 @@ describe("BotTaskStatusBar logic", () => {
     expect(resolveActivityRailAction("commands", false, null)).toEqual({
       kind: "openFeature",
       featureSurfaceId: BOT_QUICK_COMMANDS_SURFACE_ID,
+    });
+    expect(resolveActivityRailAction("systems", false, null)).toEqual({
+      kind: "openFeature",
+      featureSurfaceId: BOT_SYSTEMS_SURFACE_ID,
     });
 
     // Panel open on files or single file: files is active and clicking it closes panel
@@ -755,6 +765,10 @@ describe("BotTaskStatusBar logic", () => {
     });
     expect(isActivityRailTargetActive("commands", true, commandsSurface)).toBe(true);
     expect(resolveActivityRailAction("commands", true, commandsSurface)).toEqual({
+      kind: "close",
+    });
+    expect(isActivityRailTargetActive("systems", true, systemsSurface)).toBe(true);
+    expect(resolveActivityRailAction("systems", true, systemsSurface)).toEqual({
       kind: "close",
     });
   });
@@ -995,5 +1009,13 @@ describe("BotTaskStatusBar logic", () => {
       "task-silent-approval",
       "task-regular",
     ]);
+  });
+
+  it("activates and toggles the fleet surface from the bot activity rail", () => {
+    const fleetSurface = { id: "fleet", kind: "fleet" };
+    expect(isActivityRailTargetActive("fleet", true, fleetSurface)).toBe(true);
+    expect(isActivityRailTargetActive("fleet", false, fleetSurface)).toBe(false);
+    expect(resolveActivityRailAction("fleet", false, null)).toEqual({ kind: "openFleet" });
+    expect(resolveActivityRailAction("fleet", true, fleetSurface)).toEqual({ kind: "close" });
   });
 });

@@ -284,7 +284,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
   const handleResolveProposal = async (proposal: MemoryProposal, decision: "accept" | "reject") => {
     setBusyProposalId(proposal.id);
     try {
-      if (proposal.botId) {
+      if (proposal.botId && proposal.botId !== "global") {
         await api.resolveBotMemoryProposal(proposal.botId, proposal.id, { decision });
       } else {
         await api.resolveGlobalMemoryProposal(proposal.id, { decision });

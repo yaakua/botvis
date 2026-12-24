@@ -158,8 +158,8 @@ function localizedStatusReason(
   }
   if (item.id === "official:local-asset-hub") {
     return t(
-      "Enable Local Asset Hub in Settings to expose its MCP tools.",
-      "在设置中启用本地资产库后即可激活该 MCP。",
+      "Enable Local Data Hub in Settings to expose its MCP tools.",
+      "在设置中启用本地数据中心后即可激活该 MCP。",
     );
   }
   return item.statusReason ?? t("Disabled in configuration.", "当前配置已禁用。");

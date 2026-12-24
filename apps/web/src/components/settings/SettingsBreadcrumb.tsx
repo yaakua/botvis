@@ -17,9 +17,11 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../WorkspaceBreadcrumb";
 import {
+  PROVIDER_SETTINGS_RELAY_LABELS,
   parseProviderSettingsViewSearch,
   resolveProviderSettingsView,
   type ProviderDetailSection,
+  type ProviderSettingsRelayKind,
   type ProviderSettingsView,
 } from "./providerAccounts.logic";
 import { providerClients } from "./providerDriverMeta";
@@ -87,6 +89,7 @@ function ProviderInstanceMetaBreadcrumbWithEnv({
   environmentId,
   instanceId,
   driverHint,
+  relayHint,
   section,
   sectionLabel,
   onNavigate,
@@ -94,6 +97,7 @@ function ProviderInstanceMetaBreadcrumbWithEnv({
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly driverHint: ProviderDriverKind | undefined;
+  readonly relayHint: ProviderSettingsRelayKind | undefined;
   readonly section: ProviderDetailSection | undefined;
   readonly sectionLabel: string;
   readonly onNavigate: (next: ProviderSettingsView) => void;
@@ -104,6 +108,7 @@ function ProviderInstanceMetaBreadcrumbWithEnv({
     <ProviderInstanceMetaBreadcrumbContent
       instanceId={instanceId}
       driverHint={driverHint ?? instance?.driver}
+      relayHint={relayHint}
       displayName={instance?.displayName}
       section={section}
       sectionLabel={sectionLabel}
@@ -115,6 +120,7 @@ function ProviderInstanceMetaBreadcrumbWithEnv({
 function ProviderInstanceMetaBreadcrumbContent({
   instanceId,
   driverHint,
+  relayHint,
   displayName,
   section,
   sectionLabel,
@@ -122,6 +128,7 @@ function ProviderInstanceMetaBreadcrumbContent({
 }: {
   readonly instanceId: ProviderInstanceId;
   readonly driverHint: ProviderDriverKind | undefined;
+  readonly relayHint: ProviderSettingsRelayKind | undefined;
   readonly displayName?: string | undefined;
   readonly section: ProviderDetailSection | undefined;
   readonly sectionLabel: string;
@@ -130,6 +137,7 @@ function ProviderInstanceMetaBreadcrumbContent({
   const m = useMessages();
   const driver = driverHint ?? resolveDefaultDriverForInstanceId(instanceId);
   const driverLabel = driver ? (providerClients.get(driver)?.label ?? String(driver)) : null;
+  const relayLabel = relayHint ? PROVIDER_SETTINGS_RELAY_LABELS[relayHint] : null;
   const instanceLabel =
     displayName?.trim() ||
     (driver ? providerClients.get(driver)?.label : null) ||
@@ -140,7 +148,17 @@ function ProviderInstanceMetaBreadcrumbContent({
       <WorkspaceBreadcrumbItem>
         <BreadcrumbButton label={sectionLabel} onClick={() => onNavigate({ kind: "overview" })} />
       </WorkspaceBreadcrumbItem>
-      {driver && driverLabel ? (
+      {relayHint && relayLabel ? (
+        <>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem>
+            <BreadcrumbButton
+              label={relayLabel}
+              onClick={() => onNavigate({ kind: "relay", relay: relayHint })}
+            />
+          </WorkspaceBreadcrumbItem>
+        </>
+      ) : driver && driverLabel ? (
         <>
           <WorkspaceBreadcrumbSeparator />
           <WorkspaceBreadcrumbItem>
@@ -157,7 +175,14 @@ function ProviderInstanceMetaBreadcrumbContent({
           <WorkspaceBreadcrumbItem className="max-w-44">
             <BreadcrumbButton
               label={instanceLabel}
-              onClick={() => onNavigate({ kind: "instance", instanceId, driver })}
+              onClick={() =>
+                onNavigate({
+                  kind: "instance",
+                  instanceId,
+                  ...(driver ? { driver } : {}),
+                  ...(relayHint ? { relay: relayHint } : {}),
+                })
+              }
             />
           </WorkspaceBreadcrumbItem>
           <WorkspaceBreadcrumbSeparator />
@@ -178,6 +203,7 @@ function ProviderInstanceMetaBreadcrumb({
   environmentId,
   instanceId,
   driverHint,
+  relayHint,
   section,
   sectionLabel,
   onNavigate,
@@ -185,6 +211,7 @@ function ProviderInstanceMetaBreadcrumb({
   readonly environmentId: EnvironmentId | undefined;
   readonly instanceId: ProviderInstanceId;
   readonly driverHint: ProviderDriverKind | undefined;
+  readonly relayHint: ProviderSettingsRelayKind | undefined;
   readonly section: ProviderDetailSection | undefined;
   readonly sectionLabel: string;
   readonly onNavigate: (next: ProviderSettingsView) => void;
@@ -195,6 +222,7 @@ function ProviderInstanceMetaBreadcrumb({
         environmentId={environmentId}
         instanceId={instanceId}
         driverHint={driverHint}
+        relayHint={relayHint}
         section={section}
         sectionLabel={sectionLabel}
         onNavigate={onNavigate}
@@ -205,6 +233,7 @@ function ProviderInstanceMetaBreadcrumb({
     <ProviderInstanceMetaBreadcrumbContent
       instanceId={instanceId}
       driverHint={driverHint}
+      relayHint={relayHint}
       section={section}
       sectionLabel={sectionLabel}
       onNavigate={onNavigate}
@@ -227,6 +256,7 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
   const activeView = resolveProviderSettingsView({
     view: parsed.view,
     driver: parsed.driver,
+    relay: parsed.relay,
     instanceId,
     section: parsed.section,
   });
@@ -240,6 +270,7 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
         const {
           view: _view,
           driver: _driver,
+          relay: _relay,
           instanceId: _instanceId,
           section: _section,
           ...rest
@@ -250,10 +281,13 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
             : next.kind === "import" || next.kind === "instance"
               ? next.driver
               : undefined;
+        const nextRelay =
+          next.kind === "relay" ? next.relay : next.kind === "instance" ? next.relay : undefined;
         return {
           ...rest,
           ...(next.kind === "import" ? { view: "import" as const } : {}),
           ...(nextDriver !== undefined ? { driver: nextDriver } : {}),
+          ...(nextRelay !== undefined ? { relay: nextRelay } : {}),
           ...(next.kind === "instance" ? { instanceId: next.instanceId } : {}),
           ...(next.kind === "instance" && next.section !== undefined
             ? { section: next.section }
@@ -304,6 +338,24 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
     );
   }
 
+  if (activeView.kind === "relay") {
+    const relayLabel = PROVIDER_SETTINGS_RELAY_LABELS[activeView.relay];
+    return (
+      <>
+        <WorkspaceBreadcrumbItem>
+          <BreadcrumbButton
+            label={sectionLabel}
+            onClick={() => navigateView({ kind: "overview" })}
+          />
+        </WorkspaceBreadcrumbItem>
+        <WorkspaceBreadcrumbSeparator />
+        <WorkspaceBreadcrumbItem current className="truncate">
+          {relayLabel}
+        </WorkspaceBreadcrumbItem>
+      </>
+    );
+  }
+
   if (activeView.kind === "category") {
     const driverLabel = providerClients.get(activeView.driver)?.label ?? String(activeView.driver);
     return (
@@ -327,6 +379,7 @@ function ProviderSettingsBreadcrumbTrail({ sectionLabel }: { readonly sectionLab
       environmentId={scope?.environment?.environmentId}
       instanceId={activeView.instanceId}
       driverHint={activeView.driver}
+      relayHint={activeView.relay}
       section={activeView.section}
       sectionLabel={sectionLabel}
       onNavigate={navigateView}

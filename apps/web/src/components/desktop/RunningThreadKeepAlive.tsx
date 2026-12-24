@@ -25,7 +25,7 @@ export function RunningThreadKeepAlive() {
           { refresh: true, reportFailure: false, signal: controller.signal },
         );
         if (!controller.signal.aborted && result._tag === "Success")
-          updateThreadMemoryBudget(result.value);
+          document.documentElement.dataset.memoryPressure = updateThreadMemoryBudget(result.value);
       } catch {
         // Keep the last known budget during disconnects or a server restart.
       }
@@ -35,6 +35,7 @@ export function RunningThreadKeepAlive() {
     return () => {
       controller.abort();
       clearTimeout(timer);
+      delete document.documentElement.dataset.memoryPressure;
       updateThreadMemoryBudget(null);
     };
   }, [environmentId, registry]);

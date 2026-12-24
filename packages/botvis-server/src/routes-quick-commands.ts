@@ -402,7 +402,12 @@ export const BOTVIS_QUICK_COMMAND_ROUTES: ReadonlyArray<HttpRouteContribution> =
       }
       const triggeredBy = (body.triggeredBy as QuickCommandTriggeredBy | undefined) ?? "user";
       return runWithIdempotency(ctx, "quick_command.run", async () => {
-        const result = ctx.cp.runQuickCommand(commandId, triggeredBy);
+        const result = await ctx.cp.launchQuickCommand(
+          commandId,
+          triggeredBy,
+          ctx.beforeCommand,
+          ctx.idempotencyKey,
+        );
         return {
           body: result,
           status: 201,
@@ -555,43 +560,49 @@ export const BOTVIS_QUICK_COMMAND_ROUTES: ReadonlyArray<HttpRouteContribution> =
     },
   ),
 
-  defineBotvisRoute("background-runs.start", "POST", BOTVIS_HTTP_ROUTES.backgroundRuns, (ctx) => {
-    const body = ctx.readBody<{
-      label?: string | null;
-      scope?: QuickCommandScope;
-      projectId?: string | null;
-      workspaceRoot?: string | null;
-      botId?: string | null;
-      conversationId?: string | null;
-      threadId?: string | null;
-      command?: string;
-      cwd?: string | null;
-      triggeredBy?: SessionBackgroundTriggeredBy;
-    }>();
-    if (body.scope !== "project" && body.scope !== "bot") {
-      throw new ValidationError("Field 'scope' must be 'project' or 'bot'");
-    }
-    if (typeof body.command !== "string" || !body.command.trim()) {
-      throw new ValidationError("Field 'command' is required");
-    }
-    if (body.triggeredBy !== undefined && !VALID_BG_TRIGGERED_BY.has(body.triggeredBy)) {
-      throw new ValidationError(`Invalid triggeredBy "${String(body.triggeredBy)}"`);
-    }
+  defineBotvisRoute(
+    "background-runs.start",
+    "POST",
+    BOTVIS_HTTP_ROUTES.backgroundRuns,
+    async (ctx) => {
+      const body = ctx.readBody<{
+        label?: string | null;
+        scope?: QuickCommandScope;
+        projectId?: string | null;
+        workspaceRoot?: string | null;
+        botId?: string | null;
+        conversationId?: string | null;
+        threadId?: string | null;
+        command?: string;
+        cwd?: string | null;
+        triggeredBy?: SessionBackgroundTriggeredBy;
+      }>();
+      if (body.scope !== "project" && body.scope !== "bot") {
+        throw new ValidationError("Field 'scope' must be 'project' or 'bot'");
+      }
+      if (typeof body.command !== "string" || !body.command.trim()) {
+        throw new ValidationError("Field 'command' is required");
+      }
+      if (body.triggeredBy !== undefined && !VALID_BG_TRIGGERED_BY.has(body.triggeredBy)) {
+        throw new ValidationError(`Invalid triggeredBy "${String(body.triggeredBy)}"`);
+      }
 
-    const run = ctx.cp.startBackgroundRun({
-      label: body.label,
-      scope: body.scope,
-      projectId: body.projectId,
-      workspaceRoot: body.workspaceRoot,
-      botId: body.botId,
-      conversationId: body.conversationId,
-      threadId: body.threadId,
-      command: body.command,
-      cwd: body.cwd,
-      triggeredBy: body.triggeredBy,
-    });
-    return jsonResponse({ run }, 201);
-  }),
+      await ctx.beforeCommand(body.command);
+      const run = ctx.cp.startBackgroundRun({
+        label: body.label,
+        scope: body.scope,
+        projectId: body.projectId,
+        workspaceRoot: body.workspaceRoot,
+        botId: body.botId,
+        conversationId: body.conversationId,
+        threadId: body.threadId,
+        command: body.command,
+        cwd: body.cwd,
+        triggeredBy: body.triggeredBy,
+      });
+      return jsonResponse({ run }, 201);
+    },
+  ),
 
   defineBotvisRoute(
     "background-runs.get",
@@ -624,7 +635,7 @@ export const BOTVIS_QUICK_COMMAND_ROUTES: ReadonlyArray<HttpRouteContribution> =
       if (body.triggeredBy !== undefined && !VALID_BG_TRIGGERED_BY.has(body.triggeredBy)) {
         throw new ValidationError(`Invalid triggeredBy "${String(body.triggeredBy)}"`);
       }
-      const run = await ctx.cp.restartBackgroundRun(runId, body.triggeredBy);
+      const run = await ctx.cp.restartBackgroundRun(runId, body.triggeredBy, ctx.beforeCommand);
       return jsonResponse({ run }, 201);
     },
   ),

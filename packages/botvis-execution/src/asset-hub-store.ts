@@ -858,7 +858,7 @@ export class LocalAssetHubStore {
       name: "默认项目",
       slug: "default",
       project_type: "other",
-      description: "Botvis 本地资产库默认项目",
+      description: "Botvis 本地数据中心默认项目",
     });
   }
 

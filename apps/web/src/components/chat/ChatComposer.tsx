@@ -2105,7 +2105,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
-      if (item.command === "side" || item.command === "btw" || item.command === "fleet") {
+      if (
+        item.command === "side" ||
+        item.command === "btw" ||
+        item.command === "fleet" ||
+        item.command === "publish-bot" ||
+        item.command === "update-bot"
+      ) {
         if ((item.command === "side" || item.command === "btw") && props.sideChatDisabledReason)
           return;
         const edit = buildLeadingSlashCommandEdit(

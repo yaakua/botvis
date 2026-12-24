@@ -63,6 +63,58 @@ export interface AutoSwitchSiblingAccountMatch {
   readonly model: string;
 }
 
+const KNOWN_BOTVIS_RELAY_INSTANCE_IDS = new Set<string>([
+  "codex_botvis",
+  "codex_botvis_official",
+  "claudeAgent_botvis",
+  "claudeAgent_botvis_official",
+]);
+
+const KNOWN_GETTOKEN_RELAY_INSTANCE_IDS = new Set<string>([
+  "codex_gettoken",
+  "claudeAgent_gettoken",
+]);
+
+function parseEndpointHostname(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isCustomEndpointHostname(driver: ProviderDriverKind, host: string): boolean {
+  if (
+    host === "tokenapi.youidian.com" ||
+    host === "gateway.botvis.dev" ||
+    host === "api.clawto.link" ||
+    host === "api2.clawto.link" ||
+    host === "api.gettoken.dev" ||
+    host === "gettoken.dev" ||
+    host.endsWith(".gettoken.dev")
+  ) {
+    return true;
+  }
+  if (
+    driver === "codex" &&
+    (host === "api.openai.com" || host === "chatgpt.com" || host.endsWith(".openai.com"))
+  ) {
+    return false;
+  }
+  if (
+    driver === "claudeAgent" &&
+    (host === "api.anthropic.com" || host.endsWith(".anthropic.com"))
+  ) {
+    return false;
+  }
+  return driver === "codex" || driver === "claudeAgent";
+}
+
 /**
  * Distinct ACP Registry agents and custom OpenAI-compatible endpoints are not
  * interchangeable accounts of the same provider.
@@ -77,6 +129,59 @@ export function isAutoSwitchableDriver(driver: ProviderDriverKind): boolean {
   return driver !== "acpRegistry" && driver !== "openaiCompatible";
 }
 
+/**
+ * True when an instance represents a credit-billed relay (Botvis / GetToken) or custom API
+ * endpoint rather than a first-party provider account. Such instances belong to separate
+ * billing/model groups and must never participate in automatic same-driver account switching.
+ */
+function isIsolatedProviderInstance(
+  provider: Pick<ServerProvider, "instanceId" | "driver"> & {
+    readonly auth?: Pick<ServerProvider["auth"], "type" | "endpoint"> | undefined;
+  },
+  settings?: Pick<ServerSettings, "providerInstances"> | null | undefined,
+): boolean {
+  if (!isAutoSwitchableDriver(provider.driver)) return true;
+
+  const instanceId = String(provider.instanceId);
+  if (
+    KNOWN_BOTVIS_RELAY_INSTANCE_IDS.has(instanceId) ||
+    KNOWN_GETTOKEN_RELAY_INSTANCE_IDS.has(instanceId)
+  ) {
+    return true;
+  }
+
+  if (provider.auth?.type === "customEndpoint") {
+    return true;
+  }
+
+  const configured = settings?.providerInstances?.[provider.instanceId];
+  const config =
+    configured?.config !== null && typeof configured?.config === "object"
+      ? (configured.config as Readonly<Record<string, unknown>>)
+      : null;
+
+  if (typeof config?.relayProvider === "string" && config.relayProvider.trim().length > 0) {
+    return true;
+  }
+
+  const endpointUrl = config?.apiBaseUrl ?? provider.auth?.endpoint;
+  const host = parseEndpointHostname(endpointUrl);
+  if (host && isCustomEndpointHostname(provider.driver, host)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isAutoSwitchableProviderInstance(
+  provider: Pick<ServerProvider, "instanceId" | "driver"> & {
+    readonly auth?: Pick<ServerProvider["auth"], "type" | "endpoint"> | undefined;
+  },
+  settings?: Pick<ServerSettings, "providerInstances"> | null | undefined,
+): boolean {
+  return !isIsolatedProviderInstance(provider, settings);
+}
+
 export function hasOtherSameDriverProviderAccounts(input: {
   readonly currentInstanceId: ProviderInstanceId;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -86,11 +191,12 @@ export function hasOtherSameDriverProviderAccounts(input: {
   readonly projectId?: ProjectId | null | undefined;
 }): boolean {
   const current = input.providers.find((entry) => entry.instanceId === input.currentInstanceId);
-  if (!current || !isAutoSwitchableDriver(current.driver)) return false;
+  if (!current || !isAutoSwitchableProviderInstance(current, input.settings)) return false;
 
   return input.providers.some((candidate) => {
     if (candidate.instanceId === input.currentInstanceId) return false;
     if (candidate.driver !== current.driver) return false;
+    if (!isAutoSwitchableProviderInstance(candidate, input.settings)) return false;
     if (
       !candidate.enabled ||
       !candidate.installed ||
@@ -341,7 +447,7 @@ export function selectAutoSwitchSiblingAccount(
   input: SelectAutoSwitchSiblingAccountInput,
 ): AutoSwitchSiblingAccountMatch | null {
   const current = input.providers.find((entry) => entry.instanceId === input.currentInstanceId);
-  if (!current || !isAutoSwitchableDriver(current.driver)) return null;
+  if (!current || !isAutoSwitchableProviderInstance(current, input.settings)) return null;
 
   const requestedModel =
     current.driver === "antigravity"
@@ -365,6 +471,7 @@ export function selectAutoSwitchSiblingAccount(
   for (const [order, candidate] of input.providers.entries()) {
     if (candidate.instanceId === input.currentInstanceId) continue;
     if (candidate.driver !== current.driver) continue;
+    if (!isAutoSwitchableProviderInstance(candidate, input.settings)) continue;
     if (input.excludedInstanceIds?.has(candidate.instanceId)) continue;
     const cooldownUntil = input.cooldownUntilByInstance?.get(candidate.instanceId) ?? 0;
     if (cooldownUntil > input.now) continue;

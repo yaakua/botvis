@@ -68,8 +68,8 @@ const DOCS_TOPIC_META: Record<BotvisDocsTopic, DocsTopicMeta> = {
   },
   "asset-hub": {
     slug: "data-privacy-and-backup",
-    enLabel: "Local Asset Hub docs",
-    zhLabel: "查看本地资产库文档",
+    enLabel: "Local Data Hub docs",
+    zhLabel: "查看本地数据中心文档",
   },
   ontology: {
     slug: "memory-and-ontology",

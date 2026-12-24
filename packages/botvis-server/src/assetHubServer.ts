@@ -1,4 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import { applyDataModels } from "./dataHubModels.ts";
+import { DataHubAccess } from "./dataHubAccess.ts";
+import { DataHubStore } from "./dataHubStore.ts";
+import { executeTransfer } from "./dataHubTransfer.ts";
+import { ValidationError, ForbiddenError } from "./errors.ts";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -164,6 +169,7 @@ export class LocalAssetHubManager {
     | ((eventName: string, payload?: Record<string, unknown>) => void)
     | undefined;
   private settings: LocalAssetHubSettings;
+  private dataHub: { access: DataHubAccess; store: DataHubStore } | null = null;
   private store: LocalAssetHubStore | null = null;
   private server: NodeHttp.Server | null = null;
   private serverListening = false;
@@ -200,11 +206,52 @@ export class LocalAssetHubManager {
 
   requireStore(): LocalAssetHubStore {
     if (!this.settings.enabled) {
-      throw new Error("Local Asset Hub is disabled. Enable it in Settings -> Asset Hub.");
+      throw new Error("Local Data Hub is disabled. Enable it in Settings -> Data Hub.");
     }
     return this.ensureStoreOpen();
   }
 
+  requireDataHub(): DataHubAccess {
+    const hub = this.requireStore();
+    if (!this.dataHub) {
+      const store = new DataHubStore({ storageDir: hub.storageDir });
+      try {
+        const access = new DataHubAccess(
+          hub.dbPath,
+          (action, input) => store.execute(action, input),
+          executeTransfer,
+        );
+        this.dataHub = { store, access };
+      } catch (err) {
+        store.close();
+        throw err;
+      }
+    }
+    return this.dataHub.access;
+  }
+  executeData(action: unknown, input: unknown, botId: string | null = null): unknown {
+    if (typeof action !== "string") throw new ValidationError("Missing Data Hub action");
+    if (action === "preview_models" && botId === null) {
+      const raw = input as { models?: unknown; bindings?: unknown };
+      return applyDataModels(
+        { botId: "preview", models: raw?.models, bindings: raw?.bindings },
+        (op, args) => this.executeData(op, args),
+      );
+    }
+    try {
+      return this.requireDataHub().execute(action, input, botId);
+    } catch (err) {
+      if (err instanceof ForbiddenError || err instanceof ValidationError) throw err;
+      throw new ValidationError(err instanceof Error ? err.message : "Invalid data operation");
+    }
+  }
+  private closeStores() {
+    this.dataHub?.access.close();
+    this.dataHub?.store.close();
+    this.dataHub = null;
+    this.store?.close();
+    this.store = null;
+  }
   private ensureStoreOpen(): LocalAssetHubStore {
     const resolved = resolveAssetHubStorage(
       this.settings.customStorageDir ?? this.defaultStorageDir ?? null,
@@ -212,10 +259,7 @@ export class LocalAssetHubManager {
     if (this.store && this.store.storageDir === resolved.effectiveStorageDir) {
       return this.store;
     }
-    if (this.store) {
-      this.store.close();
-      this.store = null;
-    }
+    this.closeStores();
     this.store = new LocalAssetHubStore(resolved.effectiveStorageDir);
     return this.store;
   }
@@ -291,10 +335,7 @@ export class LocalAssetHubManager {
 
     if (!next.enabled) {
       await this.stopHttpServer();
-      if (this.store) {
-        this.store.close();
-        this.store = null;
-      }
+      this.closeStores();
       this.serverError = null;
       return this.getStatus();
     }
@@ -337,7 +378,7 @@ export class LocalAssetHubManager {
         this.serverError =
           err.code === "EADDRINUSE"
             ? `Port ${port} is already in use`
-            : err.message || "Failed to start Local Asset Hub server";
+            : err.message || "Failed to start Local Data Hub server";
         if (this.server === server) {
           this.server = null;
         }
@@ -376,10 +417,7 @@ export class LocalAssetHubManager {
 
   close(): void {
     void this.stopHttpServer();
-    if (this.store) {
-      this.store.close();
-      this.store = null;
-    }
+    this.closeStores();
   }
 
   private authenticateRequest(
@@ -412,7 +450,7 @@ export class LocalAssetHubManager {
     }
 
     if (!this.settings.enabled) {
-      writeJson(res, 503, { error: "Local Asset Hub is disabled" });
+      writeJson(res, 503, { error: "Local Data Hub is disabled" });
       return;
     }
 
@@ -436,7 +474,7 @@ export class LocalAssetHubManager {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(
-          `<!doctype html><html><head><meta charset="utf-8"><title>Botvis Local Asset Hub</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;line-height:1.6"><h2>Botvis 本地资产库服务运行中</h2><p>本机地址支持浏览器插件直接免密连接；若从其他电脑或局域网连接，请在 Botvis 的「设置 → 资产库」中开启局域网访问并复制 API Token 填入插件。</p></body></html>`,
+          `<!doctype html><html><head><meta charset="utf-8"><title>Botvis Local Data Hub</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 16px;line-height:1.6"><h2>Botvis 本地数据中心服务运行中</h2><p>本机地址支持浏览器插件直接免密连接；若从其他电脑或局域网连接，请在 Botvis 的「设置 → 数据中心」中开启局域网访问并复制 API Token 填入插件。</p></body></html>`,
         );
         return;
       }
@@ -475,12 +513,22 @@ export class LocalAssetHubManager {
       if (!actor) {
         writeJson(res, 401, {
           error:
-            "Unauthorized. Provide Authorization: Bearer <API Token> from Botvis Settings -> Asset Hub.",
+            "Unauthorized. Provide Authorization: Bearer <API Token> from Botvis Settings -> Data Hub.",
         });
         return;
       }
 
       const store = this.ensureStoreOpen();
+
+      if (method === "POST" && pathname === "/api/data-hub") {
+        if (actor.kind !== "agent") {
+          writeJson(res, 401, { error: "Data Hub requires a Bearer API token" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        writeJson(res, 200, this.executeData(body.action, body.input ?? {}));
+        return;
+      }
 
       // GET /api/projects
       if (method === "GET" && pathname === "/api/projects") {
@@ -602,11 +650,14 @@ export class LocalAssetHubManager {
       writeJson(res, 404, { error: `Unknown endpoint: ${method} ${pathname}` });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const status = /not found/i.test(message)
-        ? 404
-        : /required|invalid/i.test(message)
-          ? 400
-          : 500;
+      const status =
+        err instanceof ForbiddenError || err instanceof ValidationError
+          ? err.status
+          : /not found/i.test(message)
+            ? 404
+            : /required|invalid/i.test(message)
+              ? 400
+              : 500;
       writeJson(res, status, { ok: false, error: message });
     }
   }

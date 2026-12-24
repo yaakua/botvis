@@ -14,11 +14,11 @@ import {
   type UpdateLocalAssetHubSettingsInput,
 } from "@botvis/contracts";
 import { inferMimeType } from "@botvis/execution";
-import { HttpServerResponse } from "effect/http";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { assertBotFileAccessAllowed } from "./botPackProtection.ts";
-import { defineBotvisRoute, getHeader, jsonResponse, requireParam } from "./httpHelpers.ts";
+import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
+import { serveMediaFileResponse } from "./mediaResponse.ts";
 
 function getMediaKeyFromPath(rawUrl: string): string {
   const withoutQuery = rawUrl.split("?")[0] ?? "";
@@ -33,6 +33,10 @@ function getMediaKeyFromPath(rawUrl: string): string {
 }
 
 export const BOTVIS_ASSET_HUB_ROUTES: ReadonlyArray<HttpRouteContribution> = [
+  defineBotvisRoute("data-hub.execute", "POST", BOTVIS_HTTP_ROUTES.dataHub, (ctx) => {
+    const body = ctx.readBody();
+    return jsonResponse(ctx.cp.assetHub.executeData(body.action, body.input ?? {}));
+  }),
   defineBotvisRoute("asset-hub.status", "GET", BOTVIS_HTTP_ROUTES.assetHubStatus, ({ cp }) => {
     return jsonResponse({ status: cp.assetHub.getStatus() });
   }),
@@ -485,85 +489,10 @@ export const BOTVIS_ASSET_HUB_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       if (!filePath || !NodeFS.existsSync(filePath)) {
         throw new NotFoundError("Media file not found");
       }
-      const stat = NodeFS.statSync(filePath);
-      const totalSize = stat.size;
       const mimeType = inferMimeType(NodePath.basename(filePath));
-      const rangeHeader = getHeader(request, "range");
-
-      if (rangeHeader) {
-        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
-        if (!match) {
-          return HttpServerResponse.empty({
-            status: 416,
-            headers: { "content-range": `bytes */${totalSize}` },
-          });
-        }
-        const rawStart = match[1];
-        const rawEnd = match[2];
-        let start = 0;
-        let end = totalSize - 1;
-        if (rawStart === "" && rawEnd !== "") {
-          const suffix = Number(rawEnd);
-          if (!Number.isFinite(suffix) || suffix <= 0) {
-            return HttpServerResponse.empty({
-              status: 416,
-              headers: { "content-range": `bytes */${totalSize}` },
-            });
-          }
-          start = Math.max(0, totalSize - suffix);
-        } else {
-          start = Number(rawStart);
-          if (rawEnd !== "") {
-            end = Math.min(totalSize - 1, Number(rawEnd));
-          } else if (totalSize - start > 8 * 1024 * 1024) {
-            // Stream open-ended video/audio requests in bounded 4 MiB chunks for instant seek/start.
-            end = Math.min(totalSize - 1, start + 4 * 1024 * 1024 - 1);
-          }
-        }
-        if (
-          !Number.isFinite(start) ||
-          !Number.isFinite(end) ||
-          start < 0 ||
-          start >= totalSize ||
-          end < start
-        ) {
-          return HttpServerResponse.empty({
-            status: 416,
-            headers: { "content-range": `bytes */${totalSize}` },
-          });
-        }
-        const chunkLength = end - start + 1;
-        const buffer = Buffer.allocUnsafe(chunkLength);
-        const fd = NodeFS.openSync(filePath, "r");
-        try {
-          const bytesRead = NodeFS.readSync(fd, buffer, 0, chunkLength, start);
-          const slice = bytesRead === chunkLength ? buffer : buffer.subarray(0, bytesRead);
-          return HttpServerResponse.uint8Array(slice, {
-            status: 206,
-            headers: {
-              "content-type": mimeType,
-              "content-length": String(slice.byteLength),
-              "content-range": `bytes ${start}-${start + slice.byteLength - 1}/${totalSize}`,
-              "accept-ranges": "bytes",
-              "cache-control": "private, max-age=300",
-              "x-content-type-options": "nosniff",
-            },
-          });
-        } finally {
-          NodeFS.closeSync(fd);
-        }
-      }
-
-      const data = NodeFS.readFileSync(filePath);
-      return HttpServerResponse.uint8Array(data, {
-        status: 200,
-        headers: {
-          "content-type": mimeType,
-          "content-length": String(totalSize),
-          "accept-ranges": "bytes",
-          "cache-control": "private, max-age=300",
-          "x-content-type-options": "nosniff",
-        },
+      return serveMediaFileResponse(filePath, {
+        request,
+        mimeType,
       });
     },
   ),

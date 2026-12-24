@@ -161,7 +161,7 @@ it("footer More actions opens the full secondary menu across Bot, Projects, Task
       expect(tab?.getAttribute("aria-selected")).toBe("true");
       await userEvent.click(screen.getByRole("button", { name: "More actions" }));
       await expect.element(page.getByText("Model Setup")).toBeVisible();
-      await expect.element(page.getByText("Asset Hub")).toBeVisible();
+      await expect.element(page.getByText("Data Hub")).toBeVisible();
       await expect.element(page.getByText("Bot Store")).toBeVisible();
       await expect.element(page.getByText("Connectors")).toBeVisible();
       await expect.element(page.getByText("Settings")).toBeVisible();

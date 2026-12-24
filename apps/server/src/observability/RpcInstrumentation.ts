@@ -56,6 +56,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerInstallRemove]: "provider",
   [WS_METHODS.providerDiscoverLocalAccounts]: "provider",
   [WS_METHODS.providerImportCodexAccounts]: "provider",
+  [WS_METHODS.providerGetTokenBalance]: "provider",
+  [WS_METHODS.providerGetTokenChannelStats]: "provider",
   [WS_METHODS.providerGetTokenConnectStart]: "provider",
   [WS_METHODS.providerGetTokenConnectPoll]: "provider",
   [WS_METHODS.providerGetTokenConnectImport]: "provider",

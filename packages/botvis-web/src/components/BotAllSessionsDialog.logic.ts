@@ -1332,7 +1332,7 @@ export function resolveAllSessionsPinnedStatus(
     parts.push(t(`${model.unreadOnlyCount} unread`, `${model.unreadOnlyCount} 条未读`));
   }
   if (model.runningCount > 0) {
-    parts.push(t(`${model.runningCount} running`, `${model.runningCount} 个处理中`));
+    parts.push(t(`${model.runningCount} running`, `${model.runningCount} 个运行中`));
   }
   if (model.waitingCount > 0) {
     parts.push(t(`${model.waitingCount} waiting`, `${model.waitingCount} 个等待中`));
@@ -1359,7 +1359,7 @@ export function resolveAllSessionsPinnedStatus(
     return {
       kind: "running",
       count: model.runningCount,
-      compactLabel: t(`${model.runningCount} active`, `${model.runningCount} 处理中`),
+      compactLabel: t(`${model.runningCount} active`, `${model.runningCount} 运行中`),
       fullLabel,
     };
   }

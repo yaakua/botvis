@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type {
   BotPackLockRecord,
+  BotPackManifestV2,
   BotPackMergeConflictResolution,
   BotPackMergeResolutionChoice,
   BotPackSanitizePreviewResult,
@@ -70,6 +71,10 @@ export function BotPackUpdateMergeModal({
   );
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [acceptedDataManifest, setAcceptedDataManifest] = useState<BotPackManifestV2 | null>(null);
+  const dataChanged =
+    JSON.stringify(pack.dataModels ?? []) !== JSON.stringify(plan.targetManifest.dataModels ?? []);
+  const dataApproved = acceptedDataManifest === plan.targetManifest;
 
   const isProtectedPack =
     plan.protectionMode === "store_protected" || pack.protectionMode === "store_protected";
@@ -89,6 +94,9 @@ export function BotPackUpdateMergeModal({
           : { targetManifest: plan.targetManifest }),
         resolutions,
         confirmStructuralChanges: confirmStructural,
+        ...(dataChanged && dataApproved
+          ? { acceptedDataModels: plan.targetManifest.dataModels ?? [] }
+          : {}),
       });
       await onApplied();
       onClose();
@@ -174,6 +182,48 @@ export function BotPackUpdateMergeModal({
                   )}
                 </p>
               </div>
+            </section>
+          ) : null}
+
+          {dataChanged ? (
+            <section className="space-y-3 rounded-xl border border-border p-3">
+              <h4 className="font-semibold">{t("Data Hub access", "数据中心授权")}</h4>
+              <p className="text-muted-foreground">
+                {t(
+                  "Only the primary Bot gets access to the selected tables. Uninstalling keeps your data.",
+                  "仅主 Bot 获得所选表的权限。卸载后保留数据。",
+                )}
+              </p>
+              {(plan.targetManifest.dataModels ?? []).map((model) => (
+                <div key={model.id} className="space-y-1">
+                  <div className="font-medium">
+                    {model.name} ·{" "}
+                    {model.access === "write"
+                      ? t("Read and write", "读写")
+                      : t("Read only", "只读")}
+                  </div>
+                  {model.fields.map((field) => (
+                    <div key={field.id} className="text-muted-foreground">
+                      {field.name}
+                      {field.required ? " *" : ""} · {field.type}
+                      {field.options?.length ? ` · ${field.options.join(" / ")}` : ""}
+                      {field.targetTableId
+                        ? ` · ${field.targetSpaceId ?? ""}/${field.targetTableId}`
+                        : ""}
+                    </div>
+                  ))}
+                </div>
+              ))}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={dataApproved}
+                  onChange={(event) =>
+                    setAcceptedDataManifest(event.target.checked ? plan.targetManifest : null)
+                  }
+                />
+                {t("Allow these changes and table permissions", "同意以上表结构变更和访问权限")}
+              </label>
             </section>
           ) : null}
 
@@ -366,6 +416,7 @@ export function BotPackUpdateMergeModal({
               size="xs"
               disabled={
                 busy !== null ||
+                (dataChanged && !dataApproved) ||
                 (plan.structuralChanges.requiresExplicitConfirm && !confirmStructural)
               }
               onClick={() => void handleApply()}
@@ -622,12 +673,14 @@ export function BotPackExportPublishModal({
   canPublishCloud,
   accountState,
   onClose,
+  onSwitchToAssistantPublish,
   onPublished,
 }: {
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly canPublishCloud: boolean;
   readonly accountState?: BotvisAccountState | null | undefined;
   readonly onClose: () => void;
+  readonly onSwitchToAssistantPublish?: (botIds: ReadonlyArray<string>) => void;
   readonly onPublished: (message: string) => Promise<void>;
 }) {
   const api = useBotvisApi();
@@ -994,14 +1047,22 @@ export function BotPackExportPublishModal({
             <Button
               size="xs"
               disabled={busy !== null || selectedBotIds.length === 0 || !allowCloudPublish}
-              onClick={() => void handlePublishCloud()}
+              onClick={() => {
+                if (onSwitchToAssistantPublish) {
+                  onSwitchToAssistantPublish(selectedBotIds);
+                } else {
+                  void handlePublishCloud();
+                }
+              }}
             >
               <CloudUploadIcon className="size-3.5" />
               <span>
                 {allowCloudPublish
-                  ? publishCapability.mode === "official_direct"
-                    ? t("Publish Official Pack", "免审直发 👑 官方出品")
-                    : t("Submit Pack for Review", "提交商城审核上架")
+                  ? onSwitchToAssistantPublish
+                    ? t("Publish via Botvis Chat", "通过 Botvis 对话上架云端")
+                    : publishCapability.mode === "official_direct"
+                      ? t("Publish Official Pack", "免审直发 👑 官方出品")
+                      : t("Submit Pack for Review", "提交商城审核上架")
                   : publishCapability.mode === "developer_role_required"
                     ? t("Certified Developers Only", "仅认证开发者可上架")
                     : t("Sign in to Publish", "登录后可上架云端")}

@@ -377,6 +377,48 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(resolvedGlobalUpdate.memory?.sourceBotId).toBe("bot_3");
     expect(store.governance.getBotMemory(resolvedGlobalAdd.memory!.id)?.status).toBe("superseded");
 
+    // Edited proposal resolution can change category, scope, and targetProjectId
+    const editableBotProp = store.governance.createMemoryProposal({
+      botId: "bot_1",
+      action: "add",
+      targetScope: "bot",
+      proposedContent: "Use 756x1644 full-height mobile frame for vertical App demos",
+      proposedSummary: "Vertical App demo frame",
+      category: "preference",
+      reason: "Suggested from video review",
+    });
+    const resolvedEdited = store.governance.resolveMemoryProposal(editableBotProp.id, {
+      decision: "edit",
+      editedContent: "Always use 756x1644 Hero frame for vertical App demos",
+      editedSummary: "Vertical App Hero frame",
+      editedCategory: "constraint",
+      editedTargetScope: "project",
+      editedTargetProjectId: "proj_api",
+    });
+    expect(resolvedEdited.proposal.status).toBe("edited");
+    expect(resolvedEdited.proposal.category).toBe("constraint");
+    expect(resolvedEdited.proposal.targetScope).toBe("project");
+    expect(resolvedEdited.proposal.targetProjectId).toBe("proj_api");
+    expect(resolvedEdited.memory?.category).toBe("constraint");
+    expect(resolvedEdited.memory?.scope).toBe("project");
+    expect(resolvedEdited.memory?.projectId).toBe("proj_api");
+
+    // Rejects switching a bot-less proposal to bot scope
+    const projectOnlyProp = store.governance.createMemoryProposal({
+      botId: "global",
+      action: "add",
+      targetScope: "project",
+      targetProjectId: "proj_api",
+      proposedContent: "Keep API docs synced",
+      category: "fact",
+    });
+    expect(() =>
+      store.governance.resolveMemoryProposal(projectOnlyProp.id, {
+        decision: "edit",
+        editedTargetScope: "bot",
+      }),
+    ).toThrow(/without a target Bot/);
+
     store.close();
   });
 

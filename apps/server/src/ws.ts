@@ -197,6 +197,8 @@ import { discoverLocalProviderAccounts } from "./provider/LocalProviderAccountDi
 import { importCodexAccounts } from "./provider/CodexAccountImportService.ts";
 import {
   cancelGetTokenConnect,
+  getTokenBalance,
+  getTokenChannelStats,
   importGetTokenProviders,
   pollGetTokenConnect,
   startGetTokenConnect,
@@ -2921,6 +2923,10 @@ export const layerWsRpc = (
             }
             return result;
           }),
+        [WS_METHODS.providerGetTokenBalance]: (input) =>
+          getTokenBalance(input, serverSettings).pipe(Effect.provide(FetchHttpClient.layer)),
+        [WS_METHODS.providerGetTokenChannelStats]: (input) =>
+          getTokenChannelStats(input, serverSettings).pipe(Effect.provide(FetchHttpClient.layer)),
         [WS_METHODS.providerGetTokenConnectStart]:
           /* Request instrumentation already owns the span; keep this handler thin. */
           Effect.fnUntraced(function* (input) {

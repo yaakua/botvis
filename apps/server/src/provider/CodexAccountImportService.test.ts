@@ -9,6 +9,7 @@ import {
   clientRpcRequiredScopes,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
+  type ProviderInstanceMutation,
   type ServerSettings,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -55,13 +56,12 @@ function makeSettingsHarness(
     getSettings: Effect.sync(
       () => ({ providerInstances: { ...instances } }) as unknown as ServerSettings,
     ),
-    updateProviderInstance: (mutation: {
-      readonly operation: string;
-      readonly instanceId: ProviderInstanceId;
-      readonly instance?: ProviderInstanceConfig;
-    }) =>
+    updateProviderInstance: (mutation: ProviderInstanceMutation) =>
       Effect.gen(function* () {
+        if (mutation.operation === "setGetTokenGateway")
+          throw new Error("Unexpected gateway change");
         if (
+          mutation.operation !== "remove" &&
           options?.failForEmail &&
           mutation.instance?.displayName?.includes(options.failForEmail)
         ) {

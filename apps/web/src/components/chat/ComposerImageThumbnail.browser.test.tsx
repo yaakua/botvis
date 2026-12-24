@@ -4,6 +4,28 @@ import { act, render } from "../../../test/render";
 import { createComposerImageThumbnail } from "../../lib/imageCompression";
 import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 
+it("releases the original blob while the decoded thumbnail stays mounted", async () => {
+  const canvas = document.createElement("canvas");
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+  const file = new File([blob], "photo.png", { type: "image/png" });
+  using create = vi.spyOn(URL, "createObjectURL");
+  using revoke = vi.spyOn(URL, "revokeObjectURL");
+  await using screen = await render(
+    <ComposerImageThumbnail
+      file={file}
+      alt={file.name}
+      className="size-16 object-cover"
+      fallback={<span>Preparing</span>}
+    />,
+  );
+  const original =
+    create.mock.results[create.mock.calls.findIndex(([value]) => value === file)]!.value;
+  const image = screen.getByRole("img", { name: file.name });
+  await expect.element(image).toHaveAttribute("src", expect.stringMatching(/^data:image/));
+  await expect.element(image).toBeVisible();
+  await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(original));
+});
+
 it("keeps a native preview available after thumbnail generation has failed", async () => {
   const canvas = document.createElement("canvas");
   canvas.width = 2;
