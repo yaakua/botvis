@@ -90,7 +90,9 @@ const transfers: Key[] = ["mapping", "keyFieldId", "confirm", "planId", "limit",
 const preview =
   " Preview first. Mapping keys are source field IDs and values are target field IDs. Pass the preview planId and set confirm only after approval. Source rows are retained.";
 export const dataToolSpecs = {
-  list_spaces: spec("List accessible Data Hub spaces, tables and field IDs. Default space is hub."),
+  list_spaces: spec(
+    "List accessible Data Hub spaces, tables and field IDs. Built-in space ID is hub; if multiple spaces or matching tables exist and none was specified, ask the user to choose before saving.",
+  ),
   list_tables: spec("List accessible tables and fields in a space.", ["spaceId"]),
   list_bindings: spec("List the current Bot pack's Data Hub model bindings and field mappings."),
   describe_table: spec("Get the stable fields of a Data Hub table.", table),
@@ -114,9 +116,15 @@ export const dataToolSpecs = {
     "limit",
     "offset",
   ]),
-  insert: spec("Insert a row using field IDs as keys.", [...table, "values"]),
+  insert: spec(
+    "Insert a row into a confirmed space/table using field IDs as keys. If multiple candidate spaces or tables exist and none was specified, ask the user to choose first.",
+    [...table, "values"],
+  ),
   update: spec("Patch row values by field ID.", [...table, "id", "values"]),
-  upsert: spec("Insert or update by a unique field value.", [...table, "keyFieldId", "values"]),
+  upsert: spec(
+    "Insert or update a row in a confirmed space/table by a unique field value. If multiple candidate spaces or tables exist and none was specified, ask the user to choose first.",
+    [...table, "keyFieldId", "values"],
+  ),
   delete: spec("Delete a record by row ID.", [...table, "id"]),
   link_asset: spec(
     "Set a saved asset or ordered asset list on a row.",

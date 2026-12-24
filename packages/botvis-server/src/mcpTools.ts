@@ -4115,7 +4115,8 @@ const ASSET_HUB_SAVE_ASSET_SCHEMA: JsonSchema.JsonSchema = {
     },
     project_id: {
       type: "string",
-      description: "Target project ID or slug in the local Data Hub.",
+      description:
+        "Target project ID or slug in the local Data Hub. Required when multiple active projects exist unless scope is explicitly 'public'.",
     },
     scope: {
       type: "string",
@@ -4189,7 +4190,8 @@ const ASSET_HUB_SAVE_PACKAGE_SCHEMA: JsonSchema.JsonSchema = {
     },
     project_id: {
       type: "string",
-      description: "Target project ID or slug (defaults to default project if omitted).",
+      description:
+        "Target project ID or slug in the local Data Hub. Required when multiple active projects exist; do not omit to silently save to a default project.",
     },
     platform: {
       type: "string",
@@ -6898,9 +6900,27 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                   : sourcePath
                     ? NodePath.basename(sourcePath)
                     : "Untitled Asset";
+            const requestedProjectId =
+              typeof raw.project_id === "string" ? raw.project_id.trim() : "";
+            const requestedScope = raw.scope as AssetHubScope | undefined;
+            let resolvedProjectId: string | null = requestedProjectId || null;
+            if (!resolvedProjectId && requestedScope !== "public") {
+              const activeProjects = store.listProjects({ includeInactive: false });
+              if (activeProjects.length > 1) {
+                const choices = activeProjects
+                  .map((p) => `${p.name} (id: ${p.id}, slug: ${p.slug})`)
+                  .join(", ");
+                throw new Error(
+                  `Multiple Data Hub projects exist (${choices}). Ask the user which project (or the public library with scope="public") to save this asset into instead of saving to a default target.`,
+                );
+              }
+              if (requestedScope === "project" && activeProjects.length === 1) {
+                resolvedProjectId = activeProjects[0]!.id;
+              }
+            }
             const saved = store.saveAsset({
-              project_id: typeof raw.project_id === "string" ? raw.project_id : null,
-              scope: raw.scope as AssetHubScope | undefined,
+              project_id: resolvedProjectId,
+              scope: requestedScope,
               title,
               description: typeof raw.description === "string" ? raw.description : null,
               asset_category: raw.asset_category as AssetHubAssetCategory | undefined,
@@ -7005,10 +7025,23 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               if (!updated) throw new Error(`Content package "${packageId}" not found`);
               return { package: updated };
             }
-            const projectId =
-              typeof raw.project_id === "string" && raw.project_id.trim()
-                ? raw.project_id.trim()
-                : store.ensureDefaultProject().id;
+            const requestedProjectId =
+              typeof raw.project_id === "string" ? raw.project_id.trim() : "";
+            let projectId: string;
+            if (requestedProjectId) {
+              projectId = requestedProjectId;
+            } else {
+              const activeProjects = store.listProjects({ includeInactive: false });
+              if (activeProjects.length > 1) {
+                const choices = activeProjects
+                  .map((p) => `${p.name} (id: ${p.id}, slug: ${p.slug})`)
+                  .join(", ");
+                throw new Error(
+                  `Multiple Data Hub projects exist (${choices}). Ask the user to choose a target project instead of saving to a default project, then pass project_id.`,
+                );
+              }
+              projectId = activeProjects[0]?.id ?? store.ensureDefaultProject().id;
+            }
             const created = store.createPackage({
               project_id: projectId,
               platform: typeof raw.platform === "string" ? raw.platform : "xiaohongshu",

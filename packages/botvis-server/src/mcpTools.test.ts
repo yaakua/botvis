@@ -277,6 +277,65 @@ describe("botvis MCP tools & clean prompt builders", () => {
           expect(
             (yield* dataCall("delete_space", { spaceId: space.id, confirm: true })).isError,
           ).not.toBe(true);
+
+          // Asset Hub save disambiguation: single project auto-resolves; multiple projects require explicit choice
+          const store = cp.assetHub.requireStore();
+          const projA = store.createProject({ name: "Alpha Brand", slug: "alpha-brand" });
+          const singlePkg = yield* call(botThread, {
+            name: "botvis_asset_hub_save_package",
+            arguments: { title: "Single project draft", body_text: "Hello" },
+          });
+          expect(singlePkg.isError).not.toBe(true);
+          expect(singlePkg.content).toEqual([
+            { type: "text", text: expect.stringContaining(projA.id) },
+          ]);
+
+          const projB = store.createProject({ name: "Beta Brand", slug: "beta-brand" });
+          const ambiguousPkg = yield* call(botThread, {
+            name: "botvis_asset_hub_save_package",
+            arguments: { title: "Ambiguous draft", body_text: "Hello" },
+          });
+          expect(ambiguousPkg.isError).toBe(true);
+          expect(ambiguousPkg.content).toEqual([
+            { type: "text", text: expect.stringContaining("Multiple Data Hub projects exist") },
+          ]);
+          expect(ambiguousPkg.content).toEqual([
+            { type: "text", text: expect.stringContaining(projB.id) },
+          ]);
+
+          const explicitPkg = yield* call(botThread, {
+            name: "botvis_asset_hub_save_package",
+            arguments: { project_id: projB.id, title: "Explicit draft", body_text: "Hello" },
+          });
+          expect(explicitPkg.isError).not.toBe(true);
+          expect(explicitPkg.content).toEqual([
+            { type: "text", text: expect.stringContaining(projB.id) },
+          ]);
+
+          const ambiguousAsset = yield* call(botThread, {
+            name: "botvis_asset_hub_save_asset",
+            arguments: { title: "Ambiguous note", content_text: "Body" },
+          });
+          expect(ambiguousAsset.isError).toBe(true);
+          expect(ambiguousAsset.content).toEqual([
+            { type: "text", text: expect.stringContaining("Multiple Data Hub projects exist") },
+          ]);
+
+          const publicAsset = yield* call(botThread, {
+            name: "botvis_asset_hub_save_asset",
+            arguments: { title: "Public note", scope: "public", content_text: "Body" },
+          });
+          expect(publicAsset.isError).not.toBe(true);
+
+          const explicitAsset = yield* call(botThread, {
+            name: "botvis_asset_hub_save_asset",
+            arguments: { title: "Project note", project_id: projA.id, content_text: "Body" },
+          });
+          expect(explicitAsset.isError).not.toBe(true);
+          expect(explicitAsset.content).toEqual([
+            { type: "text", text: expect.stringContaining(projA.id) },
+          ]);
+
           const result = yield* call(ThreadId.make("botvis:conv:" + id));
           expect(result.content).toEqual([
             { type: "text", text: expect.stringContaining('"botId":"bot-default"') },

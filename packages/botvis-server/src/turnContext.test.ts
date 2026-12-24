@@ -150,6 +150,9 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
 
           expect(first.text).toContain("[Botvis Layered Memory]");
+          expect(first.text).toContain("[Botvis Local Data Hub]");
+          expect(first.text).toContain("Save-data routing & disambiguation");
+          expect(first.text).toContain("DO NOT silently save to a default target");
           expect(first.text).toContain("botvis_save_memory");
           expect(first.text).toContain("[Botvis Memory Note]");
           expect(first.text).toContain("[Role: Ops Bot]");
@@ -741,6 +744,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             threadsOpt,
           );
           expect(first.text).toContain("[Smart Dispatch Decision (Project View)]");
+          expect(first.text).toContain("[Botvis Local Data Hub]");
+          expect(first.text).toContain("DO NOT silently save to a default target");
           expect(fleet.update).toContain("botvis_swarm");
           expect(fleet.update).toContain("omit projectId");
           expect(fleet.update).not.toContain("botvis_list_projects");
