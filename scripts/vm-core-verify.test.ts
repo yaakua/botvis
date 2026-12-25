@@ -37,6 +37,14 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     if (method === "POST" && url.pathname === "/api/botvis/v1/remote/pairing/create") {
       return send(200, { code: "PAIR-TEST-1234" });
     }
+    if (method === "POST" && url.pathname === "/api/auth/browser-session") {
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": "t3_session=mock_ws_session; Path=/; HttpOnly",
+      });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
 
     const p = url.pathname.startsWith(BOTVIS_API_BASE)
       ? url.pathname.slice(BOTVIS_API_BASE.length)
@@ -250,6 +258,11 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
     if (parsedUrl.searchParams.get("orchestrationProtocol") !== "2") {
       socket.write("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n");
+      socket.end();
+      return;
+    }
+    if (!String(req.headers.cookie || "").includes("t3_session=mock_ws_session")) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
       socket.end();
       return;
     }

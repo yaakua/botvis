@@ -41,7 +41,13 @@ export async function requestJson(baseUrl, path, options = {}) {
         json = null;
       }
     }
-    return { status: res.status, ok: res.ok, text, json };
+    const setCookies =
+      typeof res.headers.getSetCookie === "function"
+        ? res.headers.getSetCookie()
+        : res.headers.get("set-cookie")
+          ? [res.headers.get("set-cookie")]
+          : [];
+    return { status: res.status, ok: res.ok, text, json, setCookies };
   } finally {
     clearTimeout(timer);
   }
@@ -203,7 +209,25 @@ export async function runCoreApiVerification(options) {
   });
 
   await runCheck(checks, "runtime", "runtime.websocket_handshake", async () => {
-    return await verifyWebSocketHandshake(baseUrl, headers);
+    const wsPairRes = await req("/api/botvis/v1/remote/pairing/create", {
+      method: "POST",
+      body: { label: `core-verify-ws-${vm}-${runTag}` },
+    });
+    assertStatus(wsPairRes, [200, 201], "POST /api/botvis/v1/remote/pairing/create (ws)");
+    const wsPairCode = typeof wsPairRes.json?.code === "string" ? wsPairRes.json.code : "";
+    assertCondition(wsPairCode.length > 0, "WS pairing code missing");
+
+    const sessionRes = await req("/api/auth/browser-session", {
+      method: "POST",
+      body: { credential: wsPairCode },
+    });
+    assertStatus(sessionRes, [200, 201, 204], "POST /api/auth/browser-session (ws)");
+    const cookieHeader = (sessionRes.setCookies ?? [])
+      .map((raw) => String(raw).split(";")[0]?.trim())
+      .filter(Boolean)
+      .join("; ");
+    const wsHeaders = cookieHeader ? { ...headers, Cookie: cookieHeader } : headers;
+    return await verifyWebSocketHandshake(baseUrl, wsHeaders);
   });
 
   // ── Suite 2: Bots, Conversations & Templates ───────────────────────────────
@@ -1039,26 +1063,38 @@ export async function runCoreUiVerification({ baseUrl, vm, outDir, pairCode = ""
         await page.waitForTimeout(300);
       }
 
-      // Open Bot settings -> Proactive tab if available
-      const botSettingsBtn = page
-        .locator(
-          'button[aria-label*="Bot settings" i], button[title*="Bot settings" i], button[title*="设置" i]:visible, button:has-text("Proactive"), button:has-text("主动助手")',
-        )
+      // Open Proactive Assistant tab via Customize banner or Bot settings if available
+      const customizeProactiveBtn = page
+        .locator('button:has-text("Customize"), button:has-text("自定义")')
         .first();
-      if (await botSettingsBtn.isVisible().catch(() => false)) {
-        await botSettingsBtn.click().catch(() => {});
-        await page.waitForTimeout(800);
-        const proactiveTab = page
-          .locator('button:has-text("Proactive"), button:has-text("主动助手")')
-          .first();
-        if (await proactiveTab.isVisible().catch(() => false)) {
-          await proactiveTab.click().catch(() => {});
-          await page.waitForTimeout(900);
-          await page.screenshot({ path: NodePath.join(outDir, `${vm}-02c-proactive-tab.png`) });
-          details.push("proactiveTab=open");
-        }
+      if (await customizeProactiveBtn.isVisible().catch(() => false)) {
+        await customizeProactiveBtn.click().catch(() => {});
+        await page.waitForTimeout(1000);
+        await page.screenshot({ path: NodePath.join(outDir, `${vm}-02c-proactive-tab.png`) });
+        details.push("proactiveTab=open");
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(250);
+      } else {
+        const botSettingsBtn = page
+          .locator(
+            'button[aria-label*="Bot settings" i], button[title*="Bot settings" i], button:has-text("Proactive"), button:has-text("主动助手")',
+          )
+          .first();
+        if (await botSettingsBtn.isVisible().catch(() => false)) {
+          await botSettingsBtn.click().catch(() => {});
+          await page.waitForTimeout(800);
+          const proactiveTab = page
+            .locator('button:has-text("Proactive"), button:has-text("主动助手")')
+            .first();
+          if (await proactiveTab.isVisible().catch(() => false)) {
+            await proactiveTab.click().catch(() => {});
+            await page.waitForTimeout(900);
+            await page.screenshot({ path: NodePath.join(outDir, `${vm}-02c-proactive-tab.png`) });
+            details.push("proactiveTab=open");
+          }
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(250);
+        }
       }
       return details.join(" ");
     });
