@@ -5,15 +5,21 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import {
+  formatVerificationMarkdown,
+  isVmVerificationPassed,
+  runCoreApiVerification,
+  runCoreUiVerification,
+} from "./vm-core-verify.mjs";
+
 const __filename = NodeURL.fileURLToPath(import.meta.url);
 const __dirname = NodePath.dirname(__filename);
 const REPO_ROOT = NodePath.resolve(__dirname, "..");
-const require = NodeModule.createRequire(import.meta.url);
+const DEFAULT_UVM_WINDOWS_VM_ID = "B5858BE9-7DB7-4BF8-B928-477376409252";
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -42,7 +48,8 @@ Options:
   --skip-commit         Skip auto-committing dirty working tree
   --skip-build          Skip rebuilding web/server/desktop bundles (reuse dist/wails)
   --skip-deploy         Skip deploying to VMs (only run verification against running VMs)
-  --skip-ui             Skip Playwright UI checks (only run /healthz & API checks)
+  --skip-ui             Skip Playwright UI checks (only run /healthz & core API/CRUD checks)
+  --no-auto-start-vm    Do not auto-start stopped Windows UVM via AppleScript on macOS host
   --mac-only            Only deploy and verify on vm-macos
   --win-only            Only deploy and verify on windows-uvm
   --mac-host <alias>    SSH host alias for macOS VM (default: vm-macos)
@@ -62,10 +69,12 @@ function parseArgs(argv) {
     skipBuild: false,
     skipDeploy: false,
     skipUi: false,
+    autoStartVm: true,
     mac: true,
     win: true,
     macHost: process.env.BOTVIS_VM_MAC_HOST || "vm-macos",
     winHost: process.env.BOTVIS_VM_WIN_HOST || "windows-uvm",
+    winUvmId: process.env.BOTVIS_WIN_UVM_ID || DEFAULT_UVM_WINDOWS_VM_ID,
     reportDir: NodePath.join(REPO_ROOT, "dist", "vm-verify-report"),
     releaseMode: "",
     commitMessage: "",
@@ -80,6 +89,7 @@ function parseArgs(argv) {
     else if (arg === "--skip-build") opts.skipBuild = true;
     else if (arg === "--skip-deploy") opts.skipDeploy = true;
     else if (arg === "--skip-ui") opts.skipUi = true;
+    else if (arg === "--no-auto-start-vm") opts.autoStartVm = false;
     else if (arg === "--mac-only") {
       opts.mac = true;
       opts.win = false;
@@ -250,6 +260,42 @@ curl -fsS http://127.0.0.1:3773/healthz
 echo ""
 `,
   ]);
+}
+
+function canSshHost(host) {
+  const res = NodeChildProcess.spawnSync(
+    "ssh",
+    ["-o", "ConnectTimeout=4", "-o", "BatchMode=yes", host, "echo ok"],
+    { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  return res.status === 0;
+}
+
+async function ensureWindowsVmOnline(opts) {
+  if (canSshHost(opts.winHost)) {
+    return;
+  }
+  if (!opts.autoStartVm || process.platform !== "darwin") {
+    throw new Error(`Windows VM (${opts.winHost}) is not reachable over SSH.`);
+  }
+  console.log(
+    `\n==> Windows VM (${opts.winHost}) is offline; starting UVM instance ${opts.winUvmId}...`,
+  );
+  NodeChildProcess.spawnSync(
+    "osascript",
+    ["-e", `tell application "UVM" to start virtual machine id "${opts.winUvmId}"`],
+    { encoding: "utf8", stdio: "inherit" },
+  );
+
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    if (canSshHost(opts.winHost)) {
+      console.log(`==> Windows VM (${opts.winHost}) SSH is online!`);
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  throw new Error(`Timed out waiting for Windows VM (${opts.winHost}) SSH to come online.`);
 }
 
 function deployWinVm(winHost) {
@@ -499,175 +545,57 @@ async function verifyVm({ vm, host, outDir, skipUi }) {
     await new Promise((resolve) => proxyServer.listen(proxyPort, "127.0.0.1", resolve));
     const baseUrl = `http://127.0.0.1:${proxyPort}`;
 
-    const healthRes = await fetch(`${baseUrl}/healthz`);
-    const health = await healthRes.json();
-    const dataHubRes = await fetch(`${baseUrl}/api/extensions/botvis.core/data-hub`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "list_spaces", input: {} }),
-    });
-    const dataHubBody = await dataHubRes.json();
-    const botStoreRes = await fetch(`${baseUrl}/api/extensions/botvis.core/bot-store/listings`);
-    const connectorsRes = await fetch(`${baseUrl}/api/extensions/botvis.core/connectors/mcp`);
-
+    const apiResult = await runCoreApiVerification({ baseUrl, vm });
     console.log(
-      `[${vm}] /healthz status=${health.status} upstreamReady=${health.upstream?.ready} ver=${health.upstream?.serverVersion}`,
+      `[${vm}] /healthz ok=${apiResult.healthOk} ver=${apiResult.serverVersion ?? "?"} | Core API/CRUD checks: ${apiResult.passed}/${apiResult.total} passed`,
     );
-    console.log(
-      `[${vm}] APIs: data-hub=${dataHubRes.status} (spaces=${Array.isArray(dataHubBody?.spaces) ? dataHubBody.spaces.length : "?"}), bot-store=${botStoreRes.status}, connectors=${connectorsRes.status}`,
-    );
+    for (const failedCheck of apiResult.checks.filter((c) => !c.ok)) {
+      console.error(`  [${vm}] FAIL ${failedCheck.id}: ${failedCheck.error}`);
+    }
 
-    const summary = {
+    const uiResult = skipUi
+      ? {
+          uiChecks: [],
+          uiPassed: 0,
+          uiFailed: 0,
+          pageErrors: [],
+          consoleErrors: [],
+          failed5xx: [],
+        }
+      : await runCoreUiVerification({
+          baseUrl,
+          vm,
+          outDir,
+          pairCode: apiResult.pairCode,
+        });
+
+    if (!skipUi) {
+      console.log(
+        `[${vm}] Core UI checks: ${uiResult.uiPassed}/${uiResult.uiChecks.length} passed | pageErrors=${uiResult.pageErrors.length} consoleErrors=${uiResult.consoleErrors.length} failed5xx=${uiResult.failed5xx.length}`,
+      );
+      for (const failedUi of uiResult.uiChecks.filter((c) => !c.ok)) {
+        console.error(`  [${vm}] UI FAIL ${failedUi.name} (${failedUi.route}): ${failedUi.error}`);
+      }
+    }
+
+    return {
       vm,
       host,
+      skipUi,
       nativeScreenshot: capturedNative ? nativeShot : null,
-      healthOk: health.status === "ok" && health.upstream?.ready === true,
-      serverVersion: health.upstream?.serverVersion ?? null,
-      apiStatuses: {
-        dataHub: dataHubRes.status,
-        botStore: botStoreRes.status,
-        connectors: connectorsRes.status,
-      },
-      pageErrors: [],
-      consoleErrors: [],
-      failed5xx: [],
+      healthOk: apiResult.healthOk,
+      serverVersion: apiResult.serverVersion,
+      apiPassed: apiResult.passed,
+      apiFailed: apiResult.failed,
+      apiTotal: apiResult.total,
+      apiChecks: apiResult.checks,
+      uiPassed: uiResult.uiPassed,
+      uiFailed: uiResult.uiFailed,
+      uiChecks: uiResult.uiChecks,
+      pageErrors: uiResult.pageErrors,
+      consoleErrors: uiResult.consoleErrors,
+      failed5xx: uiResult.failed5xx,
     };
-
-    if (skipUi) {
-      return summary;
-    }
-
-    const pw = require(
-      NodePath.join(REPO_ROOT, "apps", "server", "node_modules", "playwright-core"),
-    );
-    const pairRes = await fetch(`${baseUrl}/api/botvis/v1/remote/pairing/create`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ label: `vm-verify-${vm}` }),
-    });
-    const pairData = await pairRes.json();
-    const pairCode = pairData?.code || "";
-
-    const browser = await pw.chromium.launch({ headless: true });
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      colorScheme: "dark",
-    });
-    const page = await context.newPage();
-
-    page.on("pageerror", (err) => summary.pageErrors.push(String(err)));
-    page.on("console", (msg) => {
-      if (msg.type() === "error") {
-        const text = msg.text();
-        if (!text.includes("favicon") && !text.includes("net::ERR_ABORTED")) {
-          summary.consoleErrors.push(text);
-        }
-      }
-    });
-    page.on("response", (res) => {
-      if (res.status() >= 500 && !res.url().includes("/favicon")) {
-        summary.failed5xx.push(`${res.status()} ${res.url()}`);
-      }
-    });
-
-    const settle = async (ms = 2200) => {
-      await page.waitForLoadState("domcontentloaded").catch(() => {});
-      await page.waitForTimeout(ms);
-    };
-    const dismissOnboardingIfOpen = async () => {
-      const laterBtn = page.locator('button:has-text("Later"), button:has-text("稍后")').first();
-      if (await laterBtn.isVisible().catch(() => false)) {
-        await laterBtn.click().catch(() => {});
-        await page.waitForTimeout(500);
-      }
-    };
-
-    await page.goto(`${baseUrl}/healthz`, { waitUntil: "domcontentloaded", timeout: 15000 });
-    if (pairCode) {
-      await page.evaluate(async (code) => {
-        await fetch("/api/auth/browser-session", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ credential: code }),
-        });
-      }, pairCode);
-    }
-
-    // 1. Chat + Model Picker (+ GetToken monitor tab if available)
-    await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await settle(3000);
-    await dismissOnboardingIfOpen();
-    await page.screenshot({ path: NodePath.join(outDir, `${vm}-01-chat.png`) });
-
-    const modelTrigger = page
-      .locator(
-        'button[aria-haspopup="menu"]:has-text("Claude"), button[aria-haspopup="menu"]:has-text("Codex"), button[aria-haspopup="dialog"]:has-text("Claude"), button[aria-haspopup="dialog"]:has-text("Codex"), button:has-text("Claude Code -"), button:has-text("MiniMax-M4"), button:has-text("gpt-6-astra")',
-      )
-      .last();
-    if (await modelTrigger.isVisible().catch(() => false)) {
-      await modelTrigger.click().catch(() => {});
-      await page.waitForTimeout(1200);
-      await page.screenshot({ path: NodePath.join(outDir, `${vm}-02-model-picker.png`) });
-      // Click GetToken provider rail icon if present
-      const getTokenRail = page
-        .locator('button[aria-label*="GetToken" i], button[title*="GetToken" i]')
-        .first();
-      if (await getTokenRail.isVisible().catch(() => false)) {
-        await getTokenRail.click().catch(() => {});
-        await page.waitForTimeout(1500);
-        await page.screenshot({ path: NodePath.join(outDir, `${vm}-02b-gettoken-monitor.png`) });
-      }
-      await page.keyboard.press("Escape").catch(() => {});
-      await page.waitForTimeout(300);
-    }
-
-    // 2. Asset Hub + Data Hub
-    await page.goto(`${baseUrl}/asset-hub`, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await settle(2200);
-    await dismissOnboardingIfOpen();
-    const dataTab = page
-      .locator('button:has-text("Data tables"), button:has-text("数据表")')
-      .first();
-    if (await dataTab.isVisible().catch(() => false)) {
-      await dataTab.click();
-      await page.waitForTimeout(1500);
-    }
-    await page.screenshot({ path: NodePath.join(outDir, `${vm}-03-data-hub.png`) });
-
-    // 3. Bot Store + Detail
-    await page.goto(`${baseUrl}/bot-store`, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await settle(2200);
-    await dismissOnboardingIfOpen();
-    await page.screenshot({ path: NodePath.join(outDir, `${vm}-04-bot-store.png`) });
-    const detailBtn = page
-      .locator('button:has-text("Details & Deps"), button:has-text("详情")')
-      .first();
-    if (await detailBtn.isVisible().catch(() => false)) {
-      await detailBtn.click().catch(() => {});
-      await page.waitForTimeout(1200);
-      await page.screenshot({ path: NodePath.join(outDir, `${vm}-05-bot-store-detail.png`) });
-    }
-
-    // 4. Settings -> Providers
-    await page.goto(`${baseUrl}/settings/providers`, {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    await settle(2200);
-    await dismissOnboardingIfOpen();
-    await page.screenshot({ path: NodePath.join(outDir, `${vm}-06-providers.png`) });
-
-    // 5. Connectors
-    await page.goto(`${baseUrl}/connectors`, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await settle(2200);
-    await dismissOnboardingIfOpen();
-    await page.screenshot({ path: NodePath.join(outDir, `${vm}-07-connectors.png`) });
-
-    await browser.close();
-    console.log(
-      `[${vm}] UI summary: pageErrors=${summary.pageErrors.length}, consoleErrors=${summary.consoleErrors.length}, failed5xx=${summary.failed5xx.length}`,
-    );
-    return summary;
   } finally {
     proxyServer.close();
     tunnel.kill("SIGTERM");
@@ -683,6 +611,10 @@ async function main() {
 
   maybeCheckAndCommit(opts);
   buildDesktopBundles(opts);
+
+  if (opts.win) {
+    await ensureWindowsVmOnline(opts);
+  }
 
   if (!opts.skipDeploy) {
     if (opts.mac) deployMacVm(opts.macHost);
@@ -713,24 +645,17 @@ async function main() {
   }
 
   const summaryPath = NodePath.join(opts.reportDir, "summary.json");
+  const reportMdPath = NodePath.join(opts.reportDir, "report.md");
   NodeFS.writeFileSync(summaryPath, `${JSON.stringify(results, null, 2)}\n`, "utf8");
-  console.log(`\n==> Verification report written to ${summaryPath}`);
+  NodeFS.writeFileSync(reportMdPath, formatVerificationMarkdown(results), "utf8");
+  console.log(`\n==> Verification report written to ${summaryPath} and ${reportMdPath}`);
 
-  const failed = results.filter(
-    (r) =>
-      !r.healthOk ||
-      r.apiStatuses.dataHub !== 200 ||
-      r.apiStatuses.botStore !== 200 ||
-      r.apiStatuses.connectors !== 200 ||
-      r.pageErrors.length > 0 ||
-      r.consoleErrors.length > 0 ||
-      r.failed5xx.length > 0,
-  );
+  const failed = results.filter((r) => !isVmVerificationPassed(r));
   if (failed.length > 0) {
     console.error("\n❌ VM verification failed:", JSON.stringify(failed, null, 2));
     process.exit(1);
   }
-  console.log("\n✅ All selected VMs passed installation, API, and UI verification!");
+  console.log("\n✅ All selected VMs passed installation, core API/CRUD, and UI verification!");
 
   if (opts.release) {
     console.log("\n==> Proceeding to release via scripts/release-botvis-auto.mjs...");
