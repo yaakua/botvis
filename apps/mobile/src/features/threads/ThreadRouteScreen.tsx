@@ -175,6 +175,7 @@ import {
 import {
   bumpBotvisMobileRefresh,
   useBotvisWorkspaceSnapshotView,
+  useEnsureBotvisProjects,
   useOpenBotConversation,
 } from "../botvis/state";
 import { resumeThread } from "./resume-thread";
@@ -611,7 +612,7 @@ function ThreadRouteContent(
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   const startSideChat = useStartSideChat();
   const composer = useThreadComposerState({ startSideChat });
-  const gitState = useSelectedThreadGitState();
+  const gitState = useSelectedThreadGitState({ enabled: !isBotThread });
   const gitActions = useSelectedThreadGitActions();
   const requests = useSelectedThreadRequests();
   const tBotvis = useBotvisMobileText();
@@ -668,10 +669,9 @@ function ThreadRouteContent(
     [effectiveBotvisProjects],
   );
 
-  const threadPendingSummary = useMemo(
-    () =>
-      summarizeThreadPendingActions(botvisThreadContext.context, selectedThreadDetail?.messages),
-    [botvisThreadContext.context, selectedThreadDetail?.messages],
+  const threadPendingSummary = summarizeThreadPendingActions(
+    botvisThreadContext.context,
+    selectedThreadDetail?.messages,
   );
 
   const projectActionActorName = isBotThread
@@ -786,6 +786,11 @@ function ThreadRouteContent(
   const hasInteractiveMessageCards = useMemo(
     () => hasThreadContextInteractiveCards(botvisThreadContext.context),
     [botvisThreadContext.context],
+  );
+  useEnsureBotvisProjects(
+    selectedThread?.environmentId ?? null,
+    visibleProjectActionSheet !== null || hasInteractiveMessageCards,
+    { maxAgeMs: 5 * 60_000 },
   );
 
   const renderAssistantMessageFooter = (msg: {
@@ -1012,7 +1017,7 @@ function ThreadRouteContent(
     .filter(Boolean)
     .join(" · ");
   const gitStatus = useEnvironmentQuery(
-    selectedThread !== null && selectedThreadCwd !== null
+    !isBotThread && selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,
           input: { cwd: selectedThreadCwd },
@@ -1020,8 +1025,8 @@ function ThreadRouteContent(
       : null,
   );
   const { sessions: knownTerminalSessions } = useKnownTerminalSessions({
-    environmentId: selectedThread?.environmentId ?? null,
-    threadId: selectedThread?.id ?? null,
+    environmentId: isBotThread ? null : (selectedThread?.environmentId ?? null),
+    threadId: isBotThread ? null : (selectedThread?.id ?? null),
   });
   const terminalMenuSessions = buildTerminalMenuSessions(
     {
@@ -1637,6 +1642,7 @@ function ThreadRouteContent(
                 }}
               />
               {isBotThread &&
+              threadReadyForBackgroundWorkspaceRefresh &&
               activeBot &&
               (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
                 <BotPendingActionsBanner

@@ -800,6 +800,96 @@ func TestConversationArchiveAndMaintenance(t *testing.T) {
 	if err != nil || restored.ArchivedAt != nil {
 		t.Fatalf("unexpected restored conversation: %+v err=%v", restored, err)
 	}
+
+	// Verify auxiliary append-only history pruning keeps active runs and recent per-entity windows.
+	old10d := now.Add(-10 * 24 * time.Hour).Format(time.RFC3339Nano)
+	old40d := now.Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)
+	old100d := now.Add(-100 * 24 * time.Hour).Format(time.RFC3339Nano)
+	fresh1d := now.Add(-24 * time.Hour).Format(time.RFC3339Nano)
+
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO idempotency_keys (scope, key, operation, status_code, response, created_at, expires_at)
+		 VALUES ('s', 'expired', 'op', 200, '{}', ?, ?),
+		        ('s', 'old', 'op', 200, '{}', ?, NULL),
+		        ('s', 'fresh', 'op', 200, '{}', ?, NULL)`,
+		fresh1d, now.Add(-48*time.Hour).Format(time.RFC3339Nano), old10d, fresh1d,
+	); err != nil {
+		t.Fatalf("seed idempotency_keys: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO runs (id, task_id, provider, account_id, model, status, created_at, updated_at)
+		 VALUES ('run-active-go', 'task-1', 'codex', 'acct-1', 'm', 'running', ?, ?),
+		        ('run-done-go', 'task-1', 'codex', 'acct-1', 'm', 'completed', ?, ?)`,
+		old40d, old40d, old40d, old40d,
+	); err != nil {
+		t.Fatalf("seed runs: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO run_events (id, run_id, task_id, sequence, type, provider, account_id, payload_json, occurred_at)
+		 VALUES ('re-active-go', 'run-active-go', 'task-1', 1, 'run_progress', 'codex', 'acct-1', '{}', ?),
+		        ('re-old-go', 'run-done-go', 'task-1', 1, 'run_progress', 'codex', 'acct-1', '{}', ?),
+		        ('re-fresh-go', 'run-done-go', 'task-1', 2, 'run_progress', 'codex', 'acct-1', '{}', ?)`,
+		old40d, old40d, fresh1d,
+	); err != nil {
+		t.Fatalf("seed run_events: %v", err)
+	}
+	for i := 0; i < 7; i++ {
+		ts := now.Add(-time.Duration(40+i) * 24 * time.Hour).Format(time.RFC3339Nano)
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO project_health (id, project_id, source, health_status, observed_at)
+			 VALUES (?, 'proj-go', 'probe', 'healthy', ?)`,
+			"ph-go-"+string(rune('a'+i)), ts,
+		); err != nil {
+			t.Fatalf("seed project_health: %v", err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Duration(20+i) * 24 * time.Hour).Format(time.RFC3339Nano)
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO quota_snapshots (id, account_id, provider, model, window, observed_at, confidence)
+			 VALUES (?, 'acct-1', 'codex', 'm', 'daily', ?, 'reported')`,
+			"qs-go-"+string(rune('a'+i)), ts,
+		); err != nil {
+			t.Fatalf("seed quota_snapshots: %v", err)
+		}
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO secret_access_logs (id, secret_id, secret_key, action, created_at)
+		 VALUES ('sal-old-go', 'sec-1', 'k', 'read', ?), ('sal-fresh-go', 'sec-1', 'k', 'read', ?)`,
+		old100d, fresh1d,
+	); err != nil {
+		t.Fatalf("seed secret_access_logs: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO audit_records (id, actor, action, created_at)
+		 VALUES ('aud-old-go', 'user', 'act', ?), ('aud-fresh-go', 'user', 'act', ?)`,
+		old100d, fresh1d,
+	); err != nil {
+		t.Fatalf("seed audit_records: %v", err)
+	}
+
+	if _, err := svc.RunConversationMaintenance(ctx, domain.RunConversationMaintenanceInput{
+		Trigger: "automatic",
+	}); err != nil {
+		t.Fatalf("second RunConversationMaintenance: %v", err)
+	}
+
+	assertCount := func(table string, want int) {
+		t.Helper()
+		var got int
+		if err := st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&got); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if got != want {
+			t.Fatalf("table %s: got %d, want %d", table, got, want)
+		}
+	}
+	assertCount("idempotency_keys", 1)
+	assertCount("run_events", 2)
+	assertCount("project_health", 5)
+	assertCount("quota_snapshots", 3)
+	assertCount("secret_access_logs", 1)
+	assertCount("audit_records", 1)
 }
 
 func TestListConversationsMarksSilentScheduleConversations(t *testing.T) {
@@ -870,6 +960,24 @@ func TestListConversationsMarksSilentScheduleConversations(t *testing.T) {
 	}
 	if byID["conv-normal"].Silent {
 		t.Fatalf("expected regular conversation to have Silent=false: %+v", byID["conv-normal"])
+	}
+
+	filtered, err := svc.ListConversations(ctx, domain.ConversationFilter{
+		BotID:                botID,
+		ExcludeSilent:        true,
+		OmitCompactedSummary: true,
+		Limit:                2,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations ExcludeSilent: %v", err)
+	}
+	if len(filtered) != 2 {
+		t.Fatalf("expected 2 non-silent conversations, got %d: %+v", len(filtered), filtered)
+	}
+	for _, c := range filtered {
+		if c.ID == "conv_sched_task_silent_ok" {
+			t.Fatalf("expected silent conversation to be excluded when ExcludeSilent=true: %+v", c)
+		}
 	}
 }
 

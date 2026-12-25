@@ -844,6 +844,8 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
           R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
+          BOTVIS_RELEASE_API_TOKEN: ${{ secrets.BOTVIS_RELEASE_API_TOKEN }}
           RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
           RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
           RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
@@ -888,6 +890,13 @@ jobs:
             echo "::warning::Failed to upload changelog.json to R2 (attempt ${attempt}/3), retrying..."
             sleep $((attempt * 5))
           done
+
+          if [ -n "${BOTVIS_RELEASE_API_TOKEN:-}" ]; then
+            node scripts/sync-website-changelog.mjs --file "changelog.json" || \
+              echo "::warning::Could not sync OTA changelog to botvis.dev API; website will still read downloads.botvis.dev/changelog.json."
+          else
+            echo "::notice::BOTVIS_RELEASE_API_TOKEN not set; skipping direct botvis.dev changelog sync."
+          fi
 
   release:
     needs: [prepare, build, build-android]
@@ -1002,7 +1011,7 @@ jobs:
           R2_BASE="${R2_PUBLIC_BASE_URL%/}"
           R2_VERSION_BASE="${R2_BASE}/v${VERSION}"
           GITHUB_BASE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          RELEASE_URL="https://botvis.dev/changelog#v${VERSION}"
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 
           export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
@@ -1142,7 +1151,8 @@ jobs:
           fi
 
           TAG="${{ needs.prepare.outputs.tag }}"
-          RELEASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          RELEASE_URL="https://botvis.dev/changelog#v${VERSION}"
           if [ "${{ steps.upload-r2.outputs.uploaded }}" = "true" ] && [ -n "${{ steps.upload-r2.outputs.base_download_url }}" ]; then
             BASE_DOWNLOAD_URL="${{ steps.upload-r2.outputs.base_download_url }}"
           else
@@ -1150,7 +1160,7 @@ jobs:
           fi
 
           ARGS=(
-            --version "${{ needs.prepare.outputs.version }}"
+            --version "${VERSION}"
             --channel "${{ needs.prepare.outputs.channel }}"
             --release-url "${RELEASE_URL}"
             --notes-file "release-notes.md"
@@ -1162,3 +1172,8 @@ jobs:
           fi
 
           node scripts/publish-release-manifest.mjs "${ARGS[@]}"
+
+          if [ -f "changelog.json" ]; then
+            node scripts/sync-website-changelog.mjs --file "changelog.json" || \
+              echo "::warning::Could not sync changelog to botvis.dev API; website will still read downloads.botvis.dev/changelog.json."
+          fi

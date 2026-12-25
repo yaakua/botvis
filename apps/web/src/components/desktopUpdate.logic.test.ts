@@ -99,17 +99,16 @@ describe("desktop update button state", () => {
 });
 
 describe("desktop update UI helpers", () => {
-  it.each(["owner/repo/extra", "owner#notes/repo", "owner/repo?tab=notes"])(
-    "falls back to Botvis releases for an invalid configured repository: %s",
-    (repository) => {
-      expect(getDesktopUpdateReleaseHistoryUrl(repository)).toBe(
-        "https://github.com/yaakua/botvis/releases",
-      );
-      expect(getDesktopUpdateReleaseUrl("1.2.3", repository)).toBe(
-        "https://github.com/yaakua/botvis/releases/tag/core-v1.2.3",
-      );
-    },
-  );
+  it("builds official bilingual botvis.dev changelog URLs for English and Chinese locales", () => {
+    expect(getDesktopUpdateReleaseHistoryUrl()).toBe("https://botvis.dev/changelog");
+    expect(getDesktopUpdateReleaseHistoryUrl("en-US")).toBe("https://botvis.dev/changelog");
+    expect(getDesktopUpdateReleaseHistoryUrl("zh-CN")).toBe("https://botvis.dev/zh/changelog");
+    expect(getDesktopUpdateReleaseUrl("1.2.3")).toBe("https://botvis.dev/changelog#v1.2.3");
+    expect(getDesktopUpdateReleaseUrl("v1.2.3", "zh-CN")).toBe(
+      "https://botvis.dev/zh/changelog#v1.2.3",
+    );
+    expect(getDesktopUpdateReleaseUrl(null)).toBeNull();
+  });
 });
 
 describe("canCheckForUpdate", () => {

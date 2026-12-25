@@ -275,6 +275,7 @@ const resolveOrCreateBotvisHostThread = Effect.fn("resolveOrCreateBotvisHostThre
 // turns are never falsely marked failed while still executing in the host.
 const BOTVIS_CHAT_TURN_TIMEOUT_MS = 24 * 60 * 60 * 1_000;
 const PROCESS_BROADCAST_THROTTLE_MS = 180;
+const STREAMING_DB_PERSIST_INTERVAL_MS = 2_000;
 
 const VALID_RUNTIME_MODES = new Set<RuntimeMode>([
   "approval-required",
@@ -819,7 +820,13 @@ function updateAndBroadcast(
     runId?: string | null | undefined;
     metadata?: Record<string, unknown> | undefined;
   },
+  options?: {
+    readonly persistToDb?: boolean | undefined;
+  },
 ): void {
+  if (options?.persistToDb === false) {
+    return;
+  }
   cp.store.inbox.updateConversationMessage(replyMessageId, patch);
   const status = patch.metadata?.status;
   if (status === "streaming") {
@@ -1187,6 +1194,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
 
     let lastStreamedText = "";
     let lastProcessBroadcastAt = 0;
+    let lastDbPersistAt = 0;
     const streamWatcher = yield* threads.streamDomainEvents.pipe(
       Stream.runForEach((event) =>
         Effect.sync(() => {
@@ -1200,6 +1208,7 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
               (run.status === "starting" || run.status === "running")
             ) {
               currentStatus = "streaming";
+              lastDbPersistAt = Date.now();
               updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
                 metadata: {
                   status: "streaming",
@@ -1224,12 +1233,23 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
               now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
             ) {
               lastProcessBroadcastAt = now;
-              updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
-                metadata: {
-                  status: "streaming",
-                  process: processTracker.snapshot(),
+              const persistToDb =
+                becameStreaming ||
+                lastDbPersistAt === 0 ||
+                now - lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+              if (persistToDb) lastDbPersistAt = now;
+              updateAndBroadcast(
+                input.cp,
+                input.conversationId,
+                input.replyMessageId,
+                {
+                  metadata: {
+                    status: "streaming",
+                    process: processTracker.snapshot(),
+                  },
                 },
-              });
+                { persistToDb },
+              );
             }
             return;
           }
@@ -1245,19 +1265,30 @@ export const launchBotvisChatTurn = Effect.fn("BotvisChatBridge.launch")(functio
             const now = Date.now();
             if (becameStreaming || now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
               lastProcessBroadcastAt = now;
+              const persistToDb =
+                becameStreaming ||
+                lastDbPersistAt === 0 ||
+                now - lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+              if (persistToDb) lastDbPersistAt = now;
               const visibleText = stripIncompleteQuickCommandBlock(
                 stripIncompleteFormBlock(
                   stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
                 ),
               );
-              updateAndBroadcast(input.cp, input.conversationId, input.replyMessageId, {
-                content: visibleText,
-                metadata: {
-                  hostMessageId: String(msg.id),
-                  status: "streaming",
-                  process: processTracker.snapshot(),
+              updateAndBroadcast(
+                input.cp,
+                input.conversationId,
+                input.replyMessageId,
+                {
+                  content: visibleText,
+                  metadata: {
+                    hostMessageId: String(msg.id),
+                    status: "streaming",
+                    process: processTracker.snapshot(),
+                  },
                 },
-              });
+                { persistToDb },
+              );
             }
           }
         }),
@@ -1789,6 +1820,7 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
   const followInBackground = Effect.gen(function* () {
     let lastStreamedText = "";
     let lastProcessBroadcastAt = 0;
+    let lastDbPersistAt = 0;
 
     const streamWatcher =
       typeof threads.streamDomainEvents !== "undefined"
@@ -1820,12 +1852,22 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
                     now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
                   ) {
                     lastProcessBroadcastAt = now;
-                    updateAndBroadcast(cp, msg.conversationId, msg.id, {
-                      metadata: {
-                        status: "streaming",
-                        process: processTracker.snapshot(),
+                    const persistToDb =
+                      lastDbPersistAt === 0 ||
+                      now - lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+                    if (persistToDb) lastDbPersistAt = now;
+                    updateAndBroadcast(
+                      cp,
+                      msg.conversationId,
+                      msg.id,
+                      {
+                        metadata: {
+                          status: "streaming",
+                          process: processTracker.snapshot(),
+                        },
                       },
-                    });
+                      { persistToDb },
+                    );
                   }
                   return;
                 }
@@ -1839,19 +1881,29 @@ const attachToContinuedBotChatRun = Effect.fn("BotvisChatBridge.attachContinuedR
                   const now = Date.now();
                   if (now - lastProcessBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
                     lastProcessBroadcastAt = now;
+                    const persistToDb =
+                      lastDbPersistAt === 0 ||
+                      now - lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+                    if (persistToDb) lastDbPersistAt = now;
                     const visibleText = stripIncompleteQuickCommandBlock(
                       stripIncompleteFormBlock(
                         stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(updated.text)),
                       ),
                     );
-                    updateAndBroadcast(cp, msg.conversationId, msg.id, {
-                      content: visibleText,
-                      metadata: {
-                        hostMessageId: String(updated.id),
-                        status: "streaming",
-                        process: processTracker.snapshot(),
+                    updateAndBroadcast(
+                      cp,
+                      msg.conversationId,
+                      msg.id,
+                      {
+                        content: visibleText,
+                        metadata: {
+                          hostMessageId: String(updated.id),
+                          status: "streaming",
+                          process: processTracker.snapshot(),
+                        },
                       },
-                    });
+                      { persistToDb },
+                    );
                   }
                 }
               }),
@@ -2787,19 +2839,23 @@ const reconcileSingleTaskSession = Effect.fn("BotvisChatBridge.reconcileSingleTa
  */
 export const reconcileBotvisTasksForConversation = Effect.fn(
   "BotvisChatBridge.reconcileTasksForConversation",
-)(function* (cp: BotvisControlPlane, conversationId: string) {
-  const candidates = [
-    ...cp.store.inbox.listTasks({ status: "in_progress", limit: 200 }),
-    ...cp.store.inbox.listTasks({ status: "queued", limit: 200 }),
-    ...cp.store.inbox.listTasks({ status: "failed", limit: 200 }),
-    ...cp.store.inbox.listTasks({ status: "cancelled", limit: 200 }),
-  ].filter(
-    (t) =>
-      t.sourceConversationId === conversationId ||
-      t.metadata?.targetConversationId === conversationId,
-  );
+)(function* (cp: BotvisControlPlane, conversationId: string, reconciledIds?: Set<string>) {
+  const candidates =
+    typeof cp.store.inbox.listReconcilableTasksForConversation === "function"
+      ? cp.store.inbox.listReconcilableTasksForConversation(conversationId)
+      : [
+          ...cp.store.inbox.listTasks({ status: "in_progress", limit: 200 }),
+          ...cp.store.inbox.listTasks({ status: "queued", limit: 200 }),
+          ...cp.store.inbox.listTasks({ status: "failed", limit: 200 }),
+          ...cp.store.inbox.listTasks({ status: "cancelled", limit: 200 }),
+        ].filter(
+          (t) =>
+            t.sourceConversationId === conversationId ||
+            t.metadata?.targetConversationId === conversationId,
+        );
   let reconciledCount = 0;
   for (const candidate of candidates) {
+    reconciledIds?.add(candidate.id);
     const res = yield* reconcileBotvisTaskStatus(cp, candidate.id).pipe(
       Effect.orElseSucceed(() => ({ reconciled: false, task: null })),
     );
@@ -4768,6 +4824,35 @@ export function makeBotWebhookHandler(cp: BotvisControlPlane): BotWebhookHandler
   };
 }
 
+const autoSettleCompletedSilentScheduleThread = Effect.fn(
+  "BotvisChatBridge.autoSettleCompletedSilentScheduleThread",
+)(function* (conversationId: string) {
+  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+  if (Option.isNone(threadsOpt)) return;
+  const threadId = ThreadId.make(botConversationThreadId(conversationId));
+  const shell = yield* threadsOpt.value
+    .getThreadShell(threadId)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (
+    !shell ||
+    shell.deletedAt !== null ||
+    shell.archivedAt !== null ||
+    shell.settledOverride !== null ||
+    shell.activeRunId !== null
+  ) {
+    return;
+  }
+  yield* threadsOpt.value
+    .dispatch({
+      type: "thread.auto-settle",
+      commandId: CommandId.make(`botvis:sched:silent-settle:${conversationId}:${Date.now()}`),
+      threadId: shell.id,
+      snapshotAt: shell.updatedAt,
+      settledAt: shell.latestRunCompletedAt ?? shell.updatedAt,
+    })
+    .pipe(Effect.ignore);
+});
+
 export const launchBotvisScheduleOccurrence = Effect.fn(
   "BotvisChatBridge.launchScheduleOccurrence",
 )(function* (input: {
@@ -4941,7 +5026,11 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     }
   }
 
-  const finalizeScheduleOutcome = (outcome: BotvisChatTurnOutcome, usedFallback: boolean) => {
+  const finalizeScheduleOutcome = (
+    outcome: BotvisChatTurnOutcome,
+    usedFallback: boolean,
+  ): boolean => {
+    let settledSilently = false;
     try {
       activeScheduleTaskIds.delete(rootTask.id);
       const silentCheckText = outcome.finalMessageText ?? outcome.text;
@@ -4965,6 +5054,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
         if (shouldRemainSilent) {
           setOccurrenceSilent(true);
           safeTransitionTaskStatus(cp, rootTask.id, "done");
+          settledSilently = true;
         } else {
           if (startsSilent) {
             setOccurrenceSilent(false);
@@ -5012,6 +5102,7 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
     } finally {
       input.webhook?.onSettled();
     }
+    return settledSilently;
   };
 
   const launchFallbackRetry = Effect.fn("BotvisChatBridge.launchScheduleFallbackRetry")(function* (
@@ -5104,7 +5195,9 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
         runtimeMode: effectiveScheduleRuntimeMode,
       },
       onComplete: (fallbackOutcome) => {
-        finalizeScheduleOutcome(fallbackOutcome, true);
+        if (finalizeScheduleOutcome(fallbackOutcome, true)) {
+          return autoSettleCompletedSilentScheduleThread(childConversationId);
+        }
       },
     });
     return launchedFallback;
@@ -5133,7 +5226,9 @@ export const launchBotvisScheduleOccurrence = Effect.fn(
           }
         });
       }
-      finalizeScheduleOutcome(outcome, fallbackAttempted);
+      if (finalizeScheduleOutcome(outcome, fallbackAttempted)) {
+        return autoSettleCompletedSilentScheduleThread(childConversationId);
+      }
     },
   });
 
@@ -5223,17 +5318,15 @@ export const ensureScheduleOccurrenceSession = Effect.fn(
   const scheduleName =
     schedule?.name ?? rootTask?.title.replace(/^\[Schedule\]\s*/i, "") ?? occurrence.scheduleId;
 
-  const existingConversations = cp.store.inbox.listConversations();
   const recordedTargetConvId =
     typeof rootTask?.metadata?.targetConversationId === "string" &&
     rootTask.metadata.targetConversationId.trim().length > 0
       ? rootTask.metadata.targetConversationId.trim()
       : null;
 
-  let conversation =
-    (recordedTargetConvId
-      ? existingConversations.find((c) => c.id === recordedTargetConvId)
-      : undefined) ?? null;
+  let conversation = recordedTargetConvId
+    ? cp.store.inbox.getConversation(recordedTargetConvId)
+    : null;
 
   const targetConvId =
     conversation?.id ??
@@ -5242,7 +5335,7 @@ export const ensureScheduleOccurrenceSession = Effect.fn(
       : `${SCHEDULE_CHILD_CONVERSATION_PREFIX}occ_${occurrence.id}`);
 
   if (!conversation) {
-    conversation = existingConversations.find((c) => c.id === targetConvId) ?? null;
+    conversation = cp.store.inbox.getConversation(targetConvId);
   }
 
   let created = false;
@@ -5891,6 +5984,7 @@ interface WatchedHostRunState {
   syncedTaskId: string | null | undefined;
   lastText: string;
   lastBroadcastAt: number;
+  lastDbPersistAt: number;
   status: "queued" | "streaming" | "completed" | "failed" | "cancelled";
   completed: boolean;
 }
@@ -5998,6 +6092,7 @@ function ensureWatchedHostRun(
     syncedTaskId: undefined,
     lastText: existingRow?.content ?? "",
     lastBroadcastAt: 0,
+    lastDbPersistAt: 0,
     status: existingTerminal ? existingStatus : input.initialStatus,
     completed: existingTerminal,
   };
@@ -6350,6 +6445,7 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
           run.status === "preparing" || run.status === "queued" ? "queued" : "streaming";
         if (runState.status !== nextStatus) {
           runState.status = nextStatus;
+          runState.lastDbPersistAt = Date.now();
           updateAndBroadcast(cp, convId, runState.replyMessageId, {
             metadata: {
               status: nextStatus,
@@ -6535,12 +6631,23 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         now - runState.lastBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS
       ) {
         runState.lastBroadcastAt = now;
-        updateAndBroadcast(cp, convId, runState.replyMessageId, {
-          metadata: {
-            status: "streaming",
-            process: runState.tracker.snapshot(),
+        const persistToDb =
+          becameStreaming ||
+          runState.lastDbPersistAt === 0 ||
+          now - runState.lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+        if (persistToDb) runState.lastDbPersistAt = now;
+        updateAndBroadcast(
+          cp,
+          convId,
+          runState.replyMessageId,
+          {
+            metadata: {
+              status: "streaming",
+              process: runState.tracker.snapshot(),
+            },
           },
-        });
+          { persistToDb },
+        );
       }
       return;
     }
@@ -6575,19 +6682,30 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
         const now = Date.now();
         if (becameStreaming || now - runState.lastBroadcastAt >= PROCESS_BROADCAST_THROTTLE_MS) {
           runState.lastBroadcastAt = now;
+          const persistToDb =
+            becameStreaming ||
+            runState.lastDbPersistAt === 0 ||
+            now - runState.lastDbPersistAt >= STREAMING_DB_PERSIST_INTERVAL_MS;
+          if (persistToDb) runState.lastDbPersistAt = now;
           const visibleText = stripIncompleteQuickCommandBlock(
             stripIncompleteFormBlock(
               stripIncompleteProjectActionBlock(stripIncompleteChoiceBlock(msg.text)),
             ),
           );
-          updateAndBroadcast(cp, convId, runState.replyMessageId, {
-            content: visibleText,
-            metadata: {
-              hostMessageId: String(msg.id),
-              status: "streaming",
-              process: runState.tracker.snapshot(),
+          updateAndBroadcast(
+            cp,
+            convId,
+            runState.replyMessageId,
+            {
+              content: visibleText,
+              metadata: {
+                hostMessageId: String(msg.id),
+                status: "streaming",
+                process: runState.tracker.snapshot(),
+              },
             },
-          });
+            { persistToDb },
+          );
         }
       }
     }

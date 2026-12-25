@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -542,6 +543,8 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 	q := r.URL.Query()
 	includeArchived := q.Get("includeArchived") == "true"
 	archivedOnly := q.Get("archived") == "only"
+	excludeSilent := q.Get("excludeSilent") == "true" || q.Get("excludeSilent") == "1"
+	omitSummary := q.Get("summary") == "true" || q.Get("summary") == "1"
 	limit := 0
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
 		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
@@ -552,33 +555,99 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	convs, err := s.cp.ListConversations(r.Context(), domain.ConversationFilter{
-		BotID:           q.Get("botId"),
-		ProjectID:       q.Get("projectId"),
-		IncludeArchived: includeArchived,
-		ArchivedOnly:    archivedOnly,
-		Q:               q.Get("q"),
-		Limit:           limit,
+		BotID:                q.Get("botId"),
+		ProjectID:            q.Get("projectId"),
+		IncludeArchived:      includeArchived,
+		ArchivedOnly:         archivedOnly,
+		ExcludeSilent:        excludeSilent,
+		OmitCompactedSummary: omitSummary,
+		Q:                    q.Get("q"),
+		Limit:                limit,
 	})
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
-	archivedList, _ := s.cp.ListConversations(r.Context(), domain.ConversationFilter{
-		BotID:        q.Get("botId"),
-		ProjectID:    q.Get("projectId"),
-		ArchivedOnly: true,
-	})
+	archivedCount := 0
 	archivedCountByBot := map[string]int{}
-	for _, c := range archivedList {
-		if c.BotID != nil && *c.BotID != "" {
-			archivedCountByBot[*c.BotID]++
+	var silentConvIDs []string
+	if s.store != nil && s.store.DB() != nil {
+		var countClauses []string
+		var countArgs []any
+		countClauses = append(countClauses, "archived_at IS NOT NULL")
+		if botID := strings.TrimSpace(q.Get("botId")); botID != "" {
+			countClauses = append(countClauses, "bot_id = ?")
+			countArgs = append(countArgs, botID)
+		}
+		if projID := strings.TrimSpace(q.Get("projectId")); projID != "" {
+			countClauses = append(countClauses, "project_id = ?")
+			countArgs = append(countArgs, projID)
+		}
+		countQuery := "SELECT COALESCE(bot_id, ''), COUNT(*) FROM conversations WHERE " + strings.Join(countClauses, " AND ") + " GROUP BY COALESCE(bot_id, '')"
+		if rows, err := s.store.DB().QueryContext(r.Context(), countQuery, countArgs...); err == nil {
+			for rows.Next() {
+				var bid string
+				var cnt int
+				if scanErr := rows.Scan(&bid, &cnt); scanErr == nil {
+					archivedCount += cnt
+					if bid != "" {
+						archivedCountByBot[bid] = cnt
+					}
+				}
+			}
+			_ = rows.Close()
+		}
+		if excludeSilent {
+			silentConvIDs = []string{}
+			if sRows, sErr := s.store.DB().QueryContext(
+				r.Context(),
+				`SELECT id, root_task_id FROM schedule_occurrences WHERE silent = 1 AND status != 'failed'`,
+			); sErr == nil {
+				seenSilent := map[string]struct{}{}
+				for sRows.Next() {
+					var occID, rootTaskID sql.NullString
+					if sRows.Scan(&occID, &rootTaskID) == nil {
+						if occID.Valid && strings.TrimSpace(occID.String) != "" {
+							cid := "conv_sched_occ_" + strings.TrimSpace(occID.String)
+							if _, dup := seenSilent[cid]; !dup {
+								seenSilent[cid] = struct{}{}
+								silentConvIDs = append(silentConvIDs, cid)
+							}
+						}
+						if rootTaskID.Valid && strings.TrimSpace(rootTaskID.String) != "" {
+							cid := "conv_sched_" + strings.TrimSpace(rootTaskID.String)
+							if _, dup := seenSilent[cid]; !dup {
+								seenSilent[cid] = struct{}{}
+								silentConvIDs = append(silentConvIDs, cid)
+							}
+						}
+					}
+				}
+				_ = sRows.Close()
+			}
+		}
+	} else {
+		archivedList, _ := s.cp.ListConversations(r.Context(), domain.ConversationFilter{
+			BotID:        q.Get("botId"),
+			ProjectID:    q.Get("projectId"),
+			ArchivedOnly: true,
+		})
+		archivedCount = len(archivedList)
+		for _, c := range archivedList {
+			if c.BotID != nil && *c.BotID != "" {
+				archivedCountByBot[*c.BotID]++
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"conversations":      nonNilSlice(convs),
-		"archivedCount":      len(archivedList),
+		"archivedCount":      archivedCount,
 		"archivedCountByBot": archivedCountByBot,
-	})
+	}
+	if excludeSilent && silentConvIDs != nil {
+		resp["silentConversationIds"] = silentConvIDs
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {

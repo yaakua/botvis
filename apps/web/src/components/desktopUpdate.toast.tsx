@@ -49,8 +49,14 @@ export function ReleaseNotesLink({
 export function showDesktopUpdateDownloadedToast(
   shell: DesktopUpdateShell,
   state: DesktopUpdateState,
+  locale?: string | null,
 ): void {
-  const releaseUrl = getDesktopUpdateReleaseUrl(getDesktopUpdateDownloadedVersion(state));
+  const effectiveLocale =
+    locale ?? (typeof document !== "undefined" ? document.documentElement.lang : undefined);
+  const releaseUrl = getDesktopUpdateReleaseUrl(
+    getDesktopUpdateDownloadedVersion(state),
+    effectiveLocale,
+  );
   toastManager.add({
     type: "success",
     title: m(msg("Update downloaded")),

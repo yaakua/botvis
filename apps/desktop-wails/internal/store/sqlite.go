@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -249,6 +250,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status_needs_updated ON tasks(status, needs_action, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_archived_bot_status ON tasks(archived_at, assigned_bot_id, status, needs_action);
+CREATE INDEX IF NOT EXISTS idx_tasks_source_conv ON tasks(source_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON tasks(schedule_id);
 
@@ -312,6 +315,8 @@ CREATE TABLE IF NOT EXISTS schedule_occurrences (
   silent INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_scheduled ON schedule_occurrences(scheduled_at DESC);
+CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_schedule_scheduled ON schedule_occurrences(schedule_id, scheduled_at DESC);
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
@@ -338,6 +343,9 @@ CREATE TABLE IF NOT EXISTS approvals (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approvals_conv ON approvals(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_project ON approvals(project_id);
 
 CREATE TABLE IF NOT EXISTS audit_records (
   id TEXT PRIMARY KEY,
@@ -485,6 +493,8 @@ CREATE TABLE IF NOT EXISTS runs (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_task_updated ON runs(task_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_request ON runs(request_id);
 
 CREATE TABLE IF NOT EXISTS run_events (
@@ -856,7 +866,19 @@ func configurePragmas(ctx context.Context, db *sql.DB, busyTimeoutMs int, fileBa
 		"PRAGMA foreign_keys = ON;",
 	}
 	if fileBacked {
-		pragmas = append(pragmas, "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;")
+		var pageCount int64
+		if err := db.QueryRowContext(ctx, "PRAGMA page_count;").Scan(&pageCount); err == nil && pageCount == 0 {
+			pragmas = append(pragmas, "PRAGMA auto_vacuum = INCREMENTAL;")
+		}
+		pragmas = append(
+			pragmas,
+			"PRAGMA journal_mode = WAL;",
+			"PRAGMA synchronous = NORMAL;",
+			"PRAGMA temp_store = MEMORY;",
+			"PRAGMA cache_size = -16384;",
+			"PRAGMA journal_size_limit = 67108864;",
+			"PRAGMA mmap_size = 67108864;",
+		)
 	}
 	for _, p := range pragmas {
 		if _, err := db.ExecContext(ctx, p); err != nil {
@@ -941,7 +963,20 @@ func migrate(ctx context.Context, db *sql.DB, dbPath, assetsDir, backupsDir stri
 		}
 	}
 
-	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status)`); err != nil {
+	if _, err := db.ExecContext(ctx, `
+		CREATE INDEX IF NOT EXISTS idx_bot_memories_lookup ON bot_memories(bot_id, scope, project_id, status);
+		CREATE INDEX IF NOT EXISTS idx_conversations_archived_updated ON conversations(archived_at, updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_conversations_bot_archived_updated ON conversations(bot_id, archived_at, updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_conversations_project_archived_updated ON conversations(project_id, archived_at, updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_silent_status ON schedule_occurrences(silent, status);
+		CREATE INDEX IF NOT EXISTS idx_domain_events_occurred ON domain_events(occurred_at);
+		CREATE INDEX IF NOT EXISTS idx_idempotency_created ON idempotency_keys(created_at);
+		CREATE INDEX IF NOT EXISTS idx_project_health_project_observed ON project_health(project_id, observed_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_run_events_occurred ON run_events(occurred_at);
+		CREATE INDEX IF NOT EXISTS idx_quota_snapshots_observed ON quota_snapshots(observed_at);
+		CREATE INDEX IF NOT EXISTS idx_audit_records_created ON audit_records(created_at);
+		CREATE INDEX IF NOT EXISTS idx_secret_access_logs_created ON secret_access_logs(created_at);
+	`); err != nil {
 		return fmt.Errorf("create v2 indexes: %w", err)
 	}
 
@@ -1122,7 +1157,47 @@ func createPreUpgradeBackup(dbPath, assetsDir, backupsDir, fromVer, toVer string
 	if raw, err := json.MarshalIndent(manifest, "", "  "); err == nil {
 		_ = os.WriteFile(filepath.Join(snapDir, "snapshot.json"), append(raw, '\n'), 0o600)
 	}
+	rotatePreUpgradeBackups(backupsDir, 3)
 	return nil
+}
+
+func rotatePreUpgradeBackups(backupsDir string, keep int) {
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil {
+		return
+	}
+	type backupDir struct {
+		name    string
+		path    string
+		modTime time.Time
+	}
+	var dirs []backupDir
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pre-upgrade-") {
+			continue
+		}
+		var modTime time.Time
+		if info, statErr := entry.Info(); statErr == nil {
+			modTime = info.ModTime()
+		}
+		dirs = append(dirs, backupDir{
+			name:    entry.Name(),
+			path:    filepath.Join(backupsDir, entry.Name()),
+			modTime: modTime,
+		})
+	}
+	if len(dirs) <= keep {
+		return
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if !dirs[i].modTime.Equal(dirs[j].modTime) {
+			return dirs[i].modTime.After(dirs[j].modTime)
+		}
+		return dirs[i].name > dirs[j].name
+	})
+	for _, stale := range dirs[keep:] {
+		_ = os.RemoveAll(stale.path)
+	}
 }
 
 func copyFile(src, dst string) error {
@@ -1191,6 +1266,12 @@ func (s *Store) Assets() *AssetMirror { return s.assets }
 func (s *Store) Close() error {
 	if s.db == nil {
 		return nil
+	}
+	if s.dbPath != "" && s.dbPath != ":memory:" && !strings.HasPrefix(s.dbPath, "file::memory:") {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = s.db.ExecContext(ctx, "PRAGMA optimize;")
+		_, _ = s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE);")
+		cancel()
 	}
 	return s.db.Close()
 }

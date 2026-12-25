@@ -14,6 +14,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -52,7 +53,11 @@ import {
   normalizeProjectRootPath,
   selectCoreProjectTags,
 } from "./projectIdentity";
-import { useBotManagedProjects, useBotvisWorkspaceSnapshotView } from "./state";
+import {
+  useBotManagedProjects,
+  useBotvisWorkspaceSnapshotView,
+  useEnsureBotvisProjects,
+} from "./state";
 import type { BotRosterItem, ProjectInstance, Schedule } from "./types";
 
 export interface MultiProjectComposerBarProps {
@@ -279,10 +284,15 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const t = useBotvisMobileText();
   const threadKey = scopedThreadKey(props.environmentId, props.threadId);
   const selectedProjectNames = useSelectedProjectMentions(threadKey);
-  const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
 
   const [pickerVisible, setPickerVisible] = useState(props.mentionPicker === "1");
   const [initialPickerTab, setInitialPickerTab] = useState<MentionPickerTab>("projects");
+  const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId, {
+    deferInitialFetch: !pickerVisible,
+  });
+  const projectsLoader = useEnsureBotvisProjects(props.environmentId, pickerVisible, {
+    maxAgeMs: 5 * 60_000,
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- apply deep-link preselected @project chips from route query params
   useEffect(() => {
@@ -336,10 +346,11 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;
   }, [props.botId, props.conversationId, props.threadId, snapshot.bots, snapshot.conversations]);
 
-  const { projects: managedProjects } = useBotManagedProjects(
+  const { projects: managedProjects, isLoading: isLoadingManagedProjects } = useBotManagedProjects(
     props.environmentId,
     resolvedBot,
     snapshot.projects,
+    { enabled: pickerVisible },
   );
 
   const { managed: partitionedManaged, unmanaged: partitionedUnmanaged } = useMemo(
@@ -528,6 +539,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
             selectedProjectNames={selectedProjectNames}
             partitionedManaged={partitionedManaged}
             partitionedUnmanaged={partitionedUnmanaged}
+            isLoadingProjects={projectsLoader.isLoading || isLoadingManagedProjects}
             bots={snapshot.bots}
             schedules={snapshot.schedules}
             refreshMentionSnapshot={snapshot.silentRefresh}
@@ -550,6 +562,7 @@ function MentionPickerModalContent(props: {
   readonly selectedProjectNames: ReadonlyArray<string>;
   readonly partitionedManaged: ReadonlyArray<ProjectInstance>;
   readonly partitionedUnmanaged: ReadonlyArray<ProjectInstance>;
+  readonly isLoadingProjects: boolean;
   readonly bots: ReadonlyArray<BotRosterItem>;
   readonly schedules: ReadonlyArray<Schedule>;
   readonly refreshMentionSnapshot: (options?: {
@@ -567,6 +580,7 @@ function MentionPickerModalContent(props: {
     selectedProjectNames,
     partitionedManaged,
     partitionedUnmanaged,
+    isLoadingProjects,
     bots,
     schedules,
     refreshMentionSnapshot,
@@ -778,13 +792,22 @@ function MentionPickerModalContent(props: {
           >
             {activeTab === "projects" ? (
               filteredManagedProjects.length === 0 && filteredUnmanagedProjects.length === 0 ? (
-                <EmptyState
-                  title={t("No matching projects", "未找到匹配项目")}
-                  detail={t(
-                    "Try a different search keyword or sync workspace projects.",
-                    "请尝试其他搜索关键词或先同步工作区项目。",
-                  )}
-                />
+                isLoadingProjects ? (
+                  <View className="items-center justify-center gap-2 py-12">
+                    <AppActivityIndicator size="small" />
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {t("Loading projects…", "正在加载项目…")}
+                    </Text>
+                  </View>
+                ) : (
+                  <EmptyState
+                    title={t("No matching projects", "未找到匹配项目")}
+                    detail={t(
+                      "Try a different search keyword or sync workspace projects.",
+                      "请尝试其他搜索关键词或先同步工作区项目。",
+                    )}
+                  />
+                )
               ) : (
                 <>
                   {filteredManagedProjects.map((project) => {

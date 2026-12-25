@@ -57,7 +57,10 @@ const eventsStreamRoute = defineHttpRouteContribution({
         ? `id: ${ev.globalSeq}\ndata: ${JSON.stringify(ev)}\n\n`
         : `data: ${JSON.stringify(ev)}\n\n`;
 
-    const backlog = sinceSeq !== null ? cp.store.events.list({ afterGlobalSeq: sinceSeq }) : [];
+    const backlog =
+      sinceSeq !== null
+        ? cp.store.events.list({ afterGlobalSeq: sinceSeq, limit: 200, tail: true })
+        : [];
     const intro = Stream.fromIterable([
       "retry: 3000\n\n",
       ": connected\n\n",

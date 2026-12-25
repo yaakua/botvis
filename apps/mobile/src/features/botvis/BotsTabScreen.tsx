@@ -121,6 +121,7 @@ import {
   useMobileScheduleRunReadState,
   useBotvisWorkspaceSnapshot,
   useCreateBotSheetRequestVersion,
+  useEnsureBotvisProjects,
   useOpenBotConversation,
   usePrimaryBotvisEnvironment,
 } from "./state";
@@ -1355,6 +1356,7 @@ export function BotsTabScreen(
     readonly conversationId?: string | undefined;
   } | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
+  useEnsureBotvisProjects(primaryEnv.environmentId, createBotSheetOpen, { maxAgeMs: 5 * 60_000 });
   const createBotSheetDismiss = useAfterModalDismiss();
   const botActionSheetDismiss = useAfterModalDismiss();
   const groupActionSheetDismiss = useAfterModalDismiss();
@@ -1395,7 +1397,7 @@ export function BotsTabScreen(
 
   useFocusEffect(
     useCallback(() => {
-      void silentRefresh();
+      void silentRefresh({ maxAgeMs: 15_000 });
     }, [silentRefresh]),
   );
 
@@ -1403,9 +1405,10 @@ export function BotsTabScreen(
     () =>
       collectSilentScheduleConversationIds({
         conversations: snapshot.conversations,
+        silentConversationIds: snapshot.silentConversationIds,
         occurrences: snapshot.occurrences,
       }),
-    [snapshot.conversations, snapshot.occurrences],
+    [snapshot.conversations, snapshot.occurrences, snapshot.silentConversationIds],
   );
 
   const liveBotState = useMemo(() => {

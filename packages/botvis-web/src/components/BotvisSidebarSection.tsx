@@ -3,6 +3,7 @@ import {
   lazy,
   type MouseEvent as ReactMouseEvent,
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -114,6 +115,7 @@ import {
   startBotvisNewChat,
   syncBotvisBots,
   useBotvisApi,
+  useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -226,7 +228,6 @@ function BotvisBotsSidebarSection() {
   const {
     accountSummary,
     botSettingsOpen,
-    eventVersion,
     localBotReadState,
     selectedBotId,
     selectedConversationByBot,
@@ -260,48 +261,44 @@ function BotvisBotsSidebarSection() {
     layoutRef.current = layout;
   }, [layout, pinnedIds]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs bot sidebar preferences with server API on mount and eventVersion updates
-  useEffect(() => {
-    if (eventVersion < 0) return;
-    let cancelled = false;
-    void api
-      .getBotSidebarPreferences()
-      .then((prefs) => {
-        if (cancelled) return;
-        const normalizedPinned = normalizePinnedBotIds(prefs.pinnedBotIds);
-        const normalizedLayout = normalizeBotSidebarLayout(prefs.layout);
-        if (prefs.updatedAt !== null) {
-          setPinnedIds(normalizedPinned);
-          setLayout(normalizedLayout);
-          writeStoredPinnedBotIds(normalizedPinned);
-          writeStoredBotSidebarLayout(normalizedLayout);
-          return;
-        }
-        if (seededServerRef.current) return;
-        const localPinned = pinnedIdsRef.current;
-        const localLayout = layoutRef.current;
-        const hasLocalCustomization =
-          localPinned.some((id) => id !== DEFAULT_BOT_ID) ||
-          localLayout.groups.length > 0 ||
-          Object.keys(localLayout.botGroupById).length > 0 ||
-          localLayout.botOrder.length > 0;
-        if (hasLocalCustomization) {
-          seededServerRef.current = true;
-          void api
-            .updateBotSidebarPreferences({
-              pinnedBotIds: localPinned,
-              layout: localLayout,
-            })
-            .catch(() => {
-              seededServerRef.current = false;
-            });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [api, eventVersion]);
+  const syncSidebarPreferences = useCallback(async () => {
+    try {
+      const prefs = await api.getBotSidebarPreferences();
+      const normalizedPinned = normalizePinnedBotIds(prefs.pinnedBotIds);
+      const normalizedLayout = normalizeBotSidebarLayout(prefs.layout);
+      if (prefs.updatedAt !== null) {
+        setPinnedIds(normalizedPinned);
+        setLayout(normalizedLayout);
+        writeStoredPinnedBotIds(normalizedPinned);
+        writeStoredBotSidebarLayout(normalizedLayout);
+        return;
+      }
+      if (seededServerRef.current) return;
+      const localPinned = pinnedIdsRef.current;
+      const localLayout = layoutRef.current;
+      const hasLocalCustomization =
+        localPinned.some((id) => id !== DEFAULT_BOT_ID) ||
+        localLayout.groups.length > 0 ||
+        Object.keys(localLayout.botGroupById).length > 0 ||
+        localLayout.botOrder.length > 0;
+      if (hasLocalCustomization) {
+        seededServerRef.current = true;
+        void api
+          .updateBotSidebarPreferences({
+            pinnedBotIds: localPinned,
+            layout: localLayout,
+          })
+          .catch(() => {
+            seededServerRef.current = false;
+          });
+      }
+    } catch {
+      // Leave current sidebar preferences intact when backend is unavailable.
+    }
+  }, [api]);
+  useBotvisRefreshEffect(syncSidebarPreferences, undefined, {
+    eventTypes: ["bot.sidebar_preferences_updated"],
+  });
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);

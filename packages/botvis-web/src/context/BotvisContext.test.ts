@@ -6,7 +6,9 @@ import {
   closeBotvisCreditTopupModal,
   consumeBotvisChatReturnTarget,
   getBotvisStoreSnapshot,
+  isEphemeralStreamingMessageEvent,
   loadBotvisWorkspaceLists,
+  matchesBotvisRefreshFilter,
   readBotProjects,
   readWorkspaceBots,
   bumpBotvisEventVersion,
@@ -247,5 +249,99 @@ describe("workspace list reads", () => {
     expect(a).toBe(repeated);
     expect(a).not.toBe(b);
     expect(api.getBotProjects).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("refresh filtering and ephemeral streaming events", () => {
+  it("identifies ephemeral streaming message ticks while preserving terminal and domain events", () => {
+    expect(
+      isEphemeralStreamingMessageEvent({
+        id: "evt_live_abc",
+        globalSeq: 0,
+        aggregateType: "conversation",
+        aggregateId: "conv-1",
+        sequence: 0,
+        type: "conversation.message_updated",
+        payload: { conversationId: "conv-1", messageId: "msg-1", status: "streaming" },
+        occurredAt: "2026-12-25T00:00:00.000Z",
+      }),
+    ).toBe(true);
+
+    expect(
+      isEphemeralStreamingMessageEvent({
+        id: "evt_123",
+        globalSeq: 5,
+        aggregateType: "conversation",
+        aggregateId: "conv-1",
+        sequence: 0,
+        type: "conversation.message_updated",
+        payload: { conversationId: "conv-1", messageId: "msg-1", status: "streaming" },
+        occurredAt: "2026-12-25T00:00:00.000Z",
+      }),
+    ).toBe(true);
+
+    expect(
+      isEphemeralStreamingMessageEvent({
+        id: "evt_456",
+        globalSeq: 6,
+        aggregateType: "conversation",
+        aggregateId: "conv-1",
+        sequence: 3,
+        type: "conversation.message_updated",
+        payload: { conversationId: "conv-1", messageId: "msg-1", status: "completed" },
+        occurredAt: "2026-12-25T00:00:00.000Z",
+      }),
+    ).toBe(false);
+
+    expect(
+      isEphemeralStreamingMessageEvent({
+        id: "evt_789",
+        globalSeq: 7,
+        aggregateType: "task",
+        aggregateId: "task-1",
+        sequence: 1,
+        type: "task.updated",
+        payload: { status: "running" },
+        occurredAt: "2026-12-25T00:00:00.000Z",
+      }),
+    ).toBe(false);
+  });
+
+  it("matches manual batches and matching aggregateTypes/eventTypes while skipping unrelated domains", () => {
+    const manualBatch = {
+      manual: true,
+      aggregateTypes: new Set<string>(),
+      eventTypes: new Set<string>(),
+    };
+    const unrelatedBatch = {
+      manual: false,
+      aggregateTypes: new Set(["secret"]),
+      eventTypes: new Set(["secret.updated"]),
+    };
+    const matchingEventBatch = {
+      manual: false,
+      aggregateTypes: new Set(["bot"]),
+      eventTypes: new Set(["bot.sidebar_preferences_updated"]),
+    };
+
+    expect(
+      matchesBotvisRefreshFilter(manualBatch, { eventTypes: ["bot.sidebar_preferences_updated"] }),
+    ).toBe(true);
+    expect(
+      matchesBotvisRefreshFilter(unrelatedBatch, {
+        eventTypes: ["bot.sidebar_preferences_updated"],
+      }),
+    ).toBe(false);
+    expect(
+      matchesBotvisRefreshFilter(matchingEventBatch, {
+        eventTypes: ["bot.sidebar_preferences_updated"],
+      }),
+    ).toBe(true);
+    expect(
+      matchesBotvisRefreshFilter(matchingEventBatch, { aggregateTypes: ["task", "bot"] }),
+    ).toBe(true);
+    expect(matchesBotvisRefreshFilter(unrelatedBatch, { aggregateTypes: ["task", "bot"] })).toBe(
+      false,
+    );
   });
 });

@@ -1796,6 +1796,19 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       const failedConv = convs.find((c) => c.id === `conv_sched_${failedRun.rootTask!.id}`);
       expect(silentConv?.silent).toBe(true);
       expect(failedConv?.silent).toBeUndefined();
+
+      const filteredRes = await api(
+        `${BOTVIS_HTTP_ROUTES.conversations}?botId=${botId}&excludeSilent=true&summary=true&limit=10`,
+      );
+      expect(filteredRes.status).toBe(200);
+      const filteredConvs = filteredRes.json.conversations as Array<{ id: string }>;
+      expect(filteredConvs.some((c) => c.id === `conv_sched_${silentRun.rootTask!.id}`)).toBe(
+        false,
+      );
+      expect(filteredConvs.some((c) => c.id === `conv_sched_${failedRun.rootTask!.id}`)).toBe(true);
+      const returnedSilentIds = filteredRes.json.silentConversationIds as string[];
+      expect(returnedSilentIds).toContain(`conv_sched_${silentRun.rootTask!.id}`);
+      expect(returnedSilentIds).not.toContain(`conv_sched_${failedRun.rootTask!.id}`);
     } finally {
       seedCp.close();
     }

@@ -24,6 +24,7 @@ import type { BotvisControlPlane } from "./runtime.ts";
 const DEFAULT_SCHEDULE_AUTO_ARCHIVE_AFTER_DAYS = 7;
 const DEFAULT_CONVERSATION_AUTO_ARCHIVE_AFTER_DAYS: number | null = null;
 const DEFAULT_COMPACT_AFTER_DAYS = 15;
+const SCHEDULE_UNREAD_RETENTION_DAYS = 7;
 const MAINTENANCE_INITIAL_DELAY = Duration.minutes(2);
 const MAINTENANCE_INTERVAL = Duration.hours(6);
 
@@ -41,7 +42,14 @@ function conversationIdFromHostThreadId(threadId: string): string | null {
   return null;
 }
 
-function isHostThreadProtected(shell: OrchestrationV2ThreadShell): boolean {
+export function isHostThreadProtected(
+  shell: OrchestrationV2ThreadShell,
+  options?: {
+    readonly convId?: string | null | undefined;
+    readonly silentScheduleConvIds?: ReadonlySet<string> | undefined;
+    readonly scheduleUnreadCutoffMs?: number | undefined;
+  },
+): boolean {
   if (shell.deletedAt !== null) return false;
   if (shell.activeRunId !== null || LIVE_SHELL_STATUSES.has(shell.status)) return true;
   if (
@@ -52,7 +60,22 @@ function isHostThreadProtected(shell: OrchestrationV2ThreadShell): boolean {
     return true;
   }
   if (shell.latestRunCompletedAt && shell.lastVisitedAt) {
+    const convId = options?.convId ?? conversationIdFromHostThreadId(String(shell.id));
+    const isSchedule = Boolean(convId && convId.startsWith("conv_sched_"));
+    if (isSchedule && convId && options?.silentScheduleConvIds?.has(convId)) {
+      // Silent completed schedule runs never surface unread badges and should not block archiving.
+      return false;
+    }
     const completedMs = DateTime.toEpochMillis(shell.latestRunCompletedAt);
+    if (
+      isSchedule &&
+      options?.scheduleUnreadCutoffMs !== undefined &&
+      completedMs <= options.scheduleUnreadCutoffMs
+    ) {
+      // Orchestrator stamps lastVisitedAt = turnStart - 1ms on background schedule creation;
+      // once a scheduled run ages past its unread retention window, do not keep it forever.
+      return false;
+    }
     const visitedMs = DateTime.toEpochMillis(shell.lastVisitedAt);
     if (completedMs > visitedMs) {
       return true;
@@ -72,46 +95,57 @@ function latestHostShellTimestampMs(shell: OrchestrationV2ThreadShell): number {
   return latest;
 }
 
-const collectHostThreadState = Effect.gen(function* () {
-  const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
-  const protectedConversationIds = new Set<string>();
-  const latestActivityMsByConvId = new Map<string, number>();
-  const existingThreadIds = new Map<string, OrchestrationV2ThreadShell>();
+const collectHostThreadState = Effect.fn("BotvisConversationMaintenance.collectHostThreadState")(
+  function* (options?: {
+    readonly silentScheduleConvIds?: ReadonlySet<string> | undefined;
+    readonly scheduleUnreadCutoffMs?: number | undefined;
+  }) {
+    const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+    const protectedConversationIds = new Set<string>();
+    const latestActivityMsByConvId = new Map<string, number>();
+    const existingThreadIds = new Map<string, OrchestrationV2ThreadShell>();
 
-  if (Option.isNone(threadsOpt)) {
+    if (Option.isNone(threadsOpt)) {
+      return { protectedConversationIds, latestActivityMsByConvId, existingThreadIds };
+    }
+
+    const [activeSnap, archivedSnap] = yield* Effect.all([
+      threadsOpt.value
+        .getShellSnapshot({ location: "active" })
+        .pipe(Effect.orElseSucceed(() => null)),
+      threadsOpt.value
+        .getShellSnapshot({ location: "archive" })
+        .pipe(Effect.orElseSucceed(() => null)),
+    ]);
+
+    const allThreads: OrchestrationV2ThreadShell[] = [
+      ...(activeSnap?.threads ?? []),
+      ...(archivedSnap?.threads ?? []),
+    ];
+
+    for (const shell of allThreads) {
+      const convId = conversationIdFromHostThreadId(String(shell.id));
+      if (!convId) continue;
+      existingThreadIds.set(convId, shell);
+      if (
+        isHostThreadProtected(shell, {
+          convId,
+          silentScheduleConvIds: options?.silentScheduleConvIds,
+          scheduleUnreadCutoffMs: options?.scheduleUnreadCutoffMs,
+        })
+      ) {
+        protectedConversationIds.add(convId);
+      }
+      const activityMs = latestHostShellTimestampMs(shell);
+      const prev = latestActivityMsByConvId.get(convId);
+      if (prev === undefined || activityMs > prev) {
+        latestActivityMsByConvId.set(convId, activityMs);
+      }
+    }
+
     return { protectedConversationIds, latestActivityMsByConvId, existingThreadIds };
-  }
-
-  const [activeSnap, archivedSnap] = yield* Effect.all([
-    threadsOpt.value
-      .getShellSnapshot({ location: "active" })
-      .pipe(Effect.orElseSucceed(() => null)),
-    threadsOpt.value
-      .getShellSnapshot({ location: "archive" })
-      .pipe(Effect.orElseSucceed(() => null)),
-  ]);
-
-  const allThreads: OrchestrationV2ThreadShell[] = [
-    ...(activeSnap?.threads ?? []),
-    ...(archivedSnap?.threads ?? []),
-  ];
-
-  for (const shell of allThreads) {
-    const convId = conversationIdFromHostThreadId(String(shell.id));
-    if (!convId) continue;
-    existingThreadIds.set(convId, shell);
-    if (isHostThreadProtected(shell)) {
-      protectedConversationIds.add(convId);
-    }
-    const activityMs = latestHostShellTimestampMs(shell);
-    const prev = latestActivityMsByConvId.get(convId);
-    if (prev === undefined || activityMs > prev) {
-      latestActivityMsByConvId.set(convId, activityMs);
-    }
-  }
-
-  return { protectedConversationIds, latestActivityMsByConvId, existingThreadIds };
-});
+  },
+);
 
 const syncHostThreadArchiveState = Effect.fn(
   "BotvisConversationMaintenance.syncHostThreadArchiveState",
@@ -181,7 +215,16 @@ export const bulkArchiveBotvisConversations = Effect.fn(
   "BotvisConversationMaintenance.bulkArchive",
 )(function* (cp: BotvisControlPlane, input: BulkArchiveBotvisConversationsInput) {
   const excluded = new Set<string>(input.excludeConversationIds ?? []);
-  const { protectedConversationIds } = yield* collectHostThreadState;
+  const silentScheduleConvIds =
+    typeof cp.store.schedules?.listSilentOccurrenceConversationIds === "function"
+      ? cp.store.schedules.listSilentOccurrenceConversationIds()
+      : new Set<string>();
+  const scheduleUnreadCutoffMs =
+    cp.nowDate().getTime() - SCHEDULE_UNREAD_RETENTION_DAYS * 86_400_000;
+  const { protectedConversationIds } = yield* collectHostThreadState({
+    silentScheduleConvIds,
+    scheduleUnreadCutoffMs,
+  });
 
   let candidateIds: string[];
   if (input.conversationIds && input.conversationIds.length > 0) {
@@ -260,8 +303,20 @@ export const runBotvisConversationMaintenance = Effect.fn("BotvisConversationMai
 
     const now = cp.nowDate();
     const nowMs = now.getTime();
+    const silentScheduleConvIds =
+      typeof cp.store.schedules?.listSilentOccurrenceConversationIds === "function"
+        ? cp.store.schedules.listSilentOccurrenceConversationIds()
+        : new Set<string>();
+    const unreadRetentionDays =
+      typeof scheduleAutoArchiveAfterDays === "number" && scheduleAutoArchiveAfterDays > 0
+        ? Math.min(SCHEDULE_UNREAD_RETENTION_DAYS, scheduleAutoArchiveAfterDays)
+        : SCHEDULE_UNREAD_RETENTION_DAYS;
+    const scheduleUnreadCutoffMs = nowMs - unreadRetentionDays * 86_400_000;
     const { protectedConversationIds, latestActivityMsByConvId, existingThreadIds } =
-      yield* collectHostThreadState;
+      yield* collectHostThreadState({
+        silentScheduleConvIds,
+        scheduleUnreadCutoffMs,
+      });
 
     // Protect any conversation whose live host thread in state-v2 was active more recently
     // than its retention window, even if botvis-projections.conversations.updated_at lagged.
@@ -354,8 +409,15 @@ export const runBotvisConversationMaintenance = Effect.fn("BotvisConversationMai
       });
     }
 
-    // Sync host thread states in state-v2.sqlite: archive newly archived, delete & purge newly compacted.
+    yield* Effect.tryPromise({
+      try: () => cp.artifacts.prune({ nowMs }),
+      catch: () => ({ deletedCount: 0, reclaimedBytes: 0 }),
+    }).pipe(Effect.orElseSucceed(() => ({ deletedCount: 0, reclaimedBytes: 0 })));
+
+    // Sync host thread states in state-v2.sqlite: archive newly archived, delete & purge newly compacted,
+    // and auto-settle remaining active silent or past-unread-window scheduled threads so they do not bloat subscribeShell.
     const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
+    const archivedSet = new Set(result.archivedIds);
     const compactedSet = new Set(result.compactedIds);
     if (Option.isSome(threadsOpt)) {
       for (const convId of result.archivedIds) {
@@ -363,6 +425,33 @@ export const runBotvisConversationMaintenance = Effect.fn("BotvisConversationMai
         if (existingThreadIds.has(convId)) {
           yield* syncHostThreadArchiveState(convId, "archive");
         }
+      }
+      for (const [convId, shell] of existingThreadIds) {
+        if (!convId.startsWith("conv_sched_")) continue;
+        if (archivedSet.has(convId) || compactedSet.has(convId)) continue;
+        if (protectedConversationIds.has(convId)) continue;
+        if (
+          shell.deletedAt !== null ||
+          shell.archivedAt !== null ||
+          shell.settledOverride !== null ||
+          shell.activeRunId !== null ||
+          LIVE_SHELL_STATUSES.has(shell.status)
+        ) {
+          continue;
+        }
+        const activityMs = latestActivityMsByConvId.get(convId) ?? 0;
+        const shouldSettle =
+          silentScheduleConvIds.has(convId) || activityMs <= scheduleUnreadCutoffMs;
+        if (!shouldSettle) continue;
+        yield* threadsOpt.value
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(`botvis:conv:sched-settle:${convId}:${nowMs}`),
+            threadId: shell.id,
+            snapshotAt: shell.updatedAt,
+            settledAt: shell.latestRunCompletedAt ?? shell.updatedAt,
+          })
+          .pipe(Effect.ignore);
       }
     }
 

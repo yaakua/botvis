@@ -9,12 +9,16 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
 )
 
-const wsTunnelReadLimitBytes = 96 << 20 // 96 MiB safety ceiling (covers 50 MiB raw + base64 fallback)
+const (
+	wsTunnelReadLimitBytes = 96 << 20 // 96 MiB safety ceiling (covers 50 MiB raw + base64 fallback)
+	wsTunnelWriteTimeout   = 15 * time.Second
+)
 
 // WebSocketTransport implements TunnelTransport over a real WebSocket connection to botvis-relay.
 type WebSocketTransport struct {
@@ -77,9 +81,15 @@ func (c *wsTunnelConn) Send(ctx context.Context, frame RelayFrame) error {
 	if err != nil {
 		return fmt.Errorf("marshal relay frame: %w", err)
 	}
+	writeCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		writeCtx, cancel = context.WithTimeout(ctx, wsTunnelWriteTimeout)
+		defer cancel()
+	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	if err := c.conn.Write(ctx, websocket.MessageText, raw); err != nil {
+	if err := c.conn.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		return fmt.Errorf("write relay frame: %w", err)
 	}
 	return nil

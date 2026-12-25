@@ -619,6 +619,43 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     store.close();
   });
 
+  it("rotates pre-upgrade backup snapshots to keep only the 3 newest directories", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-backup-rotate-"));
+    try {
+      const backupsDir = NodePath.join(dir, "backups");
+      NodeFS.mkdirSync(backupsDir, { recursive: true });
+      const dbPath = NodePath.join(dir, "state", "botvis-projections.sqlite");
+      const staleDirs = [
+        "pre-upgrade-v1-to-v2-2026-01-01T00-00-00-000Z",
+        "pre-upgrade-v2-to-v3-2026-01-02T00-00-00-000Z",
+        "pre-upgrade-v3-to-v4-2026-01-03T00-00-00-000Z",
+      ];
+      for (let i = 0; i < staleDirs.length; i += 1) {
+        const full = NodePath.join(backupsDir, staleDirs[i]!);
+        NodeFS.mkdirSync(full, { recursive: true });
+        const ts = new Date(Date.UTC(2026, 0, i + 1));
+        NodeFS.utimesSync(full, ts, ts);
+      }
+
+      const legacy = new BotvisProjectionsStore({ dbPath, backupsDir });
+      legacy.sqliteHandle.exec("DELETE FROM schema_migrations WHERE version >= 7");
+      legacy.close();
+
+      const upgraded = new BotvisProjectionsStore({ dbPath, backupsDir });
+      const kept = NodeFS.readdirSync(backupsDir)
+        .filter((name) => name.startsWith("pre-upgrade-"))
+        .sort();
+      expect(kept).toHaveLength(3);
+      expect(kept).not.toContain(staleDirs[0]);
+      expect(
+        kept.some((name) => name.startsWith(`pre-upgrade-v6-to-v${PROJECTION_SCHEMA_VERSION}`)),
+      ).toBe(true);
+      upgraded.close();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("supersedes an auto-recorded preference atomically when confirmation is disabled", () => {
     const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
     const governance = store.governance;
@@ -1453,6 +1490,113 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(stats.archivedConversations).toBe(1);
     expect(stats.compactedConversations).toBe(1);
     expect(stats.databaseBytes).toBeGreaterThan(0);
+
+    // Auxiliary append-only history tables are pruned while preserving recent rows and active runs.
+    const old10d = daysAgo(10);
+    const old40d = daysAgo(40);
+    const old100d = daysAgo(100);
+    const fresh1d = daysAgo(1);
+    store.database.handle
+      .prepare(
+        `INSERT INTO idempotency_keys (scope, key, operation, status_code, response, created_at, expires_at)
+         VALUES ('s', 'expired', 'op', 200, '{}', ?, ?),
+                ('s', 'old', 'op', 200, '{}', ?, NULL),
+                ('s', 'fresh', 'op', 200, '{}', ?, NULL)`,
+      )
+      .run(fresh1d, daysAgo(2), old10d, fresh1d);
+    store.database.handle
+      .prepare(
+        `INSERT INTO runs (id, task_id, provider, account_id, model, status, created_at, updated_at)
+         VALUES ('run-active', 'task-1', 'codex', 'acct-1', 'm', 'running', ?, ?),
+                ('run-done', 'task-1', 'codex', 'acct-1', 'm', 'completed', ?, ?)`,
+      )
+      .run(old40d, old40d, old40d, old40d);
+    store.database.handle
+      .prepare(
+        `INSERT INTO run_events (id, run_id, task_id, sequence, type, provider, account_id, payload_json, occurred_at)
+         VALUES ('re-active', 'run-active', 'task-1', 1, 'run_progress', 'codex', 'acct-1', '{}', ?),
+                ('re-done-old', 'run-done', 'task-1', 1, 'run_progress', 'codex', 'acct-1', '{}', ?),
+                ('re-done-fresh', 'run-done', 'task-1', 2, 'run_progress', 'codex', 'acct-1', '{}', ?)`,
+      )
+      .run(old40d, old40d, fresh1d);
+    store.database.handle
+      .prepare(
+        `INSERT INTO run_stream_events (run_id, event_seq, kind, payload_json, occurred_at)
+         VALUES ('run-active', 1, 'step', '{}', ?),
+                ('run-done', 1, 'step', '{}', ?),
+                ('run-done', 2, 'step', '{}', ?)`,
+      )
+      .run(old40d, old40d, fresh1d);
+    for (let i = 1; i <= 7; i += 1) {
+      store.database.handle
+        .prepare(
+          `INSERT INTO project_health (id, project_id, source, health_status, observed_at)
+           VALUES (?, 'proj-1', 'probe', 'healthy', ?)`,
+        )
+        .run(`ph-${i}`, daysAgo(40 + (7 - i)));
+    }
+    for (let i = 1; i <= 5; i += 1) {
+      store.database.handle
+        .prepare(
+          `INSERT INTO quota_snapshots (id, account_id, provider, model, window, observed_at, confidence)
+           VALUES (?, 'acct-1', 'codex', 'm', 'daily', ?, 'reported')`,
+        )
+        .run(`qs-${i}`, daysAgo(20 + (5 - i)));
+    }
+    const qcrLogsDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-qcr-logs-"));
+    try {
+      for (let i = 1; i <= 22; i += 1) {
+        const logPath = NodePath.join(qcrLogsDir, `qcr-${i}.log`);
+        NodeFS.writeFileSync(logPath, `log ${i}`);
+        store.database.handle
+          .prepare(
+            `INSERT INTO quick_command_runs (id, command_id, command_name, scope, command_snapshot, cwd, status, started_at, finished_at, log_path, triggered_by)
+             VALUES (?, 'cmd-1', 'build', 'project', 'npm run build', '/tmp', 'succeeded', ?, ?, ?, 'user')`,
+          )
+          .run(`qcr-${i}`, daysAgo(40 + (22 - i)), daysAgo(40 + (22 - i)), logPath);
+      }
+      store.database.handle
+        .prepare(
+          `INSERT INTO secret_access_logs (id, secret_id, secret_key, action, created_at)
+           VALUES ('sal-old', 'sec-1', 'k', 'read', ?), ('sal-fresh', 'sec-1', 'k', 'read', ?)`,
+        )
+        .run(old100d, fresh1d);
+      store.database.handle
+        .prepare(
+          `INSERT INTO audit_records (id, actor, action, created_at)
+           VALUES ('aud-old', 'user', 'act', ?), ('aud-fresh', 'user', 'act', ?)`,
+        )
+        .run(old100d, fresh1d);
+
+      store.inbox.runConversationMaintenance({
+        trigger: "automatic",
+        scheduleAutoArchiveAfterDays: 7,
+        conversationAutoArchiveAfterDays: null,
+        compactAfterDays: 15,
+        now,
+      });
+
+      const countOf = (sql: string) =>
+        Number((store.database.handle.prepare(sql).get() as { c: number }).c);
+      expect(countOf("SELECT COUNT(*) AS c FROM idempotency_keys")).toBe(1);
+      expect(countOf("SELECT COUNT(*) AS c FROM run_events")).toBe(2);
+      expect(countOf("SELECT COUNT(*) AS c FROM run_stream_events")).toBe(2);
+      expect(countOf("SELECT COUNT(*) AS c FROM project_health")).toBe(5);
+      expect(countOf("SELECT COUNT(*) AS c FROM quota_snapshots")).toBe(3);
+      expect(countOf("SELECT COUNT(*) AS c FROM quick_command_runs")).toBe(20);
+      expect(countOf("SELECT COUNT(*) AS c FROM secret_access_logs")).toBe(1);
+      expect(countOf("SELECT COUNT(*) AS c FROM audit_records")).toBe(1);
+      expect(NodeFS.existsSync(NodePath.join(qcrLogsDir, "qcr-1.log"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(qcrLogsDir, "qcr-2.log"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(qcrLogsDir, "qcr-3.log"))).toBe(true);
+      expect(
+        countOf(
+          "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'index' AND name = 'idx_conversations_bot_archive_updated'",
+        ),
+      ).toBe(0);
+    } finally {
+      NodeFS.rmSync(qcrLogsDir, { recursive: true, force: true });
+    }
 
     store.close();
   });

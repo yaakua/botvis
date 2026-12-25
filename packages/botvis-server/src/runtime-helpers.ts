@@ -539,10 +539,19 @@ export function buildBotRoster(
   orchestrator: TaskOrchestrator,
 ): BotRosterItem[] {
   const bots = store.listBots();
-  const inbox = store.inbox.listInbox({ limit: 5000 });
+  const taskSummaries =
+    typeof store.inbox.listBotRosterTaskSummaries === "function"
+      ? store.inbox.listBotRosterTaskSummaries()
+      : store.inbox
+          .listInbox({ limit: 5000 })
+          .filter((t) => Boolean(t.assignedBotId))
+          .map((t) => ({
+            id: t.id,
+            assignedBotId: t.assignedBotId!,
+            needsAction: t.needsAction,
+            isRead: t.isRead,
+          }));
   const pendingApprovals = store.governance.listApprovals({ status: "pending" });
-  const runs = orchestrator.listRuns();
-  const conversations = store.inbox.listConversations();
   const watermarks = readBotReadWatermarks(store);
   const inFlightMessages =
     typeof store.inbox.listInFlightConversationMessages === "function"
@@ -568,31 +577,114 @@ export function buildBotRoster(
     list.push({ status, sequence: msg.sequence ?? -1 });
   }
 
+  const isSilentScheduleTask = (taskId: string) =>
+    silentScheduleConvIds.has(`conv_sched_${taskId}`);
+
+  const tasksByBotId = new Map<string, typeof taskSummaries>();
+  const nonSilentTaskIds: string[] = [];
+  for (const task of taskSummaries) {
+    if (!task.assignedBotId) continue;
+    let list = tasksByBotId.get(task.assignedBotId);
+    if (!list) {
+      list = [];
+      tasksByBotId.set(task.assignedBotId, list);
+    }
+    list.push(task);
+    if (!isSilentScheduleTask(task.id)) {
+      nonSilentTaskIds.push(task.id);
+    }
+  }
+
+  const runs =
+    typeof orchestrator.listRunsForTasks === "function"
+      ? orchestrator.listRunsForTasks(nonSilentTaskIds)
+      : orchestrator.listRuns();
+
+  const runsByTaskId = new Map<string, typeof runs>();
+  for (const run of runs) {
+    if (silentScheduleConvIds.has(`conv_sched_${run.taskId}`)) continue;
+    let list = runsByTaskId.get(run.taskId);
+    if (!list) {
+      list = [];
+      runsByTaskId.set(run.taskId, list);
+    }
+    list.push(run);
+  }
+
+  const inFlightConvIdSet = new Set(inFlightByConv.keys());
+  const convsByBotId =
+    typeof store.inbox.listTopActiveConversationsByBot === "function"
+      ? store.inbox.listTopActiveConversationsByBot({
+          perBotLimit: 20,
+          excludeIds: silentScheduleConvIds,
+          alwaysIncludeIds: inFlightConvIdSet,
+        })
+      : (() => {
+          const grouped = new Map<string, ReturnType<typeof store.inbox.listConversations>>();
+          for (const conv of store.inbox.listConversations({ includeArchived: false })) {
+            if (!conv.botId || conv.archivedAt || silentScheduleConvIds.has(conv.id)) continue;
+            let list = grouped.get(conv.botId);
+            if (!list) {
+              list = [];
+              grouped.set(conv.botId, list);
+            }
+            list.push(conv);
+          }
+          for (const [botId, list] of grouped.entries()) {
+            list.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+            grouped.set(botId, list);
+          }
+          return grouped;
+        })();
+
+  const prefetchConvIds = new Set<string>();
+  for (const list of convsByBotId.values()) {
+    for (let i = 0; i < list.length; i += 1) {
+      const conv = list[i]!;
+      if (i < 20 || inFlightByConv.has(conv.id)) {
+        prefetchConvIds.add(conv.id);
+      }
+    }
+  }
+
+  const recentMsgsByConv: Map<
+    string,
+    ReturnType<typeof store.inbox.listConversationMessages>
+  > = typeof store.inbox.listRecentMessagesByConversationIds === "function"
+    ? store.inbox.listRecentMessagesByConversationIds(Array.from(prefetchConvIds), 20, {
+        previewOnly: true,
+      })
+    : new Map();
+
   return bots.map((bot) => {
-    const botTasks = inbox.filter((task) => task.assignedBotId === bot.id);
+    const botTasks = tasksByBotId.get(bot.id) ?? [];
     const botTaskIds = new Set(botTasks.map((t) => t.id));
-    const isSilentScheduleTask = (taskId: string) =>
-      silentScheduleConvIds.has(`conv_sched_${taskId}`);
-    const botRuns = runs
-      .filter((r) => botTaskIds.has(r.taskId) && !isSilentScheduleTask(r.taskId))
-      .sort((a, b) =>
-        (b.updatedAt ?? b.startedAt ?? "").localeCompare(a.updatedAt ?? a.startedAt ?? ""),
-      );
-    const botConvs = conversations
-      .filter((c) => c.botId === bot.id && !c.archivedAt && !silentScheduleConvIds.has(c.id))
-      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+    const botRuns: typeof runs = [];
+    for (const taskId of botTaskIds) {
+      const taskRuns = runsByTaskId.get(taskId);
+      if (taskRuns) {
+        for (const run of taskRuns) botRuns.push(run);
+      }
+    }
+    botRuns.sort((a, b) =>
+      (b.updatedAt ?? b.startedAt ?? "").localeCompare(a.updatedAt ?? a.startedAt ?? ""),
+    );
+    const botConvs = convsByBotId.get(bot.id) ?? [];
 
     const streamingConvIds = new Set<string>();
     const pendingConvIds = new Set<string>();
     const awaitingInputConvIds = new Set<string>();
-    const recentMsgsByConv = new Map<
-      string,
-      ReturnType<typeof store.inbox.listConversationMessages>
-    >();
 
     const loadRecentMsgs = (convId: string) => {
       const cached = recentMsgsByConv.get(convId);
       if (cached) return cached;
+      if (
+        prefetchConvIds.has(convId) &&
+        typeof store.inbox.listRecentMessagesByConversationIds === "function"
+      ) {
+        recentMsgsByConv.set(convId, []);
+        return [];
+      }
       const loaded =
         typeof store.inbox.listRecentConversationMessages === "function"
           ? store.inbox.listRecentConversationMessages(convId, 20)
@@ -779,12 +871,34 @@ export function buildProjectSessions(
     tasks.map((t) => t.sourceConversationId).filter((v): v is string => Boolean(v)),
   );
   const q = filter.q?.trim().toLowerCase() ?? "";
-  const conversations = store.inbox.listConversations().filter((conv) => {
-    if (conv.projectId !== projectId && !linkedConvIds.has(conv.id)) return false;
-    if (filter.botId && conv.botId !== filter.botId) return false;
-    if (q && !conv.title.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const byId = new Map<string, ReturnType<typeof store.inbox.listConversations>[number]>();
+  for (const conv of store.inbox.listConversations({
+    projectId,
+    botId: filter.botId,
+    ...(q ? { q } : {}),
+  })) {
+    byId.set(conv.id, conv);
+  }
+  for (const linkedId of linkedConvIds) {
+    if (byId.has(linkedId)) continue;
+    const conv = store.inbox.getConversation(linkedId);
+    if (!conv) continue;
+    if (filter.botId && conv.botId !== filter.botId) continue;
+    if (q && !conv.title.toLowerCase().includes(q)) continue;
+    byId.set(conv.id, conv);
+  }
+  const conversations = Array.from(byId.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+  const messageCounts =
+    typeof store.inbox.countMessagesByConversationIds === "function"
+      ? store.inbox.countMessagesByConversationIds(conversations.map((c) => c.id))
+      : null;
+  const taskCounts = new Map<string, number>();
+  for (const task of tasks) {
+    if (!task.sourceConversationId) continue;
+    taskCounts.set(task.sourceConversationId, (taskCounts.get(task.sourceConversationId) ?? 0) + 1);
+  }
 
   const sessions: ProjectSessionRecord[] = conversations.map((conv) => ({
     id: conv.id,
@@ -794,8 +908,11 @@ export function buildProjectSessions(
     projectId: conv.projectId,
     createdAt: conv.createdAt,
     updatedAt: conv.updatedAt,
-    messageCount: store.inbox.listConversationMessages(conv.id, 1000).length,
-    taskCount: tasks.filter((t) => t.sourceConversationId === conv.id).length,
+    messageCount:
+      messageCounts !== null
+        ? (messageCounts.get(conv.id) ?? 0)
+        : store.inbox.listConversationMessages(conv.id, 1000).length,
+    taskCount: taskCounts.get(conv.id) ?? 0,
   }));
   return { sessions, tasks };
 }

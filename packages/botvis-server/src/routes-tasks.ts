@@ -504,51 +504,48 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const projectId = query.get("projectId") || undefined;
       const includeArchived = query.get("includeArchived") === "true";
       const archivedMode = query.get("archived") || undefined;
-      const searchQ = query.get("q")?.trim().toLowerCase() || "";
+      const excludeSilent =
+        query.get("excludeSilent") === "true" || query.get("excludeSilent") === "1";
+      const omitSummary = query.get("summary") === "true" || query.get("summary") === "1";
+      const searchQ = query.get("q")?.trim() || "";
       const limitRaw = query.get("limit");
       const limit =
         limitRaw && Number.isFinite(Number(limitRaw)) && Number(limitRaw) > 0
           ? Math.min(500, Math.floor(Number(limitRaw)))
           : null;
 
-      const scopedAll = cp.store.inbox.listConversations().filter((conv) => {
-        if (botId && conv.botId !== botId) return false;
-        if (projectId && conv.projectId !== projectId) return false;
-        return true;
-      });
-      const archivedCountByBot: Record<string, number> = {};
-      let archivedCount = 0;
-      for (const conv of scopedAll) {
-        if (!conv.archivedAt) continue;
-        archivedCount += 1;
-        if (conv.botId) {
-          archivedCountByBot[conv.botId] = (archivedCountByBot[conv.botId] ?? 0) + 1;
-        }
-      }
-      let conversations = scopedAll.filter((conv) => {
-        if (archivedMode === "only") {
-          if (!conv.archivedAt) return false;
-        } else if (!includeArchived) {
-          if (conv.archivedAt) return false;
-        }
-        if (searchQ) {
-          const hay = `${conv.title} ${conv.compactedSummary ?? ""}`.toLowerCase();
-          if (!hay.includes(searchQ)) return false;
-        }
-        return true;
-      });
-      if (limit !== null && conversations.length > limit) {
-        conversations = conversations.slice(0, limit);
-      }
-      const activeIds = conversations.filter((conv) => !conv.archivedAt).map((conv) => conv.id);
-      const hasScheduleConversation = conversations.some((conv) =>
-        conv.id.startsWith("conv_sched_"),
-      );
       const silentScheduleConvIds =
-        hasScheduleConversation &&
         typeof cp.store.schedules?.listSilentOccurrenceConversationIds === "function"
           ? cp.store.schedules.listSilentOccurrenceConversationIds()
           : null;
+
+      const { archivedCount, archivedCountByBot } =
+        typeof cp.store.inbox.countArchivedConversationsByBot === "function"
+          ? cp.store.inbox.countArchivedConversationsByBot({ botId, projectId })
+          : (() => {
+              const byBot: Record<string, number> = {};
+              let total = 0;
+              for (const conv of cp.store.inbox.listConversations({ botId, projectId })) {
+                if (!conv.archivedAt) continue;
+                total += 1;
+                if (conv.botId) byBot[conv.botId] = (byBot[conv.botId] ?? 0) + 1;
+              }
+              return { archivedCount: total, archivedCountByBot: byBot };
+            })();
+
+      const conversations = cp.store.inbox.listConversations({
+        botId,
+        projectId,
+        ...(archivedMode === "only" ? { archivedOnly: true } : { includeArchived }),
+        ...(searchQ ? { q: searchQ } : {}),
+        ...(limit !== null ? { limit } : {}),
+        ...(excludeSilent && silentScheduleConvIds && silentScheduleConvIds.size > 0
+          ? { excludeIds: silentScheduleConvIds }
+          : {}),
+        ...(omitSummary ? { omitCompactedSummary: true } : {}),
+      });
+
+      const activeIds = conversations.filter((conv) => !conv.archivedAt).map((conv) => conv.id);
       const latestPreviewMap =
         typeof cp.store.inbox.getLatestConversationMessagePreviews === "function"
           ? (() => {
@@ -613,6 +610,9 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         conversations: enrichedConversations,
         archivedCount,
         archivedCountByBot,
+        ...(excludeSilent && silentScheduleConvIds
+          ? { silentConversationIds: Array.from(silentScheduleConvIds) }
+          : {}),
       });
     },
   ),
@@ -1856,12 +1856,18 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
                 : null))
             : null;
 
+        const checkedReconcileTaskIds = new Set<string>();
         if (mode === "bot" && conversationId) {
-          yield* reconcileBotvisTasksForConversation(cp, conversationId).pipe(Effect.ignore);
+          yield* reconcileBotvisTasksForConversation(
+            cp,
+            conversationId,
+            checkedReconcileTaskIds,
+          ).pipe(Effect.ignore);
         } else if (threadId.startsWith("botvis:task:")) {
           const rest = threadId.slice("botvis:task:".length).trim();
           const taskId = rest.includes(":") ? rest.slice(0, rest.indexOf(":")).trim() : rest;
           if (taskId) {
+            checkedReconcileTaskIds.add(taskId);
             yield* reconcileBotvisTaskStatus(cp, taskId).pipe(Effect.ignore);
           }
         }
@@ -1874,12 +1880,14 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         );
         let anyThreadTaskReconciled = false;
         for (const task of tasks) {
+          if (checkedReconcileTaskIds.has(task.id)) continue;
           if (
             task.status === "in_progress" ||
             task.status === "queued" ||
             task.status === "failed" ||
             task.status === "cancelled"
           ) {
+            checkedReconcileTaskIds.add(task.id);
             const res = yield* reconcileBotvisTaskStatus(cp, task.id).pipe(
               Effect.orElseSucceed(() => ({ reconciled: false, task: null })),
             );
@@ -1891,15 +1899,25 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         if (anyThreadTaskReconciled) {
           tasks = cp.store.inbox.listTasksForThread(threadId, conversationId, project?.id ?? null);
         }
-        const taskIds = new Set(tasks.map((t) => t.id));
-        const approvals = cp.store.governance
-          .listApprovals()
-          .filter(
-            (a) =>
-              (a.taskId && taskIds.has(a.taskId)) ||
-              (conversationId !== null && a.conversationId === conversationId) ||
-              (mode === "project" && project !== null && a.projectId === project.id),
-          );
+        const taskIds = tasks.map((t) => t.id);
+        const approvals =
+          typeof cp.store.governance.listApprovalsForContext === "function"
+            ? cp.store.governance.listApprovalsForContext({
+                taskIds,
+                conversationId,
+                projectId: mode === "project" && project !== null ? project.id : null,
+              })
+            : (() => {
+                const taskIdSet = new Set(taskIds);
+                return cp.store.governance
+                  .listApprovals()
+                  .filter(
+                    (a) =>
+                      (a.taskId && taskIdSet.has(a.taskId)) ||
+                      (conversationId !== null && a.conversationId === conversationId) ||
+                      (mode === "project" && project !== null && a.projectId === project.id),
+                  );
+              })();
 
         const memoryProposalsById = new Map<string, MemoryProposal>();
         for (const enrichment of turnEnrichments) {
@@ -1909,11 +1927,22 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           }
         }
         if (mode === "bot" && bot) {
-          for (const proposal of cp.store.governance.listMemoryProposals({ botId: bot.id })) {
-            if (proposal.id.startsWith("history_v1_proposal_")) continue;
-            if (proposal.conversationId === conversationId || proposal.conversationId === null) {
-              memoryProposalsById.set(proposal.id, proposal);
-            }
+          const contextProposals =
+            typeof cp.store.governance.listMemoryProposalsForContext === "function"
+              ? cp.store.governance.listMemoryProposalsForContext({
+                  botId: bot.id,
+                  conversationId,
+                })
+              : cp.store.governance
+                  .listMemoryProposals({ botId: bot.id })
+                  .filter(
+                    (proposal) =>
+                      !proposal.id.startsWith("history_v1_proposal_") &&
+                      (proposal.conversationId === conversationId ||
+                        (proposal.conversationId === null && proposal.status === "pending")),
+                  );
+          for (const proposal of contextProposals) {
+            memoryProposalsById.set(proposal.id, proposal);
           }
         }
         const memoryProposals = Array.from(memoryProposalsById.values()).toSorted((a, b) =>

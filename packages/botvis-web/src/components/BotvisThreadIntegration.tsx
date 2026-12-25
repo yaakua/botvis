@@ -89,6 +89,7 @@ import {
 import {
   bumpBotvisEventVersion,
   getBotvisRefreshVersion,
+  matchesBotvisRefreshFilter,
   readWorkspaceBots,
   readWorkspaceProjects,
   readWorkspaceSchedules,
@@ -646,7 +647,21 @@ export function useBotvisThreadContext(
     },
     [api, environmentId, normalizedProjectId, normalizedThreadId],
   );
-  useBotvisRefreshEffect(refresh, environmentId);
+  useBotvisRefreshEffect(refresh, environmentId, {
+    aggregateTypes: [
+      "conversation",
+      "task",
+      "approval",
+      "memory",
+      "memory_proposal",
+      "quick_command",
+      "quick_command_proposal",
+      "run",
+      "handoff",
+      "bot",
+      "project",
+    ],
+  });
 
   return { context, refresh };
 }
@@ -669,7 +684,14 @@ export function subscribeBotvisComposerRecipients(
     preparedBaseUrl !== null ? retainBotvisEventStream(environmentId, preparedBaseUrl) : null;
   const stopSnapshot = subscribeSharedSnapshot(onChange);
   const stopContext = subscribeThreadContextStore(makeThreadLatestKey("", environmentId), onChange);
-  const stopRefresh = subscribeBotvisRefresh(() => {
+  const stopRefresh = subscribeBotvisRefresh((batch) => {
+    if (
+      !matchesBotvisRefreshFilter(batch, {
+        aggregateTypes: ["bot", "project", "root_group", "schedule", "pack"],
+      })
+    ) {
+      return;
+    }
     const api = getBotvisApiForEnvironment(environmentId);
     void ensureBotvisSnapshotSynced(api, { force: true, environmentId });
     const snapshot = getSharedSnapshotForEnvKey(envKey);
@@ -692,8 +714,21 @@ export function subscribeBotvisComposerRecipients(
 
 type RecipientIconComponent = ComponentType<{ readonly className?: string }>;
 
+const MAX_RECIPIENT_ICON_CACHE = 256;
 const botRecipientIconCache = new Map<string, RecipientIconComponent>();
 const projectRecipientIconCache = new Map<string, RecipientIconComponent>();
+
+function setBoundedRecipientIconCache(
+  cache: Map<string, RecipientIconComponent>,
+  key: string,
+  component: RecipientIconComponent,
+): void {
+  if (cache.size >= MAX_RECIPIENT_ICON_CACHE && !cache.has(key)) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  cache.set(key, component);
+}
 
 function getBotRecipientIcon(bot: BotRosterItem): RecipientIconComponent {
   const cacheKey = `${bot.id}\0${bot.avatar ?? ""}`;
@@ -716,7 +751,7 @@ function getBotRecipientIcon(bot: BotRosterItem): RecipientIconComponent {
       </span>
     );
   };
-  botRecipientIconCache.set(cacheKey, BotRecipientIcon);
+  setBoundedRecipientIconCache(botRecipientIconCache, cacheKey, BotRecipientIcon);
   return BotRecipientIcon;
 }
 
@@ -756,7 +791,7 @@ function getProjectRecipientIcon(
       />
     );
   };
-  projectRecipientIconCache.set(cacheKey, ProjectRecipientIcon);
+  setBoundedRecipientIconCache(projectRecipientIconCache, cacheKey, ProjectRecipientIcon);
   return ProjectRecipientIcon;
 }
 
@@ -999,15 +1034,25 @@ export function BotModeSidebarStatusPanel(props: {
     });
 
     if (schedulesRes !== null && schedulesRes.length > 0) {
-      const entries = await Promise.all(
-        schedulesRes.map(async (schedule) => {
-          const list = await api
-            .listScheduleOccurrences(schedule.id)
-            .catch(() => [] as ScheduleOccurrence[]);
-          return [schedule.id, list] as const;
-        }),
-      );
-      const nextOccurrences = new Map(entries);
+      const allOccurrences = await api
+        .listAllScheduleOccurrences({
+          botId: targetBotId,
+          limit: 200,
+          fallbackSchedules: schedulesRes,
+        })
+        .catch(() => [] as ScheduleOccurrence[]);
+      const nextOccurrences = new Map<string, ScheduleOccurrence[]>();
+      for (const schedule of schedulesRes) {
+        nextOccurrences.set(schedule.id, []);
+      }
+      for (const occ of allOccurrences) {
+        const list = nextOccurrences.get(occ.scheduleId);
+        if (list) {
+          list.push(occ);
+        } else {
+          nextOccurrences.set(occ.scheduleId, [occ]);
+        }
+      }
       setPanelDataByBot((prev) => {
         const current = prev[targetBotId] ?? EMPTY_BOT_PANEL_DATA;
         return {
@@ -1021,7 +1066,21 @@ export function BotModeSidebarStatusPanel(props: {
     }
   }, [api, props.botId, props.environmentId]);
 
-  useBotvisRefreshEffect(loadBotPanelData, props.environmentId);
+  useBotvisRefreshEffect(loadBotPanelData, props.environmentId, {
+    aggregateTypes: [
+      "task",
+      "schedule",
+      "schedule_occurrence",
+      "quick_command",
+      "quick_command_run",
+      "quick_command_proposal",
+      "background_run",
+      "bot",
+      "project",
+      "run",
+      "approval",
+    ],
+  });
 
   const silentTaskIds = useSyncExternalStore(
     subscribeSilentScheduleTargets,
@@ -1123,7 +1182,9 @@ export function BotModeSidebarStatusPanel(props: {
     }));
   }, [activeBotProfile, api, uiLocale]);
 
-  useBotvisRefreshEffect(loadBotConnectorStatus, props.environmentId);
+  useBotvisRefreshEffect(loadBotConnectorStatus, props.environmentId, {
+    aggregateTypes: ["bot", "connector", "secret", "account", "pack"],
+  });
 
   const handleConnectorsChanged = useCallback(async () => {
     const refreshedBots = await readWorkspaceBots(api, props.environmentId).catch(() => null);

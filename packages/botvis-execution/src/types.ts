@@ -1516,6 +1516,9 @@ export interface ExecutionPersistence {
     status?: RunStatus | undefined;
     accountId?: string | undefined;
   }): Run[];
+  listRunsForTasks?(
+    taskIds: ReadonlyArray<string>,
+  ): Array<Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">>;
 
   // Run events (monotonic sequences)
   nextEventSequence(taskId: string, conversationId: string | null): number;
@@ -1945,6 +1948,28 @@ export class MemoryExecutionPersistence implements ExecutionPersistence {
       .map((r) => clone(r));
   }
 
+  listRunsForTasks(
+    taskIds: ReadonlyArray<string>,
+  ): Array<Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">> {
+    if (taskIds.length === 0) return [];
+    const allowed = new Set(taskIds);
+    const results: Array<
+      Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">
+    > = [];
+    for (const r of this.runs.values()) {
+      if (!allowed.has(r.taskId)) continue;
+      results.push({
+        id: r.id,
+        taskId: r.taskId,
+        status: r.status,
+        startedAt: r.startedAt,
+        updatedAt: r.updatedAt,
+        completedAt: r.completedAt,
+      });
+    }
+    return results;
+  }
+
   nextEventSequence(taskId: string, conversationId: string | null): number {
     const taskKey = `task:${taskId}`;
     const convKey = conversationId ? `conv:${conversationId}` : null;
@@ -2285,15 +2310,21 @@ export class SqliteExecutionPersistence implements ExecutionPersistence {
     this.ensureColumn("handoffs", "completed_at", "TEXT");
 
     this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_quota_snapshots_account ON quota_snapshots(account_id, observed_at);
+      CREATE INDEX IF NOT EXISTS idx_quota_snapshots_observed ON quota_snapshots(observed_at);
       CREATE INDEX IF NOT EXISTS idx_account_leases_account_released ON account_leases(account_id, released_at);
       CREATE INDEX IF NOT EXISTS idx_account_leases_run ON account_leases(run_id);
       CREATE INDEX IF NOT EXISTS idx_worktree_leases_key ON worktree_leases(project_id, worktree_id, released_at);
+      CREATE INDEX IF NOT EXISTS idx_worktree_leases_run ON worktree_leases(run_id);
       CREATE INDEX IF NOT EXISTS idx_runs_task ON runs(task_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_runs_task_updated ON runs(task_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
       CREATE INDEX IF NOT EXISTS idx_runs_request ON runs(request_id);
       CREATE INDEX IF NOT EXISTS idx_run_events_task_seq ON run_events(task_id, sequence);
       CREATE INDEX IF NOT EXISTS idx_run_events_conv_seq ON run_events(conversation_id, sequence);
+      CREATE INDEX IF NOT EXISTS idx_run_events_run ON run_events(run_id);
+      CREATE INDEX IF NOT EXISTS idx_run_events_occurred ON run_events(occurred_at);
       CREATE INDEX IF NOT EXISTS idx_handoffs_task ON handoffs(task_id, created_at);
-      CREATE INDEX IF NOT EXISTS idx_quota_snapshots_account ON quota_snapshots(account_id, observed_at);
     `);
   }
 
@@ -2995,6 +3026,39 @@ export class SqliteExecutionPersistence implements ExecutionPersistence {
       .prepare(`SELECT * FROM runs ${where} ORDER BY created_at ASC`)
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => this.rowToRun(r));
+  }
+
+  listRunsForTasks(
+    taskIds: ReadonlyArray<string>,
+  ): Array<Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">> {
+    const uniqueIds = Array.from(new Set(taskIds.filter((tid) => tid.trim().length > 0)));
+    if (uniqueIds.length === 0) return [];
+    const results: Array<
+      Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">
+    > = [];
+    const chunkSize = 200;
+    for (let start = 0; start < uniqueIds.length; start += chunkSize) {
+      const chunk = uniqueIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT id, task_id, status, started_at, updated_at, completed_at
+           FROM runs
+           WHERE task_id IN (${placeholders})`,
+        )
+        .all(...chunk) as Array<Record<string, unknown>>;
+      for (const r of rows) {
+        results.push({
+          id: String(r.id),
+          taskId: String(r.task_id),
+          status: String(r.status) as RunStatus,
+          startedAt: r.started_at ? String(r.started_at) : null,
+          updatedAt: r.updated_at ? String(r.updated_at) : String(r.created_at ?? ""),
+          completedAt: r.completed_at ? String(r.completed_at) : null,
+        });
+      }
+    }
+    return results;
   }
 
   nextEventSequence(taskId: string, conversationId: string | null): number {

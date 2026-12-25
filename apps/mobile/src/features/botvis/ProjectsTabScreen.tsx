@@ -69,7 +69,11 @@ import {
   resolveProjectSessionDotClassName,
   resolveProjectSessionTitlePresentation,
 } from "./projectSessions.logic";
-import { useBotvisWorkspaceSnapshot, usePrimaryBotvisEnvironment } from "./state";
+import {
+  useBotvisWorkspaceSnapshot,
+  useEnsureBotvisProjects,
+  usePrimaryBotvisEnvironment,
+} from "./state";
 import type { ProjectInstance } from "./types";
 
 type ProjectsFilterMode = "all" | "active" | "abnormal" | "running" | "unread";
@@ -229,6 +233,9 @@ export function ProjectsTabScreen(
 
   const [localSearchQuery, setLocalSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<ProjectsFilterMode>("all");
+  const projectsLoader = useEnsureBotvisProjects(primaryEnv.environmentId, filterMode === "all", {
+    maxAgeMs: 5 * 60_000,
+  });
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   const [demoModalSession, setDemoModalSession] = useState<{
     readonly botId: string;
@@ -911,8 +918,13 @@ export function ProjectsTabScreen(
         contentInsetAdjustmentBehavior="never"
         refreshControl={
           <RefreshControl
-            refreshing={snapshot.isRefreshing}
-            onRefresh={() => void snapshot.refresh()}
+            refreshing={snapshot.isRefreshing || projectsLoader.isLoading}
+            onRefresh={() =>
+              void Promise.all([
+                snapshot.refresh(),
+                filterMode === "all" ? projectsLoader.refresh() : Promise.resolve(),
+              ])
+            }
           />
         }
         contentContainerStyle={{

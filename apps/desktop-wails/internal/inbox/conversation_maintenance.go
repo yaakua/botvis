@@ -420,15 +420,36 @@ func (s *Service) RunConversationMaintenance(ctx context.Context, input domain.R
 		}
 	}
 
+	prunedAuxCount := s.pruneAuxiliaryHistory(ctx, now)
+	prunedArtifacts := 0
+	if art := s.st.Artifacts(); art != nil {
+		prunedArtifacts, _, _ = art.Prune(ctx, 30*24*time.Hour, 400*1024*1024)
+	}
+
 	beforeBytes, reclaimableBefore, autoVacuum := s.inspectDBStorage(ctx)
-	if autoVacuum == 2 && reclaimableBefore > 0 {
-		_, _ = s.st.DB().ExecContext(ctx, "PRAGMA incremental_vacuum(512)")
-		_, _ = s.st.DB().ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
-	} else if (trigger == "manual" || purgedMessageCount > 0 || purgedOccurrenceCount > 0) && reclaimableBefore > 0 {
+	if autoVacuum == 2 {
+		remainingFree := reclaimableBefore
+		reclaimedAny := false
+		for i := 0; i < 64 && remainingFree > 0; i++ {
+			_, _ = s.st.DB().ExecContext(ctx, "PRAGMA incremental_vacuum(1024)")
+			_, nextFree, _ := s.inspectDBStorage(ctx)
+			if nextFree >= remainingFree {
+				break
+			}
+			reclaimedAny = true
+			remainingFree = nextFree
+		}
+		if reclaimedAny {
+			_, _ = s.st.DB().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+		} else {
+			_, _ = s.st.DB().ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
+		}
+	} else if (trigger == "manual" || purgedMessageCount > 0 || purgedOccurrenceCount > 0 || prunedAuxCount > 0 || prunedArtifacts > 0) && reclaimableBefore > 0 {
 		_, _ = s.st.DB().ExecContext(ctx, "PRAGMA auto_vacuum = INCREMENTAL")
 		_, _ = s.st.DB().ExecContext(ctx, "VACUUM")
 		_, _ = s.st.DB().ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 	}
+	_, _ = s.st.DB().ExecContext(ctx, "PRAGMA optimize;")
 	afterBytes, reclaimableAfter, _ := s.inspectDBStorage(ctx)
 	reclaimed := beforeBytes - afterBytes
 	if reclaimed < 0 {
@@ -452,4 +473,78 @@ func (s *Service) RunConversationMaintenance(ctx context.Context, input domain.R
 	s.lastMaintenanceReport = &reportCopy
 	s.mu.Unlock()
 	return report, nil
+}
+
+func (s *Service) pruneAuxiliaryHistory(ctx context.Context, now time.Time) int {
+	nowISO := now.Format(time.RFC3339Nano)
+	cutoff7d := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
+	cutoff14d := now.Add(-14 * 24 * time.Hour).Format(time.RFC3339Nano)
+	cutoff30d := now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	cutoff90d := now.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
+
+	total := 0
+	execDelete := func(query string, args ...any) {
+		res, err := s.st.DB().ExecContext(ctx, query, args...)
+		if err != nil {
+			return
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			total += int(n)
+		}
+	}
+
+	execDelete(
+		`DELETE FROM idempotency_keys
+		 WHERE (expires_at IS NOT NULL AND expires_at <= ?)
+		    OR created_at < ?`,
+		nowISO,
+		cutoff7d,
+	)
+	execDelete(
+		`DELETE FROM domain_events
+		 WHERE occurred_at < ?
+		   AND global_seq NOT IN (
+		     SELECT global_seq FROM domain_events ORDER BY global_seq DESC LIMIT 2000
+		   )`,
+		cutoff30d,
+	)
+	execDelete(
+		`DELETE FROM run_events
+		 WHERE occurred_at < ?
+		   AND run_id NOT IN (
+		     SELECT id FROM runs WHERE status IN ('queued', 'running', 'checkpointing', 'handoff')
+		   )`,
+		cutoff30d,
+	)
+	execDelete(
+		`DELETE FROM project_health
+		 WHERE observed_at < ?
+		   AND id NOT IN (
+		     SELECT id FROM (
+		       SELECT id,
+		         ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY observed_at DESC, id DESC) AS rn
+		       FROM project_health
+		     ) WHERE rn <= 5
+		   )`,
+		cutoff30d,
+	)
+	execDelete(
+		`DELETE FROM quota_snapshots
+		 WHERE observed_at < ?
+		   AND id NOT IN (
+		     SELECT id FROM (
+		       SELECT id,
+		         ROW_NUMBER() OVER (
+		           PARTITION BY account_id, provider, COALESCE(model, ''), window
+		           ORDER BY observed_at DESC, id DESC
+		         ) AS rn
+		       FROM quota_snapshots
+		     ) WHERE rn <= 3
+		   )`,
+		cutoff14d,
+	)
+	execDelete("DELETE FROM secret_access_logs WHERE created_at < ?", cutoff90d)
+	execDelete("DELETE FROM audit_records WHERE created_at < ?", cutoff90d)
+
+	return total
 }

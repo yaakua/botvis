@@ -3,6 +3,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import * as DateTime from "effect/DateTime";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+
+import { isHostThreadProtected } from "./conversationMaintenance.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 import {
   buildBotRoster,
@@ -670,5 +674,130 @@ describe("buildBotRoster", () => {
 
     expect(validateBotAvatarValue("data:text/html;base64,PGh0bWw+PC9odG1sPg==")).not.toBeNull();
     expect(validateBotAvatarValue(`data:image/png;base64,${"A".repeat(2_400_001)}`)).not.toBeNull();
+  });
+
+  it("allows auto-archiving silent or expired-unread scheduled host threads while protecting active and unread user threads", () => {
+    const makeShell = (
+      id: string,
+      overrides: Partial<OrchestrationV2ThreadShell> = {},
+    ): OrchestrationV2ThreadShell =>
+      ({
+        id,
+        status: "completed",
+        activeRunId: null,
+        deletedAt: null,
+        archivedAt: null,
+        pendingRuntimeRequest: null,
+        hasActionableProposedPlan: false,
+        pendingGuestMessageCount: 0,
+        lastVisitedAt: DateTime.makeUnsafe("2026-12-01T00:00:00.000Z"),
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-01T00:01:00.000Z"),
+        updatedAt: DateTime.makeUnsafe("2026-12-01T00:01:00.000Z"),
+        ...overrides,
+      }) as unknown as OrchestrationV2ThreadShell;
+
+    const silentSet = new Set(["conv_sched_silent_1"]);
+    const cutoffMs = Date.parse("2026-12-08T00:00:00.000Z");
+
+    // Silent completed schedule run is not unread-protected even when latestRunCompletedAt > lastVisitedAt.
+    expect(
+      isHostThreadProtected(makeShell("botvis:conv:conv_sched_silent_1"), {
+        silentScheduleConvIds: silentSet,
+        scheduleUnreadCutoffMs: cutoffMs,
+      }),
+    ).toBe(false);
+
+    // Non-silent schedule run older than 7-day unread window is no longer blocked by initial lastVisitedAt.
+    expect(
+      isHostThreadProtected(makeShell("botvis:conv:conv_sched_old_report"), {
+        silentScheduleConvIds: silentSet,
+        scheduleUnreadCutoffMs: cutoffMs,
+      }),
+    ).toBe(false);
+
+    // Recent non-silent schedule run within 7-day unread window stays protected until visited or expired.
+    expect(
+      isHostThreadProtected(
+        makeShell("botvis:conv:conv_sched_recent_report", {
+          lastVisitedAt: DateTime.makeUnsafe("2026-12-10T00:00:00.000Z"),
+          latestRunCompletedAt: DateTime.makeUnsafe("2026-12-10T00:02:00.000Z"),
+        }),
+        {
+          silentScheduleConvIds: silentSet,
+          scheduleUnreadCutoffMs: cutoffMs,
+        },
+      ),
+    ).toBe(true);
+
+    // Regular user Bot conversation with unread completion stays protected regardless of schedule cutoff.
+    expect(
+      isHostThreadProtected(makeShell("botvis:conv:conv_user_chat"), {
+        silentScheduleConvIds: silentSet,
+        scheduleUnreadCutoffMs: cutoffMs,
+      }),
+    ).toBe(true);
+  });
+
+  it("strips process.steps from previewOnly roster queries and message card queries while preserving card metadata and completedAt", () => {
+    const { store, orchestrator } = createTestStore({
+      now: () => new Date("2026-12-20T01:00:00.000Z"),
+    });
+    store.saveBot({ id: "bot-heavy", name: "Heavy Bot", enabled: true });
+    const conv = store.inbox.createConversation({
+      id: "conv-heavy",
+      botId: "bot-heavy",
+      title: "Heavy Report",
+      scope: "bot",
+    });
+    const longReport = `巡检完成：共检测 24 个站点全部健康。${"详细指标 ".repeat(800)}`;
+    store.inbox.addConversationMessage({
+      conversationId: conv.id,
+      senderType: "bot",
+      senderId: "bot-heavy",
+      content: "普通过程消息无卡片",
+      metadata: {
+        status: "completed",
+        process: {
+          steps: [{ id: "plain-1", type: "tool", status: "completed", title: "noop" }],
+        },
+      },
+    });
+    store.inbox.addConversationMessage({
+      conversationId: conv.id,
+      senderType: "bot",
+      senderId: "bot-heavy",
+      content: longReport,
+      metadata: {
+        status: "completed",
+        hostMessageId: "host-msg-1",
+        projectAction: { status: "pending", action: "dispatch", projectIds: ["p1"] },
+        process: {
+          startedAt: "2026-12-20T01:00:00.000Z",
+          completedAt: "2026-12-20T01:02:30.000Z",
+          steps: Array.from({ length: 30 }, (_, idx) => ({
+            id: `step-${idx}`,
+            type: "command",
+            status: "completed",
+            title: `curl -s https://site-${idx}.example.com`,
+          })),
+        },
+      },
+    });
+
+    const cards = store.inbox.listRecentConversationMessageCards(conv.id, 100);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.metadata?.hostMessageId).toBe("host-msg-1");
+    expect(cards[0]?.metadata?.projectAction).toEqual({
+      status: "pending",
+      action: "dispatch",
+      projectIds: ["p1"],
+    });
+    expect(cards[0]?.metadata?.process).toBeUndefined();
+
+    const roster = buildBotRoster(store, orchestrator);
+    const bot = roster.find((b) => b.id === "bot-heavy");
+    expect(bot?.lastMessagePreview?.startsWith("巡检完成：共检测 24 个站点全部健康。")).toBe(true);
+    expect(bot?.lastCompletedAt).toBe("2026-12-20T01:02:30.000Z");
+    expect(bot?.pendingConfirmations).toBe(1);
   });
 });

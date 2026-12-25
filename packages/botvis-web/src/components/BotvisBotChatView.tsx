@@ -207,7 +207,9 @@ export function BotvisBotChatView({
     }
   }, [activeBot.id, api]);
 
-  useBotvisRefreshEffect(loadBotSystems);
+  useBotvisRefreshEffect(loadBotSystems, undefined, {
+    aggregateTypes: ["managed_system", "bot", "pack"],
+  });
 
   const resolvedSurface = useMemo(
     () => resolveBotUiSurface(activeBot.uiSurface, botSystems),

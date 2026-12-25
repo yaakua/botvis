@@ -815,6 +815,7 @@ describe("selectPreferredBotConversation & findCachedHostThreadForConversation",
         { id: "conv_sched_task_prev_day", silent: true },
         { id: "conv_sched_task_unsilenced", silent: true },
       ],
+      silentConversationIds: ["conv_sched_task_server_meta", "conv_sched_task_unsilenced"],
       occurrences: [
         { id: "occ-today", rootTaskId: "task_today", status: "completed", silent: true },
         { id: "occ-unsilenced", rootTaskId: "task_unsilenced", status: "completed", silent: false },
@@ -822,6 +823,7 @@ describe("selectPreferredBotConversation & findCachedHostThreadForConversation",
       ],
     });
     expect(silentIds.has("conv_sched_task_prev_day")).toBe(true);
+    expect(silentIds.has("conv_sched_task_server_meta")).toBe(true);
     expect(silentIds.has("conv_sched_task_today")).toBe(true);
     expect(silentIds.has("conv_sched_task_unsilenced")).toBe(false);
     expect(silentIds.has("conv_sched_task_failed")).toBe(false);

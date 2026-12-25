@@ -833,6 +833,50 @@ export class GovernanceStore {
     return rows.map(rowToApproval);
   }
 
+  listApprovalsForContext(filters: {
+    readonly taskIds?: ReadonlyArray<string> | undefined;
+    readonly conversationId?: string | null | undefined;
+    readonly projectId?: string | null | undefined;
+  }): ApprovalRequest[] {
+    const orClauses: string[] = [];
+    const params: NodeSqlite.SQLInputValue[] = [];
+    const uniqueTaskIds = Array.from(
+      new Set((filters.taskIds ?? []).filter((tid) => tid.trim().length > 0)),
+    );
+    if (uniqueTaskIds.length > 0) {
+      // Chunk large task ID lists safely within SQLite variable limits.
+      if (uniqueTaskIds.length <= 200) {
+        orClauses.push(`task_id IN (${uniqueTaskIds.map(() => "?").join(",")})`);
+        params.push(...uniqueTaskIds);
+      } else {
+        const byId = new Map<string, ApprovalRequest>();
+        for (let start = 0; start < uniqueTaskIds.length; start += 200) {
+          for (const item of this.listApprovalsForContext({
+            taskIds: uniqueTaskIds.slice(start, start + 200),
+            conversationId: start === 0 ? filters.conversationId : null,
+            projectId: start === 0 ? filters.projectId : null,
+          })) {
+            byId.set(item.id, item);
+          }
+        }
+        return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      }
+    }
+    if (filters.conversationId && filters.conversationId.trim().length > 0) {
+      orClauses.push("conversation_id = ?");
+      params.push(filters.conversationId.trim());
+    }
+    if (filters.projectId && filters.projectId.trim().length > 0) {
+      orClauses.push("project_id = ?");
+      params.push(filters.projectId.trim());
+    }
+    if (orClauses.length === 0) return [];
+    const rows = this.db
+      .prepare(`SELECT * FROM approvals WHERE ${orClauses.join(" OR ")} ORDER BY created_at DESC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToApproval);
+  }
+
   recordAudit(input: RecordAuditInput): AuditRecord {
     return this.insertAuditImmutable({
       id: input.id ?? id("audit"),
@@ -1891,6 +1935,38 @@ export class GovernanceStore {
     const rows = this.db
       .prepare(`SELECT * FROM bot_memory_proposals ${where} ORDER BY created_at DESC`)
       .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToProposal);
+  }
+
+  listMemoryProposalsForContext(filter: {
+    readonly botId: string;
+    readonly conversationId?: string | null | undefined;
+  }): MemoryProposal[] {
+    const botId = filter.botId.trim();
+    if (!botId) return [];
+    const convId = filter.conversationId?.trim() || null;
+    const rows = (
+      convId
+        ? this.db
+            .prepare(
+              `SELECT * FROM bot_memory_proposals
+               WHERE bot_id = ?
+                 AND id NOT GLOB 'history_v1_proposal_*'
+                 AND (conversation_id = ? OR (conversation_id IS NULL AND status = 'pending'))
+               ORDER BY created_at DESC`,
+            )
+            .all(botId, convId)
+        : this.db
+            .prepare(
+              `SELECT * FROM bot_memory_proposals
+               WHERE bot_id = ?
+                 AND id NOT GLOB 'history_v1_proposal_*'
+                 AND conversation_id IS NULL
+                 AND status = 'pending'
+               ORDER BY created_at DESC`,
+            )
+            .all(botId)
+    ) as Array<Record<string, unknown>>;
     return rows.map(rowToProposal);
   }
 

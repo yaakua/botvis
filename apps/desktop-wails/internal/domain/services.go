@@ -191,12 +191,14 @@ type BotActivity struct {
 }
 
 type ConversationFilter struct {
-	BotID           string `json:"botId,omitempty"`
-	ProjectID       string `json:"projectId,omitempty"`
-	IncludeArchived bool   `json:"includeArchived,omitempty"`
-	ArchivedOnly    bool   `json:"archivedOnly,omitempty"`
-	Q               string `json:"q,omitempty"`
-	Limit           int    `json:"limit,omitempty"`
+	BotID                string `json:"botId,omitempty"`
+	ProjectID            string `json:"projectId,omitempty"`
+	IncludeArchived      bool   `json:"includeArchived,omitempty"`
+	ArchivedOnly         bool   `json:"archivedOnly,omitempty"`
+	ExcludeSilent        bool   `json:"excludeSilent,omitempty"`
+	OmitCompactedSummary bool   `json:"omitCompactedSummary,omitempty"`
+	Q                    string `json:"q,omitempty"`
+	Limit                int    `json:"limit,omitempty"`
 }
 
 type BulkArchiveConversationsInput struct {

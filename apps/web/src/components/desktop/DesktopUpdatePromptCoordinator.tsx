@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -34,6 +34,7 @@ function closeActiveToast(activeToastRef: { current: ActiveUpdateToast | null })
 
 export function DesktopUpdatePromptCoordinator() {
   const gt = useGT();
+  const locale = useLocale();
   const state = useDesktopUpdateState();
   const threads = useVisibleThreadShells(true);
   const [localInstallingVersion, setLocalInstallingVersion] = useState<string | null>(null);
@@ -224,7 +225,7 @@ export function DesktopUpdatePromptCoordinator() {
       writeUpdatePromptSnooze(rawTarget.version);
 
       const bridge = window.desktopBridge;
-      const releaseUrl = getDesktopUpdateReleaseUrl(rawTarget.version);
+      const releaseUrl = getDesktopUpdateReleaseUrl(rawTarget.version, locale);
       const releaseLink =
         bridge && releaseUrl ? <ReleaseNotesLink releaseUrl={releaseUrl} shell={bridge} /> : null;
 

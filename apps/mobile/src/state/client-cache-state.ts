@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
 import * as MobileDatabase from "../persistence/mobile-database";
+import { notifyBotvisWorkspaceCacheCleared } from "../features/botvis/workspaceDatabaseCache";
 import { projectFaviconDatabaseCache } from "../lib/projectFaviconDatabaseCache";
 import * as Runtime from "../lib/runtime";
 
@@ -72,11 +73,18 @@ export const clientCacheSummaryAtom = clientCacheRuntime
 
 export const clearClientCacheAtom = clientCacheRuntime
   .fn((scope: ClientCacheClearScope, get) =>
-    Effect.promise(() =>
-      scope.type === "all"
-        ? projectFaviconDatabaseCache.clearAll()
-        : projectFaviconDatabaseCache.clearEnvironment(scope.environmentId),
-    ).pipe(
+    Effect.sync(() => {
+      notifyBotvisWorkspaceCacheCleared(
+        scope.type === "environment" ? scope.environmentId : undefined,
+      );
+    }).pipe(
+      Effect.andThen(
+        Effect.promise(() =>
+          scope.type === "all"
+            ? projectFaviconDatabaseCache.clearAll()
+            : projectFaviconDatabaseCache.clearEnvironment(scope.environmentId),
+        ),
+      ),
       Effect.andThen(MobileDatabase.MobileDatabase),
       Effect.flatMap((database) =>
         scope.type === "all"

@@ -245,12 +245,21 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 		clauses = append(clauses, "(LOWER(title) LIKE ? OR LOWER(COALESCE(compacted_summary, '')) LIKE ?)")
 		args = append(args, like, like)
 	}
-	q := "SELECT id, bot_id, title, scope, project_id, archived_at, compacted_at, compacted_summary, created_at, updated_at FROM conversations"
+	selectCols := "id, bot_id, title, scope, project_id, archived_at, compacted_at, compacted_summary, created_at, updated_at"
+	if filter.OmitCompactedSummary {
+		selectCols = "id, bot_id, title, scope, project_id, archived_at, compacted_at, NULL AS compacted_summary, created_at, updated_at"
+	}
+	q := "SELECT " + selectCols + " FROM conversations"
 	if len(clauses) > 0 {
 		q += " WHERE " + strings.Join(clauses, " AND ")
 	}
 	q += " ORDER BY updated_at DESC"
-	if filter.Limit > 0 {
+
+	var silentSet map[string]struct{}
+	if filter.ExcludeSilent {
+		silentSet, _ = s.loadSilentScheduleConversationIDs(ctx)
+	}
+	if filter.Limit > 0 && len(silentSet) == 0 {
 		q += fmt.Sprintf(" LIMIT %d", filter.Limit)
 	}
 
@@ -267,16 +276,27 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 		if err != nil {
 			return nil, fmt.Errorf("scan conversation: %w", err)
 		}
+		if filter.ExcludeSilent && len(silentSet) > 0 {
+			if _, isSilent := silentSet[c.ID]; isSilent {
+				continue
+			}
+		}
 		if strings.HasPrefix(c.ID, "conv_sched_") {
 			hasSchedConv = true
 		}
 		out = append(out, c)
+		if filter.Limit > 0 && len(out) >= filter.Limit {
+			break
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if hasSchedConv {
-		if silentSet, sErr := s.loadSilentScheduleConversationIDs(ctx); sErr == nil && len(silentSet) > 0 {
+	if hasSchedConv && !filter.ExcludeSilent {
+		if silentSet == nil {
+			silentSet, _ = s.loadSilentScheduleConversationIDs(ctx)
+		}
+		if len(silentSet) > 0 {
 			for i := range out {
 				if _, ok := silentSet[out[i].ID]; ok {
 					out[i].Silent = true

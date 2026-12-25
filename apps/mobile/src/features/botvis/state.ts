@@ -75,6 +75,15 @@ import type {
   Schedule,
   ScheduleOccurrence,
 } from "./types";
+import {
+  loadPersistedBotManagedProjects,
+  loadPersistedBotvisProjects,
+  loadPersistedBotvisWorkspaceCore,
+  registerBotvisWorkspaceCacheClearListener,
+  savePersistedBotManagedProjects,
+  savePersistedBotvisProjects,
+  savePersistedBotvisWorkspaceCore,
+} from "./workspaceDatabaseCache";
 
 let refreshVersion = 0;
 const refreshListeners = new Set<() => void>();
@@ -675,6 +684,7 @@ export function usePrimaryBotvisEnvironment(): PrimaryBotvisEnvironment {
 export interface BotvisWorkspaceSnapshot {
   readonly bots: BotRosterItem[];
   readonly conversations: Conversation[];
+  readonly silentConversationIds: readonly string[];
   readonly projects: ProjectInstance[];
   readonly schedules: Schedule[];
   readonly occurrences: readonly ScheduleOccurrence[];
@@ -698,6 +708,7 @@ interface WorkspaceSnapshotData {
   readonly environmentId: EnvironmentId | null;
   readonly bots: BotRosterItem[];
   readonly conversations: Conversation[];
+  readonly silentConversationIds: readonly string[];
   readonly projects: ProjectInstance[];
   readonly schedules: Schedule[];
   readonly occurrences: readonly ScheduleOccurrence[];
@@ -707,6 +718,7 @@ const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
   environmentId: null,
   bots: [],
   conversations: [],
+  silentConversationIds: [],
   projects: [],
   schedules: [],
   occurrences: [],
@@ -837,9 +849,14 @@ async function syncMissingWorkspaceProjectsOnce(
   }
 }
 
-const BOTVIS_SILENT_POLL_INTERVAL_MS = 15_000;
-const BOTVIS_RUNNING_POLL_INTERVAL_MS = 3_000;
-const BOTVIS_SHELL_SYNC_THROTTLE_MS = 350;
+const BOTVIS_SILENT_POLL_INTERVAL_MS = 60_000;
+const BOTVIS_RUNNING_POLL_INTERVAL_MS = 15_000;
+const BOTVIS_SHELL_SYNC_THROTTLE_MS = 2_000;
+const BOTVIS_SCHEDULES_REFRESH_MS = 120_000;
+const BOTVIS_OCCURRENCES_IDLE_FALLBACK_MS = 5 * 60_000;
+const BOTVIS_SIDEBAR_PREFS_REFRESH_MS = 300_000;
+const BOTVIS_FOREGROUND_RESUME_MIN_AGE_MS = 15_000;
+export const BOTVIS_PROJECTS_CACHE_TTL_MS = 5 * 60_000;
 
 interface SharedEnvSnapshotEntry {
   data: WorkspaceSnapshotData;
@@ -851,6 +868,8 @@ interface SharedEnvSnapshotEntry {
   earlierOccurrencesError: string | null;
   earlierInFlight: Promise<void> | null;
   settledVersion: number;
+  hydratedFromDisk: boolean;
+  diskHydrationStarted: boolean;
   error: string | null;
   isManualRefreshing: boolean;
   inFlight: Promise<void> | null;
@@ -865,30 +884,92 @@ interface SharedEnvSnapshotEntry {
   shellSyncTimer: ReturnType<typeof setTimeout> | null;
   lastShellSignature: string | null;
   lastSuccessFetchAt: number;
+  lastSchedulesFetchAt: number;
+  lastSidebarPrefsFetchAt: number;
   lastOccurrencesFetchAt: number;
+  projectsLoaded: boolean;
+  isLoadingProjects: boolean;
+  projectsInFlight: Promise<void> | null;
+  lastProjectsFetchAt: number;
   snapshotObj: {
     readonly data: WorkspaceSnapshotData;
     readonly settledVersion: number;
+    readonly hydratedFromDisk: boolean;
     readonly error: string | null;
     readonly isManualRefreshing: boolean;
     readonly earlierLoadedDayKey: string | null;
     readonly isLoadingEarlierOccurrences: boolean;
     readonly earlierOccurrencesError: string | null;
+    readonly projectsLoaded: boolean;
+    readonly isLoadingProjects: boolean;
   };
 }
 
 const EMPTY_SHARED_ENV_SNAPSHOT_VIEW = {
   data: EMPTY_SNAPSHOT_DATA,
   settledVersion: -1,
+  hydratedFromDisk: false,
   error: null as string | null,
   isManualRefreshing: false,
   earlierLoadedDayKey: null as string | null,
   isLoadingEarlierOccurrences: false,
   earlierOccurrencesError: null as string | null,
+  projectsLoaded: false,
+  isLoadingProjects: false,
 };
 
 const sharedEnvSnapshots = new Map<EnvironmentId, SharedEnvSnapshotEntry>();
 const sharedEnvSnapshotListeners = new Set<() => void>();
+
+registerBotvisWorkspaceCacheClearListener((environmentId) => {
+  if (environmentId === undefined) {
+    for (const entry of sharedEnvSnapshots.values()) {
+      entry.data = EMPTY_SNAPSHOT_DATA;
+      entry.todayOccurrences = [];
+      entry.earlierOccurrences = [];
+      entry.settledVersion = -1;
+      entry.hydratedFromDisk = false;
+      entry.lastSuccessFetchAt = 0;
+      entry.lastSchedulesFetchAt = 0;
+      entry.lastSidebarPrefsFetchAt = 0;
+      entry.lastOccurrencesFetchAt = 0;
+      entry.projectsLoaded = false;
+      entry.lastProjectsFetchAt = 0;
+      commitSharedEnvSnapshotEntry(entry);
+    }
+    snapshotCacheByEnv.clear();
+    managedProjectsCache.clear();
+    sidebarPreferencesByEnv.clear();
+    notifyManagedProjectsListeners();
+    notifySidebarPreferencesListeners();
+    return;
+  }
+  const entry = sharedEnvSnapshots.get(environmentId);
+  if (entry) {
+    entry.data = EMPTY_SNAPSHOT_DATA;
+    entry.todayOccurrences = [];
+    entry.earlierOccurrences = [];
+    entry.settledVersion = -1;
+    entry.hydratedFromDisk = false;
+    entry.lastSuccessFetchAt = 0;
+    entry.lastSchedulesFetchAt = 0;
+    entry.lastSidebarPrefsFetchAt = 0;
+    entry.lastOccurrencesFetchAt = 0;
+    entry.projectsLoaded = false;
+    entry.lastProjectsFetchAt = 0;
+    commitSharedEnvSnapshotEntry(entry);
+  }
+  snapshotCacheByEnv.delete(environmentId);
+  const envPrefix = `${environmentId}:`;
+  for (const key of managedProjectsCache.keys()) {
+    if (key.startsWith(envPrefix)) {
+      managedProjectsCache.delete(key);
+    }
+  }
+  sidebarPreferencesByEnv.delete(environmentId);
+  notifyManagedProjectsListeners();
+  notifySidebarPreferencesListeners();
+});
 
 function notifySharedEnvSnapshotListeners(): void {
   for (const listener of sharedEnvSnapshotListeners) {
@@ -901,6 +982,67 @@ function subscribeSharedEnvSnapshots(listener: () => void): () => void {
   return () => {
     sharedEnvSnapshotListeners.delete(listener);
   };
+}
+
+function hydrateSharedEnvSnapshotFromDisk(
+  environmentId: EnvironmentId,
+  entry: SharedEnvSnapshotEntry,
+): void {
+  if (entry.diskHydrationStarted || isBotvisDemoEnvironmentId(environmentId)) {
+    return;
+  }
+  entry.diskHydrationStarted = true;
+  void Promise.all([
+    loadPersistedBotvisWorkspaceCore(environmentId),
+    loadPersistedBotvisProjects(environmentId),
+  ]).then(([core, persistedProjects]) => {
+    let changed = false;
+    if (core && entry.lastSuccessFetchAt === 0) {
+      if (core.sidebarPreferences && !sidebarPreferencesByEnv.has(environmentId)) {
+        applyServerSidebarPreferences(
+          environmentId,
+          core.sidebarPreferences,
+          sidebarPreferencesRevByEnv.get(environmentId) ?? 0,
+        );
+      }
+      entry.data = {
+        environmentId,
+        bots: [...core.bots],
+        conversations: [...core.conversations],
+        silentConversationIds: core.silentConversationIds ? [...core.silentConversationIds] : [],
+        projects:
+          entry.data.projects.length > 0
+            ? entry.data.projects
+            : persistedProjects
+              ? [...persistedProjects.projects]
+              : [],
+        schedules: [...core.schedules],
+        occurrences: [...core.occurrences],
+      };
+      entry.todayOccurrences = entry.data.occurrences;
+      entry.hydratedFromDisk = true;
+      publishWorkspaceSnapshotCache(entry.data);
+      changed = true;
+    }
+    if (persistedProjects && !entry.projectsLoaded) {
+      entry.projectsLoaded = true;
+      entry.lastProjectsFetchAt = persistedProjects.savedAt;
+      if (entry.data.projects.length === 0) {
+        entry.data = {
+          ...entry.data,
+          environmentId,
+          projects: [...persistedProjects.projects],
+        };
+        publishWorkspaceSnapshotCache(entry.data);
+        changed = true;
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      commitSharedEnvSnapshotEntry(entry);
+    }
+  });
 }
 
 function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): SharedEnvSnapshotEntry {
@@ -917,6 +1059,8 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
       earlierOccurrencesError: null,
       earlierInFlight: null,
       settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
+      hydratedFromDisk: false,
+      diskHydrationStarted: false,
       error: null,
       isManualRefreshing: false,
       inFlight: null,
@@ -931,18 +1075,28 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
       shellSyncTimer: null,
       lastShellSignature: null,
       lastSuccessFetchAt: 0,
+      lastSchedulesFetchAt: 0,
+      lastSidebarPrefsFetchAt: 0,
       lastOccurrencesFetchAt: 0,
+      projectsLoaded: cached.environmentId === environmentId && cached.projects.length > 0,
+      isLoadingProjects: false,
+      projectsInFlight: null,
+      lastProjectsFetchAt: 0,
       snapshotObj: {
         data: cached,
         settledVersion: cached.environmentId === environmentId ? refreshVersion : -1,
+        hydratedFromDisk: false,
         error: null,
         isManualRefreshing: false,
         earlierLoadedDayKey: null,
         isLoadingEarlierOccurrences: false,
         earlierOccurrencesError: null,
+        projectsLoaded: cached.environmentId === environmentId && cached.projects.length > 0,
+        isLoadingProjects: false,
       },
     };
     sharedEnvSnapshots.set(environmentId, entry);
+    hydrateSharedEnvSnapshotFromDisk(environmentId, entry);
   }
   return entry;
 }
@@ -951,11 +1105,14 @@ function commitSharedEnvSnapshotEntry(entry: SharedEnvSnapshotEntry): void {
   entry.snapshotObj = {
     data: entry.data,
     settledVersion: entry.settledVersion,
+    hydratedFromDisk: entry.hydratedFromDisk,
     error: entry.error,
     isManualRefreshing: entry.isManualRefreshing,
     earlierLoadedDayKey: entry.earlierLoadedDayKey,
     isLoadingEarlierOccurrences: entry.isLoadingEarlierOccurrences,
     earlierOccurrencesError: entry.earlierOccurrencesError,
+    projectsLoaded: entry.projectsLoaded,
+    isLoadingProjects: entry.isLoadingProjects,
   };
   notifySharedEnvSnapshotListeners();
 }
@@ -969,6 +1126,7 @@ function isWorkspaceSnapshotDataEqual(
     left.environmentId !== right.environmentId ||
     left.bots.length !== right.bots.length ||
     left.conversations.length !== right.conversations.length ||
+    left.silentConversationIds.length !== right.silentConversationIds.length ||
     left.projects.length !== right.projects.length ||
     left.schedules.length !== right.schedules.length ||
     left.occurrences.length !== right.occurrences.length
@@ -978,6 +1136,7 @@ function isWorkspaceSnapshotDataEqual(
   return (
     JSON.stringify(left.bots) === JSON.stringify(right.bots) &&
     JSON.stringify(left.conversations) === JSON.stringify(right.conversations) &&
+    JSON.stringify(left.silentConversationIds) === JSON.stringify(right.silentConversationIds) &&
     JSON.stringify(left.projects) === JSON.stringify(right.projects) &&
     JSON.stringify(left.schedules) === JSON.stringify(right.schedules) &&
     JSON.stringify(left.occurrences) === JSON.stringify(right.occurrences)
@@ -1009,34 +1168,69 @@ function runSharedEnvSnapshotFetch(
         entry.pendingSilentRefresh = false;
         const seq = ++entry.requestSeq;
         const prefRev = sidebarPreferencesRevByEnv.get(environmentId) ?? 0;
-        const result = await fetchWorkspaceSnapshotResult(
-          environmentId,
-          entry.candidates,
-          entry.attemptedSyncPaths,
-        );
+        const nowMs = Date.now();
+        const isFreshVersion = entry.settledVersion !== targetVersion;
+        const includeSchedules =
+          manual ||
+          isFreshVersion ||
+          entry.lastSchedulesFetchAt === 0 ||
+          nowMs - entry.lastSchedulesFetchAt >= BOTVIS_SCHEDULES_REFRESH_MS;
+        const includeSidebarPreferences =
+          manual ||
+          isFreshVersion ||
+          entry.lastSidebarPrefsFetchAt === 0 ||
+          nowMs - entry.lastSidebarPrefsFetchAt >= BOTVIS_SIDEBAR_PREFS_REFRESH_MS;
+        const result = await fetchWorkspaceSnapshotResult(environmentId, {
+          includeSchedules,
+          includeSidebarPreferences,
+          conversationLimit: manual || isFreshVersion ? 100 : 80,
+        });
         if (seq === entry.requestSeq) {
           if (result.ok) {
-            entry.lastSuccessFetchAt = Date.now();
-            applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
+            const fetchedAt = Date.now();
+            entry.lastSuccessFetchAt = fetchedAt;
+            if (result.schedules !== null) {
+              entry.lastSchedulesFetchAt = fetchedAt;
+            }
+            if (result.sidebarPreferences !== undefined) {
+              entry.lastSidebarPrefsFetchAt = fetchedAt;
+              applyServerSidebarPreferences(environmentId, result.sidebarPreferences, prefRev);
+            }
+            const nextSchedules = result.schedules ?? entry.data.schedules;
+            const currentTodayKey = getLocalDayKey();
+            const schedulesChanged =
+              nextSchedules.length !== entry.data.schedules.length ||
+              nextSchedules.some((schedule, index) => {
+                const previous = entry.data.schedules[index];
+                return (
+                  schedule.id !== previous?.id ||
+                  schedule.lastRunAt !== previous.lastRunAt ||
+                  schedule.updatedAt !== previous.updatedAt
+                );
+              });
+            const hasActiveOccurrence = entry.data.occurrences.some(
+              (run) => run.status === "running" || run.status === "pending",
+            );
             const refreshOccurrences =
               manual ||
-              entry.settledVersion !== targetVersion ||
-              Date.now() - entry.lastOccurrencesFetchAt >= BOTVIS_SILENT_POLL_INTERVAL_MS ||
-              (Date.now() - entry.lastOccurrencesFetchAt >= BOTVIS_RUNNING_POLL_INTERVAL_MS &&
-                entry.data.occurrences.some(
-                  (run) => run.status === "running" || run.status === "pending",
-                )) ||
-              result.schedules.length !== entry.data.schedules.length ||
-              result.schedules.some((schedule, index) => {
-                const previous = entry.data.schedules[index];
-                return schedule.id !== previous?.id || schedule.lastRunAt !== previous.lastRunAt;
-              });
+              isFreshVersion ||
+              entry.lastOccurrencesFetchAt === 0 ||
+              entry.todayDayKey !== currentTodayKey ||
+              schedulesChanged ||
+              (hasActiveOccurrence &&
+                fetchedAt - entry.lastOccurrencesFetchAt >= BOTVIS_RUNNING_POLL_INTERVAL_MS) ||
+              fetchedAt - entry.lastOccurrencesFetchAt >= BOTVIS_OCCURRENCES_IDLE_FALLBACK_MS;
+            const nextSilentConversationIds =
+              result.silentConversationIds.length > 0 || result.excludedSilent
+                ? result.silentConversationIds
+                : entry.data.silentConversationIds;
             const nextSnapshot: WorkspaceSnapshotData = {
               environmentId,
               bots: result.bots,
               conversations: result.conversations,
-              projects: result.projects,
-              schedules: result.schedules,
+              silentConversationIds: nextSilentConversationIds,
+              projects: entry.data.projects,
+              schedules: nextSchedules,
               occurrences: entry.data.occurrences,
             };
             const snapshotChanged = !isWorkspaceSnapshotDataEqual(entry.data, nextSnapshot);
@@ -1044,6 +1238,16 @@ function runSharedEnvSnapshotFetch(
             if (snapshotChanged) {
               entry.data = nextSnapshot;
               publishWorkspaceSnapshotCache(nextSnapshot);
+              if (!isBotvisDemoEnvironmentId(environmentId)) {
+                savePersistedBotvisWorkspaceCore(environmentId, {
+                  bots: nextSnapshot.bots,
+                  conversations: nextSnapshot.conversations,
+                  silentConversationIds: nextSnapshot.silentConversationIds,
+                  schedules: nextSnapshot.schedules,
+                  occurrences: nextSnapshot.occurrences,
+                  sidebarPreferences: sidebarPreferencesByEnv.get(environmentId) ?? null,
+                });
+              }
             }
             entry.settledVersion = targetVersion;
             entry.error = null;
@@ -1072,8 +1276,8 @@ function runSharedEnvSnapshotFetch(
                   .listAllScheduleOccurrences(environmentId, {
                     since: todayStartIso,
                     includeActive: true,
-                    limit: 200,
-                    fallbackSchedules: result.schedules,
+                    limit: manual ? 200 : 120,
+                    fallbackSchedules: nextSchedules,
                   })
                   .catch(() => null),
                 shouldAlsoRefreshEarlier
@@ -1082,7 +1286,7 @@ function runSharedEnvSnapshotFetch(
                         since: retentionStartIso,
                         until: todayStartIso,
                         limit: 400,
-                        fallbackSchedules: result.schedules,
+                        fallbackSchedules: nextSchedules,
                       })
                       .catch(() => null)
                   : Promise.resolve(null),
@@ -1111,6 +1315,16 @@ function runSharedEnvSnapshotFetch(
                 ) {
                   entry.data = { ...entry.data, occurrences: mergedOccurrences };
                   publishWorkspaceSnapshotCache(entry.data);
+                  if (!isBotvisDemoEnvironmentId(environmentId)) {
+                    savePersistedBotvisWorkspaceCore(environmentId, {
+                      bots: entry.data.bots,
+                      conversations: entry.data.conversations,
+                      silentConversationIds: entry.data.silentConversationIds,
+                      schedules: entry.data.schedules,
+                      occurrences: entry.data.occurrences,
+                      sidebarPreferences: sidebarPreferencesByEnv.get(environmentId) ?? null,
+                    });
+                  }
                   commitSharedEnvSnapshotEntry(entry);
                 }
               }
@@ -1255,8 +1469,10 @@ export function useBotvisWorkspaceSnapshot(
       if (thread.environmentId !== environmentId || !isBotConversationThread(thread)) {
         continue;
       }
+      // Only react to meaningful lifecycle transitions, never per-tool-call updatedAt/itemCount churn
+      // (which otherwise triggers background HTTP storms while a Bot session is streaming).
       parts.push(
-        `${thread.id}:${thread.runtime?.status ?? ""}:${thread.updatedAt ?? ""}:${thread.itemCount}:${thread.visibleItemCount}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.latestRun?.providerStartingLabel ?? ""}:${thread.hasPendingApprovals ? 1 : 0}:${thread.hasPendingUserInput ? 1 : 0}`,
+        `${thread.id}:${thread.runtime?.status ?? ""}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.hasPendingApprovals ? 1 : 0}:${thread.hasPendingUserInput ? 1 : 0}`,
       );
     }
     return parts.join("|");
@@ -1280,11 +1496,12 @@ export function useBotvisWorkspaceSnapshot(
     void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
   }, [environmentId, isEnvConnected, version]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync late-arriving workspace projects once after snapshot loads
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sync late-arriving workspace projects only after projects have been loaded on demand
   useEffect(() => {
     if (
       environmentId === null ||
       !isEnvConnected ||
+      !sharedView.projectsLoaded ||
       sharedView.data.environmentId !== environmentId ||
       candidateWorkspaceProjects.length === 0
     ) {
@@ -1312,7 +1529,13 @@ export function useBotvisWorkspaceSnapshot(
     return () => {
       cancelled = true;
     };
-  }, [candidateWorkspaceProjects, environmentId, isEnvConnected, sharedView.data.environmentId]);
+  }, [
+    candidateWorkspaceProjects,
+    environmentId,
+    isEnvConnected,
+    sharedView.data.environmentId,
+    sharedView.projectsLoaded,
+  ]);
 
   const refresh = useCallback(async () => {
     if (environmentId === null) {
@@ -1377,6 +1600,12 @@ export function useBotvisWorkspaceSnapshot(
 
     if (!entry.unsubscribeAppActive) {
       entry.unsubscribeAppActive = subscribeAppActive(() => {
+        if (
+          entry.lastSuccessFetchAt > 0 &&
+          Date.now() - entry.lastSuccessFetchAt < BOTVIS_FOREGROUND_RESUME_MIN_AGE_MS
+        ) {
+          return;
+        }
         void runSharedEnvSnapshotFetch(environmentId, {
           manual: false,
           targetVersion: refreshVersion,
@@ -1454,7 +1683,10 @@ export function useBotvisWorkspaceSnapshot(
   const activeData =
     sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
   const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
-  const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
+  const hasWarmData =
+    environmentId !== null &&
+    (hasSettledForEnv || (sharedView.hydratedFromDisk && activeData.bots.length > 0));
+  const isLoading = environmentId !== null && isEnvConnected && !hasWarmData;
   const isRefreshing =
     sharedView.isManualRefreshing ||
     (environmentId !== null &&
@@ -1469,6 +1701,7 @@ export function useBotvisWorkspaceSnapshot(
   return {
     bots: activeData.bots,
     conversations: activeData.conversations,
+    silentConversationIds: activeData.silentConversationIds,
     projects: activeData.projects,
     schedules: activeData.schedules,
     occurrences: activeData.occurrences,
@@ -1576,7 +1809,10 @@ export function useBotvisWorkspaceSnapshotView(
   const activeData =
     sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
   const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
-  const isLoading = environmentId !== null && isEnvConnected && !hasSettledForEnv;
+  const hasWarmData =
+    environmentId !== null &&
+    (hasSettledForEnv || (sharedView.hydratedFromDisk && activeData.bots.length > 0));
+  const isLoading = environmentId !== null && isEnvConnected && !hasWarmData;
   const isRefreshing = sharedView.isManualRefreshing;
   const error = hasSettledForEnv ? sharedView.error : null;
   const currentTodayKey = getLocalDayKey();
@@ -1586,6 +1822,7 @@ export function useBotvisWorkspaceSnapshotView(
   return {
     bots: activeData.bots,
     conversations: activeData.conversations,
+    silentConversationIds: activeData.silentConversationIds,
     projects: activeData.projects,
     schedules: activeData.schedules,
     occurrences: activeData.occurrences,
@@ -1609,7 +1846,12 @@ export interface WorkspaceTabStatusBadges {
 
 export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
   const { environmentId } = usePrimaryBotvisEnvironment();
-  const { bots, conversations, occurrences } = useCachedBotvisWorkspaceSnapshot(environmentId);
+  const {
+    bots,
+    conversations,
+    silentConversationIds: rawSilentConversationIds,
+    occurrences,
+  } = useCachedBotvisWorkspaceSnapshot(environmentId);
   const localReadState = useBotvisMobileLocalReadState(environmentId);
   const projects = useProjects();
   const threadShells = useThreadShells();
@@ -1629,9 +1871,10 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
     () =>
       collectSilentScheduleConversationIds({
         conversations,
+        silentConversationIds: rawSilentConversationIds,
         occurrences,
       }),
-    [conversations, occurrences],
+    [conversations, occurrences, rawSilentConversationIds],
   );
   const botCounts = useMemo(
     () =>
@@ -1701,11 +1944,135 @@ function subscribeManagedProjects(listener: () => void): () => void {
   };
 }
 
+export function ensureBotvisProjectsLoaded(
+  environmentId: EnvironmentId,
+  options?: { readonly force?: boolean | undefined; readonly maxAgeMs?: number | undefined },
+): Promise<void> {
+  const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+  if (entry.projectsInFlight) {
+    return entry.projectsInFlight;
+  }
+  const force = options?.force === true;
+  if (!force && entry.projectsLoaded) {
+    const maxAgeMs = options?.maxAgeMs;
+    if (
+      maxAgeMs === undefined ||
+      maxAgeMs <= 0 ||
+      Date.now() - entry.lastProjectsFetchAt < maxAgeMs
+    ) {
+      return Promise.resolve();
+    }
+  }
+
+  entry.isLoadingProjects = true;
+  commitSharedEnvSnapshotEntry(entry);
+
+  const promise = (async () => {
+    try {
+      const rawProjects = await botvisMobileApi.listProjects(environmentId);
+      const syncedProjects = await syncMissingWorkspaceProjectsOnce(
+        environmentId,
+        rawProjects,
+        entry.candidates,
+        entry.attemptedSyncPaths,
+      );
+      const nextProjects = (syncedProjects ?? rawProjects).filter(
+        (proj) => !isInternalBotvisChatProject(proj),
+      );
+      const projectsChanged =
+        entry.data.projects.length !== nextProjects.length ||
+        JSON.stringify(entry.data.projects) !== JSON.stringify(nextProjects);
+      entry.projectsLoaded = true;
+      entry.lastProjectsFetchAt = Date.now();
+      if (projectsChanged || entry.data.environmentId !== environmentId) {
+        entry.data = {
+          ...entry.data,
+          environmentId,
+          projects: nextProjects,
+        };
+        publishWorkspaceSnapshotCache(entry.data);
+      }
+      if (!isBotvisDemoEnvironmentId(environmentId)) {
+        savePersistedBotvisProjects(environmentId, nextProjects);
+      }
+    } catch {
+      // Keep any previously loaded projects on transient network errors.
+    } finally {
+      entry.isLoadingProjects = false;
+      entry.projectsInFlight = null;
+      commitSharedEnvSnapshotEntry(entry);
+    }
+  })();
+
+  entry.projectsInFlight = promise;
+  return promise;
+}
+
+export function useEnsureBotvisProjects(
+  environmentId: EnvironmentId | null,
+  enabled: boolean,
+  options?: { readonly maxAgeMs?: number | undefined },
+): {
+  readonly isLoading: boolean;
+  readonly hasLoaded: boolean;
+  readonly refresh: () => Promise<void>;
+} {
+  const maxAgeMs = options?.maxAgeMs;
+  const environments = useWorkspaceEnvironments();
+  const envEntry = useMemo(
+    () =>
+      environmentId === null
+        ? null
+        : (environments.find((item) => item.environmentId === environmentId) ?? null),
+    [environmentId, environments],
+  );
+  const isEnvConnected =
+    isBotvisDemoEnvironmentId(environmentId) ||
+    envEntry === null ||
+    envEntry.connectionState === "connected";
+
+  const getSharedView = useCallback(
+    () =>
+      environmentId !== null
+        ? getOrCreateSharedEnvSnapshotEntry(environmentId).snapshotObj
+        : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
+    [environmentId],
+  );
+  const sharedView = useSyncExternalStore(
+    subscribeSharedEnvSnapshots,
+    getSharedView,
+    getSharedView,
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch the full Botvis project catalog only when the user opens a project-list surface
+  useEffect(() => {
+    if (!enabled || environmentId === null || !isEnvConnected) {
+      return;
+    }
+    void ensureBotvisProjectsLoaded(environmentId, { maxAgeMs });
+  }, [enabled, environmentId, isEnvConnected, maxAgeMs]);
+
+  const refresh = useCallback(async () => {
+    if (environmentId === null || !isEnvConnected) {
+      return;
+    }
+    await ensureBotvisProjectsLoaded(environmentId, { force: true });
+  }, [environmentId, isEnvConnected]);
+
+  return {
+    isLoading: environmentId !== null && sharedView.isLoadingProjects,
+    hasLoaded: environmentId !== null && sharedView.projectsLoaded,
+    refresh,
+  };
+}
+
 export function useBotManagedProjects(
   environmentId: EnvironmentId | null,
   bot: BotRosterItem | null,
   fallbackProjects: ReadonlyArray<ProjectInstance>,
+  options?: { readonly enabled?: boolean | undefined },
 ): { readonly projects: ProjectInstance[]; readonly isLoading: boolean } {
+  const enabled = options?.enabled ?? true;
   const version = useBotvisRefreshVersion();
   const botId = bot?.id ?? null;
   const targetKey = environmentId !== null && botId !== null ? `${environmentId}:${botId}` : null;
@@ -1716,9 +2083,9 @@ export function useBotManagedProjects(
   );
   const loadedState = useSyncExternalStore(subscribeManagedProjects, getCached, getCached);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deduplicate bot-scoped project fetches across mounted composer hooks
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hydrate cached bot-scoped projects from SQLite and refresh over network when enabled
   useEffect(() => {
-    if (environmentId === null || botId === null || targetKey === null) {
+    if (!enabled || environmentId === null || botId === null || targetKey === null) {
       return;
     }
     const existing = managedProjectsCache.get(targetKey);
@@ -1729,20 +2096,37 @@ export function useBotManagedProjects(
     if (managedProjectsInFlight.has(flightKey)) {
       return;
     }
+    if (!existing && !isBotvisDemoEnvironmentId(environmentId)) {
+      void loadPersistedBotManagedProjects(environmentId, botId).then((persisted) => {
+        if (!persisted || managedProjectsCache.has(targetKey)) {
+          return;
+        }
+        managedProjectsCache.set(targetKey, {
+          version: -1,
+          projects: [...persisted.projects],
+        });
+        notifyManagedProjectsListeners();
+      });
+    }
     const promise = botvisMobileApi
       .listBotProjects(environmentId, botId)
       .then((res) => res.projects.filter((proj) => !isInternalBotvisChatProject(proj)))
       .catch(() => null)
       .then((projects) => {
-        managedProjectsCache.set(targetKey, { version, projects });
-        notifyManagedProjectsListeners();
+        if (projects !== null) {
+          managedProjectsCache.set(targetKey, { version, projects });
+          if (!isBotvisDemoEnvironmentId(environmentId)) {
+            savePersistedBotManagedProjects(environmentId, botId, projects);
+          }
+          notifyManagedProjectsListeners();
+        }
         return projects;
       })
       .finally(() => {
         managedProjectsInFlight.delete(flightKey);
       });
     managedProjectsInFlight.set(flightKey, promise);
-  }, [botId, environmentId, targetKey, version]);
+  }, [botId, enabled, environmentId, targetKey, version]);
 
   const fallback = useMemo(() => {
     if (bot === null) {
@@ -1751,7 +2135,7 @@ export function useBotManagedProjects(
     return fallbackProjects.filter((project) => matchesBotProjectScopeFallback(project, bot));
   }, [bot, fallbackProjects]);
 
-  const isLoading = targetKey !== null && loadedState === null;
+  const isLoading = enabled && targetKey !== null && loadedState === null;
   const projects =
     targetKey !== null && loadedState !== null && loadedState.projects !== null
       ? loadedState.projects
@@ -2019,41 +2403,45 @@ export interface OpenBotConversationController {
 
 async function fetchWorkspaceSnapshotResult(
   environmentId: EnvironmentId,
-  candidateProjects: ReadonlyArray<WorkspaceProjectSyncCandidate>,
-  attemptedSyncPaths: Map<string, Set<string>>,
+  options?: {
+    readonly includeSchedules?: boolean | undefined;
+    readonly includeSidebarPreferences?: boolean | undefined;
+    readonly conversationLimit?: number | undefined;
+  },
 ): Promise<
   | {
       readonly ok: true;
       readonly bots: BotRosterItem[];
       readonly conversations: Conversation[];
-      readonly projects: ProjectInstance[];
-      readonly schedules: Schedule[];
-      readonly sidebarPreferences: BotSidebarPreferences | null;
+      readonly silentConversationIds: ReadonlyArray<string>;
+      readonly excludedSilent: boolean;
+      readonly schedules: Schedule[] | null;
+      readonly sidebarPreferences: BotSidebarPreferences | null | undefined;
     }
   | { readonly ok: false; readonly error: string }
 > {
+  const includeSchedules = options?.includeSchedules ?? true;
+  const includeSidebarPreferences = options?.includeSidebarPreferences ?? true;
+  const conversationLimit = options?.conversationLimit ?? 100;
   try {
-    const [bots, conversations, rawProjects, schedules, sidebarPreferences] = await Promise.all([
+    const [bots, convResult, schedules, sidebarPreferences] = await Promise.all([
       botvisMobileApi.listBots(environmentId),
-      botvisMobileApi.listConversations(environmentId, { limit: 300 }),
-      botvisMobileApi.listProjects(environmentId),
-      botvisMobileApi.listSchedules(environmentId),
-      botvisMobileApi.getBotSidebarPreferences(environmentId),
+      botvisMobileApi.listConversationsWithMeta(environmentId, {
+        limit: conversationLimit,
+        excludeSilent: true,
+        summary: true,
+      }),
+      includeSchedules ? botvisMobileApi.listSchedules(environmentId) : Promise.resolve(null),
+      includeSidebarPreferences
+        ? botvisMobileApi.getBotSidebarPreferences(environmentId)
+        : Promise.resolve(undefined),
     ]);
-    const syncedProjects = await syncMissingWorkspaceProjectsOnce(
-      environmentId,
-      rawProjects,
-      candidateProjects,
-      attemptedSyncPaths,
-    );
-    const nextProjects = (syncedProjects ?? rawProjects).filter(
-      (proj) => !isInternalBotvisChatProject(proj),
-    );
     return {
       ok: true,
       bots,
-      conversations: sortConversationsNewestFirst(conversations),
-      projects: nextProjects,
+      conversations: sortConversationsNewestFirst(convResult.conversations),
+      silentConversationIds: convResult.silentConversationIds,
+      excludedSilent: true,
       schedules,
       sidebarPreferences,
     };
@@ -2125,6 +2513,7 @@ async function performOpenLatestOrCreateBotConversation(
     : [];
   const cachedSilentConversationIds = collectSilentScheduleConversationIds({
     conversations: cachedBotConversations,
+    silentConversationIds: cachedSnapshot?.silentConversationIds,
     occurrences: cachedSnapshot?.occurrences,
   });
   const cachedSelection = selectPreferredBotConversation({
@@ -2142,17 +2531,23 @@ async function performOpenLatestOrCreateBotConversation(
     conversation = cachedSelection.conversation;
     threadId = cachedSelection.cachedThread.id;
   } else {
-    const existing = await botvisMobileApi.listConversations(environmentId, {
+    const existingRes = await botvisMobileApi.listConversationsWithMeta(environmentId, {
       botId: bot.id,
       limit: 50,
+      excludeSilent: true,
+      summary: true,
     });
     const existingSilentConversationIds = collectSilentScheduleConversationIds({
-      conversations: existing,
+      conversations: existingRes.conversations,
+      silentConversationIds:
+        existingRes.silentConversationIds.length > 0
+          ? existingRes.silentConversationIds
+          : cachedSnapshot?.silentConversationIds,
       occurrences: cachedSnapshot?.occurrences,
     });
     const preferred = selectPreferredBotConversation({
       environmentId,
-      conversations: existing,
+      conversations: existingRes.conversations,
       threads,
       silentConversationIds: existingSilentConversationIds,
     });
@@ -2281,6 +2676,7 @@ export function useOpenBotConversation(): OpenBotConversationController {
         : [];
       const cachedSilentConversationIds = collectSilentScheduleConversationIds({
         conversations: cachedBotConversations,
+        silentConversationIds: cachedSnapshot?.silentConversationIds,
         occurrences: cachedSnapshot?.occurrences,
       });
       const cachedSelection = selectPreferredBotConversation({

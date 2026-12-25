@@ -383,3 +383,47 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
     }),
   ).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("purges live orchestration_events and receipts only for deleted threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const deletedId = ThreadId.make("thread:purge-deleted");
+    const activeId = ThreadId.make("thread:purge-active");
+
+    yield* sink.write({
+      events: [
+        { ...threadCreated(makeThread(deletedId, now), now), id: EventId.make("event:purge:del") },
+        { ...threadCreated(makeThread(activeId, now), now), id: EventId.make("event:purge:act") },
+      ],
+    });
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET deleted_at = ${DateTime.formatIso(now)}
+      WHERE thread_id = ${deletedId}
+    `;
+    yield* sql`
+      INSERT INTO orchestration_command_receipts
+        (command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error, command_type)
+      VALUES
+        ('cmd:purge:del', 'thread', ${deletedId}, ${DateTime.formatIso(now)}, 1, 'accepted', NULL, 'thread.turn.start'),
+        ('cmd:purge:act', 'thread', ${activeId}, ${DateTime.formatIso(now)}, 2, 'accepted', NULL, 'thread.turn.start')
+    `;
+
+    assert.isDefined(maintenance.purgeThreadPayloads);
+    const result = yield* maintenance.purgeThreadPayloads([deletedId, activeId]);
+    assert.equal(result.purgedThreadCount, 1);
+
+    const remainingEvents = yield* sql<{ readonly stream_id: string }>`
+      SELECT stream_id FROM orchestration_events WHERE aggregate_kind = 'thread' ORDER BY stream_id
+    `;
+    assert.deepEqual(remainingEvents, [{ stream_id: activeId }]);
+
+    const remainingReceipts = yield* sql<{ readonly aggregate_id: string }>`
+      SELECT aggregate_id FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' ORDER BY aggregate_id
+    `;
+    assert.deepEqual(remainingReceipts, [{ aggregate_id: activeId }]);
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -610,7 +610,17 @@ export class LocalAssetHubStore {
 
     this.db = new NodeSqlite.DatabaseSync(this.dbPath);
     this.db.exec("PRAGMA busy_timeout = 5000;");
+    const pageCountRow = this.db.prepare("PRAGMA page_count;").get() as
+      | { page_count?: number }
+      | undefined;
+    if ((pageCountRow?.page_count ?? 0) === 0) {
+      this.db.exec("PRAGMA auto_vacuum = INCREMENTAL;");
+    }
     this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.db.exec("PRAGMA temp_store = MEMORY;");
+    this.db.exec("PRAGMA cache_size = -8192;");
+    this.db.exec("PRAGMA journal_size_limit = 33554432;");
     this.db.exec("PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
 

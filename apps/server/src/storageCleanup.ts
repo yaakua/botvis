@@ -43,6 +43,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
 import * as ServerConfig from "./config.ts";
+import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -1943,6 +1944,15 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+    }
+    const sweptPending = sweepStalePendingAttachments({
+      attachmentsDir: config.attachmentsDir,
+      nowMs: now,
+    });
+    if (sweptPending.deleted > 0) {
+      yield* Effect.logInfo("storage cleanup removed expired pending attachments", {
+        deleted: sweptPending.deleted,
+      });
     }
     const counts = { removed: 0, kept: 0, failed: 0 };
     let bytesFreed = 0;

@@ -431,6 +431,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               yield* sql`DELETE FROM orchestration_v2_turn_item_positions WHERE thread_id IN ${sql.in(eligible)}`;
               yield* sql`DELETE FROM orchestration_v2_events WHERE thread_id IN ${sql.in(eligible)}`;
               yield* sql`DELETE FROM orchestration_v2_command_receipts WHERE thread_id IN ${sql.in(eligible)}`;
+              yield* sql`
+                DELETE FROM orchestration_events
+                WHERE aggregate_kind = 'thread' AND stream_id IN ${sql.in(eligible)}
+              `;
+              yield* sql`
+                DELETE FROM orchestration_command_receipts
+                WHERE aggregate_kind = 'thread' AND aggregate_id IN ${sql.in(eligible)}
+              `;
             }),
           );
           purgedThreadCount += eligible.length;

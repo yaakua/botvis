@@ -207,8 +207,13 @@ export class ArtifactStore {
           JSON.stringify(record.metadata ?? {}),
           record.createdAt,
         );
+      return;
     }
 
+    await this.persistIndexFile(index);
+  }
+
+  private async persistIndexFile(index: Map<string, ArtifactRecord>): Promise<void> {
     await fs.mkdir(this.baseDir, { recursive: true });
     const temp = `${this.indexPath}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(temp, JSON.stringify([...index.values()], null, 2), "utf8");
@@ -240,6 +245,16 @@ export class ArtifactStore {
     let totalBytes = 0;
     for (const existing of index.values()) {
       if (existing.id !== artifactId) totalBytes += existing.byteSize;
+    }
+    if (totalBytes + buffer.byteLength > this.maxTotalBytes) {
+      await this.prune({
+        maxAgeDays: Number.POSITIVE_INFINITY,
+        maxTotalBytes: Math.max(0, this.maxTotalBytes - buffer.byteLength),
+      });
+      totalBytes = 0;
+      for (const existing of index.values()) {
+        if (existing.id !== artifactId) totalBytes += existing.byteSize;
+      }
     }
     if (totalBytes + buffer.byteLength > this.maxTotalBytes) {
       throw new Error(
@@ -364,6 +379,58 @@ export class ArtifactStore {
     return buf ? buf.toString("utf8") : null;
   }
 
+  async prune(options?: {
+    readonly maxAgeDays?: number | undefined;
+    readonly maxTotalBytes?: number | undefined;
+    readonly nowMs?: number | undefined;
+    readonly preserveKinds?: ReadonlyArray<ArtifactKind> | undefined;
+  }): Promise<{ readonly deletedCount: number; readonly reclaimedBytes: number }> {
+    const maxAgeDays = options?.maxAgeDays ?? 30;
+    const maxTotalBytes = options?.maxTotalBytes ?? Math.floor(this.maxTotalBytes * 0.8);
+    const nowMs = options?.nowMs ?? Date.now();
+    const preserveSet = new Set<ArtifactKind>(options?.preserveKinds ?? ["logo_thumbnail"]);
+    const cutoffMs =
+      Number.isFinite(maxAgeDays) && maxAgeDays > 0 ? nowMs - maxAgeDays * 86_400_000 : null;
+
+    const index = await this.ensureIndex();
+    const ordered = [...index.values()].sort(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+    let totalBytes = 0;
+    for (const rec of ordered) totalBytes += rec.byteSize;
+
+    let deletedCount = 0;
+    let reclaimedBytes = 0;
+    const dbOpen = Boolean(this.db && this.db.isOpen());
+
+    for (const rec of ordered) {
+      if (preserveSet.has(rec.kind)) continue;
+      const createdMs = Date.parse(rec.createdAt);
+      const expired = cutoffMs !== null && Number.isFinite(createdMs) && createdMs < cutoffMs;
+      const overBudget = totalBytes > maxTotalBytes;
+      if (!expired && !overBudget) continue;
+
+      const fullPath = this.resolveSafePath(rec.relativePath);
+      try {
+        await fs.unlink(fullPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") continue;
+      }
+      index.delete(rec.id);
+      if (dbOpen && this.db) {
+        this.db.handle.prepare("DELETE FROM artifacts WHERE id = ?").run(rec.id);
+      }
+      totalBytes = Math.max(0, totalBytes - rec.byteSize);
+      deletedCount += 1;
+      reclaimedBytes += rec.byteSize;
+    }
+
+    if (deletedCount > 0 && !dbOpen) {
+      await this.persistIndexFile(index);
+    }
+    return { deletedCount, reclaimedBytes };
+  }
+
   async delete(artifactId: string): Promise<boolean> {
     validateArtifactId(artifactId);
     const index = await this.ensureIndex();
@@ -378,11 +445,9 @@ export class ArtifactStore {
     index.delete(artifactId);
     if (this.db && this.db.isOpen()) {
       this.db.handle.prepare("DELETE FROM artifacts WHERE id = ?").run(artifactId);
+      return true;
     }
-    await fs.mkdir(this.baseDir, { recursive: true });
-    const temp = `${this.indexPath}.${process.pid}.${Date.now()}.tmp`;
-    await fs.writeFile(temp, JSON.stringify([...index.values()], null, 2), "utf8");
-    await fs.rename(temp, this.indexPath);
+    await this.persistIndexFile(index);
     return true;
   }
 

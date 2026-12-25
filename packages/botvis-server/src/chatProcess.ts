@@ -13,12 +13,7 @@ export type BotChatProcessStepType =
   | "notice"
   | "error";
 
-export type BotChatProcessStepStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled";
+export type BotChatProcessStepStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
 export interface BotChatProcessStep {
   readonly id: string;
@@ -42,8 +37,9 @@ export interface BotChatProcessSummary {
 }
 
 const MAX_TITLE_CHARS = 140;
-const MAX_REASONING_DETAIL_CHARS = 8_000;
-const MAX_TOOL_DETAIL_CHARS = 4_000;
+const MAX_REASONING_DETAIL_CHARS = 2_000;
+const MAX_TOOL_DETAIL_CHARS = 1_500;
+const MAX_PERSISTED_PROCESS_STEPS = 80;
 
 function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -232,14 +228,18 @@ export function turnItemToProcessStep(item: OrchestrationV2TurnItem): BotChatPro
     }
 
     case "file_search": {
-      const title = explicitTitle || (item.pattern?.trim() ? truncateText(item.pattern.trim(), MAX_TITLE_CHARS) : "File search");
+      const title =
+        explicitTitle ||
+        (item.pattern?.trim() ? truncateText(item.pattern.trim(), MAX_TITLE_CHARS) : "File search");
       const results = item.results ?? [];
       const detail =
         results.length > 0
           ? truncateText(
               results
                 .slice(0, 30)
-                .map((r) => (typeof r === "string" ? r : "path" in r ? String(r.path) : JSON.stringify(r)))
+                .map((r) =>
+                  typeof r === "string" ? r : "path" in r ? String(r.path) : JSON.stringify(r),
+                )
                 .join("\n"),
               MAX_TOOL_DETAIL_CHARS,
             )
@@ -260,7 +260,8 @@ export function turnItemToProcessStep(item: OrchestrationV2TurnItem): BotChatPro
     case "web_search": {
       const patternLabel = item.patterns?.filter(Boolean).join(", ");
       const title =
-        explicitTitle || (patternLabel ? truncateText(patternLabel, MAX_TITLE_CHARS) : "Web search");
+        explicitTitle ||
+        (patternLabel ? truncateText(patternLabel, MAX_TITLE_CHARS) : "Web search");
       const results = item.results ?? [];
       const detail =
         results.length > 0
@@ -474,7 +475,8 @@ export class BotChatProcessTracker {
       return { changed: false, structural: false };
     }
 
-    const structural = !existing || existing.status !== merged.status || existing.type !== merged.type;
+    const structural =
+      !existing || existing.status !== merged.status || existing.type !== merged.type;
     this.steps.set(merged.id, merged);
     return { changed: true, structural };
   }
@@ -522,9 +524,39 @@ export class BotChatProcessTracker {
   }
 
   private sortedSteps(): ReadonlyArray<BotChatProcessStep> {
-    return [...this.steps.values()].sort((a, b) => {
+    const ordered = [...this.steps.values()].sort((a, b) => {
       if (a.ordinal !== b.ordinal) return a.ordinal - b.ordinal;
       return (this.insertionOrder.get(a.id) ?? 0) - (this.insertionOrder.get(b.id) ?? 0);
     });
+    return this.capProcessSteps(ordered);
+  }
+
+  private capProcessSteps(
+    ordered: ReadonlyArray<BotChatProcessStep>,
+  ): ReadonlyArray<BotChatProcessStep> {
+    if (ordered.length <= MAX_PERSISTED_PROCESS_STEPS) return ordered;
+    const pinned = new Set<string>();
+    for (const step of ordered) {
+      if (
+        step.type === "file_change" ||
+        step.status === "running" ||
+        step.status === "pending" ||
+        step.status === "failed"
+      ) {
+        pinned.add(step.id);
+      }
+    }
+    const remainingBudget = Math.max(0, MAX_PERSISTED_PROCESS_STEPS - pinned.size);
+    const keepIds = new Set<string>(pinned);
+    if (remainingBudget > 0) {
+      let added = 0;
+      for (let i = ordered.length - 1; i >= 0 && added < remainingBudget; i -= 1) {
+        const step = ordered[i];
+        if (!step || keepIds.has(step.id)) continue;
+        keepIds.add(step.id);
+        added += 1;
+      }
+    }
+    return ordered.filter((step) => keepIds.has(step.id));
   }
 }

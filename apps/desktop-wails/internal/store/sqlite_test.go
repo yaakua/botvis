@@ -684,3 +684,113 @@ func TestDefaultBotDeleteDoesNotResurrectAcrossRestart(t *testing.T) {
 		t.Fatalf("expected 0 bots after restart (no resurrection), got %d err=%v", count, err)
 	}
 }
+
+func TestFreshDBIncrementalAutoVacuumAndPreUpgradeRotation(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t, true)
+	var autoVacuum int
+	if err := s.DB().QueryRowContext(ctx, "PRAGMA auto_vacuum;").Scan(&autoVacuum); err != nil {
+		t.Fatalf("read auto_vacuum: %v", err)
+	}
+	if autoVacuum != 2 {
+		t.Fatalf("expected fresh DB auto_vacuum=2 (INCREMENTAL), got %d", autoVacuum)
+	}
+
+	backupsDir := t.TempDir()
+	stale := []string{
+		"pre-upgrade-v0-to-v1-20260101T000000Z",
+		"pre-upgrade-v0-to-v1-20260102T000000Z",
+		"pre-upgrade-v0-to-v1-20260103T000000Z",
+	}
+	for i, name := range stale {
+		dir := filepath.Join(backupsDir, name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		ts := time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC)
+		_ = os.Chtimes(dir, ts, ts)
+	}
+	if err := createPreUpgradeBackup(s.DBPath(), "", backupsDir, "v1", "v2"); err != nil {
+		t.Fatalf("createPreUpgradeBackup: %v", err)
+	}
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	var kept []string
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "pre-upgrade-") {
+			kept = append(kept, entry.Name())
+		}
+	}
+	if len(kept) != 3 {
+		t.Fatalf("expected 3 newest pre-upgrade backups, got %d: %v", len(kept), kept)
+	}
+	for _, name := range kept {
+		if name == stale[0] {
+			t.Fatalf("expected oldest backup %q to be rotated out, kept=%v", stale[0], kept)
+		}
+	}
+}
+
+func TestArtifactStorePruneAndAutoEvict(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "botvis-control-plane.db")
+	artDir := filepath.Join(tmp, "artifacts")
+	s, err := Open(ctx, Options{
+		DBPath:                dbPath,
+		ArtifactsDir:          artDir,
+		SkipSeed:              true,
+		MaxArtifactBytes:      500,
+		MaxTotalArtifactBytes: 400,
+	})
+	if err != nil {
+		t.Fatalf("Open test store failed: %v", err)
+	}
+	defer s.Close()
+
+	art := s.Artifacts()
+	logo, err := art.Put(ctx, PutArtifactInput{ID: "logo_keep", Kind: "logo_thumbnail", Content: bytes.Repeat([]byte{1}, 100)})
+	if err != nil {
+		t.Fatalf("put logo: %v", err)
+	}
+	oldLog, err := art.Put(ctx, PutArtifactInput{ID: "log_1_old", Kind: "log", Content: bytes.Repeat([]byte{2}, 150)})
+	if err != nil {
+		t.Fatalf("put old log: %v", err)
+	}
+	newLog, err := art.Put(ctx, PutArtifactInput{ID: "log_2_new", Kind: "log", Content: bytes.Repeat([]byte{3}, 120)})
+	if err != nil {
+		t.Fatalf("put new log: %v", err)
+	}
+
+	// Inserting 150 bytes exceeds 400 byte cap and auto-evicts oldest non-logo artifact.
+	if _, err := art.Put(ctx, PutArtifactInput{ID: "log_3_incoming", Kind: "log", Content: bytes.Repeat([]byte{4}, 150)}); err != nil {
+		t.Fatalf("expected Put to auto-evict old artifact, got err: %v", err)
+	}
+	if rec, _ := art.GetRecord(ctx, logo.ID); rec == nil {
+		t.Fatalf("expected logo_thumbnail to be preserved during auto-evict")
+	}
+	if rec, _ := art.GetRecord(ctx, oldLog.ID); rec != nil {
+		t.Fatalf("expected oldest log artifact to be auto-evicted")
+	}
+	if rec, _ := art.GetRecord(ctx, newLog.ID); rec == nil {
+		t.Fatalf("expected newer log artifact to remain")
+	}
+
+	// Backdate remaining log artifact >30 days and prune; logo_thumbnail stays.
+	staleISO := time.Now().UTC().Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := s.DB().ExecContext(ctx, "UPDATE artifacts SET created_at = ? WHERE id IN (?, ?)", staleISO, logo.ID, newLog.ID); err != nil {
+		t.Fatalf("backdate artifacts: %v", err)
+	}
+	deleted, reclaimed, err := art.Prune(ctx, 30*24*time.Hour, 1000)
+	if err != nil {
+		t.Fatalf("Prune failed: %v", err)
+	}
+	if deleted != 1 || reclaimed != 120 {
+		t.Fatalf("unexpected Prune result: deleted=%d reclaimed=%d", deleted, reclaimed)
+	}
+	if rec, _ := art.GetRecord(ctx, logo.ID); rec == nil {
+		t.Fatalf("expected logo_thumbnail to survive age-based prune")
+	}
+}

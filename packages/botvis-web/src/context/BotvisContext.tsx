@@ -231,9 +231,86 @@ interface BotvisUiStoreState {
   readonly pendingAssetComposerDraft: BotvisAssetComposerDraft | null;
 }
 
+export interface BotvisRefreshEventBatch {
+  readonly manual: boolean;
+  readonly aggregateTypes: ReadonlySet<string>;
+  readonly eventTypes: ReadonlySet<string>;
+}
+
+export interface BotvisRefreshFilter {
+  readonly aggregateTypes?: ReadonlyArray<string> | undefined;
+  readonly eventTypes?: ReadonlyArray<string> | undefined;
+}
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const MANUAL_REFRESH_BATCH: BotvisRefreshEventBatch = {
+  manual: true,
+  aggregateTypes: EMPTY_STRING_SET,
+  eventTypes: EMPTY_STRING_SET,
+};
+const SSE_REFRESH_COALESCE_MS = 150;
+const BADGE_SYNC_REFRESH_FILTER: BotvisRefreshFilter = {
+  aggregateTypes: [
+    "conversation",
+    "bot",
+    "task",
+    "approval",
+    "run",
+    "handoff",
+    "schedule",
+    "schedule_occurrence",
+    "project",
+    "root_group",
+    "discovery",
+    "candidate",
+    "feedback",
+    "memory_proposal",
+    "pack",
+  ],
+};
+const DISCOVERY_AGGREGATE_TYPES = ["discovery", "root_group", "project", "candidate"] as const;
+
+export function isEphemeralStreamingMessageEvent(event: DomainEvent): boolean {
+  return (
+    event.type === "conversation.message_updated" &&
+    event.payload?.status === "streaming" &&
+    (event.id.startsWith("evt_live_") || event.sequence === 0)
+  );
+}
+
+export function matchesBotvisRefreshFilter(
+  batch: BotvisRefreshEventBatch | undefined,
+  filter?: BotvisRefreshFilter | undefined,
+): boolean {
+  if (!filter || !batch || batch.manual) {
+    return true;
+  }
+  if (filter.aggregateTypes) {
+    for (const agg of filter.aggregateTypes) {
+      if (batch.aggregateTypes.has(agg)) return true;
+    }
+  }
+  if (filter.eventTypes) {
+    for (const evType of filter.eventTypes) {
+      if (batch.eventTypes.has(evType)) return true;
+    }
+  }
+  return false;
+}
+
+type RefreshListener = (batch?: BotvisRefreshEventBatch) => void;
+
 const listeners = new Set<() => void>();
-const refreshListeners = new Set<() => void>();
-const environmentRefreshListeners = new Map<string, Set<() => void>>();
+const refreshListeners = new Set<RefreshListener>();
+const environmentRefreshListeners = new Map<string, Set<RefreshListener>>();
+const pendingSseRefreshByEnvKey = new Map<
+  string,
+  {
+    readonly timer: ReturnType<typeof setTimeout>;
+    readonly aggregateTypes: Set<string>;
+    readonly eventTypes: Set<string>;
+  }
+>();
 
 let storeState: BotvisUiStoreState = {
   activeEnvironmentId: null,
@@ -297,14 +374,14 @@ export function getBotvisRefreshVersion(environmentId?: EnvironmentId | null) {
     : refreshVersion;
 }
 
-function emitRefresh(environmentKey?: string | null) {
+function emitRefresh(environmentKey?: string | null, batch?: BotvisRefreshEventBatch) {
   refreshVersion += 1;
   if (environmentKey) {
     environmentVersions.set(environmentKey, refreshVersion);
     const scoped = environmentRefreshListeners.get(environmentKey);
     if (scoped) {
       for (const listener of scoped) {
-        listener();
+        listener(batch);
       }
     }
   } else {
@@ -312,14 +389,44 @@ function emitRefresh(environmentKey?: string | null) {
     environmentVersions.clear();
     for (const scoped of environmentRefreshListeners.values()) {
       for (const listener of scoped) {
-        listener();
+        listener(batch);
       }
     }
   }
   if (!environmentKey || environmentKey === (storeState.activeEnvironmentId ?? "")) {
     for (const listener of refreshListeners) {
-      listener();
+      listener(batch);
     }
+  }
+}
+
+function scheduleSseRefresh(envKey: string, event: DomainEvent) {
+  const existing = pendingSseRefreshByEnvKey.get(envKey);
+  if (existing) {
+    if (event.aggregateType) existing.aggregateTypes.add(event.aggregateType);
+    if (event.type) existing.eventTypes.add(event.type);
+    return;
+  }
+  const aggregateTypes = new Set<string>();
+  const eventTypes = new Set<string>();
+  if (event.aggregateType) aggregateTypes.add(event.aggregateType);
+  if (event.type) eventTypes.add(event.type);
+  const timer = setTimeout(() => {
+    pendingSseRefreshByEnvKey.delete(envKey);
+    emitRefresh(envKey || null, {
+      manual: false,
+      aggregateTypes,
+      eventTypes,
+    });
+  }, SSE_REFRESH_COALESCE_MS);
+  pendingSseRefreshByEnvKey.set(envKey, { timer, aggregateTypes, eventTypes });
+}
+
+function clearPendingSseRefresh(envKey: string) {
+  const pending = pendingSseRefreshByEnvKey.get(envKey);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingSseRefreshByEnvKey.delete(envKey);
   }
 }
 
@@ -355,7 +462,7 @@ export function getBotvisStoreSnapshot(): BotvisUiStoreState {
 }
 
 export function subscribeBotvisRefresh(
-  listener: () => void,
+  listener: RefreshListener,
   environmentId?: EnvironmentId | null,
 ): () => void {
   if (environmentId) {
@@ -420,6 +527,9 @@ function retainEventStream(
       }
     },
     onEvent: (event) => {
+      if (isEphemeralStreamingMessageEvent(event)) {
+        return;
+      }
       if (envKey === (storeState.activeEnvironmentId ?? "")) {
         setStoreState((prev) => ({
           ...prev,
@@ -427,7 +537,7 @@ function retainEventStream(
           lastEvent: event,
         }));
       }
-      emitRefresh(envKey || null);
+      scheduleSseRefresh(envKey, event);
     },
   });
   activeStreamsByEnvKey.set(envKey, {
@@ -443,6 +553,7 @@ function releaseEventStream(envKey: string) {
   if (!existing) return;
   existing.refCount = Math.max(0, existing.refCount - 1);
   if (existing.refCount === 0) {
+    clearPendingSseRefresh(envKey);
     existing.close();
     activeStreamsByEnvKey.delete(envKey);
   }
@@ -1048,7 +1159,7 @@ export function upsertBotvisConversation(conversation: Conversation) {
 
 export function bumpBotvisEventVersion(environmentId?: EnvironmentId | null) {
   setStoreState((prev) => ({ ...prev, eventVersion: prev.eventVersion + 1 }));
-  emitRefresh(environmentId ? String(environmentId) : null);
+  emitRefresh(environmentId ? String(environmentId) : null, MANUAL_REFRESH_BATCH);
 }
 
 export function updateBotvisBadges(partial: Partial<BotvisBadgeCounts>) {
@@ -1161,28 +1272,42 @@ export function useBotvisRefreshEffect(
   /** `mount` runs once per (re)subscription, so a loader may reuse data it fetched a moment ago. */
   loader: (reason: "mount" | "event") => Promise<void>,
   environmentId?: EnvironmentId | null,
+  filter?: BotvisRefreshFilter,
 ) {
   const scopedBaseUrl = useEnvironmentHttpBaseUrl(environmentId ?? null);
+  const aggregateFilterKey = filter?.aggregateTypes?.join("\0") ?? "";
+  const eventFilterKey = filter?.eventTypes?.join("\0") ?? "";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external Botvis SSE refresh events while mounted
   useEffect(() => {
     let active = true;
-    const run = (reason: "mount" | "event") => () => {
+    const activeFilter =
+      aggregateFilterKey || eventFilterKey
+        ? {
+            ...(aggregateFilterKey ? { aggregateTypes: aggregateFilterKey.split("\0") } : {}),
+            ...(eventFilterKey ? { eventTypes: eventFilterKey.split("\0") } : {}),
+          }
+        : undefined;
+    const runMount = () => {
       if (!active) return;
-      void loader(reason);
+      void loader("mount");
     };
-    queueMicrotask(run("mount"));
+    const runEvent = (batch?: BotvisRefreshEventBatch) => {
+      if (!active || !matchesBotvisRefreshFilter(batch, activeFilter)) return;
+      void loader("event");
+    };
+    queueMicrotask(runMount);
     const releaseStream =
       environmentId && scopedBaseUrl !== null
         ? retainEventStream(environmentId, scopedBaseUrl)
         : null;
-    const unsubscribe = subscribeBotvisRefresh(run("event"), environmentId);
+    const unsubscribe = subscribeBotvisRefresh(runEvent, environmentId);
     return () => {
       active = false;
       unsubscribe();
       releaseStream?.();
     };
-  }, [environmentId, loader, scopedBaseUrl]);
+  }, [aggregateFilterKey, environmentId, eventFilterKey, loader, scopedBaseUrl]);
 }
 
 // Share only reads started by the same mount or event. A later refresh never waits for stale data.
@@ -1231,40 +1356,79 @@ type WorkspaceApi = ReadApi<
 export const loadBotvisWorkspaceLists = batchBotvisReads(
   async (api: WorkspaceApi, environmentId) => {
     const [inbox, rootGroups, bots, conversations] = await Promise.all([
-      api.listInboxTasks().catch(() => null),
+      api.listInboxTasks({ limit: 100 }).catch(() => null),
       api.listRootGroups().catch(() => null),
       readWorkspaceBots(api, environmentId).catch(() => null),
-      api.listConversationsWithMeta().catch(() => null),
+      api.listConversationsWithMeta({ limit: 200, summary: true }).catch(() => null),
     ]);
     return { inbox, rootGroups, bots, conversations };
   },
 );
 
+const BADGE_SYNC_COALESCE_MS = 250;
+const FEEDBACK_REMOTE_SYNC_INTERVAL_MS = 5 * 60_000;
+const CANDIDATES_SYNC_INTERVAL_MS = 2 * 60_000;
+
 function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | null) {
   let generation = 0;
+  let stopped = false;
+  let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastFeedbackRemoteSyncAt = 0;
+  let lastCandidatesSyncAt = 0;
+  let cachedPendingCandidates = 0;
+  let pendingDiscoveryEvent = false;
+
   const refreshBadges = async () => {
+    if (stopped) return;
     const current = ++generation;
+    const nowMs = Date.now();
+    const sawDiscoveryEvent = pendingDiscoveryEvent;
+    pendingDiscoveryEvent = false;
+    const shouldRemoteSyncFeedback =
+      lastFeedbackRemoteSyncAt === 0 ||
+      nowMs - lastFeedbackRemoteSyncAt >= FEEDBACK_REMOTE_SYNC_INTERVAL_MS;
+    if (shouldRemoteSyncFeedback) {
+      lastFeedbackRemoteSyncAt = nowMs;
+    }
     try {
       const [{ inbox, rootGroups, bots, conversations }, approvals, feedbackResult] =
         await Promise.all([
           loadBotvisWorkspaceLists(api, environmentId),
           api.listApprovals("pending").catch(() => null),
-          api.listFeedback({ sync: true }).catch(() => null),
+          api.listFeedback({ sync: shouldRemoteSyncFeedback }).catch(() => null),
         ]);
-      if (current !== generation) return;
-      let pendingCandidates = 0;
-      if (rootGroups && rootGroups.length > 0) {
+      if (current !== generation || stopped) return;
+      const lastEventType = getStoreSnapshot().lastEvent?.aggregateType ?? "";
+      const isDiscoveryEvent =
+        sawDiscoveryEvent ||
+        lastEventType === "discovery" ||
+        lastEventType === "root_group" ||
+        lastEventType === "project" ||
+        lastEventType === "candidate";
+      const shouldRefreshCandidates =
+        isDiscoveryEvent ||
+        lastCandidatesSyncAt === 0 ||
+        nowMs - lastCandidatesSyncAt >= CANDIDATES_SYNC_INTERVAL_MS;
+      let pendingCandidates = cachedPendingCandidates;
+      if (rootGroups && rootGroups.length > 0 && shouldRefreshCandidates) {
         const candidateLists = await Promise.all(
           rootGroups
             .slice(0, 6)
             .map((group) => api.listRootGroupCandidates(group.id, "pending").catch(() => [])),
         );
-        if (current !== generation) {
+        if (current !== generation || stopped) {
           return;
         }
+        pendingCandidates = 0;
         for (const list of candidateLists) {
           pendingCandidates += list.filter((c) => c.reviewState === "pending").length;
         }
+        cachedPendingCandidates = pendingCandidates;
+        lastCandidatesSyncAt = Date.now();
+      } else if (rootGroups && rootGroups.length === 0) {
+        pendingCandidates = 0;
+        cachedPendingCandidates = 0;
+        lastCandidatesSyncAt = nowMs;
       }
       const inboxRunning = inbox
         ? inbox.filter((task) => task.status === "in_progress" || task.activeRunCount > 0).length
@@ -1318,12 +1482,34 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
       // Control plane may still be booting.
     }
   };
-  const unsubscribe = subscribeBotvisRefresh(() => void refreshBadges());
+  const scheduleRefreshBadges = (batch?: BotvisRefreshEventBatch) => {
+    if (stopped) return;
+    if (batch && !batch.manual && !matchesBotvisRefreshFilter(batch, BADGE_SYNC_REFRESH_FILTER)) {
+      return;
+    }
+    if (
+      batch?.manual ||
+      (batch && DISCOVERY_AGGREGATE_TYPES.some((agg) => batch.aggregateTypes.has(agg)))
+    ) {
+      pendingDiscoveryEvent = true;
+    }
+    if (coalesceTimer !== null) return;
+    coalesceTimer = setTimeout(() => {
+      coalesceTimer = null;
+      void refreshBadges();
+    }, BADGE_SYNC_COALESCE_MS);
+  };
+  const unsubscribe = subscribeBotvisRefresh(scheduleRefreshBadges);
   queueMicrotask(() => {
-    if (generation === 0) void refreshBadges();
+    if (!stopped && generation === 0) void refreshBadges();
   });
   return () => {
+    stopped = true;
     generation++;
+    if (coalesceTimer !== null) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = null;
+    }
     unsubscribe();
   };
 }

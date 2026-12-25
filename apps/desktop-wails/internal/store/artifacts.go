@@ -171,6 +171,20 @@ func (s *ArtifactStore) Put(ctx context.Context, input PutArtifactInput) (domain
 		return domain.ArtifactRecord{}, fmt.Errorf("sum artifact bytes: %w", err)
 	}
 	if currentTotal+size > s.maxTotalBytes {
+		targetMax := s.maxTotalBytes - size
+		if targetMax < 0 {
+			targetMax = 0
+		}
+		_, _, _ = s.Prune(ctx, 0, targetMax)
+		if err := s.db.QueryRowContext(
+			ctx,
+			"SELECT COALESCE(SUM(byte_size), 0) FROM artifacts WHERE id != ?",
+			artifactID,
+		).Scan(&currentTotal); err != nil {
+			return domain.ArtifactRecord{}, fmt.Errorf("sum artifact bytes after prune: %w", err)
+		}
+	}
+	if currentTotal+size > s.maxTotalBytes {
 		return domain.ArtifactRecord{}, domain.NewValidationError(
 			"artifact store exceeds maxTotalBytes (%d > %d)",
 			currentTotal+size,
@@ -321,6 +335,79 @@ func (s *ArtifactStore) Read(ctx context.Context, artifactID string) ([]byte, *d
 		return nil, nil, fmt.Errorf("read artifact %q: %w", artifactID, err)
 	}
 	return data, rec, nil
+}
+
+// Prune removes expired artifacts (when maxAge > 0) and oldest evictable artifacts
+// until total bytes fit within targetMaxBytes (when targetMaxBytes >= 0).
+// logo_thumbnail entries are preserved.
+func (s *ArtifactStore) Prune(ctx context.Context, maxAge time.Duration, targetMaxBytes int64) (int, int64, error) {
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT id, kind, byte_size, created_at
+		 FROM artifacts
+		 ORDER BY created_at ASC, id ASC`,
+	)
+	if err != nil {
+		return 0, 0, fmt.Errorf("query artifacts for prune: %w", err)
+	}
+	type candidate struct {
+		id        string
+		kind      string
+		byteSize  int64
+		createdAt string
+	}
+	var all []candidate
+	var totalBytes int64
+	for rows.Next() {
+		var c candidate
+		if scanErr := rows.Scan(&c.id, &c.kind, &c.byteSize, &c.createdAt); scanErr != nil {
+			_ = rows.Close()
+			return 0, 0, fmt.Errorf("scan artifact for prune: %w", scanErr)
+		}
+		all = append(all, c)
+		totalBytes += c.byteSize
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+
+	var cutoff time.Time
+	if maxAge > 0 {
+		cutoff = time.Now().UTC().Add(-maxAge)
+	}
+	deletedCount := 0
+	var reclaimedBytes int64
+	for _, c := range all {
+		if c.kind == "logo_thumbnail" {
+			continue
+		}
+		expired := false
+		if maxAge > 0 {
+			parsed, parseErr := time.Parse(time.RFC3339Nano, c.createdAt)
+			if parseErr != nil {
+				parsed, parseErr = time.Parse(time.RFC3339, c.createdAt)
+			}
+			if parseErr == nil && parsed.Before(cutoff) {
+				expired = true
+			}
+		}
+		overBudget := targetMaxBytes >= 0 && totalBytes > targetMaxBytes
+		if !expired && !overBudget {
+			continue
+		}
+		deleted, delErr := s.Delete(ctx, c.id)
+		if delErr != nil || !deleted {
+			continue
+		}
+		deletedCount++
+		reclaimedBytes += c.byteSize
+		totalBytes -= c.byteSize
+		if totalBytes < 0 {
+			totalBytes = 0
+		}
+	}
+	return deletedCount, reclaimedBytes, nil
 }
 
 // Delete removes the artifact file and its SQLite index entry.

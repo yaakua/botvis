@@ -1,5 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 
 import {
@@ -67,6 +67,7 @@ export function SidebarUpdateReleaseNotes({
   readonly tooltip: string;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const m = useMessages();
   if (state.releaseNotes.length === 0) {
     return <>{tooltip}</>;
@@ -97,14 +98,14 @@ export function SidebarUpdateReleaseNotes({
       </div>
       <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto px-1 pt-3 pb-1">
         {state.releaseNotes.map((releaseNote, index) => {
-          const releaseUrl = getDesktopUpdateReleaseUrl(releaseNote.version);
+          const releaseUrl = getDesktopUpdateReleaseUrl(releaseNote.version, locale);
           const omittedItemCount = Math.max(0, releaseNote.totalItems - releaseNote.items.length);
           const linkLabel =
             releaseNote.stats ??
             (omittedItemCount === 0
-              ? gt("View release on GitHub")
+              ? gt("View release notes")
               : gt(
-                  "{count, plural, one {{count} more change on GitHub} other {{count} more changes on GitHub}}",
+                  "{count, plural, one {{count} more change on botvis.dev} other {{count} more changes on botvis.dev}}",
                   { count: omittedItemCount },
                 ));
 
@@ -165,9 +166,9 @@ export function SidebarUpdateReleaseNotes({
         })}
         {state.omittedReleaseCount > 0 ? (
           <div className="mt-3">
-            <ReleaseLink releaseUrl={getDesktopUpdateReleaseHistoryUrl()} shell={shell}>
+            <ReleaseLink releaseUrl={getDesktopUpdateReleaseHistoryUrl(locale)} shell={shell}>
               {gt(
-                "{count, plural, one {{count} older release on GitHub} other {{count} older releases on GitHub}}",
+                "{count, plural, one {{count} older release on botvis.dev} other {{count} older releases on botvis.dev}}",
                 { count: state.omittedReleaseCount },
               )}
             </ReleaseLink>

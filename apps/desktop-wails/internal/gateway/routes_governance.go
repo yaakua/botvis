@@ -65,6 +65,7 @@ func (s *Server) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		lastSentSeq = *sinceSeq
 		backlog, err := s.cp.ListEvents(r.Context(), domain.EventFilter{
 			AfterGlobalSeq: sinceSeq,
+			Limit:          200,
 		})
 		if err == nil {
 			for _, ev := range backlog {

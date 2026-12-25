@@ -16,7 +16,7 @@ export const IOS_APP_STORE_ID = "6844818601";
 export const IOS_BUNDLE_ID = "dev.botvis.mobile";
 export const IOS_APP_STORE_URL = `https://apps.apple.com/app/botvis/id${IOS_APP_STORE_ID}`;
 export const IOS_ITUNES_LOOKUP_URL = `https://itunes.apple.com/lookup?id=${IOS_APP_STORE_ID}`;
-export const MOBILE_RELEASES_PAGE_URL = "https://github.com/yaakua/botvis/releases";
+export const MOBILE_RELEASES_PAGE_URL = "https://botvis.dev/changelog";
 
 const DISMISSED_VERSION_STORAGE_KEY = "botvis.native-update-dismissed.v1";
 const AUTO_RECHECK_AFTER_MS = 15 * 60 * 1000;

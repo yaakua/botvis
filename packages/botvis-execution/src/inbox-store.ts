@@ -1,4 +1,5 @@
-// @effect-diagnostics globalDate:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
 import type * as NodeSqlite from "node:sqlite";
 import { id } from "./id.ts";
 import {
@@ -138,8 +139,13 @@ export interface CreateConversationInput {
 
 export interface ListConversationsOptions {
   readonly includeArchived?: boolean | undefined;
+  readonly archivedOnly?: boolean | undefined;
   readonly botId?: string | undefined;
   readonly projectId?: string | undefined;
+  readonly q?: string | undefined;
+  readonly limit?: number | undefined;
+  readonly excludeIds?: ReadonlySet<string> | undefined;
+  readonly omitCompactedSummary?: boolean | undefined;
 }
 
 export interface RunConversationMaintenanceOptions {
@@ -496,67 +502,132 @@ export class InboxStore {
     const userId = options.userId ?? "local-user";
     const filter = options.filter ?? "all";
     const allTasks = this.listTasks({ ...options, offset: 0, limit: 100_000 });
-    const receipts = new Map(
-      (
-        this.db
-          .prepare("SELECT task_id, read_at FROM read_receipts WHERE user_id = ?")
-          .all(userId) as Array<{ task_id: string; read_at: string }>
-      ).map((r) => [r.task_id, r.read_at]),
-    );
-    const linksByTask = new Map<string, string[]>();
-    for (const r of this.db
-      .prepare("SELECT task_id, project_id FROM task_project_links ORDER BY display_order ASC")
-      .all() as Array<{ task_id: string; project_id: string }>) {
-      const arr = linksByTask.get(r.task_id) ?? [];
-      if (!arr.includes(r.project_id)) arr.push(r.project_id);
-      linksByTask.set(r.task_id, arr);
-    }
-    const childCounts = new Map(
-      (
-        this.db
-          .prepare(
-            "SELECT parent_task_id, COUNT(*) AS c FROM tasks WHERE parent_task_id IS NOT NULL GROUP BY parent_task_id",
-          )
-          .all() as Array<{ parent_task_id: string; c: number }>
-      ).map((r) => [r.parent_task_id, Number(r.c)]),
-    );
-    const activeRuns = new Map(
-      (
-        this.db
-          .prepare(
-            "SELECT task_id, COUNT(*) AS c FROM runs WHERE status IN ('queued','running','checkpointing','handoff') GROUP BY task_id",
-          )
-          .all() as Array<{ task_id: string; c: number }>
-      ).map((r) => [r.task_id, Number(r.c)]),
-    );
-    const pendingApprovals = new Map(
-      (
-        this.db
-          .prepare(
-            "SELECT task_id, COUNT(*) AS c FROM approvals WHERE status = 'pending' GROUP BY task_id",
-          )
-          .all() as Array<{ task_id: string; c: number }>
-      ).map((r) => [r.task_id, Number(r.c)]),
-    );
+    if (allTasks.length === 0) return [];
 
-    const enriched: InboxTask[] = [];
+    const receipts = new Map<string, string>();
+    const allTaskIds = allTasks.map((t) => t.id);
+    const chunkSize = 200;
+    for (let start = 0; start < allTaskIds.length; start += chunkSize) {
+      const chunk = allTaskIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      for (const r of this.db
+        .prepare(
+          `SELECT task_id, read_at FROM read_receipts WHERE user_id = ? AND task_id IN (${placeholders})`,
+        )
+        .all(userId, ...chunk) as Array<{ task_id: string; read_at: string }>) {
+        receipts.set(r.task_id, r.read_at);
+      }
+    }
+
+    const filteredTasks: Array<{ readonly task: Task; readonly readAt: string | null }> = [];
     for (const task of allTasks) {
       const readAt = receipts.get(task.id) ?? null;
-      const isRead = readAt !== null;
-      if (filter === "unread" && isRead) continue;
-      enriched.push({
-        ...task,
-        isRead,
-        readAt,
-        linkedProjectIds:
-          linksByTask.get(task.id) ?? (task.primaryProjectId ? [task.primaryProjectId] : []),
-        childCount: childCounts.get(task.id) ?? 0,
-        activeRunCount: activeRuns.get(task.id) ?? 0,
-        pendingApprovalCount: pendingApprovals.get(task.id) ?? 0,
-      });
+      if (filter === "unread" && readAt !== null) continue;
+      filteredTasks.push({ task, readAt });
     }
+
     const offset = Math.max(0, options.offset ?? 0);
-    return enriched.slice(offset, offset + (options.limit ?? 100));
+    const pageSlice = filteredTasks.slice(offset, offset + (options.limit ?? 100));
+    if (pageSlice.length === 0) return [];
+
+    const pageTaskIds = pageSlice.map((entry) => entry.task.id);
+    const linksByTask = new Map<string, string[]>();
+    const childCounts = new Map<string, number>();
+    const activeRuns = new Map<string, number>();
+    const pendingApprovals = new Map<string, number>();
+
+    for (let start = 0; start < pageTaskIds.length; start += chunkSize) {
+      const chunk = pageTaskIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+
+      for (const r of this.db
+        .prepare(
+          `SELECT task_id, project_id FROM task_project_links
+           WHERE task_id IN (${placeholders})
+           ORDER BY display_order ASC`,
+        )
+        .all(...chunk) as Array<{ task_id: string; project_id: string }>) {
+        const arr = linksByTask.get(r.task_id) ?? [];
+        if (!arr.includes(r.project_id)) arr.push(r.project_id);
+        linksByTask.set(r.task_id, arr);
+      }
+
+      for (const r of this.db
+        .prepare(
+          `SELECT parent_task_id, COUNT(*) AS c FROM tasks
+           WHERE parent_task_id IN (${placeholders})
+           GROUP BY parent_task_id`,
+        )
+        .all(...chunk) as Array<{ parent_task_id: string; c: number }>) {
+        childCounts.set(r.parent_task_id, Number(r.c));
+      }
+
+      for (const r of this.db
+        .prepare(
+          `SELECT task_id, COUNT(*) AS c FROM runs
+           WHERE task_id IN (${placeholders})
+             AND status IN ('queued','running','checkpointing','handoff')
+           GROUP BY task_id`,
+        )
+        .all(...chunk) as Array<{ task_id: string; c: number }>) {
+        activeRuns.set(r.task_id, Number(r.c));
+      }
+
+      for (const r of this.db
+        .prepare(
+          `SELECT task_id, COUNT(*) AS c FROM approvals
+           WHERE task_id IN (${placeholders})
+             AND status = 'pending'
+           GROUP BY task_id`,
+        )
+        .all(...chunk) as Array<{ task_id: string; c: number }>) {
+        pendingApprovals.set(r.task_id, Number(r.c));
+      }
+    }
+
+    return pageSlice.map(({ task, readAt }) => ({
+      ...task,
+      isRead: readAt !== null,
+      readAt,
+      linkedProjectIds:
+        linksByTask.get(task.id) ?? (task.primaryProjectId ? [task.primaryProjectId] : []),
+      childCount: childCounts.get(task.id) ?? 0,
+      activeRunCount: activeRuns.get(task.id) ?? 0,
+      pendingApprovalCount: pendingApprovals.get(task.id) ?? 0,
+    }));
+  }
+
+  listBotRosterTaskSummaries(userId = "local-user"): Array<{
+    readonly id: string;
+    readonly assignedBotId: string;
+    readonly needsAction: boolean;
+    readonly isRead: boolean;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT
+           t.id AS id,
+           t.assigned_bot_id AS assigned_bot_id,
+           t.needs_action AS needs_action,
+           CASE WHEN rr.task_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+         FROM tasks t
+         LEFT JOIN read_receipts rr ON rr.task_id = t.id AND rr.user_id = ?
+         WHERE t.archived_at IS NULL
+           AND t.assigned_bot_id IS NOT NULL
+           AND t.assigned_bot_id != ''`,
+      )
+      .all(userId) as Array<{
+      id: string;
+      assigned_bot_id: string;
+      needs_action: number;
+      is_read: number;
+    }>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      assignedBotId: String(r.assigned_bot_id),
+      needsAction: Boolean(r.needs_action),
+      isRead: Boolean(r.is_read),
+    }));
   }
 
   addTaskProjectLink(link: TaskProjectLink): void {
@@ -996,8 +1067,10 @@ export class InboxStore {
 
   listConversations(options?: ListConversationsOptions): Conversation[] {
     const clauses: string[] = [];
-    const params: unknown[] = [];
-    if (options?.includeArchived === false) {
+    const params: NodeSqlite.SQLInputValue[] = [];
+    if (options?.archivedOnly) {
+      clauses.push("archived_at IS NOT NULL");
+    } else if (options?.includeArchived === false) {
       clauses.push("archived_at IS NULL");
     }
     if (options?.botId) {
@@ -1008,11 +1081,135 @@ export class InboxStore {
       clauses.push("project_id = ?");
       params.push(options.projectId);
     }
+    const q = options?.q?.trim().toLowerCase() ?? "";
+    if (q) {
+      const like = `%${q}%`;
+      clauses.push("(LOWER(title) LIKE ? OR LOWER(COALESCE(compacted_summary, '')) LIKE ?)");
+      params.push(like, like);
+    }
+    const selectCols = options?.omitCompactedSummary
+      ? "id, bot_id, title, scope, project_id, archived_at, compacted_at, NULL AS compacted_summary, created_at, updated_at"
+      : "*";
     const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const limit =
+      typeof options?.limit === "number" && Number.isFinite(options.limit) && options.limit > 0
+        ? Math.floor(options.limit)
+        : null;
+    const excludeIds = options?.excludeIds;
+    if (excludeIds && excludeIds.size > 0) {
+      const out: Conversation[] = [];
+      const iter = this.db
+        .prepare(`SELECT ${selectCols} FROM conversations${where} ORDER BY updated_at DESC`)
+        .iterate(...params);
+      for (const row of iter) {
+        const idVal = String((row as Record<string, unknown>).id);
+        if (excludeIds.has(idVal)) continue;
+        out.push(this.rowToConversation(row as Record<string, unknown>));
+        if (limit !== null && out.length >= limit) break;
+      }
+      return out;
+    }
+    const limitSql = limit !== null ? ` LIMIT ?` : "";
+    if (limit !== null) params.push(limit);
     const rows = this.db
-      .prepare(`SELECT * FROM conversations${where} ORDER BY updated_at DESC`)
-      .all(...(params as NodeSqlite.SQLInputValue[])) as Array<Record<string, unknown>>;
+      .prepare(
+        `SELECT ${selectCols} FROM conversations${where} ORDER BY updated_at DESC${limitSql}`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => this.rowToConversation(r));
+  }
+
+  countArchivedConversationsByBot(filter?: {
+    readonly botId?: string | undefined;
+    readonly projectId?: string | undefined;
+  }): {
+    readonly archivedCount: number;
+    readonly archivedCountByBot: Record<string, number>;
+  } {
+    const clauses = ["archived_at IS NOT NULL"];
+    const params: NodeSqlite.SQLInputValue[] = [];
+    if (filter?.botId) {
+      clauses.push("bot_id = ?");
+      params.push(filter.botId);
+    }
+    if (filter?.projectId) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT COALESCE(bot_id, '') AS bot_id, COUNT(*) AS cnt
+         FROM conversations
+         WHERE ${clauses.join(" AND ")}
+         GROUP BY COALESCE(bot_id, '')`,
+      )
+      .all(...params) as Array<{ bot_id: string; cnt: number }>;
+    let archivedCount = 0;
+    const archivedCountByBot: Record<string, number> = {};
+    for (const row of rows) {
+      const cnt = Number(row.cnt ?? 0);
+      archivedCount += cnt;
+      if (row.bot_id) {
+        archivedCountByBot[row.bot_id] = cnt;
+      }
+    }
+    return { archivedCount, archivedCountByBot };
+  }
+
+  listTopActiveConversationsByBot(options?: {
+    readonly perBotLimit?: number | undefined;
+    readonly excludeIds?: ReadonlySet<string> | undefined;
+    readonly alwaysIncludeIds?: ReadonlySet<string> | undefined;
+  }): Map<string, Conversation[]> {
+    const perBotLimit = Math.max(1, options?.perBotLimit ?? 20);
+    const excludeIds = options?.excludeIds;
+    const alwaysIncludeIds = options?.alwaysIncludeIds;
+    const byBot = new Map<string, Conversation[]>();
+    const iter = this.db
+      .prepare(
+        `SELECT id, bot_id, title, scope, project_id, archived_at, compacted_at, NULL AS compacted_summary, created_at, updated_at
+         FROM conversations
+         WHERE archived_at IS NULL AND bot_id IS NOT NULL AND bot_id != ''
+         ORDER BY updated_at DESC`,
+      )
+      .iterate();
+    for (const rawRow of iter) {
+      const row = rawRow as Record<string, unknown>;
+      const convId = String(row.id);
+      if (excludeIds?.has(convId)) continue;
+      const botId = String(row.bot_id);
+      let bucket = byBot.get(botId);
+      if (!bucket) {
+        bucket = [];
+        byBot.set(botId, bucket);
+      }
+      if (bucket.length < perBotLimit || alwaysIncludeIds?.has(convId)) {
+        bucket.push(this.rowToConversation(row));
+      }
+    }
+    return byBot;
+  }
+
+  countMessagesByConversationIds(conversationIds: ReadonlyArray<string>): Map<string, number> {
+    const counts = new Map<string, number>();
+    const uniqueIds = Array.from(new Set(conversationIds.filter((cid) => cid.trim().length > 0)));
+    if (uniqueIds.length === 0) return counts;
+    const chunkSize = 200;
+    for (let start = 0; start < uniqueIds.length; start += chunkSize) {
+      const chunk = uniqueIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      for (const row of this.db
+        .prepare(
+          `SELECT conversation_id, COUNT(*) AS cnt
+           FROM conversation_messages
+           WHERE conversation_id IN (${placeholders})
+           GROUP BY conversation_id`,
+        )
+        .all(...chunk) as Array<{ conversation_id: string; cnt: number }>) {
+        counts.set(String(row.conversation_id), Number(row.cnt ?? 0));
+      }
+    }
+    return counts;
   }
 
   renameDefaultBotConversations(botId: string, previousName: string, nextName: string): number {
@@ -1241,6 +1438,7 @@ export class InboxStore {
     const compactedIds: string[] = [];
     let purgedMessageCount = 0;
     let purgedOccurrenceCount = 0;
+    let prunedAuxiliaryCount = 0;
 
     this.database.transaction(() => {
       const conversations = this.listConversations();
@@ -1291,6 +1489,9 @@ export class InboxStore {
           .run(compactCutoffIso);
         purgedOccurrenceCount = Number(occRes.changes ?? 0);
       }
+
+      // 4. Prune unbounded auxiliary append-only tables while keeping recent history per entity.
+      prunedAuxiliaryCount = this.pruneAuxiliaryHistory(nowMs);
     });
 
     const reclaim = this.database.reclaimSpace({
@@ -1298,7 +1499,8 @@ export class InboxStore {
         options.allowFullVacuum ||
         options.trigger === "manual" ||
         purgedMessageCount > 0 ||
-        purgedOccurrenceCount > 0,
+        purgedOccurrenceCount > 0 ||
+        prunedAuxiliaryCount > 0,
     });
 
     return {
@@ -1310,6 +1512,117 @@ export class InboxStore {
       databaseBytes: reclaim.afterBytes,
       reclaimableBytes: reclaim.reclaimableBytes,
     };
+  }
+
+  private pruneAuxiliaryHistory(nowMs: number): number {
+    const nowIso = new Date(nowMs).toISOString();
+    const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
+    const cutoff14d = new Date(nowMs - 14 * 86_400_000).toISOString();
+    const cutoff30d = new Date(nowMs - 30 * 86_400_000).toISOString();
+    const cutoff90d = new Date(nowMs - 90 * 86_400_000).toISOString();
+    let totalDeleted = 0;
+
+    const del = (sql: string, ...params: Array<string | number>) => {
+      const res = this.db.prepare(sql).run(...params);
+      totalDeleted += Number(res.changes ?? 0);
+    };
+
+    del(
+      `DELETE FROM idempotency_keys
+       WHERE (expires_at IS NOT NULL AND expires_at <= ?)
+          OR created_at < ?`,
+      nowIso,
+      cutoff7d,
+    );
+    del(
+      `DELETE FROM events
+       WHERE occurred_at < ?
+         AND global_seq NOT IN (
+           SELECT global_seq FROM events ORDER BY global_seq DESC LIMIT 2000
+         )`,
+      cutoff30d,
+    );
+    del(
+      `DELETE FROM run_events
+       WHERE occurred_at < ?
+         AND run_id NOT IN (
+           SELECT id FROM runs WHERE status IN ('queued', 'running', 'checkpointing', 'handoff')
+         )`,
+      cutoff30d,
+    );
+    del(
+      `DELETE FROM run_stream_events
+       WHERE occurred_at < ?
+         AND run_id NOT IN (
+           SELECT id FROM runs WHERE status IN ('queued', 'running', 'checkpointing', 'handoff')
+         )`,
+      cutoff30d,
+    );
+    del(
+      `DELETE FROM project_health
+       WHERE observed_at < ?
+         AND id NOT IN (
+           SELECT id FROM (
+             SELECT id,
+               ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY observed_at DESC, id DESC) AS rn
+             FROM project_health
+           ) WHERE rn <= 5
+         )`,
+      cutoff30d,
+    );
+    del(
+      `DELETE FROM quota_snapshots
+       WHERE observed_at < ?
+         AND id NOT IN (
+           SELECT id FROM (
+             SELECT id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY account_id, provider, COALESCE(model, ''), window
+                 ORDER BY observed_at DESC, id DESC
+               ) AS rn
+             FROM quota_snapshots
+           ) WHERE rn <= 3
+         )`,
+      cutoff14d,
+    );
+    const staleQuickCmdWhere = `status NOT IN ('running', 'queued')
+       AND COALESCE(finished_at, started_at) < ?
+       AND id NOT IN (
+         SELECT id FROM (
+           SELECT id,
+             ROW_NUMBER() OVER (PARTITION BY command_id ORDER BY started_at DESC, id DESC) AS rn
+           FROM quick_command_runs
+         ) WHERE rn <= 20
+       )`;
+    const staleQuickCmdRows = this.db
+      .prepare(`SELECT log_path FROM quick_command_runs WHERE ${staleQuickCmdWhere}`)
+      .all(cutoff30d) as Array<{ log_path?: string | null }>;
+    del(`DELETE FROM quick_command_runs WHERE ${staleQuickCmdWhere}`, cutoff30d);
+    const candidateLogs = new Set<string>();
+    for (const row of staleQuickCmdRows) {
+      if (typeof row.log_path === "string" && row.log_path.endsWith(".log")) {
+        candidateLogs.add(row.log_path);
+      }
+    }
+    if (candidateLogs.size > 0) {
+      const stillReferencedStmt = this.db.prepare(
+        "SELECT 1 FROM quick_command_runs WHERE log_path = ? LIMIT 1",
+      );
+      for (const logPath of candidateLogs) {
+        if (stillReferencedStmt.get(logPath) !== undefined) continue;
+        try {
+          if (NodeFS.statSync(logPath).isFile()) {
+            NodeFS.unlinkSync(logPath);
+          }
+        } catch {
+          // Best-effort cleanup of orphaned quick-command log files.
+        }
+      }
+    }
+    del("DELETE FROM secret_access_logs WHERE created_at < ?", cutoff90d);
+    del("DELETE FROM audit_records WHERE created_at < ?", cutoff90d);
+
+    return totalDeleted;
   }
 
   getConversationMaintenanceStats(): ConversationMaintenanceStats {
@@ -1564,6 +1877,56 @@ export class InboxStore {
     return rows.map((r) => this.rowToConversationMessage(r)).reverse();
   }
 
+  listRecentMessagesByConversationIds(
+    conversationIds: ReadonlyArray<string>,
+    limitPerConv = 20,
+    options?: { readonly previewOnly?: boolean | undefined },
+  ): Map<string, ConversationMessage[]> {
+    const result = new Map<string, ConversationMessage[]>();
+    const uniqueIds = Array.from(new Set(conversationIds.filter((id) => id.trim().length > 0)));
+    if (uniqueIds.length === 0 || limitPerConv <= 0) {
+      return result;
+    }
+    const selectCols = options?.previewOnly
+      ? `id, conversation_id, sequence, sender_type, sender_id, target_bot_id,
+         source_conversation_id, linked_subconversation_id, task_id, run_id,
+         handoff_id, approval_id, kind, content_ref,
+         substr(content, 1, 2048) AS content,
+         CASE
+           WHEN content IS NOT NULL AND trim(content, char(9, 10, 13, 32)) != '' AND json_valid(metadata)
+           THEN json_remove(metadata, '$.process.steps')
+           ELSE metadata
+         END AS metadata,
+         created_at`
+      : "*";
+    const chunkSize = 200;
+    for (let start = 0; start < uniqueIds.length; start += chunkSize) {
+      const chunk = uniqueIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM (
+             SELECT ${selectCols}, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY sequence DESC) AS __rn
+             FROM conversation_messages
+             WHERE conversation_id IN (${placeholders})
+           )
+           WHERE __rn <= ?
+           ORDER BY conversation_id, __rn DESC`,
+        )
+        .all(...chunk, limitPerConv) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const msg = this.rowToConversationMessage(row);
+        let list = result.get(msg.conversationId);
+        if (!list) {
+          list = [];
+          result.set(msg.conversationId, list);
+        }
+        list.push(msg);
+      }
+    }
+    return result;
+  }
+
   // The web timeline reconstructs old messages and file diffs. It renders all other
   // work from the thread stream. Decode one record at a time, keeping full history on disk.
   listRecentTimelineMessages(conversationId: string, limit: number): ConversationMessage[] {
@@ -1598,7 +1961,27 @@ export class InboxStore {
   listRecentConversationMessageCards(conversationId: string, limit: number) {
     const rows = this.db
       .prepare(
-        "SELECT id, run_id, metadata FROM conversation_messages WHERE conversation_id = ? ORDER BY sequence DESC LIMIT ?",
+        `SELECT
+           id,
+           run_id,
+           CASE WHEN json_valid(metadata) THEN json_remove(metadata, '$.process') ELSE metadata END AS metadata
+         FROM (
+           SELECT id, run_id, metadata, sequence
+           FROM conversation_messages
+           WHERE conversation_id = ?
+           ORDER BY sequence DESC
+           LIMIT ?
+         )
+         WHERE metadata IS NOT NULL
+           AND metadata != '{}'
+           AND (
+             instr(metadata, 'hostMessageId') > 0
+             OR instr(metadata, 'Card') > 0
+             OR instr(metadata, 'projectAction') > 0
+             OR instr(metadata, 'quickCommandProposal') > 0
+             OR instr(metadata, 'bot_onboarding') > 0
+           )
+         ORDER BY sequence DESC`,
       )
       .all(conversationId, limit);
     const cards: Pick<ConversationMessage, "id" | "runId" | "metadata">[] = [];
@@ -1664,36 +2047,54 @@ export class InboxStore {
         readonly createdAt: string;
       }
     >();
-    if (conversationIds.length === 0) return result;
-    const stmt = this.db.prepare(
-      `SELECT sender_type, substr(content, 1, 512) AS content_prefix, created_at
-       FROM conversation_messages
-       WHERE conversation_id = ?
-         AND kind NOT IN ('status', 'handoff_event')
-         AND content IS NOT NULL
-         AND trim(content, char(9, 10, 13, 32)) != ''
-       ORDER BY sequence DESC
-       LIMIT 1`,
-    );
-    for (const conversationId of conversationIds) {
-      if (result.has(conversationId)) continue;
-      const row = stmt.get(conversationId) as
-        | {
-            readonly sender_type?: unknown;
-            readonly content_prefix?: unknown;
-            readonly created_at?: unknown;
-          }
-        | undefined;
-      if (!row || typeof row.content_prefix !== "string") continue;
-      const text = row.content_prefix.replace(/\s+/g, " ").trim();
-      if (!text) continue;
-      const role =
-        row.sender_type === "user" ? "user" : row.sender_type === "system" ? "system" : "assistant";
-      result.set(conversationId, {
-        preview: text.length > 220 ? `${text.slice(0, 220)}…` : text,
-        role,
-        createdAt: typeof row.created_at === "string" ? row.created_at : "",
-      });
+    const uniqueIds = Array.from(new Set(conversationIds.filter((cid) => cid.trim().length > 0)));
+    if (uniqueIds.length === 0) return result;
+    const chunkSize = 200;
+    for (let start = 0; start < uniqueIds.length; start += chunkSize) {
+      const chunk = uniqueIds.slice(start, start + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT conversation_id, sender_type, content_prefix, created_at
+           FROM (
+             SELECT
+               conversation_id,
+               sender_type,
+               substr(content, 1, 512) AS content_prefix,
+               created_at,
+               ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY sequence DESC) AS __rn
+             FROM conversation_messages
+             WHERE conversation_id IN (${placeholders})
+               AND kind NOT IN ('status', 'handoff_event')
+               AND content IS NOT NULL
+               AND trim(content, char(9, 10, 13, 32)) != ''
+           )
+           WHERE __rn = 1`,
+        )
+        .all(...chunk) as Array<{
+        readonly conversation_id?: unknown;
+        readonly sender_type?: unknown;
+        readonly content_prefix?: unknown;
+        readonly created_at?: unknown;
+      }>;
+      for (const row of rows) {
+        if (typeof row.conversation_id !== "string" || typeof row.content_prefix !== "string") {
+          continue;
+        }
+        const text = row.content_prefix.replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const role =
+          row.sender_type === "user"
+            ? "user"
+            : row.sender_type === "system"
+              ? "system"
+              : "assistant";
+        result.set(row.conversation_id, {
+          preview: text.length > 220 ? `${text.slice(0, 220)}…` : text,
+          role,
+          createdAt: typeof row.created_at === "string" ? row.created_at : "",
+        });
+      }
     }
     return result;
   }
@@ -1894,6 +2295,24 @@ export class InboxStore {
          ORDER BY t.created_at DESC, t.updated_at DESC, t.rowid DESC`,
       )
       .all(...params) as Array<Record<string, unknown>>;
+    return rows.map(rowToTask);
+  }
+
+  listReconcilableTasksForConversation(conversationId: string): Task[] {
+    const trimmedConvId = conversationId.trim();
+    if (!trimmedConvId) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM tasks t
+         WHERE t.status IN ('in_progress', 'queued', 'failed', 'cancelled')
+           AND (
+             t.source_conversation_id = ?
+             OR (json_valid(t.metadata) AND json_extract(t.metadata, '$.targetConversationId') = ?)
+           )
+         ORDER BY t.updated_at DESC, t.rowid DESC
+         LIMIT 200`,
+      )
+      .all(trimmedConvId, trimmedConvId) as Array<Record<string, unknown>>;
     return rows.map(rowToTask);
   }
 }

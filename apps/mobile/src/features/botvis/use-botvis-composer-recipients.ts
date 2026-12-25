@@ -9,7 +9,11 @@ import {
 } from "./composerRecipients.logic";
 import { useBotvisMobileLocale } from "./i18n";
 import { extractBotConversationIdFromThreadId } from "./projectIdentity";
-import { useBotManagedProjects, useBotvisWorkspaceSnapshotView } from "./state";
+import {
+  useBotManagedProjects,
+  useBotvisWorkspaceSnapshotView,
+  useEnsureBotvisProjects,
+} from "./state";
 
 const EMPTY_RECIPIENTS: ReadonlyArray<MobileComposerRecipient> = Object.freeze([]);
 
@@ -28,7 +32,10 @@ export function useMobileBotvisComposerRecipients(input: {
   const locale = useBotvisMobileLocale();
   const [now] = useState(() => Date.now());
   const rawThreadId = input.threadId ? String(input.threadId) : null;
-  const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId, {
+    deferInitialFetch: !includeRecipients,
+  });
+  useEnsureBotvisProjects(input.environmentId, includeRecipients, { maxAgeMs: 5 * 60_000 });
   const convId = extractBotConversationIdFromThreadId(rawThreadId);
   const matchedConv = useMemo(
     () =>
@@ -65,6 +72,7 @@ export function useMobileBotvisComposerRecipients(input: {
     includeRecipients && isBotMode ? input.environmentId : null,
     resolvedBot,
     snapshot.projects,
+    { enabled: includeRecipients && isBotMode },
   );
 
   const managedProjectIds = useMemo(() => {

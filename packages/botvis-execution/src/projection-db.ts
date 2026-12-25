@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS project_health (
   summary TEXT,
   metadata TEXT NOT NULL DEFAULT '{}'
 );
+CREATE INDEX IF NOT EXISTS idx_project_health_project_observed ON project_health(project_id, observed_at DESC);
 
 CREATE TABLE IF NOT EXISTS bots (
   id TEXT PRIMARY KEY,
@@ -204,6 +205,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status_needs_updated ON tasks(status, needs_action, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_archived_bot_status ON tasks(archived_at, assigned_bot_id, status, needs_action);
+CREATE INDEX IF NOT EXISTS idx_tasks_source_conv ON tasks(source_conversation_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_schedule ON tasks(schedule_id);
 
@@ -255,6 +258,8 @@ CREATE TABLE IF NOT EXISTS schedule_occurrences (
   error TEXT,
   FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_scheduled ON schedule_occurrences(scheduled_at DESC);
+CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_schedule_scheduled ON schedule_occurrences(schedule_id, scheduled_at DESC);
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
@@ -281,6 +286,9 @@ CREATE TABLE IF NOT EXISTS approvals (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approvals_conv ON approvals(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_project ON approvals(project_id);
 
 CREATE TABLE IF NOT EXISTS audit_records (
   id TEXT PRIMARY KEY,
@@ -306,6 +314,7 @@ CREATE TABLE IF NOT EXISTS audit_records (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_records_task ON audit_records(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_records_created ON audit_records(created_at);
 
 CREATE TABLE IF NOT EXISTS bot_memories (
   id TEXT PRIMARY KEY,
@@ -465,6 +474,7 @@ CREATE TABLE IF NOT EXISTS secret_access_logs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_secret_access_logs_secret ON secret_access_logs(secret_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_secret_access_logs_created ON secret_access_logs(created_at);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
   scope TEXT NOT NULL DEFAULT 'default',
@@ -478,6 +488,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   expires_at TEXT,
   PRIMARY KEY (scope, key)
 );
+CREATE INDEX IF NOT EXISTS idx_idempotency_created ON idempotency_keys(created_at);
 
 CREATE TABLE IF NOT EXISTS artifacts (
   id TEXT PRIMARY KEY,
@@ -502,6 +513,7 @@ CREATE TABLE IF NOT EXISTS events (
   UNIQUE(aggregate_id, sequence)
 );
 CREATE INDEX IF NOT EXISTS idx_events_aggregate ON events(aggregate_type, aggregate_id, sequence);
+CREATE INDEX IF NOT EXISTS idx_events_occurred ON events(occurred_at);
 
 CREATE TABLE IF NOT EXISTS quick_commands (
   id TEXT PRIMARY KEY,
@@ -728,6 +740,7 @@ CREATE TABLE IF NOT EXISTS run_stream_events (
   PRIMARY KEY (run_id, event_seq)
 );
 CREATE INDEX IF NOT EXISTS idx_run_stream_events_run_seq ON run_stream_events(run_id, event_seq ASC);
+CREATE INDEX IF NOT EXISTS idx_run_stream_events_occurred ON run_stream_events(occurred_at);
 `;
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
@@ -747,12 +760,14 @@ export class BotvisDatabase {
   lastPreUpgradeBackupDir: string | null = null;
   private closed = false;
   private txDepth = 0;
+  private readonly readOnly: boolean;
   private readonly memoryListeners = new Set<(entries: readonly BotMemoryEntry[]) => void>();
   private readonly memoryChanges: BotMemoryEntry[] = [];
 
   constructor(dbPath = ":memory:", options: BotvisDatabaseOptions = {}) {
     this.dbPath = dbPath;
     this.backupsDir = options.backupsDir ?? null;
+    this.readOnly = options.readOnly ?? false;
     const busyTimeoutMs = options.busyTimeoutMs ?? 5000;
     if (dbPath !== ":memory:") {
       NodeFS.mkdirSync(NodePath.dirname(dbPath), { recursive: true });
@@ -760,12 +775,12 @@ export class BotvisDatabase {
     this.handle = new NodeSqlite.DatabaseSync(dbPath, {
       timeout: busyTimeoutMs,
       enableForeignKeyConstraints: true,
-      readOnly: options.readOnly ?? false,
+      readOnly: this.readOnly,
     });
     this.memoryHistory = new MemoryHistory(this.handle);
     this.handle.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))};`);
     this.handle.exec("PRAGMA foreign_keys = ON;");
-    if (!options.readOnly && dbPath !== ":memory:") {
+    if (!this.readOnly && dbPath !== ":memory:") {
       // Enable incremental auto_vacuum on fresh databases before any tables exist so
       // freed pages from compacted cold conversations can be returned to the OS online.
       const pageCountRow = this.handle.prepare("PRAGMA page_count;").get() as
@@ -776,8 +791,12 @@ export class BotvisDatabase {
       }
       this.handle.exec("PRAGMA journal_mode = WAL;");
       this.handle.exec("PRAGMA synchronous = NORMAL;");
+      this.handle.exec("PRAGMA temp_store = MEMORY;");
+      this.handle.exec("PRAGMA cache_size = -16384;");
+      this.handle.exec("PRAGMA journal_size_limit = 67108864;");
+      this.handle.exec("PRAGMA mmap_size = 67108864;");
     }
-    if (!options.readOnly) {
+    if (!this.readOnly) {
       this.migrate();
     }
   }
@@ -827,7 +846,31 @@ export class BotvisDatabase {
       }
     }
     this.lastPreUpgradeBackupDir = destDir;
+    this.rotatePreUpgradeSnapshots(backupRoot, 3);
     return destDir;
+  }
+
+  private rotatePreUpgradeSnapshots(backupRoot: string, keep: number): void {
+    try {
+      const entries = NodeFS.readdirSync(backupRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.startsWith("pre-upgrade-"))
+        .map((entry) => {
+          const fullPath = NodePath.join(backupRoot, entry.name);
+          let mtimeMs = 0;
+          try {
+            mtimeMs = NodeFS.statSync(fullPath).mtimeMs;
+          } catch {
+            mtimeMs = 0;
+          }
+          return { name: entry.name, fullPath, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+      for (const stale of entries.slice(keep)) {
+        NodeFS.rmSync(stale.fullPath, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort rotation; never fail migration on backup cleanup.
+    }
   }
 
   private migrate(): void {
@@ -876,12 +919,20 @@ export class BotvisDatabase {
     this.ensureColumn("schedule_occurrences", "resolved_project_ids", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("schedule_occurrences", "context_summary", "TEXT");
     this.ensureColumn("schedule_occurrences", "silent", "INTEGER NOT NULL DEFAULT 0");
+    this.handle.exec(
+      "CREATE INDEX IF NOT EXISTS idx_schedule_occurrences_silent_status ON schedule_occurrences(silent, status);",
+    );
 
     this.ensureColumn("runs", "executor_spec_json", "TEXT");
 
     this.ensureColumn("conversations", "archived_at", "TEXT");
     this.ensureColumn("conversations", "compacted_at", "TEXT");
     this.ensureColumn("conversations", "compacted_summary", "TEXT");
+    this.handle.exec(`
+      CREATE INDEX IF NOT EXISTS idx_conversations_archived_updated ON conversations(archived_at, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_conversations_bot_archived_updated ON conversations(bot_id, archived_at, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_conversations_project_archived_updated ON conversations(project_id, archived_at, updated_at DESC);
+    `);
 
     // Shared with Go desktop store (apps/desktop-wails/internal/store/sqlite.go), which requires secret_ref NOT NULL.
     this.ensureColumn("secret_metadata", "secret_ref", "TEXT NOT NULL DEFAULT ''");
@@ -1092,7 +1143,7 @@ export class BotvisDatabase {
       CREATE INDEX IF NOT EXISTS idx_bot_memories_owner_scope ON bot_memories(owner_id, scope, status);
       CREATE INDEX IF NOT EXISTS idx_bot_memories_history_rules ON bot_memories(scope, project_id, bot_id)
         WHERE status = 'active' AND (category IN ('preference', 'constraint') OR user_locked = 1);
-      CREATE INDEX IF NOT EXISTS idx_conversations_bot_archive_updated ON conversations(bot_id, archived_at, updated_at DESC);
+      DROP INDEX IF EXISTS idx_conversations_bot_archive_updated;
       CREATE INDEX IF NOT EXISTS idx_bot_assets_bot_created ON bot_assets(bot_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_bot_assets_conv_created ON bot_assets(conversation_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_bot_assets_kind_status ON bot_assets(kind, status, created_at DESC);
@@ -1155,15 +1206,30 @@ export class BotvisDatabase {
       };
     }
     if (before.incrementalVacuumEnabled) {
-      if (before.reclaimableBytes > 0) {
-        this.handle.exec("PRAGMA incremental_vacuum(512);");
+      let remainingFree = before.reclaimableBytes;
+      let reclaimedAny = false;
+      for (let i = 0; i < 64 && remainingFree > 0; i += 1) {
+        this.handle.exec("PRAGMA incremental_vacuum(1024);");
+        const nextFree = this.inspectStorage().reclaimableBytes;
+        if (nextFree >= remainingFree) break;
+        reclaimedAny = true;
+        remainingFree = nextFree;
       }
-      this.handle.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      this.handle.exec(
+        reclaimedAny ? "PRAGMA wal_checkpoint(TRUNCATE);" : "PRAGMA wal_checkpoint(PASSIVE);",
+      );
     } else if (options?.allowFullVacuum && before.reclaimableBytes > 0 && this.txDepth === 0) {
       // One-time upgrade for legacy DBs created before incremental auto_vacuum.
       this.handle.exec("PRAGMA auto_vacuum = INCREMENTAL;");
       this.handle.exec("VACUUM;");
       this.handle.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+    if (this.txDepth === 0) {
+      try {
+        this.handle.exec("PRAGMA optimize;");
+      } catch {
+        // Best-effort planner statistics refresh.
+      }
     }
     const after = this.inspectStorage();
     return {
@@ -1240,6 +1306,14 @@ export class BotvisDatabase {
     if (this.closed) return;
     this.closed = true;
     this.memoryListeners.clear();
+    if (!this.readOnly && this.dbPath !== ":memory:") {
+      try {
+        this.handle.exec("PRAGMA optimize;");
+        this.handle.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      } catch {
+        // Best-effort close-time maintenance.
+      }
+    }
     this.handle.close();
   }
 }
@@ -1301,6 +1375,8 @@ export class EventLogStore {
       aggregateType?: string | undefined;
       aggregateId?: string | undefined;
       afterGlobalSeq?: number | undefined;
+      limit?: number | undefined;
+      tail?: boolean | undefined;
     } = {},
   ): DomainEvent[] {
     const clauses: string[] = [];
@@ -1318,9 +1394,19 @@ export class EventLogStore {
       params.push(filter.afterGlobalSeq);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(`SELECT * FROM events ${where} ORDER BY global_seq ASC`)
-      .all(...params) as Array<Record<string, unknown>>;
+    const hasLimit =
+      filter.limit !== undefined && Number.isFinite(filter.limit) && filter.limit > 0;
+    const limitVal = hasLimit ? Math.floor(filter.limit!) : 0;
+    const query = hasLimit
+      ? filter.tail
+        ? `SELECT * FROM (SELECT * FROM events ${where} ORDER BY global_seq DESC LIMIT ?) ORDER BY global_seq ASC`
+        : `SELECT * FROM events ${where} ORDER BY global_seq ASC LIMIT ?`
+      : `SELECT * FROM events ${where} ORDER BY global_seq ASC`;
+    const rows = (
+      hasLimit
+        ? this.db.prepare(query).all(...params, limitVal)
+        : this.db.prepare(query).all(...params)
+    ) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       globalSeq: Number(r.global_seq),

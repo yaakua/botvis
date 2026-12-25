@@ -143,6 +143,7 @@ function BotConversationsDrawerContent(
   const [fetchedState, setFetchedState] = useState<{
     readonly botId: string;
     readonly list: Conversation[];
+    readonly silentIds: ReadonlyArray<string>;
   } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -158,12 +159,18 @@ function BotConversationsDrawerContent(
     }
     setIsRefreshing(true);
     await botvisMobileApi
-      .listConversations(props.environmentId, {
+      .listConversationsWithMeta(props.environmentId, {
         botId,
         limit: 50,
+        excludeSilent: true,
+        summary: true,
       })
-      .then((list) => {
-        setFetchedState({ botId, list });
+      .then((res) => {
+        setFetchedState({
+          botId,
+          list: res.conversations,
+          silentIds: res.silentConversationIds,
+        });
       })
       .catch(() => {
         // Fall back to workspace snapshot conversations when direct fetch fails.
@@ -179,13 +186,19 @@ function BotConversationsDrawerContent(
     }
     let cancelled = false;
     void botvisMobileApi
-      .listConversations(props.environmentId, {
+      .listConversationsWithMeta(props.environmentId, {
         botId,
         limit: 50,
+        excludeSilent: true,
+        summary: true,
       })
-      .then((list) => {
+      .then((res) => {
         if (!cancelled) {
-          setFetchedState({ botId, list });
+          setFetchedState({
+            botId,
+            list: res.conversations,
+            silentIds: res.silentConversationIds,
+          });
         }
       })
       .catch(() => {
@@ -198,6 +211,8 @@ function BotConversationsDrawerContent(
 
   const fetchedConversations =
     fetchedState !== null && fetchedState.botId === props.botId ? fetchedState.list : null;
+  const fetchedSilentIds =
+    fetchedState !== null && fetchedState.botId === props.botId ? fetchedState.silentIds : null;
 
   const summary = useMemo(() => {
     if (!props.botId || !props.environmentId) {
@@ -219,6 +234,10 @@ function BotConversationsDrawerContent(
     const mergedConversations = [...byId.values()];
     const silentConversationIds = collectSilentScheduleConversationIds({
       conversations: mergedConversations,
+      silentConversationIds:
+        fetchedSilentIds && fetchedSilentIds.length > 0
+          ? fetchedSilentIds
+          : snapshot.silentConversationIds,
       occurrences: snapshot.occurrences,
     });
     return buildBotConversationsSummary({
@@ -230,11 +249,13 @@ function BotConversationsDrawerContent(
     });
   }, [
     fetchedConversations,
+    fetchedSilentIds,
     props.botId,
     props.currentConversationId,
     props.environmentId,
     snapshot.conversations,
     snapshot.occurrences,
+    snapshot.silentConversationIds,
     threadShells,
   ]);
 

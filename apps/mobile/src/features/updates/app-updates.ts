@@ -69,6 +69,7 @@ interface AppUpdateCheckOptions {
   readonly deferral?: AppUpdateDeferral;
   readonly environment?: AppUpdateEnvironment;
   readonly onFailure?: (message: string) => void;
+  readonly onManualRestartRequired?: (message: string) => void;
   readonly onStateChange?: (state: AppUpdateCheckState) => void;
 }
 
@@ -94,8 +95,45 @@ const UPDATE_CHECK_UNAVAILABLE_ERROR_CODES = new Set([
   "ERR_NOT_AVAILABLE_IN_DEV_CLIENT",
   "ERR_UPDATES_DISABLED",
 ]);
+const RELOAD_WITHOUT_LAUNCHED_UPDATE_PATTERN = /cannot relaunch without a launched update/i;
+const DEFAULT_UPDATE_URL_SENTINEL = "__embedded_default__";
+export const DEFAULT_EMBEDDED_UPDATE_URL = "https://botvis.youidian.com/v1/mobile/updates/manifest";
 let appUpdateCheckInFlight: AppUpdateCheckInFlight | undefined;
 let lastAppliedUpdateUrlOverride: string | null = null;
+
+function normalizeUpdateUrlForComparison(rawUrl: string | null | undefined): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin.toLowerCase()}${normalizedPath}${parsed.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+export function isReloadWithoutLaunchedUpdateError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current != null; depth += 1) {
+    if (typeof current === "string") {
+      return RELOAD_WITHOUT_LAUNCHED_UPDATE_PATTERN.test(current);
+    }
+    if (typeof current === "object") {
+      const record = current as { readonly message?: unknown; readonly cause?: unknown };
+      if (
+        typeof record.message === "string" &&
+        RELOAD_WITHOUT_LAUNCHED_UPDATE_PATTERN.test(record.message)
+      ) {
+        return true;
+      }
+      current = record.cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
 
 /** Extracts the relay origin from a Botvis relay environment URL (e.g. `https://botvis.youidian.com/m/<id>`). */
 export function extractRelayOriginFromEnvironmentUrl(
@@ -132,17 +170,39 @@ export function buildRelayUpdateManifestUrl(relayOrigin: string): string {
 }
 
 /**
- * Points `expo-updates` at the user's active Botvis Relay server so OTA manifests
- * and assets download over the same region/network path the user already selected.
+ * Points `expo-updates` at the active Botvis Relay server, or clears the override (`null`)
+ * when it matches the embedded default URL so `hasEmbeddedUpdate` stays true and
+ * `Updates.reloadAsync()` does not fall back to `NoDatabaseLauncher`.
  */
 export function applyRelayUpdateUrlOverride(
   relayOrigin: string | null | undefined,
   client: Pick<AppUpdateClient, "isEnabled" | "setUpdateURLAndRequestHeadersOverride"> = Updates,
+  options?: { readonly defaultUpdateUrl?: string | null },
 ): string | null {
   if (!relayOrigin || !isAppUpdateCheckAvailable(client)) return null;
   if (typeof client.setUpdateURLAndRequestHeadersOverride !== "function") return null;
 
   const updateUrl = buildRelayUpdateManifestUrl(relayOrigin);
+  const normalizedTarget = normalizeUpdateUrlForComparison(updateUrl);
+  const normalizedDefault = normalizeUpdateUrlForComparison(
+    options?.defaultUpdateUrl ?? DEFAULT_EMBEDDED_UPDATE_URL,
+  );
+  const matchesEmbeddedDefault =
+    normalizedTarget !== null &&
+    normalizedDefault !== null &&
+    normalizedTarget === normalizedDefault;
+
+  if (matchesEmbeddedDefault) {
+    if (lastAppliedUpdateUrlOverride === DEFAULT_UPDATE_URL_SENTINEL) return updateUrl;
+    try {
+      client.setUpdateURLAndRequestHeadersOverride(null);
+      lastAppliedUpdateUrlOverride = DEFAULT_UPDATE_URL_SENTINEL;
+      return updateUrl;
+    } catch {
+      return null;
+    }
+  }
+
   if (lastAppliedUpdateUrlOverride === updateUrl) return updateUrl;
 
   try {
@@ -232,6 +292,7 @@ export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Pr
     nativeUpdatePending: options.nativeUpdatePending,
     deferral: options.deferral,
     environment: options.environment,
+    onManualRestartRequired: options.onManualRestartRequired,
     onFailure: (message) => {
       progress.failure = message;
       notifyListeners(failureListeners, message);
@@ -353,7 +414,11 @@ async function performAppUpdateCheck(
   armDeferredAppUpdateInstall(client, environment, deferral);
 }
 
-type AppUpdateInstallOutcome = "installed" | "flush-failed" | "restart-failed";
+type AppUpdateInstallOutcome =
+  | "installed"
+  | "flush-failed"
+  | "restart-failed"
+  | "manual-restart-required";
 
 /** Flush persistence and wait for backgrounding before restarting mounted native surfaces. */
 async function installAppUpdate(
@@ -377,6 +442,20 @@ async function installAppUpdate(
   }
   const reloaded = await settlePromise(() => client.reloadAsync());
   if (reloaded._tag === "Failure") {
+    const reloadError = squashAtomCommandFailure(reloaded);
+    if (isReloadWithoutLaunchedUpdateError(reloadError)) {
+      const restartMessage = m(
+        msg("The update has been downloaded. Close and reopen Botvis to apply it."),
+      );
+      setState("ready");
+      deferral.installInProgress = false;
+      if (options.onManualRestartRequired) {
+        options.onManualRestartRequired(restartMessage);
+      } else {
+        options.onFailure?.(restartMessage);
+      }
+      return "manual-restart-required";
+    }
     reportUpdateFailure(
       reloaded,
       m(msg("Downloaded, but could not restart the app.")),
@@ -458,6 +537,12 @@ async function applyDeferredAppUpdateInstall(
   }
   const reloaded = await settlePromise(() => client.reloadAsync());
   if (reloaded._tag === "Failure") {
+    const reloadError = squashAtomCommandFailure(reloaded);
+    if (isReloadWithoutLaunchedUpdateError(reloadError)) {
+      // Cold restart will pick up the downloaded update from SQLite automatically.
+      deferral.installInProgress = false;
+      return;
+    }
     reportUpdateFailure(reloaded, m(msg("Downloaded, but could not restart the app.")), undefined);
     deferral.installInProgress = false;
     deferral.pendingInstall = false;

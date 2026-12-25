@@ -6,7 +6,7 @@ import { botvisMobileApi } from "./api";
 import { useBotvisRefreshVersion } from "./state";
 import type { BotThreadContextResponse } from "./types";
 
-const ACTIVE_TURN_POLL_MS = 3500;
+const ACTIVE_TURN_POLL_MS = 10_000;
 const MAX_CACHED_THREADS = 24;
 
 interface CachedThreadContextEntry {

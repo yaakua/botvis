@@ -25,9 +25,11 @@ const (
 	streamOpenTimeout        = 15 * time.Second
 	httpStreamChunkBytes     = 256 << 10 // 256 KiB per frame so heartbeats & WS interleave freely
 	httpStreamThresholdBytes = 256 << 10 // Stream HTTP bodies above 256 KiB
-	httpStreamChunkTimeout   = 30 * time.Second
-	httpStreamMaxDuration    = 10 * time.Minute
-	maxStreamChunkChan       = 128
+	httpStreamChunkTimeout    = 30 * time.Second
+	httpStreamMaxDuration     = 10 * time.Minute
+	maxStreamChunkChan        = 128
+	streamChunkEnqueueTimeout = 3 * time.Second
+	tunnelWriteTimeout        = 15 * time.Second
 )
 
 var validMachineIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -332,10 +334,30 @@ func (s *Server) runTunnelReadLoop(t *hostTunnel) {
 			st := t.streams[frame.StreamID]
 			t.mu.Unlock()
 			if st != nil {
+				// Fast path: deliver immediately without allocating a timer.
 				select {
 				case st.chunks <- payload:
-				case <-t.ctx.Done():
-					return
+				default:
+					// A stalled/half-open mobile stream must never deadlock runTunnelReadLoop
+					// for other streams, HTTP requests, or heartbeats on this host tunnel.
+					waitTimer := time.NewTimer(streamChunkEnqueueTimeout)
+					select {
+					case st.chunks <- payload:
+						waitTimer.Stop()
+					case <-st.closed:
+						waitTimer.Stop()
+					case <-t.ctx.Done():
+						waitTimer.Stop()
+						return
+					case <-waitTimer.C:
+						t.removeStream(frame.StreamID)
+						st.markClosed(StreamClosePayload{
+							Code:   1008,
+							Reason: "slow consumer",
+							Error:  "client stream backpressure exceeded",
+						})
+						go s.sendStreamClose(t, frame.StreamID, 1008, "slow consumer")
+					}
 				}
 			}
 		case FrameStreamClose:
@@ -981,9 +1003,15 @@ func (t *hostTunnel) send(ctx context.Context, f RelayFrame) error {
 	if err != nil {
 		return err
 	}
+	writeCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		writeCtx, cancel = context.WithTimeout(ctx, tunnelWriteTimeout)
+		defer cancel()
+	}
 	t.sendMu.Lock()
 	defer t.sendMu.Unlock()
-	return t.conn.Write(ctx, websocket.MessageText, raw)
+	return t.conn.Write(writeCtx, websocket.MessageText, raw)
 }
 
 func (t *hostTunnel) registerStream(streamID, kind string) *relayStream {

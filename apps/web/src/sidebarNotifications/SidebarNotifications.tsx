@@ -24,7 +24,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { Fragment, memo, type ReactNode, useEffect, useEffectEvent, useState } from "react";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 
 import {
   getDesktopUpdateDownloadedVersion,
@@ -830,6 +830,7 @@ function ReleaseNotesLink({
   readonly title: string;
 }) {
   const gt = useGT();
+  const locale = useLocale();
   const shell = window.desktopBridge;
   if (hasNightlyReleaseNotes(state)) {
     return (
@@ -852,7 +853,7 @@ function ReleaseNotesLink({
       </Popover>
     );
   }
-  const releaseUrl = getDesktopUpdateReleaseUrl(getDesktopUpdateDownloadedVersion(state));
+  const releaseUrl = getDesktopUpdateReleaseUrl(getDesktopUpdateDownloadedVersion(state), locale);
   if (!releaseUrl) return null;
   return (
     <InlineButton

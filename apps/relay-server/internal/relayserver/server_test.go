@@ -563,3 +563,61 @@ func TestHTTPStreamLargeGetResponseChunks(t *testing.T) {
 		t.Fatalf("unexpected GET stream response: status=%d gotLen=%d wantLen=%d", resp.StatusCode, len(body), len(largePayload))
 	}
 }
+
+func TestSlowStreamDoesNotDeadlockHostTunnel(t *testing.T) {
+	srv := NewServer(Config{Region: "cn", PublicURL: "https://botvis.youidian.com"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	defer srv.CloseAllTunnels()
+
+	hostConn, ack := dialHostTunnel(t, ts.URL, "mac-slow", "")
+	if !ack.Accepted {
+		t.Fatalf("expected accepted tunnel: %+v", ack)
+	}
+
+	// Register a synthetic stalled stream whose chunks channel is already completely full.
+	srv.mu.RLock()
+	tunnel := srv.tunnels["mac-slow"]
+	srv.mu.RUnlock()
+	if tunnel == nil {
+		t.Fatalf("expected active tunnel for mac-slow")
+	}
+	stalled := tunnel.registerStream("stalled-1", "ws")
+	for i := 0; i < maxStreamChunkChan; i++ {
+		stalled.chunks <- StreamChunkPayload{Sequence: int64(i + 1), Data: []byte("fill")}
+	}
+
+	// Send one more chunk to the stalled stream followed immediately by a heartbeat.
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	overflowChunk, _ := NewFrame(FrameStreamChunk, "", "stalled-1", StreamChunkPayload{
+		Sequence: maxStreamChunkChan + 1,
+		Data:     []byte("overflow"),
+	})
+	rawOverflow, _ := json.Marshal(overflowChunk)
+	if err := hostConn.Write(ctx, websocket.MessageText, rawOverflow); err != nil {
+		t.Fatalf("write overflow chunk: %v", err)
+	}
+
+	hbFrame, _ := NewFrame(FrameHeartbeat, "hb-after-stall", "", HeartbeatPayload{Sequence: 7})
+	rawHB, _ := json.Marshal(hbFrame)
+	if err := hostConn.Write(ctx, websocket.MessageText, rawHB); err != nil {
+		t.Fatalf("write heartbeat: %v", err)
+	}
+
+	// The relay should evict the stalled stream (sending stream_close) and still answer the heartbeat.
+	gotClose := false
+	gotHBAck := false
+	for !(gotClose && gotHBAck) {
+		f, err := readFrame(ctx, hostConn)
+		if err != nil {
+			t.Fatalf("readFrame before tunnel recovered (gotClose=%v gotHBAck=%v): %v", gotClose, gotHBAck, err)
+		}
+		if f.Type == FrameStreamClose && f.StreamID == "stalled-1" {
+			gotClose = true
+		}
+		if f.Type == FrameHeartbeat && f.RequestID == "hb-after-stall" {
+			gotHBAck = true
+		}
+	}
+}

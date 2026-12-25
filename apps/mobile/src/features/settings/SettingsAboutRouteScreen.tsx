@@ -48,6 +48,9 @@ export function SettingsAboutRouteScreen() {
 function UpdatesSection() {
   const gt = useGT();
   const locale = useLocale();
+  const mobileLocale = useBotvisMobileLocale();
+  const changelogAddress =
+    mobileLocale === "zh" ? "botvis.dev/zh/changelog" : "botvis.dev/changelog";
   const { versionLabel, status, statusLabel, lastChecked, progress } = useAppUpdateStatus();
   const nativeUpdate = useNativeAppUpdate();
   const nativeCheckSupported = isNativeAppUpdateCheckSupported();
@@ -83,6 +86,7 @@ function UpdatesSection() {
               applyMode: status === "ready" ? "immediate" : "background",
               nativeUpdatePending: status === "ready",
               onFailure: (message) => Dialog.alert(gt("Update failed"), message),
+              onManualRestartRequired: (message) => Dialog.alert(gt("Restart required"), message),
             }),
           );
     const nativePromise =
@@ -165,8 +169,9 @@ function UpdatesSection() {
       <SettingsRow
         icon="arrow.up.right"
         label={gt("Release notes")}
+        value={changelogAddress}
         onPress={() => {
-          void Linking.openURL("https://github.com/yaakua/botvis/releases").catch(() =>
+          void Linking.openURL(`https://${changelogAddress}`).catch(() =>
             Dialog.alert(gt("Could not open release notes.")),
           );
         }}

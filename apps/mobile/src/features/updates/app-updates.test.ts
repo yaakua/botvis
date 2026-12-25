@@ -8,6 +8,7 @@ import {
   extractRelayOriginFromEnvironmentUrl,
   getAppUpdateStatus,
   installAppUpdateChecks,
+  isReloadWithoutLaunchedUpdateError,
   resetAppliedRelayUpdateUrlForTests,
   runAppUpdateCheck,
   type AppUpdateCheckState,
@@ -381,7 +382,46 @@ describe("relay OTA update URL override", () => {
     expect(extractRelayOriginFromEnvironmentUrl("http://192.168.1.20:3773")).toBeNull();
   });
 
-  it("applies and deduplicates runtime update URL overrides for the selected relay", () => {
+  it("guides the user to restart manually when Android emergency launch rejects reloadAsync", async () => {
+    const client = makeUpdateClient({
+      reloadAsync: vi.fn(async () => {
+        throw Object.assign(
+          new Error(
+            "Call to function 'ExpoUpdates.reload' has been rejected.\n→ Caused by: Cannot relaunch without a launched update.",
+          ),
+          { code: "ERR_UPDATES_RELOAD" },
+        );
+      }),
+    });
+    const { environment } = makeUpdateEnvironment();
+    const deferral = createAppUpdateDeferral();
+    deferral.pendingInstall = true;
+    const failures: string[] = [];
+    const manualRestarts: string[] = [];
+    const states: AppUpdateCheckState[] = [];
+
+    await runAppUpdateCheck({
+      applyMode: "immediate",
+      nativeUpdatePending: true,
+      client,
+      deferral,
+      environment,
+      onFailure: (message) => failures.push(message),
+      onManualRestartRequired: (message) => manualRestarts.push(message),
+      onStateChange: (state) => states.push(state),
+    });
+
+    expect(
+      isReloadWithoutLaunchedUpdateError(new Error("Cannot relaunch without a launched update.")),
+    ).toBe(true);
+    expect(failures).toEqual([]);
+    expect(manualRestarts).toHaveLength(1);
+    expect(states).toEqual(["restarting", "ready"]);
+    expect(deferral.pendingInstall).toBe(true);
+    expect(deferral.installInProgress).toBe(false);
+  });
+
+  it("applies non-default relay overrides and clears the override when returning to the embedded default", () => {
     resetAppliedRelayUpdateUrlForTests();
     const setOverride = vi.fn();
     const client = makeUpdateClient({
@@ -391,18 +431,17 @@ describe("relay OTA update URL override", () => {
     const first = applyRelayUpdateUrlOverride("https://hk-relay.botvis.dev", client);
     const second = applyRelayUpdateUrlOverride("https://hk-relay.botvis.dev", client);
     const third = applyRelayUpdateUrlOverride("https://botvis.youidian.com", client);
+    const fourth = applyRelayUpdateUrlOverride("https://botvis.youidian.com", client);
 
     expect(first).toBe(buildRelayUpdateManifestUrl("https://hk-relay.botvis.dev"));
     expect(second).toBe(first);
     expect(third).toBe("https://botvis.youidian.com/v1/mobile/updates/manifest");
+    expect(fourth).toBe(third);
     expect(setOverride).toHaveBeenCalledTimes(2);
     expect(setOverride).toHaveBeenNthCalledWith(1, {
       updateUrl: "https://hk-relay.botvis.dev/v1/mobile/updates/manifest",
       requestHeaders: {},
     });
-    expect(setOverride).toHaveBeenNthCalledWith(2, {
-      updateUrl: "https://botvis.youidian.com/v1/mobile/updates/manifest",
-      requestHeaders: {},
-    });
+    expect(setOverride).toHaveBeenNthCalledWith(2, null);
   });
 });

@@ -44,7 +44,9 @@ export function BotConnectorGapBanner({ bot, onOpenConnectorsPanel }: BotConnect
     setChecking(false);
   }, [api, bot, hasDeclaredSlots, uiLocale]);
 
-  useBotvisRefreshEffect(checkReadiness);
+  useBotvisRefreshEffect(checkReadiness, undefined, {
+    aggregateTypes: ["bot", "connector", "secret", "account", "pack"],
+  });
 
   const readiness = snapshot?.readiness ?? null;
 

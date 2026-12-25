@@ -115,15 +115,15 @@ function ReleaseHistoryDialogContent({
     ? gt("Could not load release history.")
     : null;
   const normalizedCurrent = normalizeVersionString(currentVersion);
-  const githubHistoryUrl = getDesktopUpdateReleaseHistoryUrl();
+  const changelogHistoryUrl = getDesktopUpdateReleaseHistoryUrl(selectedLocale);
 
-  const openGitHubReleases = () => {
+  const openWebsiteChangelog = () => {
     const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
     if (bridge) {
-      void openDesktopUpdateReleaseNotes(bridge, githubHistoryUrl);
+      void openDesktopUpdateReleaseNotes(bridge, changelogHistoryUrl);
       return;
     }
-    window.open(githubHistoryUrl, "_blank", "noopener,noreferrer");
+    window.open(changelogHistoryUrl, "_blank", "noopener,noreferrer");
   };
 
   return (
@@ -250,11 +250,11 @@ function ReleaseHistoryDialogContent({
       <DialogFooter variant="bare" className="items-center justify-between sm:justify-between">
         <button
           type="button"
-          onClick={openGitHubReleases}
+          onClick={openWebsiteChangelog}
           className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span>
-            <T>View on GitHub</T>
+            <T>View on botvis.dev</T>
           </span>
           <ArrowUpRightIcon aria-hidden className="size-3" />
         </button>

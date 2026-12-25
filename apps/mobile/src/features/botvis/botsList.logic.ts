@@ -301,11 +301,18 @@ export function extractLatestThreadMessagePreview(
 
 export function collectSilentScheduleConversationIds(input: {
   readonly conversations?: ReadonlyArray<Pick<Conversation, "id" | "silent">> | undefined;
+  readonly silentConversationIds?: Iterable<string> | undefined;
   readonly occurrences?:
     | ReadonlyArray<Pick<ScheduleOccurrence, "id" | "rootTaskId" | "status" | "silent">>
     | undefined;
 }): ReadonlySet<string> {
   const ids = new Set<string>();
+  if (input.silentConversationIds) {
+    for (const id of input.silentConversationIds) {
+      const trimmed = id.trim();
+      if (trimmed) ids.add(trimmed);
+    }
+  }
   for (const conv of input.conversations ?? []) {
     if (conv.silent === true) {
       ids.add(conv.id);

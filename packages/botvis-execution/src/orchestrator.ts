@@ -972,6 +972,17 @@ export class TaskOrchestrator {
     return this.persistence.listRuns(filter);
   }
 
+  listRunsForTasks(
+    taskIds: ReadonlyArray<string>,
+  ): Array<Pick<Run, "id" | "taskId" | "status" | "startedAt" | "updatedAt" | "completedAt">> {
+    if (typeof this.persistence.listRunsForTasks === "function") {
+      return this.persistence.listRunsForTasks(taskIds);
+    }
+    if (taskIds.length === 0) return [];
+    const allowed = new Set(taskIds);
+    return this.persistence.listRuns().filter((r) => allowed.has(r.taskId));
+  }
+
   listTaskTimeline(taskId: string): RunEvent[] {
     return this.persistence.listRunEvents({ taskId });
   }

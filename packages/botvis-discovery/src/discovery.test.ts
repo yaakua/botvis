@@ -930,6 +930,49 @@ describe("ArtifactStore", () => {
     expect(await store.delete(diffRec.id)).toBe(true);
     expect(await store.getRecord(diffRec.id)).toBeNull();
   });
+
+  it("prunes expired and over-budget artifacts, preserves logo_thumbnail, and auto-evicts on put", async () => {
+    const baseDir = await makeTempDir("botvis-art-prune-");
+    const store = new ArtifactStore({ baseDir, maxArtifactBytes: 500, maxTotalBytes: 400 });
+
+    const logo = await store.put({
+      id: "logo_keep",
+      kind: "logo_thumbnail",
+      content: Buffer.alloc(100, 1),
+    });
+    const oldLog = await store.put({
+      id: "log_1_old",
+      kind: "log",
+      content: Buffer.alloc(150, 2),
+    });
+    const newerLog = await store.put({
+      id: "log_2_new",
+      kind: "log",
+      content: Buffer.alloc(120, 3),
+    });
+
+    // Adding 150 bytes pushes total from 370 -> 520 (> 400), auto-evicting oldest non-logo artifact(s).
+    const incoming = await store.put({
+      id: "log_3_incoming",
+      kind: "log",
+      content: Buffer.alloc(150, 4),
+    });
+    expect(await store.getRecord(logo.id)).not.toBeNull();
+    expect(await store.getRecord(oldLog.id)).toBeNull();
+    expect(await store.getRecord(newerLog.id)).not.toBeNull();
+    expect(await store.getRecord(incoming.id)).not.toBeNull();
+
+    // Advance nowMs by 40 days to verify age-based pruning still preserves logo_thumbnail.
+    const pruneRes = await store.prune({
+      maxAgeDays: 30,
+      maxTotalBytes: 1000,
+      nowMs: Date.parse(incoming.createdAt) + 40 * 86_400_000,
+    });
+    expect(pruneRes.deletedCount).toBe(2);
+    expect(await store.getRecord(logo.id)).not.toBeNull();
+    expect(await store.getRecord(newerLog.id)).toBeNull();
+    expect(await store.getRecord(incoming.id)).toBeNull();
+  });
 });
 
 describe("GitHealthAdapter & ProjectHealthMonitor", () => {

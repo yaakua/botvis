@@ -2161,6 +2161,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       readonly projectId?: string;
       readonly includeArchived?: boolean;
       readonly archived?: "only";
+      readonly excludeSilent?: boolean;
+      readonly summary?: boolean;
       readonly q?: string;
       readonly limit?: number;
     }): Promise<Conversation[]> {
@@ -2169,6 +2171,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         ...(filter?.projectId ? { projectId: filter.projectId } : {}),
         ...(filter?.includeArchived ? { includeArchived: "true" } : {}),
         ...(filter?.archived ? { archived: filter.archived } : {}),
+        ...(filter?.excludeSilent ? { excludeSilent: "true" } : {}),
+        ...(filter?.summary ? { summary: "true" } : {}),
         ...(filter?.q ? { q: filter.q } : {}),
         ...(filter?.limit ? { limit: String(filter.limit) } : {}),
       });
@@ -2181,6 +2185,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       readonly projectId?: string;
       readonly includeArchived?: boolean;
       readonly archived?: "only";
+      readonly excludeSilent?: boolean;
+      readonly summary?: boolean;
       readonly q?: string;
       readonly limit?: number;
     }): Promise<{
@@ -2193,6 +2199,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         ...(filter?.projectId ? { projectId: filter.projectId } : {}),
         ...(filter?.includeArchived ? { includeArchived: "true" } : {}),
         ...(filter?.archived ? { archived: filter.archived } : {}),
+        ...(filter?.excludeSilent ? { excludeSilent: "true" } : {}),
+        ...(filter?.summary ? { summary: "true" } : {}),
         ...(filter?.q ? { q: filter.q } : {}),
         ...(filter?.limit ? { limit: String(filter.limit) } : {}),
       });
@@ -2480,6 +2488,7 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       readonly projectId?: string | undefined;
       readonly botId?: string | undefined;
       readonly q?: string | undefined;
+      readonly limit?: number | undefined;
     }): Promise<InboxTask[]> {
       const qs = toQueryString({
         unreadOnly: filter?.filter === "unread" ? true : undefined,
@@ -2488,6 +2497,10 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         projectId: filter?.projectId || undefined,
         botId: filter?.botId || undefined,
         q: filter?.q || undefined,
+        limit:
+          typeof filter?.limit === "number" && Number.isFinite(filter.limit) && filter.limit > 0
+            ? String(Math.floor(filter.limit))
+            : undefined,
       });
       const raw = await request<unknown>(`${BOTVIS_HTTP_ROUTES.taskInbox}${qs}`);
       const tasks = unwrapArray<Record<string, unknown>>(raw, "tasks", "inbox").map(

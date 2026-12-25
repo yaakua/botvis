@@ -698,13 +698,20 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		botID       string
 		status      string
 		needsAction bool
+		isRead      bool
 	}
 
 	tRows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT id, COALESCE(assigned_bot_id, ''), status, needs_action
-		 FROM tasks
-		 WHERE archived_at IS NULL AND assigned_bot_id IS NOT NULL AND assigned_bot_id != ''`,
+		`SELECT
+		   t.id,
+		   COALESCE(t.assigned_bot_id, ''),
+		   t.status,
+		   t.needs_action,
+		   CASE WHEN rr.task_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+		 FROM tasks t
+		 LEFT JOIN read_receipts rr ON rr.task_id = t.id AND rr.user_id = 'local-user'
+		 WHERE t.archived_at IS NULL AND t.assigned_bot_id IS NOT NULL AND t.assigned_bot_id != ''`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query tasks for bot roster: %w", err)
@@ -712,12 +719,13 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	tasks := []taskSummary{}
 	for tRows.Next() {
 		var ts taskSummary
-		var na int
-		if err := tRows.Scan(&ts.id, &ts.botID, &ts.status, &na); err != nil {
+		var na, ir int
+		if err := tRows.Scan(&ts.id, &ts.botID, &ts.status, &na, &ir); err != nil {
 			tRows.Close()
 			return nil, err
 		}
 		ts.needsAction = na != 0
+		ts.isRead = ir != 0
 		tasks = append(tasks, ts)
 	}
 	if err := tRows.Err(); err != nil {
@@ -725,25 +733,6 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		return nil, err
 	}
 	tRows.Close()
-
-	readSet := map[string]struct{}{}
-	rrRows, err := s.st.DB().QueryContext(ctx, `SELECT task_id FROM read_receipts WHERE user_id = 'local-user'`)
-	if err != nil {
-		return nil, fmt.Errorf("query read receipts for bot roster: %w", err)
-	}
-	for rrRows.Next() {
-		var tid string
-		if err := rrRows.Scan(&tid); err != nil {
-			rrRows.Close()
-			return nil, err
-		}
-		readSet[tid] = struct{}{}
-	}
-	if err := rrRows.Err(); err != nil {
-		rrRows.Close()
-		return nil, err
-	}
-	rrRows.Close()
 
 	type approvalSummary struct {
 		id     string
@@ -780,8 +769,14 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	}
 	runRows, err := s.st.DB().QueryContext(
 		ctx,
-		`SELECT task_id, status, COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, ''), created_at), COALESCE(NULLIF(completed_at, ''), NULLIF(updated_at, ''))
-		 FROM runs`,
+		`SELECT
+		   r.task_id,
+		   r.status,
+		   COALESCE(NULLIF(r.updated_at, ''), NULLIF(r.started_at, ''), r.created_at),
+		   COALESCE(NULLIF(r.completed_at, ''), NULLIF(r.updated_at, ''))
+		 FROM runs r
+		 INNER JOIN tasks t ON t.id = r.task_id
+		 WHERE t.archived_at IS NULL AND t.assigned_bot_id IS NOT NULL AND t.assigned_bot_id != ''`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query runs for bot roster: %w", err)
@@ -839,10 +834,8 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		needsAction := 0
 		for _, t := range botTasks {
 			_, isSilentTask := silentConvIDs["conv_sched_"+t.id]
-			if !isSilentTask {
-				if _, isRead := readSet[t.id]; !isRead {
-					unread++
-				}
+			if !isSilentTask && !t.isRead {
+				unread++
 			}
 			if t.needsAction {
 				needsAction++
@@ -1108,50 +1101,95 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 	cRows.Close()
 
 	type msgRow struct {
+		convID     string
 		senderType string
 		kind       string
 		content    string
 		metadata   string
+		meta       map[string]any
 		createdAt  string
+	}
+
+	allConvIDs := make([]string, 0, len(convsByBot)*4)
+	for _, botConvs := range convsByBot {
+		for _, conv := range botConvs {
+			allConvIDs = append(allConvIDs, conv.id)
+		}
+	}
+
+	// Batch-load up to 20 newest messages per conversation using a window query
+	// instead of executing N+1 per-conversation SELECTs (up to 460 queries per /bots call).
+	allMsgsByConv := make(map[string][]msgRow, len(allConvIDs))
+	const batchChunkSize = 200
+	for start := 0; start < len(allConvIDs); start += batchChunkSize {
+		end := start + batchChunkSize
+		if end > len(allConvIDs) {
+			end = len(allConvIDs)
+		}
+		chunk := allConvIDs[start:end]
+		placeholders := strings.TrimRight(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		for _, cid := range chunk {
+			args = append(args, cid)
+		}
+		args = append(args, 20)
+		q := fmt.Sprintf(
+			`SELECT conversation_id, sender_type, kind, content_prefix, trimmed_metadata, created_at
+			 FROM (
+			   SELECT
+			     conversation_id,
+			     sender_type,
+			     kind,
+			     COALESCE(SUBSTR(content, 1, 2048), '') AS content_prefix,
+			     CASE
+			       WHEN content IS NOT NULL AND TRIM(content) != '' AND json_valid(metadata)
+			       THEN COALESCE(json_remove(metadata, '$.process.steps'), '{}')
+			       ELSE COALESCE(metadata, '{}')
+			     END AS trimmed_metadata,
+			     created_at,
+			     ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY sequence DESC) AS rn
+			   FROM conversation_messages
+			   WHERE conversation_id IN (%s)
+			 )
+			 WHERE rn <= ?
+			 ORDER BY conversation_id, rn ASC`,
+			placeholders,
+		)
+		mRows, err := s.st.DB().QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, fmt.Errorf("query conversation messages for bot roster: %w", err)
+		}
+		for mRows.Next() {
+			var m msgRow
+			if err := mRows.Scan(&m.convID, &m.senderType, &m.kind, &m.content, &m.metadata, &m.createdAt); err != nil {
+				mRows.Close()
+				return nil, err
+			}
+			if trimmed := strings.TrimSpace(m.metadata); trimmed != "" && trimmed != "{}" {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+					m.meta = parsed
+				}
+			}
+			allMsgsByConv[m.convID] = append(allMsgsByConv[m.convID], m)
+		}
+		if err := mRows.Err(); err != nil {
+			mRows.Close()
+			return nil, err
+		}
+		mRows.Close()
 	}
 
 	for botID, botConvs := range convsByBot {
 		stats := &botConversationRosterStats{}
 		streamingConvs := map[string]struct{}{}
 		pendingConvs := map[string]struct{}{}
-		msgsByConv := make(map[string][]msgRow, len(botConvs))
 
 		for _, conv := range botConvs {
-			mRows, err := s.st.DB().QueryContext(
-				ctx,
-				`SELECT sender_type, kind, COALESCE(content, ''), COALESCE(metadata, '{}'), created_at
-				 FROM conversation_messages
-				 WHERE conversation_id = ?
-				 ORDER BY sequence DESC
-				 LIMIT 20`,
-				conv.id,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("query conversation messages for bot roster: %w", err)
-			}
-			var msgs []msgRow
-			for mRows.Next() {
-				var m msgRow
-				if err := mRows.Scan(&m.senderType, &m.kind, &m.content, &m.metadata, &m.createdAt); err != nil {
-					mRows.Close()
-					return nil, err
-				}
-				msgs = append(msgs, m)
-			}
-			if err := mRows.Err(); err != nil {
-				mRows.Close()
-				return nil, err
-			}
-			mRows.Close()
+			msgs := allMsgsByConv[conv.id]
 			if len(msgs) == 0 {
 				continue
 			}
-			msgsByConv[conv.id] = msgs
 
 			// msgs are ordered newest-first (sequence DESC). Once a newer bot reply
 			// has settled, any older orphaned streaming/pending row is superseded.
@@ -1162,9 +1200,7 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 				if m.kind == "status" || m.kind == "event" || m.kind == "task_card" {
 					continue
 				}
-				var meta map[string]any
-				_ = json.Unmarshal([]byte(m.metadata), &meta)
-				status, _ := meta["status"].(string)
+				status, _ := m.meta["status"].(string)
 				switch status {
 				case "streaming":
 					streamingConvs[conv.id] = struct{}{}
@@ -1201,7 +1237,7 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 		}
 
 		for _, conv := range orderedConvs {
-			msgs := msgsByConv[conv.id]
+			msgs := allMsgsByConv[conv.id]
 			if len(msgs) == 0 {
 				continue
 			}
@@ -1211,8 +1247,7 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 			convNeedsConfirm := false
 
 			for idx, m := range msgs {
-				var meta map[string]any
-				_ = json.Unmarshal([]byte(m.metadata), &meta)
+				meta := m.meta
 				status, _ := meta["status"].(string)
 
 				if !isStreaming && !isPending && !convNeedsConfirm && m.senderType != "user" {

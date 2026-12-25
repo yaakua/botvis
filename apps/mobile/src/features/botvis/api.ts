@@ -661,14 +661,44 @@ export const botvisMobileApi = {
 
   async listConversations(
     environmentId: EnvironmentId,
-    opts?: { readonly botId?: string | undefined; readonly limit?: number | undefined },
+    opts?: {
+      readonly botId?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly excludeSilent?: boolean | undefined;
+      readonly summary?: boolean | undefined;
+    },
   ): Promise<Conversation[]> {
+    const res = await this.listConversationsWithMeta(environmentId, opts);
+    return res.conversations;
+  },
+
+  async listConversationsWithMeta(
+    environmentId: EnvironmentId,
+    opts?: {
+      readonly botId?: string | undefined;
+      readonly limit?: number | undefined;
+      readonly excludeSilent?: boolean | undefined;
+      readonly summary?: boolean | undefined;
+    },
+  ): Promise<{
+    readonly conversations: Conversation[];
+    readonly silentConversationIds: ReadonlyArray<string>;
+  }> {
     if (isBotvisDemoEnvironmentId(environmentId)) {
       const all = getDemoConversations();
-      const filtered = opts?.botId ? all.filter((c) => c.botId === opts.botId) : all;
-      return typeof opts?.limit === "number" && opts.limit > 0
-        ? filtered.slice(0, Math.floor(opts.limit))
-        : filtered;
+      const silentIds = all.filter((c) => c.silent === true).map((c) => c.id);
+      let filtered = opts?.botId ? all.filter((c) => c.botId === opts.botId) : all;
+      if (opts?.excludeSilent) {
+        filtered = filtered.filter((c) => c.silent !== true);
+      }
+      const conversations =
+        typeof opts?.limit === "number" && opts.limit > 0
+          ? filtered.slice(0, Math.floor(opts.limit))
+          : filtered;
+      return {
+        conversations,
+        silentConversationIds: opts?.excludeSilent ? silentIds : [],
+      };
     }
     const raw = await requestEnvironmentJson<unknown>(environmentId, {
       path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/conversations`, {
@@ -677,14 +707,24 @@ export const botvisMobileApi = {
           typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
             ? Math.floor(opts.limit)
             : undefined,
+        excludeSilent: opts?.excludeSilent ? "true" : undefined,
+        summary: opts?.summary ? "true" : undefined,
       }),
       method: "GET",
     });
     const list = unwrapArray<Conversation>(raw, "conversations");
-    if (typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0) {
-      return list.slice(0, Math.floor(opts.limit));
-    }
-    return list;
+    const conversations =
+      typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0
+        ? list.slice(0, Math.floor(opts.limit))
+        : list;
+    const rawObj = raw && typeof raw === "object" && !Array.isArray(raw) ? asRecord(raw) : null;
+    const silentConversationIds = Array.isArray(rawObj?.silentConversationIds)
+      ? rawObj.silentConversationIds.filter((id): id is string => typeof id === "string")
+      : [];
+    return {
+      conversations,
+      silentConversationIds,
+    };
   },
 
   async createConversation(

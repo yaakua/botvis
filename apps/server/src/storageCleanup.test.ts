@@ -27,6 +27,7 @@ import {
   type TerminalSummary,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { UPCOMPUTER_HOME_DIRECTORY_NAME } from "@t3tools/shared/upcomputerIdentity";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -2247,7 +2248,9 @@ describe("orphan worktree reports", () => {
           const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-dev-checkout-" });
           yield* fs.writeFileString(`${checkout}/.git`, "gitdir: /repo/.git/worktrees/dev\n");
           // Up.computer's worktree dev home (UPCOMPUTER_HOME_DIRECTORY_NAME).
-          const baseDir = worktreeHome ? `${checkout}/.upcomputer` : config.baseDir;
+          const baseDir = worktreeHome
+            ? `${checkout}/${UPCOMPUTER_HOME_DIRECTORY_NAME}`
+            : config.baseDir;
           const fixture = yield* cleanupFixture().pipe(
             Effect.provideService(ServerConfig.ServerConfig, {
               ...config,

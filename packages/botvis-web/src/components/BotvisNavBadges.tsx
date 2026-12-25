@@ -95,7 +95,9 @@ export function BotvisCoordinator() {
       // Leave current state untouched if backend is temporarily unreachable.
     }
   }, [api]);
-  useBotvisRefreshEffect(syncAssetHubStatus);
+  useBotvisRefreshEffect(syncAssetHubStatus, undefined, {
+    aggregateTypes: ["asset", "asset_hub", "settings"],
+  });
 
   // B7: Handle Web query fallback (?botvisInstall=<slug> / ?install=<slug>) from any route
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs external URL deep-link query params with TanStack Router on mount
@@ -196,7 +198,9 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
     [api, resolvedBotId, resolvedProjectId],
   );
 
-  useBotvisRefreshEffect(loadMemories);
+  useBotvisRefreshEffect(loadMemories, undefined, {
+    aggregateTypes: ["memory", "memory_proposal", "ontology", "bot", "project"],
+  });
 
   const botsById = useMemo(
     () => new Map(snapshot.bots.map((bot) => [bot.id, bot] as const)),
