@@ -502,6 +502,7 @@ export function ProviderCliSetupSection({
   autoStartSignIn = false,
   showCodexQuickAuth = true,
   onSignInPhaseChange,
+  onSignedIn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
@@ -517,6 +518,7 @@ export function ProviderCliSetupSection({
   readonly autoStartSignIn?: boolean;
   readonly showCodexQuickAuth?: boolean;
   readonly onSignInPhaseChange?: ((phase: CliTerminalActivityPhase) => void) | undefined;
+  readonly onSignedIn?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -623,6 +625,7 @@ export function ProviderCliSetupSection({
       )
     ) {
       setTerminalSession(null);
+      onSignedIn?.();
     }
   }
 

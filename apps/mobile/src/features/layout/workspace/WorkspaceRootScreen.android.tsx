@@ -13,6 +13,8 @@ import { useAndroidControlSizing } from "../../../components/ui/useAndroidContro
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
+import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
+import { useBotvisMobileAppearance } from "../../botvis/state";
 import { openSettings } from "../../settings/settings-navigation";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
@@ -38,6 +40,8 @@ function WorkspaceRoot() {
   const gt = useGT();
   const navigation = useNavigation();
   const floatingTabsEnabled = useAndroidFloatingTabs();
+  const syncedAppearance = useBotvisMobileAppearance();
+  const showBottomTabs = resolveMobileSidebarViewPlacement(syncedAppearance).showBottomBar;
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
   const workspace = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
@@ -47,9 +51,11 @@ function WorkspaceRoot() {
     ...workspace,
     bottomClearance: layout.usesSplitView
       ? workspace.bottomClearance
-      : floatingTabsEnabled
-        ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
-        : 16,
+      : !showBottomTabs
+        ? insets.bottom + 16
+        : floatingTabsEnabled
+          ? insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize
+          : 16,
   };
   const tab = workspace.state.selectedTab;
   const selectTab = useSelectWorkspaceTab();
@@ -74,7 +80,11 @@ function WorkspaceRoot() {
           <NativeStackScreenOptions options={{ headerShown: false }} />
         ) : null}
         <SafeAreaInsetsContext
-          value={layout.usesSplitView || floatingTabsEnabled ? insets : { ...insets, bottom: 0 }}
+          value={
+            layout.usesSplitView || floatingTabsEnabled || !showBottomTabs
+              ? insets
+              : { ...insets, bottom: 0 }
+          }
         >
           {enabled.length === 0 ? (
             layout.usesSplitView ? (
@@ -130,7 +140,7 @@ function WorkspaceRoot() {
             </WorkspaceAppBarScope>
           )}
         </SafeAreaInsetsContext>
-        {layout.usesSplitView ? null : floatingTabsEnabled ? (
+        {layout.usesSplitView || !showBottomTabs ? null : floatingTabsEnabled ? (
           <FloatingWorkspaceTabs fillWidth onNewThread={startNewTask} />
         ) : (
           <AndroidWorkspaceNavigation onNewThread={startNewTask} />

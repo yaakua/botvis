@@ -20,17 +20,19 @@ import {
   BotIcon,
   BrainIcon,
   CalendarClockIcon,
-  FileDiffIcon,
   FolderGit2Icon,
   ImageIcon,
   ListTodoIcon,
   NetworkIcon,
+  PanelRightIcon,
   PlusIcon,
   RefreshCwIcon,
-  Settings2Icon,
   SlidersHorizontalIcon,
   WrenchIcon,
 } from "lucide-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { ThreadId } from "@t3tools/contracts";
+import { botConversationThreadId } from "@botvis/contracts";
 import type {
   BotTemplate,
   BotvisBotRole,
@@ -48,6 +50,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { isModelPickerOpen } from "~/modelPickerVisibility";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useProjects } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 
@@ -1032,6 +1035,43 @@ function BotvisHubViewContent() {
 
   const isFlushBotWorkspace = workspaceMode === "bot" && activeBot !== null;
 
+  const selectedBotConversation = useMemo(
+    () =>
+      !isDraftConversation && selectedConversationId
+        ? (effectiveConversations.find((conv) => conv.id === selectedConversationId) ?? null)
+        : null,
+    [effectiveConversations, isDraftConversation, selectedConversationId],
+  );
+  const isSelectedConversationCompactedArchive = Boolean(
+    selectedBotConversation?.compactedAt && selectedBotConversation?.archivedAt,
+  );
+  const activeBotThreadRef = useMemo(() => {
+    if (!activeEnvironmentId || !activeBot) return null;
+    const rawThreadId =
+      isDraftConversation || !selectedConversationId
+        ? `botvis:draft:${activeBot.id}`
+        : botConversationThreadId(selectedConversationId);
+    return scopeThreadRef(activeEnvironmentId, ThreadId.make(rawThreadId));
+  }, [activeBot, activeEnvironmentId, isDraftConversation, selectedConversationId]);
+  const isBotRightPanelOpen = useRightPanelStore((state) =>
+    activeBotThreadRef
+      ? selectThreadRightPanelState(state.byThreadKey, activeBotThreadRef).isOpen
+      : false,
+  );
+  const handleToggleBotRightPanel = useCallback(() => {
+    if (!activeBotThreadRef) return;
+    const store = useRightPanelStore.getState();
+    const isOpen = selectThreadRightPanelState(store.byThreadKey, activeBotThreadRef).isOpen;
+    if (isOpen) {
+      store.close(activeBotThreadRef);
+      return;
+    }
+    store.toggleVisibility(activeBotThreadRef);
+  }, [activeBotThreadRef]);
+  const botRightPanelToggleLabel = isBotRightPanelOpen
+    ? gt("Collapse right panel")
+    : gt("Expand right panel");
+
   const botWorkspaceHeader =
     isFlushBotWorkspace && activeBot ? (
       settingsOpen ? (
@@ -1174,50 +1214,31 @@ function BotvisHubViewContent() {
                 </TooltipPopup>
               </Tooltip>
             ) : null}
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={gt("Ontology & Memory")}
-              onClick={() => {
-                void navigate({ to: "/$", params: { _splat: "ontology" } });
-              }}
-            >
-              <NetworkIcon className="size-3.5" />
-              <span className="hidden sm:inline">{gt("Ontology & Memory")}</span>
-            </Button>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    aria-label={gt("Changed files")}
-                    onClick={() => setChangedFilesOpen(true)}
-                  >
-                    <FileDiffIcon className="size-3.5" />
-                    <span className="hidden sm:inline">{gt("Changed files")}</span>
-                  </Button>
-                }
-              />
-              <TooltipPopup side="bottom">
-                {gt("Inspect changed files in this conversation")}
-              </TooltipPopup>
-            </Tooltip>
-            <BotvisDocsHelpLink topic="hub" />
-            <Button
-              size="xs"
-              variant="ghost"
-              aria-label={gt("Bot Settings")}
-              onClick={() => setBotvisSettingsOpen(true)}
-            >
-              <Settings2Icon className="size-3.5" />
-              <span>{gt("Settings")}</span>
-              {activeBotActiveTaskCount > 0 ? (
-                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                  {activeBotActiveTaskCount}
-                </span>
-              ) : null}
-            </Button>
+            {activeBotThreadRef && !isSelectedConversationCompactedArchive ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      onClick={handleToggleBotRightPanel}
+                      aria-label={botRightPanelToggleLabel}
+                      aria-expanded={isBotRightPanelOpen}
+                      aria-pressed={isBotRightPanelOpen}
+                      data-right-panel-toggle=""
+                      data-botvis-rail-item="toggle"
+                      className={`flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
+                        isBotRightPanelOpen
+                          ? "bg-foreground/[0.08] text-foreground/85 hover:bg-foreground/[0.11] hover:text-foreground"
+                          : "text-muted-foreground/60 hover:bg-foreground/[0.06] hover:text-foreground"
+                      }`}
+                    />
+                  }
+                >
+                  <PanelRightIcon className="size-4" />
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">{botRightPanelToggleLabel}</TooltipPopup>
+              </Tooltip>
+            ) : null}
           </div>
         </>
       )

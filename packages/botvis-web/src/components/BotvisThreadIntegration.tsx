@@ -62,7 +62,12 @@ import type {
 } from "~/product/WebFeature";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { useProjects, useQuietThreadProjection, useQuietThreadShells } from "~/state/entities";
+import {
+  useProjects,
+  useQuietThreadProjection,
+  useQuietThreadShell,
+  useQuietThreadShells,
+} from "~/state/entities";
 import { createEnvironmentFetch } from "~/state/environmentFetch";
 import { readPreparedConnection } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
@@ -144,7 +149,6 @@ import {
   extractMessageProjectAction,
 } from "./BotProjectActionDialog.tsx";
 import { filterVisibleBotTasks, resolveOpenSessionBotId } from "./BotTaskStatusBar.logic.ts";
-import { BotTaskStatusBar } from "./BotTaskStatusBar.tsx";
 import {
   collectBotConnectorSlots,
   EMPTY_BOT_CONNECTOR_RAIL_STATUS,
@@ -166,6 +170,7 @@ import { MemoryProposalDialog } from "./MemoryProposalDialog.tsx";
 import {
   clearRequestedMemoryProposalDialog,
   getMemoryProposalDialogSessionSnapshot,
+  isAnomalyMemoryProposal,
   markMemoryProposalDismissedInSession,
   pickAutoOpenMemoryProposal,
   requestOpenMemoryProposalDialog,
@@ -1566,6 +1571,8 @@ export function BotModeSidebarStatusPanel(props: {
     () => ({
       botId: props.botId,
       bot: activeBotProfile,
+      connectorStatus: activeConnectorStatus,
+      onOpenChangedFiles: props.onOpenChangedFiles,
       onConnectorsChanged: handleConnectorsChanged,
       botTasks: mergedBotTasks,
       botSchedules,
@@ -1615,6 +1622,7 @@ export function BotModeSidebarStatusPanel(props: {
     [
       abandoningTaskId,
       activeBotProfile,
+      activeConnectorStatus,
       dismissingAttention,
       activeQuickCommandRuns,
       botHostScheduledTasks,
@@ -1650,6 +1658,7 @@ export function BotModeSidebarStatusPanel(props: {
       props.conversationId,
       props.onCancelPendingProjectAction,
       props.onLocatePendingProjectAction,
+      props.onOpenChangedFiles,
       props.onReviewPendingProjectAction,
       props.pendingApprovalCount,
       props.pendingProjectActions,
@@ -1677,58 +1686,7 @@ export function BotModeSidebarStatusPanel(props: {
     };
   }, [bridgeThreadKey]);
 
-  return (
-    <BotTaskStatusBar
-      environmentId={props.environmentId}
-      threadId={props.threadId}
-      layout="sidebar"
-      botTasks={mergedBotTasks}
-      botSchedules={botSchedules}
-      hostScheduledTasks={botHostScheduledTasks}
-      scheduleOccurrencesById={scheduleOccurrencesById}
-      projectsById={props.projectsById}
-      pendingProposalCount={props.pendingProposalCount}
-      pendingProjectActions={props.pendingProjectActions}
-      onLocatePendingProjectAction={props.onLocatePendingProjectAction}
-      onReviewPendingProjectAction={props.onReviewPendingProjectAction}
-      onCancelPendingProjectAction={props.onCancelPendingProjectAction}
-      cancellingProjectActionId={props.cancellingProjectActionId}
-      pendingApprovalCount={props.pendingApprovalCount}
-      currentConversationId={props.conversationId}
-      onOpenSession={onOpenSession}
-      onOpenTaskDetail={onOpenTaskDetail}
-      onOpenScheduleDetail={onOpenScheduleDetail}
-      onEditSchedule={onEditSchedule}
-      onToggleSchedule={handleToggleScheduleCb}
-      onOpenHostScheduleDetail={onOpenHostScheduleDetail}
-      onEditHostSchedule={onEditHostSchedule}
-      onToggleHostSchedule={handleToggleHostScheduleCb}
-      togglingScheduleKeys={togglingScheduleKeys}
-      canToggleHostSchedule={canToggleHostSchedule}
-      onOpenAllSchedules={onOpenAllSchedules}
-      onOpenBotSchedules={onOpenBotSchedules}
-      onAbandonTask={handleAbandonCb}
-      abandoningTaskId={abandoningTaskId}
-      onDismissAttention={handleDismissAttentionCb}
-      dismissingAttention={dismissingAttention}
-      onOpenAllTasks={onOpenAllTasks}
-      botId={props.botId}
-      connectorStatus={activeConnectorStatus}
-      quickCommands={quickCommands}
-      activeQuickCommandRuns={activeQuickCommandRuns}
-      pendingQuickCommandProposals={effectiveQuickCommandProposals}
-      managedProjects={effectiveManagedProjects}
-      allProjects={props.projects}
-      onOpenQuickCommandLogs={handleOpenQuickCommandLogsCb}
-      onQuickCommandsChanged={loadBotPanelData}
-      sessionBackgroundTasks={sessionBackgroundTasks}
-      busyBackgroundTaskId={busyBackgroundTaskId}
-      onStopSessionBackgroundTask={handleStopBackgroundTaskCb}
-      onRestartSessionBackgroundTask={handleRestartBackgroundTaskCb}
-      onOpenSessionBackgroundLogs={onOpenSessionBackgroundLogs}
-      onOpenChangedFiles={props.onOpenChangedFiles}
-    />
-  );
+  return null;
 }
 
 function MemoryProposalsInlineBar(props: {
@@ -1744,21 +1702,60 @@ function MemoryProposalsInlineBar(props: {
     <div className="space-y-1.5" data-botvis-memory-proposals="">
       {props.proposals.map((proposal) => {
         const busy = props.busyId === proposal.id;
+        const isAnomaly = isAnomalyMemoryProposal(proposal);
+        const diag = isAnomaly ? proposal.diagnostic : null;
+        const durationText = diag
+          ? (() => {
+              const sec = Math.max(1, Math.round(diag.durationMs / 1000));
+              if (sec < 60) return t(`${sec}s`, `${sec} 秒`);
+              const min = Math.floor(sec / 60);
+              return t(`${min}m`, `${min} 分钟`);
+            })()
+          : null;
         return (
           <div
             key={proposal.id}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-2 text-xs"
+            data-botvis-memory-proposal-card={proposal.id}
+            data-botvis-anomaly-proposal={isAnomaly ? "true" : undefined}
+            className={
+              isAnomaly
+                ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/[0.06] px-2.5 py-2 text-xs"
+                : "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-2 text-xs"
+            }
           >
             <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <SparklesIcon className="size-3.5 shrink-0 text-primary" />
-                <span>{t("Save to memory?", "待确认保存记忆")}</span>
+              <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                {isAnomaly ? (
+                  <BrainIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                ) : (
+                  <SparklesIcon className="size-3.5 shrink-0 text-primary" />
+                )}
+                <span>
+                  {isAnomaly
+                    ? t("Memory optimization suggestion", "记忆优化建议")
+                    : t("Save to memory?", "待确认保存记忆")}
+                </span>
                 <Badge variant="outline" size="sm">
                   {getProposalScopeLabel(proposal.targetScope, t)}
                 </Badge>
+                {diag && durationText ? (
+                  <Badge variant="warning" size="sm">
+                    {t(
+                      `${durationText} · ${diag.toolCallCount} steps`,
+                      `${durationText} · ${diag.toolCallCount} 步`,
+                    )}
+                  </Badge>
+                ) : null}
+                {isAnomaly && proposal.proposedRecallMode === "on_demand" ? (
+                  <Badge variant="secondary" size="sm">
+                    {t("Always → On demand", "常驻 → 按需")}
+                  </Badge>
+                ) : null}
               </div>
               <p className="line-clamp-2 text-[11px] text-muted-foreground">
-                {proposal.proposedSummary ?? proposal.proposedContent}
+                {isAnomaly
+                  ? proposal.reason
+                  : (proposal.proposedSummary ?? proposal.proposedContent)}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -1770,7 +1767,7 @@ function MemoryProposalsInlineBar(props: {
                 onClick={() => props.onOpenDialog(proposal)}
               >
                 <CheckIcon className="size-3" />
-                {t("Review & Save", "打开保存表单")}
+                {isAnomaly ? t("Review diff", "查看建议") : t("Review & Save", "打开保存表单")}
               </Button>
               <Button
                 type="button"
@@ -1779,7 +1776,7 @@ function MemoryProposalsInlineBar(props: {
                 disabled={busy}
                 onClick={() => props.onResolve(proposal, { decision: "accept" })}
               >
-                {t("Save", "直接保存")}
+                {isAnomaly ? t("Apply", "一键优化") : t("Save", "直接保存")}
               </Button>
               <Button
                 type="button"
@@ -1789,7 +1786,7 @@ function MemoryProposalsInlineBar(props: {
                 onClick={() => props.onResolve(proposal, { decision: "reject" })}
               >
                 <XIcon className="size-3" />
-                {t("Don't save", "不保存")}
+                {isAnomaly ? t("Keep as is", "保持原样") : t("Don't save", "不保存")}
               </Button>
             </div>
           </div>
@@ -1831,11 +1828,23 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
     [snapshot.bots],
   );
 
-  const overlayProjection =
-    useQuietThreadProjection({
+  const fallbackThreadRef = useMemo(
+    () => ({
       environmentId: props.environmentId,
       threadId: props.threadId,
-    })?.projection ?? null;
+    }),
+    [props.environmentId, props.threadId],
+  );
+  const fallbackThreadShell = useQuietThreadShell(
+    props.threadDetailRef === undefined ? fallbackThreadRef : null,
+  );
+  const overlayThreadDetailRef =
+    props.threadDetailRef !== undefined
+      ? props.threadDetailRef
+      : fallbackThreadShell !== null
+        ? fallbackThreadRef
+        : null;
+  const overlayProjection = useQuietThreadProjection(overlayThreadDetailRef)?.projection ?? null;
   const overlayThreadShells = useQuietThreadShells();
 
   const summary = useMemo(() => summarizeThreadOverlayContext(context), [context]);
@@ -1905,8 +1914,12 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
           type: "success",
           title:
             input.decision === "reject"
-              ? t("Memory not saved", "已选择不保存记忆")
-              : t("Memory saved", "记忆已保存"),
+              ? isAnomalyMemoryProposal(proposal)
+                ? t("Kept original memory", "已保持原记忆")
+                : t("Memory not saved", "已选择不保存记忆")
+              : isAnomalyMemoryProposal(proposal)
+                ? t("Memory optimization applied", "记忆优化已应用")
+                : t("Memory saved", "记忆已保存"),
         }),
       );
     } catch (err) {

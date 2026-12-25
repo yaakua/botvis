@@ -8,7 +8,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MOBILE_ALL_SESSIONS_READ_LIMIT,
   buildMobileAllBotSessionsModel,
+  buildMobileMarkAllUnreadSessionsPlan,
   resolveMobileAllSessionsPinnedStatus,
+  resolveMobileRecentSessionRows,
+  resolveMobileRecentSessionsHeaderStatus,
 } from "./allBotSessions.logic";
 import type { MobileScheduleRunItem } from "./schedules.logic";
 import type { BotRosterItem, Conversation } from "./types";
@@ -419,5 +422,197 @@ describe("buildMobileAllBotSessionsModel", () => {
     expect(model.unreadItems).toHaveLength(1);
     expect(model.processingItems).toHaveLength(0);
     expect(model.items[0]?.isScheduled).toBe(true);
+    expect(model.sourceCounts).toEqual({ bot: 0, project: 0, schedule: 1 });
+  });
+
+  it("matches PC RecentSessions inline active rows, header status fallback, and mark-all-read plan", () => {
+    const bot = makeBot("bot-ops", "Ops Bot", {
+      lastCompletedAt: "2026-12-17T11:50:00.000Z",
+      hasUnreadCompletion: true,
+    });
+    const convUnread = makeConversation("conv-unread", "bot-ops", "SSL Check", {
+      updatedAt: "2026-12-17T11:50:00.000Z",
+      createdAt: "2026-12-17T11:40:00.000Z",
+    });
+    const convAttention = makeConversation("conv-attn", "bot-ops", "Deploy Approval", {
+      updatedAt: "2026-12-17T11:55:00.000Z",
+      createdAt: "2026-12-17T11:51:00.000Z",
+    });
+    const convRead = makeConversation("conv-read", "bot-ops", "Older Read", {
+      updatedAt: "2026-12-17T09:00:00.000Z",
+      createdAt: "2026-12-17T08:50:00.000Z",
+    });
+    const unreadThread = makeThread(convUnread.id, {
+      updatedAt: "2026-12-17T11:50:00.000Z",
+      lastVisitedAt: "2026-12-17T11:00:00.000Z",
+      latestRun: {
+        runId: "r-u" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T11:50:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const attentionThread = makeThread(convAttention.id, {
+      updatedAt: "2026-12-17T11:55:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const readThread = makeThread(convRead.id, {
+      updatedAt: "2026-12-17T09:00:00.000Z",
+      lastVisitedAt: "2026-12-17T09:05:00.000Z",
+      latestRun: {
+        runId: "r-r" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T09:00:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+
+    const model = buildMobileAllBotSessionsModel({
+      bots: [bot],
+      conversations: [convUnread, convAttention, convRead],
+      threads: [unreadThread, attentionThread, readThread],
+      environmentId: "env-1" as EnvironmentId,
+      nowMs: NOW_MS,
+    });
+
+    const inlineRows = resolveMobileRecentSessionRows(model);
+    expect(inlineRows.map((row) => row.conversationId)).toEqual(["conv-attn", "conv-unread"]);
+    expect(model.readItems.map((row) => row.conversationId)).toEqual(["conv-read"]);
+    expect(model.sourceCounts).toEqual({ bot: 3, project: 0, schedule: 0 });
+
+    const plan = buildMobileMarkAllUnreadSessionsPlan(model.unreadItems, NOW_MS);
+    expect(plan.count).toBe(1);
+    expect(plan.botReads).toEqual([{ botId: "bot-ops", readAt: new Date(NOW_MS).toISOString() }]);
+    expect(plan.threadVisits).toHaveLength(1);
+    expect(plan.threadVisits[0]?.threadId).toBe(String(unreadThread.id));
+
+    expect(
+      resolveMobileRecentSessionsHeaderStatus(
+        { attentionCount: 0, unreadOnlyCount: 2, runningCount: 1, waitingCount: 0 },
+        true,
+      ).kind,
+    ).toBe("running");
+    expect(
+      resolveMobileRecentSessionsHeaderStatus(
+        { attentionCount: 1, unreadOnlyCount: 2, runningCount: 1, waitingCount: 0 },
+        true,
+      ).kind,
+    ).toBe("attention");
+  });
+
+  it("auto-hides read Bot, Project, and Scheduled sessions from inline Recent Sessions via optimistic threadLastVisitedAtById", () => {
+    const bot = makeBot("bot-a", "Alpha Bot", {
+      lastCompletedAt: "2026-12-17T11:50:00.000Z",
+      lastReadAt: "2026-12-17T10:00:00.000Z",
+      hasUnreadCompletion: true,
+    });
+    const project = {
+      id: "proj-web" as ProjectId,
+      environmentId: "env-1" as EnvironmentId,
+      title: "botvis-web",
+      workspaceRoot: "/workspace/botvis",
+      archivedAt: null,
+    } as unknown as EnvironmentProject;
+
+    const convOne = makeConversation("conv-1", "bot-a", "First unread", {
+      updatedAt: "2026-12-17T11:50:00.000Z",
+      createdAt: "2026-12-17T11:40:00.000Z",
+    });
+    const convTwo = makeConversation("conv-2", "bot-a", "Second unread", {
+      updatedAt: "2026-12-17T11:45:00.000Z",
+      createdAt: "2026-12-17T11:30:00.000Z",
+    });
+    const botThreadOne = makeThread(convOne.id, {
+      updatedAt: "2026-12-17T11:50:00.000Z",
+      lastVisitedAt: "2026-12-17T10:00:00.000Z",
+      latestRun: {
+        runId: "r-1" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T11:50:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const botThreadTwo = makeThread(convTwo.id, {
+      updatedAt: "2026-12-17T11:45:00.000Z",
+      lastVisitedAt: "2026-12-17T10:00:00.000Z",
+      latestRun: {
+        runId: "r-2" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T11:45:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    });
+    const projectThread: EnvironmentThreadShell = {
+      ...makeThread("conv-ignored"),
+      id: "thread-proj-1" as ThreadId,
+      projectId: "proj-web" as ProjectId,
+      title: "Fix mobile read state",
+      createdAt: "2026-12-17T10:00:00.000Z",
+      updatedAt: "2026-12-17T11:48:00.000Z",
+      lastVisitedAt: "2026-12-17T10:00:00.000Z",
+      latestRun: {
+        runId: "r-proj" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T11:48:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+    };
+    const scheduleRun: MobileScheduleRunItem = {
+      needsApproval: false,
+      needsInput: false,
+      threadLastVisitedAt: "2026-12-17T10:00:00.000Z",
+      key: "sched-run-read-test",
+      kind: "project",
+      occurrenceId: null,
+      environmentId: "env-1" as EnvironmentId,
+      scheduleId: "sched-1",
+      scheduleKey: "project:sched-1",
+      scheduleTitle: "Hourly Sync",
+      ownerName: "botvis-web",
+      botId: null,
+      botAvatar: null,
+      status: "completed",
+      scheduledAt: "2026-12-17T11:00:00.000Z",
+      startedAt: "2026-12-17T11:00:00.000Z",
+      completedAt: "2026-12-17T11:48:00.000Z",
+      error: null,
+      summary: "Done",
+      rootTaskId: null,
+      conversationId: null,
+      threadId: "thread-proj-1" as ThreadId,
+    };
+
+    const beforeRead = buildMobileAllBotSessionsModel({
+      bots: [bot],
+      conversations: [convOne, convTwo],
+      threads: [botThreadOne, botThreadTwo, projectThread],
+      projects: [project],
+      scheduleRuns: [scheduleRun],
+      environmentId: "env-1" as EnvironmentId,
+      nowMs: NOW_MS,
+    });
+    expect(resolveMobileRecentSessionRows(beforeRead).map((item) => item.id)).toEqual([
+      "bot:conv-1",
+      "project:env-1:thread-proj-1",
+      "bot:conv-2",
+    ]);
+
+    // Reading conv-1 and the scheduled project thread removes ONLY those two immediately,
+    // keeping conv-2 visible until read.
+    const afterPartialRead = buildMobileAllBotSessionsModel({
+      bots: [bot],
+      conversations: [convOne, convTwo],
+      threads: [botThreadOne, botThreadTwo, projectThread],
+      projects: [project],
+      scheduleRuns: [scheduleRun],
+      environmentId: "env-1" as EnvironmentId,
+      threadLastVisitedAtById: {
+        "env-1:botvis:conv:conv-1": "2026-12-17T11:51:00.000Z",
+        "env-1:thread-proj-1": "2026-12-17T11:51:00.000Z",
+      },
+      nowMs: NOW_MS,
+    });
+    expect(resolveMobileRecentSessionRows(afterPartialRead).map((item) => item.id)).toEqual([
+      "bot:conv-2",
+    ]);
+    expect(afterPartialRead.readItems.map((item) => item.id)).toEqual([
+      "bot:conv-1",
+      "project:env-1:thread-proj-1",
+    ]);
   });
 });

@@ -1032,6 +1032,8 @@ export class BotvisDatabase {
     }
     this.ensureColumn("bot_memory_proposals", "source_ref", "TEXT");
     this.ensureColumn("bot_memory_proposals", "linked_entity_ids", "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn("bot_memory_proposals", "proposed_recall_mode", "TEXT");
+    this.ensureColumn("bot_memory_proposals", "diagnostic_json", "TEXT");
     this.ensureColumn("bots", "tap_first_interactive", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("bots", "ui_surface_json", "TEXT");
     this.ensureColumn(

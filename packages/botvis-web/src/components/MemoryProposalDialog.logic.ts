@@ -1,5 +1,6 @@
 import type {
   BotMemoryCategory,
+  BotMemoryRecallMode,
   MemoryProposal,
   MemoryProposalTargetScope,
   ProjectInstance,
@@ -11,6 +12,7 @@ export interface MemoryProposalDraft {
   readonly content: string;
   readonly summary: string;
   readonly category: BotMemoryCategory;
+  readonly recallMode: BotMemoryRecallMode;
   readonly targetScope: MemoryProposalTargetScope;
   readonly targetProjectId: string | null;
   readonly skillName: string;
@@ -27,6 +29,10 @@ export function isHistoryBackfillProposal(proposal: Pick<MemoryProposal, "id">):
   return proposal.id.startsWith("history_v1_proposal_");
 }
 
+export function isAnomalyMemoryProposal(proposal: Pick<MemoryProposal, "diagnostic">): boolean {
+  return proposal.diagnostic?.kind === "session_anomaly";
+}
+
 export function shouldUseGlobalProposalResolve(proposal: Pick<MemoryProposal, "botId">): boolean {
   return !proposal.botId || proposal.botId === "global";
 }
@@ -39,6 +45,7 @@ export function buildMemoryProposalDraft(
     content: proposal.proposedContent,
     summary: proposal.proposedSummary ?? "",
     category: proposal.category ?? "fact",
+    recallMode: proposal.proposedRecallMode ?? "auto",
     targetScope: proposal.targetScope,
     targetProjectId: proposal.targetProjectId ?? fallbackProjectId ?? null,
     skillName: proposal.proposedSkillName ?? "",
@@ -79,6 +86,7 @@ export function buildResolveInputFromDraft(
   const origSummary = (proposal.proposedSummary ?? "").trim();
   const origSkillName = (proposal.proposedSkillName ?? "").trim();
   const origCategory = proposal.category ?? "fact";
+  const origRecallMode: BotMemoryRecallMode = proposal.proposedRecallMode ?? "auto";
   const effectiveTargetProjectId =
     draft.targetScope === "project" ? draft.targetProjectId?.trim() || null : null;
   const origTargetProjectId =
@@ -90,6 +98,10 @@ export function buildResolveInputFromDraft(
     proposal.action !== "forget" &&
     proposal.action !== "promote_to_skill" &&
     draft.category !== origCategory;
+  const recallModeChanged =
+    proposal.action !== "forget" &&
+    proposal.action !== "promote_to_skill" &&
+    draft.recallMode !== origRecallMode;
   const scopeChanged =
     canEditProposalScope(proposal) &&
     (draft.targetScope !== proposal.targetScope ||
@@ -101,6 +113,7 @@ export function buildResolveInputFromDraft(
     !contentChanged &&
     !summaryChanged &&
     !categoryChanged &&
+    !recallModeChanged &&
     !scopeChanged &&
     !skillNameChanged
   ) {
@@ -113,6 +126,7 @@ export function buildResolveInputFromDraft(
     ...(summaryChanged && trimmedSummary ? { editedSummary: trimmedSummary } : {}),
     ...(skillNameChanged && trimmedSkillName ? { editedSkillName: trimmedSkillName } : {}),
     ...(categoryChanged ? { editedCategory: draft.category } : {}),
+    ...(recallModeChanged ? { editedRecallMode: draft.recallMode } : {}),
     ...(scopeChanged
       ? {
           editedTargetScope: draft.targetScope,
@@ -149,6 +163,7 @@ export function pickAutoOpenMemoryProposal(
   for (const proposal of proposals) {
     if (proposal.status !== "pending") continue;
     if (isHistoryBackfillProposal(proposal)) continue;
+    if (isAnomalyMemoryProposal(proposal)) continue;
     if (dismissedIds.has(proposal.id)) continue;
     return proposal;
   }

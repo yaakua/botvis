@@ -834,13 +834,26 @@ function ThreadStatusLabel({
             />
           }
         >
-          <span
-            ref={status.pulse ? observeVisibleAnimation : undefined}
-            data-visible-animation={status.pulse ? "" : undefined}
-            className={`size-[9px] rounded-full ${status.dotClass} ${
-              status.pulse ? "motion-safe:animate-status-pulse" : ""
-            }`}
-          />
+          {status.pulse ? (
+            <span
+              ref={observeVisibleAnimation}
+              data-visible-animation=""
+              className="relative inline-flex size-[9px] shrink-0 items-center justify-center"
+            >
+              <span
+                aria-hidden="true"
+                data-visible-animation-child=""
+                className={`pointer-events-none absolute inset-0 rounded-full opacity-45 motion-safe:animate-status-breathe-halo ${status.dotClass}`}
+              />
+              <span
+                aria-hidden="true"
+                data-visible-animation-child=""
+                className={`relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot ${status.dotClass}`}
+              />
+            </span>
+          ) : (
+            <span className={`size-[9px] rounded-full ${status.dotClass}`} />
+          )}
         </TooltipTrigger>
         <TooltipPopup side="top">{label}</TooltipPopup>
       </Tooltip>
@@ -852,19 +865,32 @@ function ThreadStatusLabel({
       <TooltipTrigger
         render={
           <span
+            ref={status.pulse ? observeVisibleAnimation : undefined}
+            data-visible-animation={status.pulse ? "" : undefined}
             role="img"
             aria-label={label}
-            className={`inline-flex items-center gap-1 text-3xs ${status.colorClass}`}
+            className={`inline-flex items-center gap-1 text-3xs ${status.colorClass} ${
+              status.pulse ? "motion-safe:animate-status-breathe" : ""
+            }`}
           />
         }
       >
-        <span
-          ref={status.pulse ? observeVisibleAnimation : undefined}
-          data-visible-animation={status.pulse ? "" : undefined}
-          className={`h-1.5 w-1.5 rounded-full ${status.dotClass} ${
-            status.pulse ? "motion-safe:animate-status-pulse" : ""
-          }`}
-        />
+        {status.pulse ? (
+          <span className="relative inline-flex h-1.5 w-1.5 shrink-0 items-center justify-center">
+            <span
+              aria-hidden="true"
+              data-visible-animation-child=""
+              className={`pointer-events-none absolute inset-0 rounded-full opacity-45 motion-safe:animate-status-breathe-halo ${status.dotClass}`}
+            />
+            <span
+              aria-hidden="true"
+              data-visible-animation-child=""
+              className={`relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot ${status.dotClass}`}
+            />
+          </span>
+        ) : (
+          <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} />
+        )}
         <span className="hidden md:inline">{label}</span>
       </TooltipTrigger>
       <TooltipPopup side="top">{label}</TooltipPopup>

@@ -3542,3 +3542,279 @@ it("switches GetToken gateways together and leaves custom endpoints and credenti
   }
   assert.deepStrictEqual(next.providerInstances[custom], settings.providerInstances[custom]);
 });
+
+it.effect(
+  "retires GetTokenSwitch and local GetToken duplicates when signing in to GetToken platform, while keeping native CLI and custom relays",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "settings-gettoken-dedupe-" });
+
+      // Simulate GetTokenSwitch configuring ~/.gettokenswitch, default ~/.codex (helper port),
+      // and default ~/.claude (direct GetToken gateway).
+      const gtsCodexHome = path.join(fakeHome, ".gettokenswitch", "instances", "main", "home");
+      yield* fs.makeDirectory(gtsCodexHome, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".gettokenswitch", "codex-instance.json"),
+        JSON.stringify({ codexHome: gtsCodexHome, helperPort: 57331 }),
+      );
+      yield* fs.writeFileString(
+        path.join(gtsCodexHome, "config.toml"),
+        'model_provider = "get-token"\n\n[model_providers.get-token]\nbase_url = "http://127.0.0.1:57331/v1"\n',
+      );
+      yield* fs.makeDirectory(path.join(fakeHome, ".gettokenswitch", "claude"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".gettokenswitch", "claude", "runtime-connection.json"),
+        JSON.stringify({
+          native: {
+            inferenceGatewayBaseUrl: "http://127.0.0.1:57331",
+            inferenceGatewayApiKey: "sk-gts-claude",
+          },
+        }),
+      );
+      yield* fs.makeDirectory(path.join(fakeHome, ".codex"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".codex", "config.toml"),
+        'model_provider = "get-token"\n\n[model_providers.get-token]\nbase_url = "http://127.0.0.1:57331/v1"\n',
+      );
+      yield* fs.makeDirectory(path.join(fakeHome, ".claude"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".claude", "settings.json"),
+        JSON.stringify({
+          env: {
+            ANTHROPIC_BASE_URL: "https://api.clawto.link",
+            ANTHROPIC_AUTH_TOKEN: "sk-gts-claude-default",
+          },
+        }),
+      );
+
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const codexDriver = ProviderDriverKind.make("codex");
+      const claudeDriver = ProviderDriverKind.make("claudeAgent");
+      const gtsCodexId = ProviderInstanceId.make("codex_gettokenswitch_main");
+      const gtsClaudeId = ProviderInstanceId.make("claudeAgent_gettokenswitch");
+      const customCodexId = ProviderInstanceId.make("codex_other_relay");
+      const getTokenCodexId = ProviderInstanceId.make("codex_gettoken");
+      const getTokenClaudeId = ProviderInstanceId.make("claudeAgent_gettoken");
+
+      // Pre-populate previously imported GetTokenSwitch instances and an unrelated third-party relay.
+      yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: gtsCodexId,
+          instance: {
+            driver: codexDriver,
+            displayName: "Codex - GetTokenSwitch (main)",
+            enabled: true,
+            config: { setupMode: "existing", apiBaseUrl: "http://127.0.0.1:57331/v1" },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+      yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: gtsClaudeId,
+          instance: {
+            driver: claudeDriver,
+            displayName: "Claude - GetTokenSwitch",
+            enabled: true,
+            config: { apiBaseUrl: "http://127.0.0.1:57331" },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+      yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: customCodexId,
+          instance: {
+            driver: codexDriver,
+            displayName: "Other Relay",
+            enabled: true,
+            config: { setupMode: "existing", apiBaseUrl: "https://other-relay.example.com/v1" },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+      yield* serverSettings.updateSettings({
+        defaultModelSelection: { instanceId: gtsCodexId, model: "gpt-5.4" },
+        fallbackModelSelection: { instanceId: gtsClaudeId, model: "claude-sonnet-4-6" },
+      });
+
+      // Signing in to GetToken platform for Codex removes gtsCodexId, tombstones default codex,
+      // migrates defaultModelSelection to codex_gettoken, and keeps customCodexId and Claude untouched.
+      const afterCodexLogin = yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: getTokenCodexId,
+          instance: {
+            driver: codexDriver,
+            displayName: "GetToken",
+            enabled: true,
+            config: {
+              setupMode: "existing",
+              apiBaseUrl: "https://api.clawto.link",
+              relayProvider: "gettoken",
+            },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+
+      assert.equal(Object.hasOwn(afterCodexLogin.providerInstances, gtsCodexId), false);
+      assert.deepStrictEqual(afterCodexLogin.providerInstances[ProviderInstanceId.make("codex")], {
+        driver: codexDriver,
+        enabled: false,
+        removed: true,
+      });
+      assert.equal(Object.hasOwn(afterCodexLogin.providerInstances, customCodexId), true);
+      assert.equal(Object.hasOwn(afterCodexLogin.providerInstances, gtsClaudeId), true);
+      assert.equal(afterCodexLogin.defaultModelSelection?.instanceId, getTokenCodexId);
+
+      // Signing in to GetToken platform for Claude removes gtsClaudeId, tombstones default claudeAgent,
+      // and migrates fallbackModelSelection to claudeAgent_gettoken.
+      const afterClaudeLogin = yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: getTokenClaudeId,
+          instance: {
+            driver: claudeDriver,
+            displayName: "GetToken",
+            enabled: true,
+            config: {
+              apiBaseUrl: "https://api.clawto.link",
+              relayProvider: "gettoken",
+            },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+
+      assert.equal(Object.hasOwn(afterClaudeLogin.providerInstances, gtsClaudeId), false);
+      assert.deepStrictEqual(
+        afterClaudeLogin.providerInstances[ProviderInstanceId.make("claudeAgent")],
+        {
+          driver: claudeDriver,
+          enabled: false,
+          removed: true,
+        },
+      );
+      assert.equal(afterClaudeLogin.fallbackModelSelection?.instanceId, getTokenClaudeId);
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "keeps default ~/.codex and ~/.claude enabled when they use native auth instead of GetTokenSwitch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "settings-native-cli-" });
+
+      yield* fs.makeDirectory(path.join(fakeHome, ".codex"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".codex", "config.toml"),
+        'model = "gpt-5.4"\n',
+      );
+      yield* fs.makeDirectory(path.join(fakeHome, ".claude"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".claude", "settings.json"),
+        JSON.stringify({ env: {} }),
+      );
+
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const next = yield* serverSettings
+        .updateProviderInstance({
+          operation: "create",
+          instanceId: ProviderInstanceId.make("codex_gettoken"),
+          instance: {
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "GetToken",
+            enabled: true,
+            config: {
+              setupMode: "existing",
+              apiBaseUrl: "https://api.clawto.link",
+              relayProvider: "gettoken",
+            },
+          },
+        })
+        .pipe(Effect.provideService(HostProcess.HomeDirectory, fakeHome));
+
+      assert.equal(Object.hasOwn(next.providerInstances, ProviderInstanceId.make("codex")), false);
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "deduplicates pre-existing GetTokenSwitch duplicates automatically when loading settings from disk",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "home-startup-dedupe-" });
+
+      yield* fs.makeDirectory(path.join(fakeHome, ".codex"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(fakeHome, ".codex", "config.toml"),
+        'openai_base_url = "https://api.gettoken.dev/v1"\n',
+      );
+
+      yield* fs.makeDirectory(path.dirname(config.settingsPath), { recursive: true });
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          providerInstances: {
+            codex_gettoken: {
+              driver: "codex",
+              displayName: "GetToken",
+              enabled: true,
+              config: {
+                setupMode: "existing",
+                apiBaseUrl: "https://api.clawto.link",
+                relayProvider: "gettoken",
+              },
+            },
+            codex_gettokenswitch_main: {
+              driver: "codex",
+              displayName: "Codex - GetTokenSwitch (main)",
+              enabled: true,
+              config: {
+                setupMode: "existing",
+                apiBaseUrl: "http://127.0.0.1:57331/v1",
+              },
+            },
+          },
+        }),
+      );
+
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const loaded = yield* service.getSettings.pipe(
+        Effect.provideService(HostProcess.HomeDirectory, fakeHome),
+      );
+
+      assert.equal(Object.hasOwn(loaded.providerInstances, "codex_gettoken"), true);
+      assert.equal(Object.hasOwn(loaded.providerInstances, "codex_gettokenswitch_main"), false);
+      assert.deepStrictEqual(loaded.providerInstances[ProviderInstanceId.make("codex")], {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: false,
+        removed: true,
+      });
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

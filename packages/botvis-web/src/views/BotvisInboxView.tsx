@@ -7,9 +7,9 @@ import {
 } from "@t3tools/client-runtime/state/task-run-badges";
 import {
   ArchiveIcon,
-  ArrowLeftIcon,
   ArrowUpRightIcon,
   BotIcon,
+  BrainIcon,
   CheckCheckIcon,
   CheckCircle2Icon,
   CheckIcon,
@@ -38,6 +38,7 @@ import type {
   InboxProposalDecision,
   InboxTask,
   InboxTaskPriority,
+  MemoryProposal,
   ProjectInstance,
   TaskStatus,
 } from "@botvis/contracts";
@@ -62,12 +63,18 @@ import {
   filterVisibleBotTasks,
 } from "../components/BotTaskStatusBar.logic.ts";
 import { resolveTaskTargetBotId } from "../components/BotvisThreadIntegration.logic.ts";
+import type { ResolveMemoryProposalRequest } from "../api.ts";
+import { MemoryProposalDialog } from "../components/MemoryProposalDialog.tsx";
+import {
+  isAnomalyMemoryProposal,
+  shouldUseGlobalProposalResolve,
+} from "../components/MemoryProposalDialog.logic.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
+import { useWorkspaceTab } from "./useWorkspaceTab.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { TaskStatusBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
-  consumeBotvisChatReturnTarget,
   openBotvisTaskDrawer,
   selectBotvisBot,
   selectBotvisConversation,
@@ -88,8 +95,6 @@ import { getInboxTaskSummary, partitionDecisionInbox } from "./botvisInbox.logic
 
 const ALL_SENTINEL = "__all__";
 const MAX_DEFAULT_UPDATES = 25;
-
-type InboxViewTab = "decision" | "all";
 
 const STATUS_LABELS: Readonly<Record<TaskStatus, readonly [string, string]>> = {
   needs_user: ["Needs User", "待处理"],
@@ -123,17 +128,16 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const api = useBotvisApi();
   const navigate = useNavigate();
   const activeEnvironmentId = useBotvisEnvironmentId();
-  const {
-    bots,
-    chatReturnTarget,
-    conversations,
-    feedbackItems: storeFeedbackItems,
-  } = useBotvisStore();
+  const { bots, conversations, feedbackItems: storeFeedbackItems } = useBotvisStore();
   const t = useBotvisText();
 
-  const [viewTab, setViewTab] = useState<InboxViewTab>("decision");
+  const [viewTab, setViewTab] = useWorkspaceTab("inbox", "decision", embedded);
   const [tasks, setTasks] = useState<InboxTask[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [anomalyMemoryProposals, setAnomalyMemoryProposals] = useState<MemoryProposal[]>([]);
+  const [activeMemoryProposal, setActiveMemoryProposal] = useState<MemoryProposal | null>(null);
+  const [busyMemoryProposalId, setBusyMemoryProposalId] = useState<string | null>(null);
+  const [memoryDialogError, setMemoryDialogError] = useState<string | null>(null);
   const [feedbackItems, setFeedbackItems] = useState<BotvisFeedbackItem[]>(() => [
     ...storeFeedbackItems,
   ]);
@@ -164,20 +168,23 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     setLoading(true);
     setError(null);
     try {
-      const [inboxList, approvalList, projectList, feedbackResult] = await Promise.all([
-        api.listInboxTasks({
-          filter: "all",
-          status: viewTab === "all" ? statusFilter : undefined,
-          q: viewTab === "all" ? searchQuery.trim() || undefined : undefined,
-        }),
-        api.listApprovals("pending").catch(() => [] as ApprovalRequest[]),
-        api.searchProjects().catch(() => [] as ProjectInstance[]),
-        api.listFeedback({ sync: true }).catch(() => null),
-      ]);
+      const [inboxList, approvalList, projectList, feedbackResult, allProposals] =
+        await Promise.all([
+          api.listInboxTasks({
+            filter: "all",
+            status: viewTab === "all" ? statusFilter : undefined,
+            q: viewTab === "all" ? searchQuery.trim() || undefined : undefined,
+          }),
+          api.listApprovals("pending").catch(() => [] as ApprovalRequest[]),
+          api.searchProjects().catch(() => [] as ProjectInstance[]),
+          api.listFeedback({ sync: true }).catch(() => null),
+          api.listAllMemoryProposals({ status: "pending" }).catch(() => [] as MemoryProposal[]),
+        ]);
       const sorted = sortInboxTasks(inboxList);
       setTasks(sorted);
       setApprovals(approvalList);
       setProjects(projectList);
+      setAnomalyMemoryProposals(allProposals.filter(isAnomalyMemoryProposal));
       if (feedbackResult) {
         setFeedbackItems(feedbackResult.items);
       }
@@ -249,7 +256,34 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
     [feedbackItems],
   );
 
-  const totalPendingInboxCount = decision.totalPendingDecisions + unreadFeedbackReplies.length;
+  const totalPendingInboxCount =
+    decision.totalPendingDecisions + unreadFeedbackReplies.length + anomalyMemoryProposals.length;
+
+  const handleResolveAnomalyProposal = async (
+    proposal: MemoryProposal,
+    input: ResolveMemoryProposalRequest,
+  ) => {
+    setBusyMemoryProposalId(proposal.id);
+    setMemoryDialogError(null);
+    try {
+      if (shouldUseGlobalProposalResolve(proposal)) {
+        await api.resolveGlobalMemoryProposal(proposal.id, input);
+      } else {
+        await api.resolveBotMemoryProposal(proposal.botId, proposal.id, input);
+      }
+      setActiveMemoryProposal((curr) => (curr?.id === proposal.id ? null : curr));
+      bumpBotvisEventVersion();
+      await loadInbox();
+    } catch (err) {
+      setMemoryDialogError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to resolve memory proposal", "应用优化建议失败"),
+      );
+    } finally {
+      setBusyMemoryProposalId(null);
+    }
+  };
 
   const openFeedbackReplyDetail = useCallback(
     async (item: BotvisFeedbackItem) => {
@@ -777,6 +811,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             {loading &&
             tasks.length === 0 &&
             approvals.length === 0 &&
+            anomalyMemoryProposals.length === 0 &&
             unreadFeedbackReplies.length === 0 ? (
               <div className="workspace-card px-4 py-8 text-center text-xs text-muted-foreground">
                 {t("Loading inbox...", "正在加载收件箱...")}
@@ -808,6 +843,108 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
               </div>
             ) : (
               <div className="grid gap-2.5">
+                {/* Pending Anomaly Memory Optimization Suggestions */}
+                {anomalyMemoryProposals.map((proposal) => {
+                  const busy = busyMemoryProposalId === proposal.id;
+                  const diag = proposal.diagnostic;
+                  const targetProject = proposal.targetProjectId
+                    ? projectMap.get(proposal.targetProjectId)
+                    : null;
+                  const minutesLabel = diag
+                    ? (() => {
+                        const sec = Math.max(1, Math.round(diag.durationMs / 1000));
+                        if (sec < 60) return t(`${sec}s`, `${sec} 秒`);
+                        const min = Math.floor(sec / 60);
+                        return t(`${min}m`, `${min} 分钟`);
+                      })()
+                    : null;
+                  return (
+                    <div
+                      key={proposal.id}
+                      data-testid={`inbox-anomaly-memory-card-${proposal.id}`}
+                      className="rounded-xl border border-amber-500/35 bg-amber-500/[0.05] p-3.5 transition-colors hover:border-amber-500/55"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              <BrainIcon className="size-3" />
+                              {t("Memory optimization", "记忆优化建议")}
+                            </span>
+                            {diag && minutesLabel ? (
+                              <Badge variant="outline" size="sm">
+                                {t(
+                                  `${minutesLabel} · ${diag.toolCallCount} steps`,
+                                  `${minutesLabel} · ${diag.toolCallCount} 步`,
+                                )}
+                              </Badge>
+                            ) : null}
+                            {proposal.proposedRecallMode === "on_demand" ? (
+                              <Badge variant="secondary" size="sm">
+                                {t("Always → On demand", "常驻 → 按需")}
+                              </Badge>
+                            ) : null}
+                            {targetProject ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                                <FolderGit2Icon className="size-3" />
+                                {targetProject.name}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="text-[13px] font-medium text-foreground">
+                            {proposal.proposedSummary ?? proposal.proposedContent}
+                          </p>
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                            {proposal.reason}
+                          </p>
+                          {diag?.originalContent ? (
+                            <div className="rounded-lg border border-border/60 bg-background/70 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                              <span className="font-medium text-foreground/80">
+                                {t("Original: ", "原记忆：")}
+                              </span>
+                              <span className="line-clamp-1">{diag.originalContent}</span>
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => {
+                              setMemoryDialogError(null);
+                              setActiveMemoryProposal(proposal);
+                            }}
+                          >
+                            <CheckIcon className="size-3.5" />
+                            {t("Review diff", "查看优化建议")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleResolveAnomalyProposal(proposal, { decision: "accept" })
+                            }
+                          >
+                            {t("Apply", "一键应用")}
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              void handleResolveAnomalyProposal(proposal, { decision: "reject" })
+                            }
+                          >
+                            <XIcon className="size-3.5" />
+                            {t("Keep as is", "保持原样")}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
                 {/* Unread Official Feedback Replies */}
                 {unreadFeedbackReplies.map((item) => {
                   const latestAdminReply = [...item.replies]
@@ -1662,48 +1799,38 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
           </div>
         </div>
       )}
+      {activeMemoryProposal ? (
+        <MemoryProposalDialog
+          key={activeMemoryProposal.id}
+          open
+          proposal={activeMemoryProposal}
+          pendingCount={anomalyMemoryProposals.length}
+          botName={
+            activeMemoryProposal.botId && activeMemoryProposal.botId !== "global"
+              ? (botMap.get(activeMemoryProposal.botId)?.name ?? null)
+              : null
+          }
+          projects={projects}
+          defaultProjectId={activeMemoryProposal.targetProjectId}
+          submitting={busyMemoryProposalId === activeMemoryProposal.id}
+          error={memoryDialogError}
+          onDismiss={() => {
+            setMemoryDialogError(null);
+            setActiveMemoryProposal(null);
+          }}
+          onSave={(input) => void handleResolveAnomalyProposal(activeMemoryProposal, input)}
+          onReject={() =>
+            void handleResolveAnomalyProposal(activeMemoryProposal, { decision: "reject" })
+          }
+        />
+      ) : null}
     </div>
   );
 
   if (embedded) return body;
 
   return (
-    <BotvisShell
-      section="inbox"
-      title={t("Decision Inbox", "决策收件箱")}
-      leading={
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            data-botvis-back-to-chat=""
-            title={
-              chatReturnTarget
-                ? t(
-                    `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                    `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                  )
-                : t("Back to Chat", "返回对话")
-            }
-            onClick={() => {
-              const target = consumeBotvisChatReturnTarget();
-              if (!target && typeof window !== "undefined" && window.history.length > 1) {
-                window.history.back();
-                return;
-              }
-              setBotvisWorkspaceMode("bot");
-              void navigate({ to: "/$", params: { _splat: "botvis" } });
-            }}
-          >
-            <ArrowLeftIcon className="size-3.5" />
-            <span>{t("Back to Chat", "返回对话")}</span>
-          </Button>
-          <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-        </div>
-      }
-      actions={headerActions}
-    >
+    <BotvisShell section="inbox" title={t("Decision Inbox", "决策收件箱")} actions={headerActions}>
       {body}
     </BotvisShell>
   );

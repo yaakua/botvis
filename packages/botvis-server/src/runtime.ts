@@ -10,6 +10,7 @@ import type {
   BotProjectActionProposal,
   BotProjectExecutionMode,
   BotProjectScope,
+  BotSidebarAppearancePatch,
   BotSidebarLayout,
   BotSidebarPreferences,
   BotTemplate,
@@ -665,11 +666,13 @@ export class BotvisControlPlane {
   updateBotSidebarPreferences(input: {
     readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
     readonly layout?: BotSidebarLayout | undefined;
+    readonly appearance?: BotSidebarAppearancePatch | undefined;
   }): BotSidebarPreferences {
     const updated = writeBotSidebarPreferences(this.store, input, this.now);
     this.publishDomainEvent("bot", "sidebar-preferences", "bot.sidebar_preferences_updated", {
       pinnedCount: updated.pinnedBotIds.length,
       groupCount: updated.layout.groups.length,
+      hasAppearance: updated.appearance !== null && updated.appearance !== undefined,
       updatedAt: updated.updatedAt,
     });
     return updated;

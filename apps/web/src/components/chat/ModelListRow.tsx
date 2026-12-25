@@ -68,10 +68,12 @@ export const ModelListRow = memo(function ModelListRow(props: {
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
+  const hideChannelLabel = props.relayProvider === "botvis";
+  const visibleChannelLabel = hideChannelLabel ? undefined : props.channelLabel;
   const effectiveRouteLabel =
     props.routeLabel ??
     (props.sourceLabel
-      ? (props.channelLabel ??
+      ? (visibleChannelLabel ??
         (props.relayProvider === "gettoken" && props.slug.includes("/")
           ? props.slug.slice(0, props.slug.indexOf("/"))
           : undefined))
@@ -110,7 +112,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         consumptionSpeed.rawDescription !== consumptionSpeed.label
           ? consumptionSpeed.rawDescription
           : null,
-        props.channelLabel ? gt("Channel: {channel}", { channel: props.channelLabel }) : null,
+        visibleChannelLabel ? gt("Channel: {channel}", { channel: visibleChannelLabel }) : null,
       ]
         .filter(Boolean)
         .join(" · ")

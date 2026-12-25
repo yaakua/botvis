@@ -67,6 +67,12 @@ describe("resolveConsumptionSpeed", () => {
       tier: "low",
       rawDescription: "≈0.25x",
     });
+    expect(resolveConsumptionSpeed({ rateMultiplier: 0.0195, rateDescription: "0.02×" })).toEqual({
+      label: "0.02×",
+      ratio: 0.02,
+      tier: "low",
+      rawDescription: "0.02×",
+    });
     expect(resolveConsumptionSpeed({ rateDescription: "按次计费" })).toEqual({
       label: "按次计费",
       ratio: null,
@@ -94,9 +100,13 @@ describe("resolveRelayExecutionDriver", () => {
   it("routes Claude models to Claude Code and defaults all other models to Codex", () => {
     expect(resolveRelayExecutionDriver("claude-sonnet-4-6", "anthropic")).toBe("claudeAgent");
     expect(resolveRelayExecutionDriver("bedrock/claude-opus-4-6", "openai")).toBe("claudeAgent");
+    expect(resolveRelayExecutionDriver("us.anthropic.claude-opus-4-6-v1", "anthropic")).toBe(
+      "claudeAgent",
+    );
     expect(resolveRelayExecutionDriver("gpt-5.4", "openai")).toBe("codex");
-    expect(resolveRelayExecutionDriver("deepseek-r1", "deepseek")).toBe("codex");
+    expect(resolveRelayExecutionDriver("deepseek-v4.1-flash", "anthropic")).toBe("codex");
+    expect(resolveRelayExecutionDriver("gemini-4-carbon", "anthropic")).toBe("codex");
     expect(resolveRelayExecutionDriver("MiniMax-M4", "anthropic")).toBe("codex");
-    expect(resolveRelayExecutionDriver("gemini-2.5-pro", "google")).toBe("codex");
+    expect(resolveRelayExecutionDriver("internal-fast-v1", "anthropic")).toBe("codex");
   });
 });

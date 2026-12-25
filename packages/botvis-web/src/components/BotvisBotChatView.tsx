@@ -59,6 +59,7 @@ import type { BotRosterItem } from "../api.ts";
 import {
   bumpBotvisEventVersion,
   openBotvisWelcomeOnboarding,
+  setBotvisSettingsOpen,
   syncBotvisAccountSummary,
   useBotvisApi,
   useBotvisEnvironmentId,
@@ -100,6 +101,7 @@ import {
 import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
+import { BotComposerToolsMenu } from "./BotComposerToolsMenu.tsx";
 import { BOT_CONNECTORS_SURFACE_ID, dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
@@ -1023,6 +1025,39 @@ export function BotvisBotChatView({
     executorCtx.primarySettings.defaultRuntimeMode,
   );
 
+  const handleOpenChangedFiles = useCallback(
+    () => onChangedFilesOpenChange(true),
+    [onChangedFilesOpenChange],
+  );
+  const handleOpenBotSettings = useCallback(() => {
+    setBotvisSettingsOpen(true);
+  }, []);
+  const handleOpenOntology = useCallback(() => {
+    void navigate({ to: "/$", params: { _splat: "ontology" } });
+  }, [navigate]);
+
+  const composerToolsAction = useMemo(
+    () =>
+      primaryEnvId ? (
+        <BotComposerToolsMenu
+          environmentId={primaryEnvId}
+          threadId={activeThreadId}
+          botId={activeBot.id}
+          onOpenChangedFiles={handleOpenChangedFiles}
+          onOpenBotSettings={handleOpenBotSettings}
+          onOpenOntology={handleOpenOntology}
+        />
+      ) : null,
+    [
+      activeBot.id,
+      activeThreadId,
+      handleOpenBotSettings,
+      handleOpenChangedFiles,
+      handleOpenOntology,
+      primaryEnvId,
+    ],
+  );
+
   const botModeConfig = useMemo<ChatViewBotModeConfig>(
     () => ({
       botId: activeBot.id,
@@ -1034,6 +1069,7 @@ export function BotvisBotChatView({
       hideSingleRepoControls: true,
       customEmptyState,
       leadingEntries,
+      composerToolsAction,
       onEnsureBotThreadForFirstSend: handleEnsureBotThreadForFirstSend,
       onFirstSendCompleted: handleFirstSendCompleted,
       onForkCreated: async (conversationId) => {
@@ -1043,7 +1079,7 @@ export function BotvisBotChatView({
         onConversationCreated(conversation);
         return true;
       },
-      onOpenChangedFiles: () => onChangedFilesOpenChange(true),
+      onOpenChangedFiles: handleOpenChangedFiles,
       ...(isDotCompanion && dotBindingId
         ? {
             hideModelPicker: true,
@@ -1056,17 +1092,18 @@ export function BotvisBotChatView({
       activeBot.name,
       botDefaultModelSelection,
       botDefaultRuntimeMode,
+      composerToolsAction,
       customEmptyState,
       dotBindingId,
       effectiveConversationId,
       handleDotCustomSend,
       handleEnsureBotThreadForFirstSend,
       handleFirstSendCompleted,
+      handleOpenChangedFiles,
       isDotCompanion,
       api,
       onConversationCreated,
       leadingEntries,
-      onChangedFilesOpenChange,
     ],
   );
 

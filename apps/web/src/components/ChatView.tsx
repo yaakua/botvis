@@ -50,7 +50,7 @@ import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import { mcpStatusBannerItems } from "./chat/McpStatusBanner";
 import { APP_BASE_NAME } from "../branding";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
-import { openBotvisCreditTopupModal } from "@botvis/web";
+import { openBotvisConnectorsModal, openBotvisCreditTopupModal } from "@botvis/web";
 import type { ProviderFailureAction } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
   isThreadEnvironmentLocked,
@@ -227,6 +227,7 @@ import {
   resolveProductThreadReferenceCopyTarget,
 } from "~/product/productFlags";
 import {
+  hasBotvisFeature,
   ProductChatComposerAccessory,
   ProductChatMessageFooter,
   ProductChatTopBanner,
@@ -436,7 +437,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
-import { ProjectRightActivityRail } from "./chat/ProjectRightActivityRail";
+import { ProjectComposerToolsMenu } from "./chat/ProjectComposerToolsMenu";
 import { hiddenFeatureSurfaceIdsForMode } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -493,6 +494,7 @@ export interface ChatViewBotModeConfig {
     | ((conversationId: string, threadId: ThreadId) => void)
     | undefined;
   readonly onOpenChangedFiles?: (() => void) | undefined;
+  readonly composerToolsAction?: ReactNode | undefined;
   readonly hideModelPicker?: boolean | undefined;
   readonly onCustomSend?:
     | ((input: {
@@ -1259,11 +1261,8 @@ export default function ChatView(props: ChatViewProps) {
   const activeFleetBatch = serverProjection
     ? swarmBatches(serverProjection.subagents)[0]
     : undefined;
-  const showProjectRightActivityRail =
-    activeThreadRef !== null && !embedded && !botMode && !shouldUsePlanSidebarSheet;
   const hideRightPanelTitlebarToggle =
-    (botMode?.hideRightPanelTitlebarToggle ?? botMode?.hideHeader === true) ||
-    showProjectRightActivityRail;
+    botMode?.hideRightPanelTitlebarToggle ?? botMode?.hideHeader === true;
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
@@ -2954,6 +2953,10 @@ export default function ChatView(props: ChatViewProps) {
       turnRunning: isWorking,
       reconnecting: mcpReconnectingThreadKey === routeThreadKey,
       onReconnect: () => void reconnectMcp(),
+      onManageConnectors: hasBotvisFeature
+        ? (failedServerNames) =>
+            openBotvisConnectorsModal({ unavailableServerNames: failedServerNames })
+        : undefined,
       userNoticeDismissed: (key) => dismissedMcpNoticeKeys.has(key),
       onDismissUserNotice: (key) =>
         setDismissedMcpNoticeKeys((current) => new Set(current).add(key)),
@@ -3810,7 +3813,7 @@ export default function ChatView(props: ChatViewProps) {
   } satisfies PanelLayoutControlsProps;
   const threadDetailsTogglePlacement = resolveThreadDetailsTogglePlacement({
     enabled: threadDetailsEnabled,
-    rightPanelOwnsTitleBar: inlineRightPanelOwnsTitleBar || showProjectRightActivityRail,
+    rightPanelOwnsTitleBar: inlineRightPanelOwnsTitleBar,
   });
   const panelToggleControls = (
     <PanelLayoutControls
@@ -3865,6 +3868,34 @@ export default function ChatView(props: ChatViewProps) {
     }
     setOpenedApprovalDialogId(null);
   };
+
+  const composerToolsAction = embedded ? null : botMode ? (
+    (botMode.composerToolsAction ?? null)
+  ) : activeThreadRef !== null ? (
+    <ProjectComposerToolsMenu
+      open={rightPanelOpen}
+      surfaces={rightPanelState.surfaces}
+      activeSurface={activeRightPanelSurface}
+      onCloseRightPanel={closePreviewPanelStable}
+      onActivateSurface={activateRightPanelSurfaceStable}
+      onAddBrowser={() => createBrowserSurface()}
+      onAddTerminal={addTerminalSurfaceStable}
+      onAddFiles={addFilesSurfaceStable}
+      onAddDiff={addDiffSurfaceStable}
+      onAddDevice={addDeviceSurfaceStable}
+      onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+      onAddFleetBoard={activeFleetBatch ? addFleetBoardSurfaceStable : undefined}
+      fleetBatch={activeFleetBatch}
+      onAddFeatureSurface={addFeatureSurfaceStable}
+      browserAvailable={canOperatePreview && browserAvailable}
+      terminalAvailable={activeProject !== null && canOperateTerminal && !hideSingleRepoControls}
+      filesAvailable={activeProject !== null}
+      diffAvailable={isServerThread && isGitRepo && !hideSingleRepoControls}
+      deviceAvailable={activeThreadRef !== null}
+      sideChatAvailable={sideChat.available}
+      sideChatDisabledReason={sideChatDisabledReason}
+    />
+  ) : null;
 
   const content = (
     <div
@@ -3937,7 +3968,7 @@ export default function ChatView(props: ChatViewProps) {
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar || showProjectRightActivityRail}
+              rightPanelOpen={inlineRightPanelOwnsTitleBar}
               onNewThreadInProject={handleNewThreadInActiveProjectStable}
               {...(activeDraftLogicalProjectKey
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
@@ -4233,6 +4264,7 @@ export default function ChatView(props: ChatViewProps) {
                     <ProductChatComposerAccessory
                       environmentId={activeThread.environmentId}
                       threadId={activeThread.id}
+                      threadDetailRef={routeThreadDetailRef}
                       projectId={activeProject?.id ?? null}
                       workspaceRoot={activeProject?.workspaceRoot ?? null}
                       isBotMode={botMode !== undefined}
@@ -4283,6 +4315,7 @@ export default function ChatView(props: ChatViewProps) {
                               <ChatComposer
                                 isBotMode={botMode !== undefined}
                                 hideModelPicker={botMode?.hideModelPicker === true}
+                                composerToolsAction={composerToolsAction}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={
@@ -4782,35 +4815,6 @@ export default function ChatView(props: ChatViewProps) {
         >
           {rightPanelContent}
         </ChatRightPanel>
-      ) : null}
-
-      {showProjectRightActivityRail ? (
-        <ProjectRightActivityRail
-          open={rightPanelOpen}
-          surfaces={rightPanelState.surfaces}
-          activeSurface={activeRightPanelSurface}
-          onToggleRightPanel={toggleRightPanelStable}
-          onCloseRightPanel={closePreviewPanelStable}
-          onActivateSurface={activateRightPanelSurfaceStable}
-          onAddBrowser={() => createBrowserSurface()}
-          onAddTerminal={addTerminalSurfaceStable}
-          onAddFiles={addFilesSurfaceStable}
-          onAddDiff={addDiffSurfaceStable}
-          onAddDevice={addDeviceSurfaceStable}
-          onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
-          onAddFleetBoard={activeFleetBatch ? addFleetBoardSurfaceStable : undefined}
-          fleetBatch={activeFleetBatch}
-          onAddFeatureSurface={addFeatureSurfaceStable}
-          browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={
-            activeProject !== null && canOperateTerminal && !hideSingleRepoControls
-          }
-          filesAvailable={activeProject !== null}
-          diffAvailable={isServerThread && isGitRepo && !hideSingleRepoControls}
-          deviceAvailable={activeThreadRef !== null}
-          sideChatAvailable={sideChat.available}
-          sideChatDisabledReason={sideChatDisabledReason}
-        />
       ) : null}
 
       <RevertConfirmHost

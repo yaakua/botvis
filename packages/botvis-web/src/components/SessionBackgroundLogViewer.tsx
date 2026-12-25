@@ -339,7 +339,7 @@ function SessionBackgroundLogViewerInner({
     readonly label: string;
     readonly variant: "info" | "success" | "error" | "warning";
   } = isRunning
-    ? { label: t("Running", "运行中"), variant: "info" }
+    ? { label: t("Running", "处理中"), variant: "info" }
     : activeRun?.status === "succeeded"
       ? { label: t("Succeeded (removed from panel)", "已成功（已从面板移除）"), variant: "success" }
       : activeRun?.status === "failed"

@@ -2,6 +2,7 @@ import type { CustomEndpointModelFilter, GetTokenModelPreviewItem } from "@t3too
 import {
   formatCodexModelName,
   formatModelSlugName,
+  isClaudeModelSlug as isClaudeModelSlugByName,
   isSelectableChatModelSlug,
 } from "@t3tools/shared/model";
 
@@ -49,13 +50,11 @@ export function stripModelChannelPrefix(slug: string): string {
   return slashIndex >= 0 ? trimmed.slice(slashIndex + 1).trim() : trimmed;
 }
 
-export function isClaudeModelSlug(slug: string, platform?: string | undefined): boolean {
-  const normalizedPlatform = platform?.trim().toLowerCase();
-  if (normalizedPlatform === "anthropic") {
-    return true;
-  }
-  const baseModel = stripModelChannelPrefix(slug);
-  return /^claude(?:[-_.\s]|$)/i.test(baseModel);
+export function isClaudeModelSlug(slug: string, _platform?: string | undefined): boolean {
+  // Classify strictly by model slug: relays such as GetToken expose non-Claude models
+  // (e.g. DeepSeek, Gemini, GLM, MiniMax) over `platform: "anthropic"` channels, and
+  // only Claude models should route to Claude Code while all others default to Codex.
+  return isClaudeModelSlugByName(slug);
 }
 
 export function matchesCustomEndpointModelFilter(
@@ -293,13 +292,12 @@ export function parseModelPricingTableModels(
       nonEmptyString(item.rateDescription) ??
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
-    const channelLabel = nonEmptyString(item.channelSource) ?? nonEmptyString(item.channel_source);
     models.push({
       slug: code,
+      canonicalModelCode: code,
       ...(vendor ? { vendor } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
       ...(rateDescription ? { rateDescription } : {}),
-      ...(channelLabel ? { channelLabel } : {}),
     });
   }
   return models.length > 0 ? models : undefined;
@@ -330,12 +328,11 @@ export function parseModelPricingTableMetadata(
       nonEmptyString(item.rateDescription) ??
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
-    const channelLabel = nonEmptyString(item.channelSource) ?? nonEmptyString(item.channel_source);
     const entry: ModelPlazaMetadataEntry = {
+      canonicalModelCode: code,
       ...(vendor ? { vendor } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
       ...(rateDescription ? { rateDescription } : {}),
-      ...(channelLabel ? { channelLabel } : {}),
     };
     byModel.set(code.toLowerCase(), entry);
     if (Array.isArray(item.aliases)) {
@@ -357,6 +354,7 @@ export function parseModelPricingTableMetadata(
 }
 
 export interface ModelPlazaMetadataEntry {
+  readonly canonicalModelCode?: string | undefined;
   readonly vendor?: string | undefined;
   readonly rateMultiplier?: number | undefined;
   readonly rateDescription?: string | undefined;
@@ -449,17 +447,57 @@ export function extractCustomModelPricingMetadata(item: Record<string, unknown>)
   };
 }
 
+function pricingMatchPriority(slug: string, canonicalKey: string): number {
+  const slugKey = slug.toLowerCase();
+  if (slugKey === canonicalKey) return 3;
+  const baseKey = stripModelChannelPrefix(slug).toLowerCase();
+  if (baseKey === canonicalKey) return 2;
+  if (!slug.includes("/")) return 1;
+  return 0;
+}
+
 export function filterModelsByPricingCatalog<T extends { readonly slug: string }>(
   models: ReadonlyArray<T>,
   metadata: ReadonlyMap<string, ModelPlazaMetadataEntry>,
 ): Array<T> {
   if (metadata.size === 0) return [...models];
-  const matched = models.filter((model) => {
+  const matched: Array<T> = [];
+  const bestByCanonical = new Map<string, { readonly index: number; readonly priority: number }>();
+
+  for (const model of models) {
     const slugKey = model.slug.toLowerCase();
     const baseKey = stripModelChannelPrefix(model.slug).toLowerCase();
-    return metadata.has(slugKey) || metadata.has(baseKey);
-  });
+    const meta = metadata.get(slugKey) ?? metadata.get(baseKey);
+    if (!meta) continue;
+
+    const canonicalKey = meta.canonicalModelCode?.toLowerCase();
+    if (!canonicalKey) {
+      matched.push(model);
+      continue;
+    }
+
+    const priority = pricingMatchPriority(model.slug, canonicalKey);
+    const existing = bestByCanonical.get(canonicalKey);
+    if (!existing) {
+      bestByCanonical.set(canonicalKey, { index: matched.length, priority });
+      matched.push(model);
+    } else if (priority > existing.priority) {
+      matched[existing.index] = model;
+      bestByCanonical.set(canonicalKey, { index: existing.index, priority });
+    }
+  }
+
   return matched.length > 0 ? matched : [...models];
+}
+
+export function stripModelChannelLabels<T extends { readonly channelLabel?: string | undefined }>(
+  models: ReadonlyArray<T>,
+): Array<T> {
+  return models.map((model) => {
+    if (model.channelLabel === undefined) return model;
+    const { channelLabel: _omitted, ...rest } = model;
+    return rest as T;
+  });
 }
 
 export function applyModelPlazaMetadata<
@@ -474,7 +512,7 @@ export function applyModelPlazaMetadata<
 >(
   models: ReadonlyArray<T>,
   metadata: ReadonlyMap<string, ModelPlazaMetadataEntry>,
-): Array<T & ModelPlazaMetadataEntry> {
+): Array<T & Omit<ModelPlazaMetadataEntry, "canonicalModelCode">> {
   return models.map((model) => {
     const baseSlug = stripModelChannelPrefix(model.slug).toLowerCase();
     const meta = metadata.get(model.slug.toLowerCase()) ?? metadata.get(baseSlug);

@@ -23,6 +23,7 @@ import {
   watchCoreProjectMetadataUpdates,
 } from "./chatBridge.ts";
 import { watchBotvisConversationMaintenance } from "./conversationMaintenance.ts";
+import { watchSessionAnomalyDiagnostics } from "./sessionAnomalyDiagnostics.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
 import * as OrchestratorMcpService from "../../../apps/server/src/mcp/OrchestratorMcpService.ts";
 import { BotvisMcpToolsLive } from "./mcpTools.ts";
@@ -158,6 +159,13 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
       watchBotvisConversationMaintenance(cp).pipe(
         Effect.catchCause((cause) =>
           Effect.logError("Botvis conversation maintenance watcher failed", { cause }),
+        ),
+      ),
+    );
+    yield* forkParked(
+      watchSessionAnomalyDiagnostics(cp).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Botvis session anomaly diagnostics watcher failed", { cause }),
         ),
       ),
     );

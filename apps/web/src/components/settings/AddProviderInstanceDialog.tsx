@@ -21,6 +21,7 @@ import {
   deriveAvailableInstanceId,
   deriveInstanceId,
 } from "@t3tools/client-runtime/provider-instance-ids";
+import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 import {
@@ -734,7 +735,7 @@ export function AddProviderInstanceDialog({
     setHasAttemptedSubmit(true);
     if (isAcpRegistry && acpSelectionError !== null) return;
 
-    const targetLabel = isLocalAcp
+    const baseLabel = isLocalAcp
       ? gt("Local ACP")
       : isAcpRegistry
         ? (selectedAcp?.name ?? manualAgentId)
@@ -746,9 +747,17 @@ export function AddProviderInstanceDialog({
         }
         return deriveInstanceId(driver, candidateLabel);
       },
-      targetLabel,
+      baseLabel,
       existingIds,
     );
+    const targetLabel =
+      !isAcpRegistry && baseLabel === driverOption.label
+        ? resolveProviderInstanceDisplayName({
+            instanceId: ProviderInstanceId.make(targetInstanceId),
+            driver,
+            displayName: baseLabel,
+          })
+        : baseLabel;
     const config =
       driver === "codex"
         ? { ...configByDriver[driver], setupMode: "existing" }

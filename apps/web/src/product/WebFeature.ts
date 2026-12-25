@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   ProjectId,
   RunId,
+  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -77,6 +78,8 @@ export interface ExperimentalWebChatEmptyStateProps extends ExperimentalWebThrea
 export interface ExperimentalWebChatComposerAccessoryProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** Null while the thread is still a local draft without a server shell; see resolveThreadDetailRef. */
+  readonly threadDetailRef?: ScopedThreadRef | null | undefined;
   readonly projectId: ProjectId | null;
   readonly workspaceRoot: string | null;
   readonly isBotMode: boolean;

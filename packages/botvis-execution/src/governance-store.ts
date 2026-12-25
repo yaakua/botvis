@@ -24,6 +24,7 @@ import {
   type MemoryEntityLink,
   type MemoryProposal,
   type MemoryProposalAction,
+  type MemoryProposalDiagnostic,
   type MemoryProposalStatus,
   type MemoryProposalTargetScope,
   type RiskAction,
@@ -342,6 +343,8 @@ export interface CreateMemoryProposalInput {
   proposedContent: string;
   proposedSummary?: string | null | undefined;
   proposedSkillName?: string | null | undefined;
+  proposedRecallMode?: BotMemoryRecallMode | null | undefined;
+  diagnostic?: MemoryProposalDiagnostic | null | undefined;
   category?: BotMemoryCategory | undefined;
   reason?: string | undefined;
 }
@@ -352,6 +355,7 @@ export interface ResolveMemoryProposalInput {
   editedSummary?: string | undefined;
   editedSkillName?: string | undefined;
   editedCategory?: BotMemoryCategory | undefined;
+  editedRecallMode?: BotMemoryRecallMode | undefined;
   editedTargetScope?: MemoryProposalTargetScope | undefined;
   editedTargetProjectId?: string | null | undefined;
   actor?: string | undefined;
@@ -487,6 +491,15 @@ function rowToProposal(row: Record<string, unknown>): MemoryProposal {
     proposedContent: String(row.proposed_content),
     proposedSummary: row.proposed_summary ? String(row.proposed_summary) : null,
     proposedSkillName: row.proposed_skill_name ? String(row.proposed_skill_name) : null,
+    proposedRecallMode:
+      row.proposed_recall_mode === "auto" ||
+      row.proposed_recall_mode === "always" ||
+      row.proposed_recall_mode === "on_demand"
+        ? row.proposed_recall_mode
+        : null,
+    diagnostic: row.diagnostic_json
+      ? parseJson<MemoryProposalDiagnostic | null>(row.diagnostic_json, null)
+      : null,
     category: (row.category ? String(row.category) : "fact") as BotMemoryCategory,
     reason: row.reason ? String(row.reason) : "",
     status: String(row.status) as MemoryProposalStatus,
@@ -1859,6 +1872,8 @@ export class GovernanceStore {
       proposedContent: input.proposedContent,
       proposedSummary: input.proposedSummary ?? input.proposedContent.slice(0, 120),
       proposedSkillName: input.proposedSkillName ?? null,
+      proposedRecallMode: input.proposedRecallMode ?? null,
+      diagnostic: input.diagnostic ?? null,
       category: input.category ?? "fact",
       reason: input.reason ?? "",
       status: "pending",
@@ -1868,8 +1883,8 @@ export class GovernanceStore {
     this.db
       .prepare(
         `INSERT INTO bot_memory_proposals
-          (id, source_ref, linked_entity_ids, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, category, reason, status, created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, source_ref, linked_entity_ids, bot_id, conversation_id, task_id, action, target_scope, target_project_id, target_memory_id, target_skill_id, proposed_content, proposed_summary, proposed_skill_name, proposed_recall_mode, diagnostic_json, category, reason, status, created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         proposal.id,
@@ -1886,6 +1901,8 @@ export class GovernanceStore {
         proposal.proposedContent,
         proposal.proposedSummary ?? null,
         proposal.proposedSkillName ?? null,
+        proposal.proposedRecallMode ?? null,
+        proposal.diagnostic ? JSON.stringify(proposal.diagnostic) : null,
         proposal.category ?? "fact",
         proposal.reason,
         proposal.status,
@@ -1970,6 +1987,38 @@ export class GovernanceStore {
     return rows.map(rowToProposal);
   }
 
+  hasRecentDiagnosticProposalForMemory(
+    targetMemoryId: string,
+    options?: { readonly cooldownMs?: number; readonly rejectCooldownMs?: number },
+  ): boolean {
+    const cooldownMs = options?.cooldownMs ?? 7 * 24 * 60 * 60 * 1000;
+    const rejectCooldownMs = options?.rejectCooldownMs ?? 30 * 24 * 60 * 60 * 1000;
+    const nowMs = this.now().getTime();
+    const rows = this.db
+      .prepare(
+        `SELECT status, created_at, resolved_at FROM bot_memory_proposals
+         WHERE target_memory_id = ? AND diagnostic_json IS NOT NULL
+         ORDER BY created_at DESC LIMIT 20`,
+      )
+      .all(targetMemoryId) as Array<{
+      status?: unknown;
+      created_at?: unknown;
+      resolved_at?: unknown;
+    }>;
+    for (const row of rows) {
+      const status = String(row.status ?? "");
+      if (status === "pending") return true;
+      const createdMs = Date.parse(String(row.created_at ?? ""));
+      const resolvedMs = Date.parse(String(row.resolved_at ?? ""));
+      if (status === "rejected") {
+        const refMs = Number.isFinite(resolvedMs) ? resolvedMs : createdMs;
+        if (Number.isFinite(refMs) && nowMs - refMs < rejectCooldownMs) return true;
+      }
+      if (Number.isFinite(createdMs) && nowMs - createdMs < cooldownMs) return true;
+    }
+    return false;
+  }
+
   resolveMemoryProposal(
     proposalId: string,
     input: ResolveMemoryProposalInput,
@@ -2023,6 +2072,14 @@ export class GovernanceStore {
           `Cannot save memory proposal "${proposalId}" to scope "${validEditedScope}" without a target Bot.`,
         );
       }
+      const validEditedRecallMode =
+        input.decision === "edit" &&
+        (input.editedRecallMode === "auto" ||
+          input.editedRecallMode === "always" ||
+          input.editedRecallMode === "on_demand")
+          ? input.editedRecallMode
+          : undefined;
+      const finalProposedRecallMode = validEditedRecallMode ?? current.proposedRecallMode ?? null;
       const finalTargetScope: MemoryProposalTargetScope = validEditedScope ?? current.targetScope;
       const finalTargetProjectId: string | null =
         finalTargetScope === "project"
@@ -2106,6 +2163,10 @@ export class GovernanceStore {
           // Updates stay with the original entry. Proposal scopes cannot represent a task.
           const scope: BotMemoryScope =
             target?.scope ?? (finalTargetScope === "skill" ? "bot" : finalTargetScope);
+          const finalRecallMode: BotMemoryRecallMode | undefined =
+            validEditedRecallMode ?? current.proposedRecallMode ?? target?.recallMode;
+          // resolveMemoryRecallMode pins userLocked constraints to "always", so downgrading to on_demand clears the lock.
+          const finalUserLocked = finalRecallMode === "on_demand" ? false : target?.userLocked;
           memory = this.saveBotMemory({
             botId: target ? target.botId : scope === "global" ? null : sourceBotId,
             sourceBotId,
@@ -2123,8 +2184,8 @@ export class GovernanceStore {
             taskId: target?.taskId,
             ownerId: target?.ownerId,
             category: validEditedCategory ?? current.category ?? "preference",
-            recallMode: target?.recallMode,
-            userLocked: target?.userLocked,
+            recallMode: finalRecallMode,
+            userLocked: finalUserLocked,
             topics: target?.topics,
             linkedEntityIds: target?.linkedEntityIds,
             summary: finalSummary,
@@ -2171,6 +2232,7 @@ export class GovernanceStore {
         category: finalCategory,
         proposedContent: finalContent,
         proposedSummary: finalSummary,
+        proposedRecallMode: finalProposedRecallMode,
         status: finalStatus,
         resolvedAt: nowIso,
       };
@@ -2178,7 +2240,7 @@ export class GovernanceStore {
       this.db
         .prepare(
           `UPDATE bot_memory_proposals
-           SET target_scope = ?, target_project_id = ?, category = ?, proposed_content = ?, proposed_summary = ?, status = ?, resolved_at = ?
+           SET target_scope = ?, target_project_id = ?, category = ?, proposed_content = ?, proposed_summary = ?, proposed_recall_mode = ?, status = ?, resolved_at = ?
            WHERE id = ?`,
         )
         .run(
@@ -2187,6 +2249,7 @@ export class GovernanceStore {
           resolved.category ?? "fact",
           resolved.proposedContent,
           resolved.proposedSummary ?? null,
+          resolved.proposedRecallMode ?? null,
           resolved.status,
           resolved.resolvedAt,
           resolved.id,

@@ -37,6 +37,7 @@ export const BOTVIS_HTTP_ROUTES = {
   conversationMessageProjectAction: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/messages/:messageId/project-action`,
   conversationTimeline: `${BOTVIS_HTTP_BASE_PATH}/conversations/:conversationId/timeline`,
   threadContext: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/context`,
+  threadDiagnoseMemory: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/diagnose-memory`,
   threadDispatchMention: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/dispatch-mention`,
   threadProjectAction: `${BOTVIS_HTTP_BASE_PATH}/threads/:threadId/project-action`,
   tasks: `${BOTVIS_HTTP_BASE_PATH}/tasks`,
@@ -84,6 +85,10 @@ export const BOTVIS_HTTP_ROUTES = {
   // MCP Connectors Inventory & Custom Registry
   mcpConnectors: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp`,
   mcpConnectorById: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId`,
+  mcpConnectorSourcesToggle: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/sources/toggle`,
+  mcpConnectorSourcesDelete: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/sources/delete`,
+  mcpConnectorsOrganizePlan: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/plan`,
+  mcpConnectorsOrganizeApply: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/apply`,
   codexAudioGenStatus: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/status`,
   codexAudioGenSettings: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/settings`,
 

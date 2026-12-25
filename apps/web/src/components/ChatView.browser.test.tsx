@@ -963,13 +963,24 @@ it("selecting /fleet in a project keeps the goal in the current thread", async (
     },
   } satisfies OrchestrationV2Subagent;
   await act(() => emitThreadEvent(thread.id, { type: "subagent.updated", payload: worker }));
-  const fleetRailButton = page.getByRole("button", { name: /Fleet Board.*0\/2/ });
-  await expect.element(fleetRailButton).toHaveAttribute("data-project-rail-item", "fleet");
-  await fleetRailButton.click();
+  expect(document.querySelector("[data-project-activity-rail]")).toBeNull();
+  const toolsTrigger = page.getByRole("button", { name: /Chat tools.*Fleet Board.*0\/2/ });
+  await expect.element(toolsTrigger).toHaveAttribute("data-chat-tools-trigger", "");
+  await toolsTrigger.click();
+  const fleetMenuItem = page.getByRole("menuitem", { name: /Fleet Board.*0\/2/ });
+  await expect.element(fleetMenuItem).toHaveAttribute("data-project-rail-item", "fleet");
+  await fleetMenuItem.click();
   await expect.element(page.getByText(worker.title, { exact: true }).last()).toBeVisible();
-  await expect.element(fleetRailButton).toHaveAttribute("aria-pressed", "true");
+  await toolsTrigger.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Fleet Board.*0\/2/ }))
+    .toHaveAttribute("data-active", "true");
+  await userEvent.keyboard("{Escape}");
   await userEvent.keyboard("{Alt>}s{/Alt}");
-  await expect.element(fleetRailButton).toHaveAttribute("aria-pressed", "false");
+  await toolsTrigger.click();
+  await expect
+    .element(page.getByRole("menuitem", { name: /Fleet Board.*0\/2/ }))
+    .not.toHaveAttribute("data-active", "true");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

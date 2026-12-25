@@ -1,3 +1,5 @@
+import { isClaudeModelSlug } from "@t3tools/shared/model";
+
 export type ModelVendorKey =
   | "openai"
   | "anthropic"
@@ -101,7 +103,7 @@ export interface ConsumptionSpeedInfo {
 function parseNumericRatio(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const match = trimmed.match(/([0-9]+(?:\.[0-9]+)?)\s*[x×]\b/i);
+  const match = trimmed.match(/([0-9]+(?:\.[0-9]+)?)\s*[x×](?![a-z0-9_])/i);
   const numericText = match
     ? (match[1] ?? "")
     : /^[0-9]+(?:\.[0-9]+)?$/.test(trimmed)
@@ -170,13 +172,13 @@ export type RelayExecutionDriver = "claudeAgent" | "codex";
 
 /**
  * Determines the default execution agent inside a unified relay tab (Botvis / GetToken):
- * Claude models run on Claude Code; all other models default to Codex.
+ * Claude models run on Claude Code; all other models default to Codex regardless of relay protocol.
  */
 export function resolveRelayExecutionDriver(
   slug: string,
-  explicitVendor?: string | null | undefined,
+  _explicitVendor?: string | null | undefined,
 ): RelayExecutionDriver {
-  return inferModelVendor(slug, explicitVendor) === "anthropic" ? "claudeAgent" : "codex";
+  return isClaudeModelSlug(slug) ? "claudeAgent" : "codex";
 }
 
 export function sortModelsByConsumptionSpeed<

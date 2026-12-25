@@ -5,8 +5,13 @@ import { useSyncExternalStore } from "react";
 import type { BotvisMobileLocale } from "./i18n";
 
 const BOTVIS_BRAND_AVATAR = "brand:botvis" as const;
+import {
+  DEFAULT_BOT_SIDEBAR_APPEARANCE,
+  mergeBotSidebarAppearancePatch,
+} from "./sidebarAppearance.logic";
 import type {
   BotRosterItem,
+  BotSidebarAppearancePatch,
   BotSidebarLayout,
   BotSidebarPreferences,
   Conversation,
@@ -1221,6 +1226,7 @@ let demoSidebarPreferencesState: BotSidebarPreferences = {
     },
     botOrder: ["demo-bot-frontend", "demo-bot-infra"],
   },
+  appearance: { ...DEFAULT_BOT_SIDEBAR_APPEARANCE },
   updatedAt: INITIAL_DEMO_STATE.nowIso,
 };
 
@@ -1232,6 +1238,12 @@ export function getDemoBotSidebarPreferences(): BotSidebarPreferences {
       botGroupById: { ...demoSidebarPreferencesState.layout.botGroupById },
       botOrder: [...demoSidebarPreferencesState.layout.botOrder],
     },
+    appearance: demoSidebarPreferencesState.appearance
+      ? {
+          ...demoSidebarPreferencesState.appearance,
+          hiddenViewModes: [...demoSidebarPreferencesState.appearance.hiddenViewModes],
+        }
+      : { ...DEFAULT_BOT_SIDEBAR_APPEARANCE },
     updatedAt: demoSidebarPreferencesState.updatedAt,
   };
 }
@@ -1239,6 +1251,7 @@ export function getDemoBotSidebarPreferences(): BotSidebarPreferences {
 export function updateDemoBotSidebarPreferences(input: {
   readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
   readonly layout?: BotSidebarLayout | undefined;
+  readonly appearance?: BotSidebarAppearancePatch | undefined;
 }): BotSidebarPreferences {
   demoSidebarPreferencesState = {
     pinnedBotIds:
@@ -1246,6 +1259,10 @@ export function updateDemoBotSidebarPreferences(input: {
         ? [...input.pinnedBotIds]
         : demoSidebarPreferencesState.pinnedBotIds,
     layout: input.layout !== undefined ? input.layout : demoSidebarPreferencesState.layout,
+    appearance:
+      input.appearance !== undefined
+        ? mergeBotSidebarAppearancePatch(demoSidebarPreferencesState.appearance, input.appearance)
+        : demoSidebarPreferencesState.appearance,
     updatedAt: new Date().toISOString(),
   };
   notifyDemoListeners();

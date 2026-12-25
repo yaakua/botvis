@@ -628,6 +628,105 @@ describe("LocalProviderAccountDiscovery", () => {
             (account) => account.driver === "claudeAgent" && account.source === "GetTokenSwitch",
           )?.alreadyConfigured,
         ).toBe(true);
+
+        // Also place a native ChatGPT ~/.codex, a GetToken-pointing ~/.codex-gt, and a non-GetToken ~/.claude-proxy.
+        yield* makeJson(path.join(home, ".codex", "auth.json"), {
+          auth_mode: "chatgpt",
+          tokens: {
+            id_token: fakeJwt({ email: "native@example.com" }),
+          },
+        });
+        yield* makeJson(path.join(home, ".codex-gt", "auth.json"), {
+          OPENAI_API_KEY: "sk-gt-local-1234567890",
+        });
+        yield* fs.writeFileString(
+          path.join(home, ".codex-gt", "config.toml"),
+          'openai_base_url = "https://api.clawto.link/v1"\n',
+        );
+        yield* makeJson(path.join(home, ".claude", "settings.json"), {
+          env: {
+            ANTHROPIC_BASE_URL: "http://127.0.0.1:57331",
+            ANTHROPIC_AUTH_TOKEN: "gettoken-claude-default-home",
+          },
+        });
+        yield* makeJson(path.join(home, ".claude-proxy", "settings.json"), {
+          env: {
+            ANTHROPIC_BASE_URL: "https://proxy.example.com/v1",
+            ANTHROPIC_API_KEY: "sk-ant-proxy-00001111",
+          },
+        });
+
+        // Once the user signs in to GetToken platform directly for Codex, GetTokenSwitch Codex and
+        // local GetToken Codex entries are suppressed while GetTokenSwitch Claude and native/custom accounts remain.
+        const codexOnlyGetToken: ProviderInstanceConfigMap = {
+          [ProviderInstanceId.make("codex_gettoken")]: {
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "GetToken",
+            enabled: true,
+            config: {
+              setupMode: "existing",
+              apiBaseUrl: "https://api.clawto.link",
+              relayProvider: "gettoken",
+            },
+          },
+        };
+        const afterCodexLogin = yield* discoverLocalProviderAccounts({}, codexOnlyGetToken).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(AntigravityCliKeyring, () => Effect.undefined),
+        );
+        expect(
+          afterCodexLogin.accounts.some(
+            (account) => account.driver === "codex" && account.source === "GetTokenSwitch",
+          ),
+        ).toBe(false);
+        expect(
+          afterCodexLogin.accounts.some((account) => account.displayPath === "~/.codex-gt"),
+        ).toBe(false);
+        expect(afterCodexLogin.accounts.some((account) => account.displayPath === "~/.codex")).toBe(
+          true,
+        );
+        expect(
+          afterCodexLogin.accounts.some(
+            (account) => account.driver === "claudeAgent" && account.source === "GetTokenSwitch",
+          ),
+        ).toBe(true);
+
+        // Once both Codex and Claude are signed in via GetToken platform, all GetTokenSwitch and
+        // local GetToken/helper duplicates are suppressed; tombstoned default ~/.codex with native auth stays discoverable.
+        const bothGetToken: ProviderInstanceConfigMap = {
+          ...codexOnlyGetToken,
+          [ProviderInstanceId.make("codex")]: {
+            driver: ProviderDriverKind.make("codex"),
+            enabled: false,
+            removed: true,
+          },
+          [ProviderInstanceId.make("claudeAgent_gettoken")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "GetToken",
+            enabled: true,
+            config: {
+              apiBaseUrl: "https://api.clawto.link",
+              relayProvider: "gettoken",
+            },
+          },
+        };
+        const afterBothLogin = yield* discoverLocalProviderAccounts({}, bothGetToken).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(AntigravityCliKeyring, () => Effect.undefined),
+        );
+        expect(afterBothLogin.accounts.some((account) => account.source === "GetTokenSwitch")).toBe(
+          false,
+        );
+        expect(afterBothLogin.accounts.some((account) => account.displayPath === "~/.claude")).toBe(
+          false,
+        );
+        expect(
+          afterBothLogin.accounts.some((account) => account.displayPath === "~/.claude-proxy"),
+        ).toBe(true);
+        const rediscoveredNativeCodex = afterBothLogin.accounts.find(
+          (account) => account.displayPath === "~/.codex",
+        );
+        expect(rediscoveredNativeCodex?.alreadyConfigured).toBe(false);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 

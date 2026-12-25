@@ -8,6 +8,7 @@ import {
   type BotProfile,
   type BotProjectExecutionMode,
   type BotProjectScope,
+  type BotSidebarAppearancePatch,
   type BotSidebarLayout,
   type ConversationScope,
   type DynamicExecutorSpec,
@@ -110,11 +111,13 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const body = ctx.readBody<{
         pinnedBotIds?: ReadonlyArray<string>;
         layout?: BotSidebarLayout;
+        appearance?: BotSidebarAppearancePatch;
       }>();
       return jsonResponse(
         ctx.cp.updateBotSidebarPreferences({
           ...(body.pinnedBotIds !== undefined ? { pinnedBotIds: body.pinnedBotIds } : {}),
           ...(body.layout !== undefined ? { layout: body.layout } : {}),
+          ...(body.appearance !== undefined ? { appearance: body.appearance } : {}),
         }),
       );
     },

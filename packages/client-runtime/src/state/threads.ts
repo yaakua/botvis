@@ -767,6 +767,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
 
     if (result._tag === "delete") {
+      httpMissing = false;
       yield* setDeleted();
       return;
     }
@@ -1070,6 +1071,25 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     },
   );
 
+  // A stream defect or missing-thread wakeup parks or restarts the subscription.
+  const resubscribes = yield* Queue.unbounded<void>();
+  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
+  // Tracking both the active sleep and a wake generation lets thread creation or a new shell
+  // interrupt a long backoff (or skip the sleep if a 404 was already in flight).
+  let httpMisses = 0;
+  let httpMissing = false;
+  let missingWakeGeneration = 0;
+  const waitingOnMissing = yield* Ref.make(false);
+  const wakeMissing = Effect.fn("EnvironmentThreadState.wakeMissing")(function* () {
+    const current = yield* SubscriptionRef.get(state);
+    if (Option.isSome(current.data) || (current.status === "deleted" && !httpMissing)) return;
+    missingWakeGeneration += 1;
+    httpMisses = 0;
+    if (yield* Ref.get(waitingOnMissing)) {
+      yield* Queue.offer(resubscribes, undefined);
+    }
+  });
+
   if (Option.isSome(historyController)) {
     const scope = yield* Scope.Scope;
     const registration = yield* historyController.value.register(environmentId, threadId, {
@@ -1084,6 +1104,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           Effect.forkIn(scope),
           Effect.flatMap(Fiber.join),
         ),
+      wakeMissing: () => wakeMissing(),
     });
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
@@ -1122,8 +1143,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       (yield* Ref.get(socketOnlyOpen)) && Option.isNone((yield* SubscriptionRef.get(state)).data)
     );
   });
-  // A stream defect parks the subscription until something resubscribes it.
-  const resubscribes = yield* Queue.unbounded<void>();
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
@@ -1134,8 +1153,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
-  let httpMisses = 0;
   let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
@@ -1152,7 +1169,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
         let current = yield* SubscriptionRef.get(state);
         // A delete event already cleared this thread. Park without opening the socket.
-        if (current.status === "deleted" && httpMisses === 0) {
+        if (current.status === "deleted" && !httpMissing) {
           return yield* Effect.never;
         }
 
@@ -1185,11 +1202,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             ),
           );
+          const missCheckGen = missingWakeGeneration;
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
             yield* snapshotLoader.load(prepared, threadId);
           switch (httpResult._tag) {
             case "present": {
               httpMisses = 0;
+              httpMissing = false;
               if (canLoadHistory && httpResult.history !== undefined) {
                 yield* Ref.set(acceptsBoundedSocketSnapshots, true);
               }
@@ -1218,12 +1237,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               break;
             }
             case "missing": {
+              httpMissing = true;
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
-              yield* Effect.sleep(
-                subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses++),
-              );
+              if (missingWakeGeneration === missCheckGen) {
+                yield* Ref.set(waitingOnMissing, true);
+                yield* Effect.sleep(
+                  subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses++),
+                ).pipe(Effect.ensuring(Ref.set(waitingOnMissing, false)));
+              } else {
+                httpMisses = 0;
+              }
               yield* Queue.offer(resubscribes, undefined);
               return yield* Effect.never;
             }

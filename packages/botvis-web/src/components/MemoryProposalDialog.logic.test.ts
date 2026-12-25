@@ -5,6 +5,7 @@ import {
   buildMemoryProposalDraft,
   buildResolveInputFromDraft,
   getEditableProposalScopes,
+  isAnomalyMemoryProposal,
   isDraftValidForSave,
   pickAutoOpenMemoryProposal,
   resolveMessageMemoryProposals,
@@ -148,5 +149,40 @@ describe("MemoryProposalDialog logic", () => {
         (p) => p.id,
       ),
     ).toEqual(["mprop_2", "mprop_1"]);
+  });
+
+  it("detects anomaly optimization proposals, skips auto-open, and round-trips editedRecallMode", () => {
+    const anomalyProp = makeProposal({
+      id: "mprop_anomaly_1",
+      action: "update",
+      targetScope: "project",
+      targetProjectId: "proj_1",
+      targetMemoryId: "mem_1",
+      proposedRecallMode: "on_demand",
+      diagnostic: {
+        kind: "session_anomaly",
+        threadId: "thread_1",
+        runId: "run_1",
+        durationMs: 12 * 60_000,
+        toolCallCount: 68,
+        heavyActivities: ["browser_screenshot"],
+        signals: ["long_duration", "heavy_unrequested_activity"],
+        originalContent: "涉及到 UI 改动时，交付前必须截图。",
+        originalRecallMode: "always",
+        suggestionKind: "downgrade_recall",
+      },
+    });
+    expect(isAnomalyMemoryProposal(anomalyProp)).toBe(true);
+    expect(isAnomalyMemoryProposal(makeProposal())).toBe(false);
+    expect(pickAutoOpenMemoryProposal([anomalyProp], new Set())).toBeNull();
+
+    const draft = buildMemoryProposalDraft(anomalyProp);
+    expect(draft.recallMode).toBe("on_demand");
+    expect(buildResolveInputFromDraft(anomalyProp, draft)).toEqual({ decision: "accept" });
+    expect(buildResolveInputFromDraft(anomalyProp, { ...draft, recallMode: "always" })).toEqual({
+      decision: "edit",
+      editedContent: anomalyProp.proposedContent,
+      editedRecallMode: "always",
+    });
   });
 });

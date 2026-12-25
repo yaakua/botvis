@@ -133,6 +133,7 @@ import { isDuoDevice } from "../../lib/device-type";
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -3143,10 +3144,13 @@ function ThreadFeedPlaceholder(props: {
   );
 }
 
+const EMPTY_THREAD_FEED: ReadonlyArray<ThreadFeedEntry> = Object.freeze([]);
+
 // A hook's return value is frozen to the compiler, so ThreadFeed's later
 // hooks can't drag this derivation into an uncached scope.
 function useThreadFeedPresentation(
   props: ThreadFeedProps,
+  feed: ReadonlyArray<ThreadFeedEntry>,
   expandedTurnIds: ReadonlySet<RunId>,
   expandedWorkGroups: Record<string, boolean>,
   revealedMessageId: MessageId | null,
@@ -3156,7 +3160,7 @@ function useThreadFeedPresentation(
   const locale = useLocale();
   return appendPendingThreadMessages(
     deriveThreadFeedPresentation(
-      props.feed,
+      feed,
       props.latestRun,
       expandedTurnIds,
       new Set(
@@ -3171,7 +3175,7 @@ function useThreadFeedPresentation(
       messages,
       locale,
     ),
-    props.feed,
+    feed,
     props.queuedMessages,
   );
 }
@@ -3918,9 +3922,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const reviewCommentColors = useReviewCommentColors();
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
+  // Defer mounting a newly loaded feed so urgent header taps (Back, New conversation,
+  // Sessions drawer) can interrupt heavy initial row rendering while the loading skeleton is up.
+  const deferredFeed = useDeferredValue(props.feed, EMPTY_THREAD_FEED);
+  const feedPending = props.feed.length > 0 && deferredFeed.length === 0;
   const compactionLabelsByEntryId = useMemo(
-    () => threadFeedCompactionLabels(props.feed, m),
-    [props.feed, m],
+    () => threadFeedCompactionLabels(deferredFeed, m),
+    [deferredFeed, m],
   );
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
   // Include turn completion so unchanged message rows reveal their footer and spacing
@@ -3967,7 +3975,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  const settling = deferredFeed.length > 0 && landedListKey !== feedThreadKey;
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4042,7 +4050,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [appendPendingTurn] = useState(createPendingTurnAppender);
   const presentedFeed = appendGuestPendingMessages(
     appendPendingTurn(
-      useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
+      useThreadFeedPresentation(
+        props,
+        deferredFeed,
+        expandedTurnIds,
+        expandedWorkGroups,
+        revealedMessageId,
+      ),
       { zen: props.toolCallVisibility === "zen" },
       m,
     ),
@@ -4054,7 +4068,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     presentedFeedLength: presentedFeed.length,
     hasWorktreeSetup: Boolean(props.worktreeSetup),
     hasActiveWork: props.activeWorkStartedAt !== null,
-    settling,
+    settling: settling || feedPending,
   });
   const showLoadingOverlay = useThreadFeedLoadingVisible(feedThreadKey, waitingForContent);
   const pendingFoldMessageId =
@@ -4062,7 +4076,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => entry.type === "message" && entry.id === jumpToMessageId)
-      ? messageFoldRunId(props.feed, jumpToMessageId, presentedFeed)
+      ? messageFoldRunId(deferredFeed, jumpToMessageId, presentedFeed)
       : null;
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({
@@ -4133,10 +4147,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
-  const failedRunIds = failedFeedRunIds(props.feed, props.latestRun);
+  const failedRunIds = failedFeedRunIds(deferredFeed, props.latestRun);
   const terminalAssistantMessageIds = (() => {
     const terminalIdsByTurn = new Map<RunId, string>();
-    for (const entry of props.feed) {
+    for (const entry of deferredFeed) {
       if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId) {
         terminalIdsByTurn.set(entry.message.runId, entry.message.id);
       }

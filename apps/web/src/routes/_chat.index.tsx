@@ -2,7 +2,13 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
-import { createFileRoute, Link, useLocation, useRouter } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  useCanGoBack,
+  useLocation,
+  useRouter,
+} from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
@@ -22,6 +28,7 @@ import {
 import { Button } from "../components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
+import { WorkspaceBackButton } from "../components/WorkspaceBackButton";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
@@ -137,6 +144,17 @@ function DefaultBotLanding() {
   return <BlankWorkspacePage />;
 }
 
+function DraftLandingHeader() {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  if (!canGoBack && !isElectron) return null;
+  return (
+    <WorkspacePageHeader electron={isElectron} className="@container">
+      {canGoBack ? <WorkspaceBackButton onClick={() => router.history.back()} /> : null}
+    </WorkspacePageHeader>
+  );
+}
+
 function IndexDraftLanding() {
   const projects = useProjects();
   const threads = useVisibleThreadShells();
@@ -242,8 +260,11 @@ function IndexDraftLanding() {
       });
   }, [attempt, handleNewThread, mostRecentProject, openScratchProject, scratchTarget]);
 
-  // Upstream renders nothing while it waits.
-  const pending = startsWithoutProject ? <BlankWorkspacePage /> : null;
+  const pending = (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <DraftLandingHeader />
+    </SidebarInset>
+  );
   if (!projectsKnown) {
     return pending;
   }
@@ -263,7 +284,7 @@ function IndexDraftLanding() {
     );
   }
   if (scratchTarget !== null) {
-    return <BlankWorkspacePage />;
+    return pending;
   }
   // UpComputer: the scratch environment offers a chat once it connects.
   switch (
@@ -274,12 +295,12 @@ function IndexDraftLanding() {
     })
   ) {
     case "pending":
-      return <BlankWorkspacePage />;
+      return pending;
     case "waiting":
       return <HomeWaiting waitingOn={workspaceDelivery.waitingOn} />;
     case "hero":
       // Without a chat to open (no environment offers one, or opening it failed), the hero offers both ways in.
-      return <NoProjectsHero />;
+      return <NoProjectsHero header={<DraftLandingHeader />} />;
   }
 }
 
@@ -292,7 +313,7 @@ function HomeWaiting({
   const { text, unreachable } = describeWorkspaceWaiting(waitingOn, gt);
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
-      {isElectron ? <WorkspacePageHeader electron /> : null}
+      <DraftLandingHeader />
       <Empty className="flex-1">
         <EmptyHeader className="max-w-md">
           <EmptyDescription>{text}</EmptyDescription>
@@ -318,7 +339,7 @@ function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {
       role="main"
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      {isElectron ? <WorkspacePageHeader electron /> : null}
+      <DraftLandingHeader />
       <Empty className="flex-1">
         <EmptyHeader className="max-w-md">
           <EmptyTitle>

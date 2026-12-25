@@ -127,12 +127,12 @@ export const BOTVIS_CHATGPT_DOT_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     "chatgpt-dot.bindings.update",
     "PATCH",
     BOTVIS_HTTP_ROUTES.chatGptDotBindingById,
-    (ctx) => {
+    async (ctx) => {
       const bindingId = requireParam(ctx.params, "bindingId");
       const body = ctx.readBody<
         Record<string, unknown>
       >() as unknown as UpdateChatGptDotBindingInput;
-      return jsonResponse({ binding: ctx.cp.chatGptDot.updateBinding(bindingId, body) });
+      return jsonResponse({ binding: await ctx.cp.chatGptDot.updateBinding(bindingId, body) });
     },
   ),
 

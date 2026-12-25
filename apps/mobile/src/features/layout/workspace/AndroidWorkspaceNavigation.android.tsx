@@ -32,7 +32,8 @@ import {
 } from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
-import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
 import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 
@@ -90,6 +91,8 @@ export function AndroidWorkspaceNavigation(props: {
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
   const tabBadges = useWorkspaceTabStatusBadges();
+  const syncedAppearance = useBotvisMobileAppearance();
+  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const root = useAndroidWorkspaceRoot();
@@ -104,7 +107,9 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = visibleNavigationTabs(order, hidden, 4).filter((tab) => tab !== "projects");
+  const tabs = viewPlacement.showBottomBar
+    ? viewPlacement.bottomTabs
+    : visibleNavigationTabs(order, hidden, 4).filter((tab) => tab !== "projects");
   const tabLabels = {
     bots: m(WORKSPACE_TAB_LABELS.bots),
     projects: m(WORKSPACE_TAB_LABELS.projects),
@@ -143,6 +148,7 @@ export function AndroidWorkspaceNavigation(props: {
     (props.paneWidth ?? window.width) -
     (Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.edge);
   const metrics = floatingTabsMetrics(tabs.length, scale, fabSize, barWidth, props.fillWidth);
+  if (!viewPlacement.showBottomBar) return null;
   if (!rail && keyboardVisible) return null;
 
   return (

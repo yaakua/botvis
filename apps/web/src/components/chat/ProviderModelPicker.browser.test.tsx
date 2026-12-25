@@ -472,6 +472,7 @@ it("groups multiple accounts of one provider under one sidebar icon and switches
           modelOptionsByInstance={options}
           triggerAriaLabel="Choose model"
           effortColumn={<div />}
+          onToggleModel={vi.fn()}
           onInstanceModelChange={(instanceId, model) => setActive({ instanceId, model })}
         />
       </>
@@ -571,6 +572,7 @@ it("explicitly distinguishes auto-switch account from a pinned account on the pi
         instanceEntries={entries}
         modelOptionsByInstance={options}
         effortColumn={<div />}
+        onToggleModel={vi.fn()}
         onAccountSelectionModeChange={(mode, instanceId, model) =>
           setSelection({ instanceId, model, accountMode: mode })
         }
@@ -1364,4 +1366,280 @@ it("scopes model search to the selected agent while keeping cross-agent search o
   await expect
     .element(page.getByText("GetToken · Codex · Fast Line", { exact: true }))
     .toBeVisible();
+});
+
+it("defaults non-Claude GetToken models to Codex even when channel metadata reports anthropic", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1024, 620);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const screenshotDir = import.meta.env.VITE_GETTOKEN_PICKER_SCREENSHOT_DIR as string | undefined;
+  const getTokenClaudeId = ProviderInstanceId.make("claudeAgent_gettoken");
+  const getTokenCodexId = ProviderInstanceId.make("codex_gettoken");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: getTokenClaudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude Code - GetToken",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+      checkedAt: "2026-12-25T06:00:00Z",
+      models: [
+        {
+          slug: "claude-fable-5",
+          name: "Claude Fable 5",
+          vendor: "anthropic",
+          channelLabel: "稳定渠道",
+          channelRouteKey: "stable",
+          rateMultiplier: 2.4,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          vendor: "anthropic",
+          channelLabel: "稳定渠道",
+          channelRouteKey: "stable",
+          rateMultiplier: 2.4,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "deepseek-v4.1-flash",
+          name: "deepseek-v4.1-flash",
+          vendor: "anthropic",
+          channelLabel: "国模特惠",
+          channelRouteKey: "guomo",
+          rateMultiplier: 0.17,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "custom-relay-model",
+          name: "custom-relay-model",
+          vendor: "anthropic",
+          channelLabel: "默认渠道",
+          channelRouteKey: "default",
+          rateMultiplier: 1.0,
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: getTokenCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - GetToken",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+      checkedAt: "2026-12-25T06:00:00Z",
+      models: [
+        {
+          slug: "deepseek-v4.1-flash",
+          name: "deepseek-v4.1-flash",
+          vendor: "anthropic",
+          channelLabel: "国模特惠",
+          channelRouteKey: "guomo",
+          rateMultiplier: 0.17,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "backup/deepseek-v4.1-flash",
+          name: "deepseek-v4.1-flash · 备用渠道",
+          vendor: "openai",
+          channelLabel: "备用渠道",
+          channelRouteKey: "backup",
+          channelBaseModel: "deepseek-v4.1-flash",
+          rateMultiplier: 0.5,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "gemini-4-carbon",
+          name: "Gemini 4 Carbon",
+          vendor: "anthropic",
+          channelLabel: "默认渠道",
+          channelRouteKey: "default",
+          rateMultiplier: 1.3,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "fast/gemini-4-carbon",
+          name: "Gemini 4 Carbon · 高速渠道",
+          vendor: "google",
+          channelLabel: "高速渠道",
+          channelRouteKey: "fast",
+          channelBaseModel: "gemini-4-carbon",
+          rateMultiplier: 1.5,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "custom-relay-model",
+          name: "custom-relay-model",
+          vendor: "anthropic",
+          channelLabel: "默认渠道",
+          channelRouteKey: "default",
+          rateMultiplier: 1.0,
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+
+  const onSelect = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={getTokenClaudeId}
+      model="claude-opus-5-5"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={onSelect}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  const claudeOption = page.getByRole("option", { name: /Claude Opus 5\.5/ });
+  const deepseekOption = page.getByRole("option", { name: /deepseek-v4\.1-flash/ });
+  const geminiOption = page.getByRole("option", { name: /Gemini 4 Carbon/ });
+  const customOption = page.getByRole("option", { name: /custom-relay-model/ });
+
+  await expect.element(claudeOption).toBeVisible();
+  expect(
+    claudeOption
+      .element()
+      .querySelector("[data-model-execution-agent]")
+      ?.getAttribute("data-model-execution-agent"),
+  ).toBe("claudeAgent");
+  expect(
+    deepseekOption
+      .element()
+      .querySelector("[data-model-execution-agent]")
+      ?.getAttribute("data-model-execution-agent"),
+  ).toBe("codex");
+  expect(
+    geminiOption
+      .element()
+      .querySelector("[data-model-execution-agent]")
+      ?.getAttribute("data-model-execution-agent"),
+  ).toBe("codex");
+  expect(
+    customOption
+      .element()
+      .querySelector("[data-model-execution-agent]")
+      ?.getAttribute("data-model-execution-agent"),
+  ).toBe("codex");
+
+  if (screenshotDir) {
+    await page.screenshot({
+      path: `${screenshotDir}/gettoken-codex-default-picker.png`,
+      element: page.getByRole("listbox").element().closest("[data-model-picker-content]")!,
+      animations: "disabled",
+    });
+  }
+
+  await deepseekOption.click();
+  await vi.waitFor(() => {
+    expect(onSelect).toHaveBeenCalledWith(getTokenCodexId, "deepseek-v4.1-flash", undefined);
+  });
+});
+
+it("hides upstream channel source in Botvis model speed tooltips and source labels", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(960, 520);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const botvisCodexId = ProviderInstanceId.make("codex_botvis_official");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: botvisCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com/v1" },
+      checkedAt: "2026-12-25T08:00:00Z",
+      models: [
+        {
+          slug: "deepseek-v4.1-flash",
+          name: "DeepSeek-V4.1-Flash（编码主力·峰谷）",
+          vendor: "deepseek",
+          channelLabel: "tencent_tokenhub",
+          rateMultiplier: 0.0195,
+          rateDescription: "0.02×",
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3-Astra",
+          vendor: "openai",
+          channelLabel: "apimart",
+          rateMultiplier: 1,
+          rateDescription: "1×",
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={botvisCodexId}
+      model="deepseek-v4.1-flash"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  const deepseekOption = page.getByRole("option", { name: /DeepSeek-V4\.1-Flash/ });
+  await expect.element(deepseekOption).toBeVisible();
+  const speedBadge = deepseekOption.element().querySelector("[data-model-consumption-speed]");
+  expect(speedBadge?.textContent).toBe("0.02×");
+  const ariaLabel = speedBadge?.getAttribute("aria-label") ?? "";
+  expect(ariaLabel).toContain("0.02×");
+  expect(ariaLabel).not.toContain("tencent_tokenhub");
+  expect(ariaLabel).not.toContain("Channel:");
+  expect(ariaLabel).not.toContain("线路");
+
+  const screenshotDir = import.meta.env.VITE_BOTVIS_PICKER_SCREENSHOT_DIR as string | undefined;
+  if (screenshotDir && speedBadge instanceof HTMLElement) {
+    await userEvent.hover(speedBadge);
+    await expect.element(page.getByText(/Consumption speed 0\.02×/)).toBeVisible();
+    await page.screenshot({
+      path: `${screenshotDir}/botvis-model-picker-tooltip.png`,
+      animations: "disabled",
+    });
+  }
 });

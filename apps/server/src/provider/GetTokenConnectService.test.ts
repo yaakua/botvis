@@ -11,7 +11,10 @@ import {
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { NodeServices } from "@effect/platform-node";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { describe, expect } from "@effect/vitest";
@@ -113,6 +116,26 @@ const SAMPLE_MODEL_CHANNELS = {
         multiplier: 0.5,
         default: false,
       },
+      {
+        model: "deepseek-v4.1-flash",
+        channel: "Domestic Promo",
+        description: "国模特惠",
+        route_key: "guomo",
+        routed_model: "guomo/deepseek-v4.1-flash",
+        platform: "anthropic",
+        multiplier: 0.17,
+        default: true,
+      },
+      {
+        model: "gemini-4-carbon",
+        channel: "Default Channel",
+        description: "默认渠道",
+        route_key: "default",
+        routed_model: "default/gemini-4-carbon",
+        platform: "anthropic",
+        multiplier: 1.3,
+        default: true,
+      },
     ],
   },
 };
@@ -155,6 +178,8 @@ describe("GetTokenModelCatalog", () => {
       "gpt-5.4",
       "claude-sonnet-4-6",
       "gemini-2.5-pro",
+      "deepseek-v4.1-flash",
+      "gemini-4-carbon",
       "fast/gpt-5.4",
       "bedrock/claude-sonnet-4-6",
       "ds/deepseek-r1",
@@ -164,6 +189,8 @@ describe("GetTokenModelCatalog", () => {
     expect(codexModels.map((item) => item.slug)).toEqual([
       "gpt-5.4",
       "gemini-2.5-pro",
+      "deepseek-v4.1-flash",
+      "gemini-4-carbon",
       "fast/gpt-5.4",
       "ds/deepseek-r1",
     ]);
@@ -173,7 +200,10 @@ describe("GetTokenModelCatalog", () => {
     ]);
 
     expect(isClaudeModelSlug("bedrock/claude-opus-4-6")).toBe(true);
-    expect(isClaudeModelSlug("custom/model", "anthropic")).toBe(true);
+    expect(isClaudeModelSlug("us.anthropic.claude-opus-4-6-v1")).toBe(true);
+    expect(isClaudeModelSlug("deepseek-v4.1-flash", "anthropic")).toBe(false);
+    expect(isClaudeModelSlug("gemini-4-carbon", "anthropic")).toBe(false);
+    expect(isClaudeModelSlug("custom/model", "anthropic")).toBe(false);
     expect(isClaudeModelSlug("gpt-5.4", "openai")).toBe(false);
     expect(isClaudeModelSlug("ds/deepseek-r1", "openai")).toBe(false);
   });
@@ -241,16 +271,27 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
       ]);
       assert.deepStrictEqual(
         codexModels?.map((m) => m.slug),
-        ["gpt-5.4", "gemini-2.5-pro", "fast/gpt-5.4", "ds/deepseek-r1"],
+        [
+          "gpt-5.4",
+          "gemini-2.5-pro",
+          "deepseek-v4.1-flash",
+          "gemini-4-carbon",
+          "fast/gpt-5.4",
+          "ds/deepseek-r1",
+        ],
       );
       assert.strictEqual(codexModels?.[0]?.vendor, "openai");
       assert.strictEqual(codexModels?.[0]?.channelRouteKey, "openai");
-      assert.strictEqual(codexModels?.[2]?.channelRouteKey, "fast");
+      assert.strictEqual(codexModels?.[2]?.channelRouteKey, "guomo");
+      assert.strictEqual(codexModels?.[2]?.channelLabel, "国模特惠");
+      assert.strictEqual(codexModels?.[3]?.channelRouteKey, "default");
+      assert.strictEqual(codexModels?.[3]?.channelLabel, "默认渠道");
+      assert.strictEqual(codexModels?.[4]?.channelRouteKey, "fast");
       assert.strictEqual(claudeModels?.[1]?.channelRouteKey, "bedrock");
       assert.strictEqual(codexModels?.[0]?.rateMultiplier, 1);
-      assert.strictEqual(codexModels?.[2]?.rateMultiplier, 1.2);
-      assert.strictEqual(codexModels?.[2]?.channelLabel, "Fast Line");
-      assert.strictEqual(codexModels?.[3]?.rateMultiplier, 0.5);
+      assert.strictEqual(codexModels?.[4]?.rateMultiplier, 1.2);
+      assert.strictEqual(codexModels?.[4]?.channelLabel, "Fast Line");
+      assert.strictEqual(codexModels?.[5]?.rateMultiplier, 0.5);
       assert.deepStrictEqual(
         claudeModels?.map((m) => m.slug),
         ["claude-sonnet-4-6", "bedrock/claude-sonnet-4-6"],
@@ -363,7 +404,6 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
             vendor: "minimax",
             rateMultiplier: 0.25,
             rateDescription: "0.25×",
-            channelLabel: "tencent_tokenhub",
           },
           {
             slug: "deepseek-v4.1-flash-1214",
@@ -371,7 +411,6 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
             vendor: "deepseek",
             rateMultiplier: 0.2,
             rateDescription: "0.2×",
-            channelLabel: "tencent_tokenhub",
           },
           {
             slug: "deepseek/deepseek-flash",
@@ -379,7 +418,6 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
             vendor: "deepseek",
             rateMultiplier: 0.2,
             rateDescription: "0.2×",
-            channelLabel: "tencent_tokenhub",
           },
         ]);
 
@@ -393,7 +431,24 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
                 Response.json({
                   object: "list",
                   data: [
-                    { id: "deepseek-v4.1-flash-1214", owned_by: "deepseek", rate_multiplier: 0.2 },
+                    {
+                      id: "deepseek-v4.1-flash-1214",
+                      owned_by: "deepseek",
+                      channel: "tencent_tokenhub",
+                      rate_multiplier: 0.2,
+                    },
+                    {
+                      id: "deepseek-v4.1-flash",
+                      owned_by: "deepseek",
+                      channel: "tencent_tokenhub",
+                      rate_multiplier: 0.2,
+                    },
+                    {
+                      id: "deepseek/deepseek-flash",
+                      owned_by: "deepseek",
+                      channel: "tencent_tokenhub",
+                      rate_multiplier: 0.2,
+                    },
                     { id: "glm-*" },
                     { id: "gpt-image-2.6-flare" },
                     { id: "phantom-unpriced-model" },
@@ -425,15 +480,18 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
           builtInModels: [],
         }).pipe(Effect.provideService(HttpClient.HttpClient, http));
 
+        // Multiple aliases from /v1/models collapse to the single primary modelCode and strip upstream channel metadata.
         assert.strictEqual(codexModels?.length, 1);
-        assert.strictEqual(codexModels?.[0]?.slug, "deepseek-v4.1-flash-1214");
+        assert.strictEqual(codexModels?.[0]?.slug, "deepseek-v4.1-flash");
         assert.strictEqual(codexModels?.[0]?.rateMultiplier, 0.2);
         assert.strictEqual(codexModels?.[0]?.rateDescription, "0.2×");
         assert.strictEqual(codexModels?.[0]?.vendor, "deepseek");
+        assert.strictEqual(codexModels?.[0]?.channelLabel, undefined);
         assert.strictEqual(claudeModels?.length, 1);
-        assert.strictEqual(claudeModels?.[0]?.slug, "deepseek-v4.1-flash-1214");
+        assert.strictEqual(claudeModels?.[0]?.slug, "deepseek-v4.1-flash");
         assert.strictEqual(claudeModels?.[0]?.rateMultiplier, 0.2);
         assert.strictEqual(claudeModels?.[0]?.rateDescription, "0.2×");
+        assert.strictEqual(claudeModels?.[0]?.channelLabel, undefined);
         const crossOriginPricingReq = requested.find(
           (entry) =>
             entry.url === "https://tokenapi.youidian.com/v1/model-pricing" &&
@@ -526,11 +584,13 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
           ["gpt-6.3-astra", "claude-opus-5-6"],
         );
         assert.strictEqual(codexModels?.[0]?.rateDescription, "1×");
+        assert.strictEqual(codexModels?.[0]?.channelLabel, undefined);
         assert.deepStrictEqual(
           claudeModels?.map((m) => m.slug),
           ["gpt-6.3-astra", "claude-opus-5-6"],
         );
         assert.strictEqual(claudeModels?.[1]?.rateDescription, "0.6×");
+        assert.strictEqual(claudeModels?.[1]?.channelLabel, undefined);
       }),
   );
 });
@@ -714,6 +774,200 @@ describe("GetTokenConnectService", () => {
       }),
   );
 
+  it.effect(
+    "resolves default Claude and Codex CLI home GetToken credentials and retries balance with a channel model",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempHome = yield* fs.makeTempDirectoryScoped();
+        const claudeDir = path.join(tempHome, ".claude");
+        const codexDir = path.join(tempHome, ".codex");
+        yield* fs.makeDirectory(claudeDir, { recursive: true });
+        yield* fs.makeDirectory(codexDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(claudeDir, "settings.json"),
+          JSON.stringify({
+            env: {
+              ANTHROPIC_BASE_URL: "https://api.clawto.link",
+              ANTHROPIC_AUTH_TOKEN: "gt-claude-home-key",
+            },
+          }),
+        );
+        yield* fs.writeFileString(
+          path.join(codexDir, "config.toml"),
+          [
+            'model_provider = "gettoken"',
+            "",
+            "[model_providers.gettoken]",
+            'base_url = "https://api2.clawto.link/v1"',
+          ].join("\n"),
+        );
+        yield* fs.writeFileString(
+          path.join(codexDir, "auth.json"),
+          JSON.stringify({ OPENAI_API_KEY: "gt-codex-home-key" }),
+        );
+
+        // Neither default `claudeAgent` nor `codex` is explicitly in serverSettings.providerInstances.
+        const { serverSettings } = makeFakeServerSettings({});
+        const cache = createGetTokenChannelStatsCache();
+        const requests: Array<{ url: string; auth: string | undefined }> = [];
+        const bins = Array.from({ length: 30 }, () => ({ success: 2, failure: 0 }));
+
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requests.push({ url: request.url, auth: request.headers.authorization });
+            const url = new URL(request.url);
+            if (url.pathname === "/v1/user/balance") {
+              if (!url.searchParams.get("model")) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json(
+                    {
+                      error: {
+                        code: "model_not_found",
+                        message: "model is required to select a default channel",
+                        type: "invalid_request_error",
+                      },
+                    },
+                    { status: 400 },
+                  ),
+                );
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  extra: "Wallet balance: $42.50",
+                  remaining: 42.5,
+                  unit: "USD",
+                }),
+              );
+            }
+            if (url.pathname === "/v1/model-channels") {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  code: 0,
+                  data: {
+                    items: [
+                      {
+                        model: "claude-opus-5-5",
+                        route_key: "claude-stable",
+                        routed_model: "claude-stable/claude-opus-5-5",
+                        platform: "anthropic",
+                        default: true,
+                      },
+                    ],
+                  },
+                }),
+              );
+            }
+            if (url.pathname === "/v1/model-channels/stats") {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  code: 0,
+                  data: {
+                    generated_at: "2026-12-25T07:00:00Z",
+                    window_start: "2026-12-25T06:30:00Z",
+                    window_end: "2026-12-25T07:00:00Z",
+                    window_seconds: 1800,
+                    bucket_seconds: 60,
+                    source: "channel_monitor",
+                    items: [
+                      // Malformed entry should be skipped rather than wiping out valid items.
+                      { model: "", route_key: "broken", routed_model: "broken/", bins: [] },
+                      {
+                        model: "deepseek-v4.1-flash",
+                        route_key: "china",
+                        routed_model: "china/deepseek-v4.1-flash",
+                        attribution: "exact",
+                        bins,
+                        success: 60,
+                        failure: 0,
+                        success_rate: 1,
+                        avg_ttft_ms: 1200,
+                        ttft_samples: 60,
+                      },
+                    ],
+                  },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+          }),
+        );
+
+        const runEnv = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
+          effect.pipe(
+            Effect.provideService(HttpClient.HttpClient, http),
+            Effect.provideService(HostProcess.HomeDirectory, tempHome),
+            Effect.provideService(HostProcess.Environment, {}),
+          );
+
+        const claudeBalance = yield* runEnv(
+          getTokenBalance({ instanceId: ProviderInstanceId.make("claudeAgent") }, serverSettings, {
+            cache,
+          }),
+        );
+        assert.deepStrictEqual(claudeBalance, { kind: "wallet", remaining: 42.5 });
+
+        // Subsequent balance call reuses the cached balance model without a 400 roundtrip.
+        const secondBalance = yield* runEnv(
+          getTokenBalance({ instanceId: ProviderInstanceId.make("claudeAgent") }, serverSettings, {
+            cache,
+          }),
+        );
+        assert.deepStrictEqual(secondBalance, { kind: "wallet", remaining: 42.5 });
+
+        const claudeStats = yield* runEnv(
+          getTokenChannelStats(
+            { instanceId: ProviderInstanceId.make("claudeAgent") },
+            serverSettings,
+            { cache },
+          ),
+        );
+        assert.isNotNull(claudeStats);
+        assert.strictEqual(claudeStats?.items.length, 1);
+        assert.strictEqual(claudeStats?.items[0]?.routedModel, "china/deepseek-v4.1-flash");
+
+        const codexStats = yield* runEnv(
+          getTokenChannelStats({ instanceId: ProviderInstanceId.make("codex") }, serverSettings, {
+            cache,
+          }),
+        );
+        assert.isNotNull(codexStats);
+        assert.strictEqual(codexStats?.items[0]?.routedModel, "china/deepseek-v4.1-flash");
+
+        assert.deepStrictEqual(requests, [
+          {
+            url: "https://api.clawto.link/v1/user/balance",
+            auth: "Bearer gt-claude-home-key",
+          },
+          {
+            url: "https://api.clawto.link/v1/model-channels?include_stats=false",
+            auth: "Bearer gt-claude-home-key",
+          },
+          {
+            url: "https://api.clawto.link/v1/user/balance?model=claude-opus-5-5",
+            auth: "Bearer gt-claude-home-key",
+          },
+          {
+            url: "https://api.clawto.link/v1/user/balance?model=claude-opus-5-5",
+            auth: "Bearer gt-claude-home-key",
+          },
+          {
+            url: "https://api.clawto.link/v1/model-channels/stats?window_minutes=30&source=channel_monitor",
+            auth: "Bearer gt-claude-home-key",
+          },
+          {
+            url: "https://api2.clawto.link/v1/model-channels/stats?window_minutes=30&source=channel_monitor",
+            auth: "Bearer gt-codex-home-key",
+          },
+        ]);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it("guards all GetToken connect RPCs with AuthProvidersManageScope", () => {
     for (const method of [
       WS_METHODS.providerGetTokenBalance,
@@ -876,6 +1130,8 @@ describe("GetTokenConnectService", () => {
         expect(secondPoll.account.codexModels.map((m) => m.slug)).toEqual([
           "gpt-5.4",
           "gemini-2.5-pro",
+          "deepseek-v4.1-flash",
+          "gemini-4-carbon",
           "fast/gpt-5.4",
           "ds/deepseek-r1",
         ]);
@@ -898,7 +1154,7 @@ describe("GetTokenConnectService", () => {
 
         expect(imported.codexInstanceId).toBe("codex_gettoken");
         expect(imported.claudeInstanceId).toBe("claudeAgent_gettoken");
-        expect(imported.codexModelCount).toBe(4);
+        expect(imported.codexModelCount).toBe(6);
         expect(imported.claudeModelCount).toBe(2);
 
         const codexInstance = instances.get("codex_gettoken");
@@ -938,6 +1194,34 @@ describe("GetTokenConnectService", () => {
           { store },
         ).pipe(Effect.provideService(HttpClient.HttpClient, http));
         expect(afterImportPoll.status).toBe("expired");
+
+        // Re-importing the same API key updates the existing GetToken instances instead of spawning _2 duplicates.
+        pollCount = 1;
+        const restarted = yield* startGetTokenConnect({ deviceName: "TestMac" }, { store }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.provideService(SecureRandom.SecureRandom, testSecureRandom),
+        );
+        const rePolled = yield* pollGetTokenConnect({ flowId: restarted.flowId }, { store }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        expect(rePolled.status).toBe("approved");
+        const reImported = yield* importGetTokenProviders(
+          {
+            flowId: restarted.flowId,
+            importCodex: true,
+            importClaude: true,
+          },
+          { serverSettings, store },
+        ).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.provideService(SecureRandom.SecureRandom, testSecureRandom),
+        );
+        expect(reImported.codexInstanceId).toBe("codex_gettoken");
+        expect(reImported.claudeInstanceId).toBe("claudeAgent_gettoken");
+        expect([...instances.keys()].toSorted()).toEqual([
+          "claudeAgent_gettoken",
+          "codex_gettoken",
+        ]);
       }),
   );
 

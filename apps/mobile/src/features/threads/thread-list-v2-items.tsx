@@ -1,4 +1,5 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { clearMobileThreadVisited } from "../botvis/state";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
 import {
   THREAD_LIST_V2_MONO_FONT as MONO_FONT,
@@ -1182,6 +1183,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
       if (nativeEvent.event === "mark-unread") {
+        clearMobileThreadVisited(thread.environmentId, String(thread.id));
         void markThreadUnread({
           environmentId: thread.environmentId,
           input: { threadId: thread.id },

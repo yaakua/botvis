@@ -28,12 +28,36 @@ import {
   buildResolveInputFromDraft,
   canEditProposalScope,
   getEditableProposalScopes,
+  isAnomalyMemoryProposal,
   isDraftValidForSave,
   MEMORY_PROPOSAL_CATEGORIES,
   type MemoryProposalDraft,
 } from "./MemoryProposalDialog.logic.ts";
+import { MemoryRecallField } from "./MemoryRecall.tsx";
 
 const INLINE_ALWAYS_CHAR_LIMIT = 240;
+
+function formatDiagDuration(ms: number, t: (en: string, zh: string) => string): string {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  if (sec < 60) return t(`${sec}s`, `${sec} 秒`);
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (rem === 0 || min >= 10) return t(`${min}m`, `${min} 分钟`);
+  return t(`${min}m ${rem}s`, `${min} 分 ${rem} 秒`);
+}
+
+function formatHeavyActivity(activity: string, t: (en: string, zh: string) => string): string {
+  switch (activity) {
+    case "browser_screenshot":
+      return t("Browser screenshot tests", "浏览器截图测试");
+    case "full_test_or_check":
+      return t("Full test/check suites", "全量测试/检查");
+    case "heavy_media_or_publish":
+      return t("Media render/publish", "媒体渲染/发布");
+    default:
+      return activity;
+  }
+}
 
 export interface MemoryProposalDialogProps {
   readonly open: boolean;
@@ -49,11 +73,11 @@ export interface MemoryProposalDialogProps {
   readonly onReject: () => void | Promise<void>;
 }
 
-function getDialogTitle(
-  action: MemoryProposal["action"],
-  t: (en: string, zh: string) => string,
-): string {
-  switch (action) {
+function getDialogTitle(proposal: MemoryProposal, t: (en: string, zh: string) => string): string {
+  if (isAnomalyMemoryProposal(proposal)) {
+    return t("Optimize memory to speed up sessions?", "优化这条记忆以减少会话耗时？");
+  }
+  switch (proposal.action) {
     case "update":
       return t("Update this memory?", "更新这条记忆？");
     case "forget":
@@ -111,6 +135,8 @@ export function MemoryProposalDialog({
   );
   const isForget = proposal.action === "forget";
   const isSkill = proposal.action === "promote_to_skill";
+  const isAnomaly = isAnomalyMemoryProposal(proposal);
+  const diagnostic = isAnomaly ? proposal.diagnostic : null;
   const isGlobal = draft.targetScope === "global";
   const canSave = !submitting && isDraftValidForSave(proposal, draft, activeProjects);
   const contentLength = draft.content.trim().length;
@@ -153,7 +179,7 @@ export function MemoryProposalDialog({
             <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
               <BrainIcon className="size-3.5" />
             </span>
-            <DialogTitle>{getDialogTitle(proposal.action, t)}</DialogTitle>
+            <DialogTitle>{getDialogTitle(proposal, t)}</DialogTitle>
             {pendingCount > 1 ? (
               <Badge variant="secondary" size="sm">
                 {t(`1 of ${pendingCount}`, `1 / ${pendingCount}`)}
@@ -171,6 +197,40 @@ export function MemoryProposalDialog({
         </DialogHeader>
 
         <DialogPanel className="space-y-3.5">
+          {diagnostic ? (
+            <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.06] p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="warning" size="sm">
+                  {formatDiagDuration(diagnostic.durationMs, t)}
+                </Badge>
+                <Badge variant="outline" size="sm">
+                  {t(
+                    `${diagnostic.toolCallCount} tool calls`,
+                    `${diagnostic.toolCallCount} 次工具调用`,
+                  )}
+                </Badge>
+                {diagnostic.heavyActivities.map((activity) => (
+                  <Badge key={activity} variant="secondary" size="sm">
+                    {formatHeavyActivity(activity, t)}
+                  </Badge>
+                ))}
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
+                  <span>{t("Current memory", "当前记忆（原内容）")}</span>
+                  <span>
+                    {diagnostic.originalRecallMode === "always"
+                      ? t("Always loaded", "当前：常驻")
+                      : t("On demand", "当前：按需")}
+                  </span>
+                </div>
+                <p className="rounded-md border border-border/70 bg-background/80 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+                  {diagnostic.originalContent}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
           {!isSkill ? (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -292,6 +352,16 @@ export function MemoryProposalDialog({
             </div>
           ) : null}
 
+          {!isForget && !isSkill && (proposal.action === "update" || isAnomaly) ? (
+            <div className="space-y-1.5 rounded-md border border-border/70 bg-muted/25 px-2.5 py-2">
+              <MemoryRecallField
+                value={draft.recallMode}
+                category={draft.category}
+                onChange={(recallMode) => setDraft((prev) => ({ ...prev, recallMode }))}
+              />
+            </div>
+          ) : null}
+
           {isSkill ? (
             <div className="space-y-1">
               <label className="text-xs font-medium text-foreground">
@@ -380,7 +450,7 @@ export function MemoryProposalDialog({
               onClick={() => void onReject()}
             >
               <XIcon className="size-3.5" />
-              {t("Don't save", "不保存")}
+              {isAnomaly ? t("Keep as is", "保持原样") : t("Don't save", "不保存")}
             </Button>
             <Button
               type="button"
@@ -396,9 +466,11 @@ export function MemoryProposalDialog({
                 ? t("Saving...", "保存中...")
                 : isForget
                   ? t("Confirm remove", "确认移除")
-                  : isGlobal
-                    ? t("Save globally", "保存并全局生效")
-                    : t("Save memory", "保存记忆")}
+                  : isAnomaly
+                    ? t("Apply optimization", "应用优化")
+                    : isGlobal
+                      ? t("Save globally", "保存并全局生效")
+                      : t("Save memory", "保存记忆")}
             </Button>
           </div>
         </DialogFooter>

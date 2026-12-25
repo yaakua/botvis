@@ -28,6 +28,7 @@ import {
   resolveGetTokenModelChannelsUrl,
   resolveModelPlazaUrl,
   resolveModelPricingUrl,
+  stripModelChannelLabels,
   stripModelChannelPrefix,
 } from "./GetTokenModelCatalog.ts";
 
@@ -375,9 +376,11 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
             parseModelPricingTableMetadata,
           );
           if (pricingTableMeta) {
-            return applyModelPlazaMetadata(
-              filterModelsByPricingCatalog(models, pricingTableMeta),
-              pricingTableMeta,
+            return stripModelChannelLabels(
+              applyModelPlazaMetadata(
+                filterModelsByPricingCatalog(models, pricingTableMeta),
+                pricingTableMeta,
+              ),
             );
           }
           const plazaMeta = yield* fetchPublicJson(
@@ -385,7 +388,9 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
             resolveModelPlazaUrl(effectiveBaseUrl),
             parseModelPlazaMetadata,
           );
-          return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
+          return stripModelChannelLabels(
+            plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models,
+          );
         }
       }
 

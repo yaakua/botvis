@@ -69,6 +69,7 @@ import {
   AuthenticatedImage,
   AuthenticatedVideo,
 } from "../components/AuthenticatedMedia.tsx";
+import { useWorkspaceTab } from "./useWorkspaceTab.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { BotvisAssetsContent } from "./BotvisAssetsView.tsx";
 import {
@@ -800,8 +801,6 @@ const BusinessTools = lazy(async () => ({
   default: (await import("./DataHubTools.tsx")).DataHubTools,
 }));
 
-type AssetHubTab = "tables" | "staging" | "assets" | "packages" | "projects" | "settings";
-
 function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const api = useBotvisApi();
   const t = useBotvisText();
@@ -817,7 +816,11 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AssetHubTab>(embedded ? "settings" : "tables");
+  const [activeTab, setActiveTab] = useWorkspaceTab(
+    "assets",
+    embedded ? "settings" : "tables",
+    embedded,
+  );
   const [filterProjectId, setFilterProjectId] = useState("");
   const [filterPlatform, setFilterPlatform] = useState("");
   const [filterPlatformPublishStatus, setFilterPlatformPublishStatus] = useState<

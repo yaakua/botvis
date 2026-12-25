@@ -39,6 +39,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
+import {
+  isExplicitGetTokenPlatformInstance,
+  readLocalGetTokenSwitchCodexHomes,
+} from "../provider/GetTokenDeduplication.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage";
@@ -249,6 +253,7 @@ interface RawCandidate {
   readonly providerInstanceId: ProviderInstanceId;
   readonly homePath: string;
   readonly threadCount: number;
+  readonly unimportedRecentThreadCount: number;
   readonly lastActiveAtMs: number | null;
   readonly transcripts: ReadonlyArray<{
     readonly filePath: string;
@@ -1701,7 +1706,13 @@ export const make = Effect.gen(function* () {
       string,
       ReadonlyArray<{ readonly cwd: string; readonly source: AgentSessionImportSource }>
     >,
+    importedByDriverFile: ReadonlyMap<
+      string,
+      ReadonlyArray<{ readonly cwd: string; readonly source: AgentSessionImportSource }>
+    >,
+    nowMs: number,
   ) {
+    const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
     const byOwnerAndCwd = new Map<
       string,
       {
@@ -1709,29 +1720,37 @@ export const make = Effect.gen(function* () {
         providerInstanceId: ProviderInstanceId;
         homePath: string;
         lastActiveAtMs: number;
+        unimportedRecentThreadCount: number;
         transcripts: Array<TranscriptCandidate>;
       }
     >();
 
     for (const transcript of transcripts) {
+      const matchingImport = (
+        importedByFile.get(`${transcript.providerInstanceId}\0${transcript.filePath}`) ??
+        importedByDriverFile.get(`${source}\0${transcript.filePath}`)
+      )?.find(
+        (imported) =>
+          imported.source.provider === source &&
+          sameTranscriptIdentity(imported.source, transcript.identity),
+      );
       // Unchanged imported transcripts keep their import cwd, so they never spend the read budget.
       // Codex is excluded: its first record carries the cwd and the subagent marker, and
       // rollouts imported before subagents were skipped must still be excluded by it.
       const rolloutCwd =
-        (source === "codex"
-          ? undefined
-          : importedByFile.get(`${transcript.providerInstanceId}\0${transcript.filePath}`)
-        )?.find(
-          (imported) =>
-            imported.source.provider === source &&
-            sameTranscriptIdentity(imported.source, transcript.identity),
-        )?.cwd ?? (yield* readCwd(source, transcript, budget));
+        (source === "codex" ? undefined : matchingImport)?.cwd ??
+        (yield* readCwd(source, transcript, budget));
       if (rolloutCwd === null || rolloutCwd === false) continue;
+      const isUnimportedRecent =
+        matchingImport === undefined &&
+        transcript.mtimeMs >= cutoffMs &&
+        transcript.mtimeMs <= nowMs;
       const cwd = projectCwd(rolloutCwd, transcript.projectRoots);
       const key = `${transcript.providerInstanceId}\0${cwd}`;
       const existing = byOwnerAndCwd.get(key);
       if (existing) {
         existing.lastActiveAtMs = Math.max(existing.lastActiveAtMs, transcript.mtimeMs);
+        if (isUnimportedRecent) existing.unimportedRecentThreadCount += 1;
         existing.transcripts.push(transcript);
       } else {
         byOwnerAndCwd.set(key, {
@@ -1739,6 +1758,7 @@ export const make = Effect.gen(function* () {
           providerInstanceId: transcript.providerInstanceId,
           homePath: transcript.homePath,
           lastActiveAtMs: transcript.mtimeMs,
+          unimportedRecentThreadCount: isUnimportedRecent ? 1 : 0,
           transcripts: [transcript],
         });
       }
@@ -1750,6 +1770,7 @@ export const make = Effect.gen(function* () {
       providerInstanceId: group.providerInstanceId,
       homePath: group.homePath,
       threadCount: group.transcripts.length,
+      unimportedRecentThreadCount: group.unimportedRecentThreadCount,
       lastActiveAtMs: group.lastActiveAtMs,
       transcripts: group.transcripts,
     }));
@@ -1759,6 +1780,7 @@ export const make = Effect.gen(function* () {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
 
     const runtimeRows = yield* runtimes
       .list()
@@ -1767,14 +1789,19 @@ export const make = Effect.gen(function* () {
           (cause) => new AgentSessionScanError({ operation: "read-projects", cause }),
         ),
       );
+    const importedEntries = runtimeRows.flatMap((runtime) => {
+      const payload = decodeImportedTranscriptPayload(runtime.runtimePayload);
+      if (Option.isNone(payload) || payload.value.cwd === undefined) return [];
+      const cwd = payload.value.cwd;
+      return (payload.value.importedTranscripts ?? []).map((source) => ({ cwd, source }));
+    });
     const importedByFile = Map.groupBy(
-      runtimeRows.flatMap((runtime) => {
-        const payload = decodeImportedTranscriptPayload(runtime.runtimePayload);
-        if (Option.isNone(payload) || payload.value.cwd === undefined) return [];
-        const cwd = payload.value.cwd;
-        return (payload.value.importedTranscripts ?? []).map((source) => ({ cwd, source }));
-      }),
+      importedEntries,
       ({ source }) => `${source.providerInstanceId}\0${source.filePath}`,
+    );
+    const importedByDriverFile = Map.groupBy(
+      importedEntries,
+      ({ source }) => `${source.provider}\0${source.filePath}`,
     );
     const raw: Array<RawCandidate> = [];
     let truncated = false;
@@ -1809,6 +1836,15 @@ export const make = Effect.gen(function* () {
       });
       const homes: Array<{ homePath: string; providerInstanceId: ProviderInstanceId }> = [];
       const seenHomes = new Set<string>();
+      const registerHome = Effect.fn("AgentSessionScanner.registerHome")(function* (
+        homePath: string,
+        providerInstanceId: ProviderInstanceId,
+      ) {
+        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
+        if (seenHomes.has(homeKey)) return;
+        seenHomes.add(homeKey);
+        homes.push({ homePath, providerInstanceId });
+      });
       for (const { instanceId, config: instance } of instances) {
         const environmentHome = (name: "CLAUDE_CONFIG_DIR" | "CODEX_HOME") => {
           const configured = instance.environment?.findLast(
@@ -1851,10 +1887,40 @@ export const make = Effect.gen(function* () {
           homePath = layout.sharedHomePath;
         }
 
-        const homeKey = `${source}\0${yield* directoryIdentity(homePath)}`;
-        if (seenHomes.has(homeKey)) continue;
-        seenHomes.add(homeKey);
-        homes.push({ homePath, providerInstanceId: instanceId });
+        yield* registerHome(homePath, instanceId);
+      }
+
+      // When a GetToken platform instance replaced a local GetTokenSwitch or default CLI setup,
+      // keep scanning those historical homes so prior projects and recent sessions remain importable.
+      const activeGetTokenInstance =
+        source === "codex" || source === "claudeAgent"
+          ? instances.find(({ instanceId, config }) =>
+              isExplicitGetTokenPlatformInstance(config, instanceId),
+            )
+          : undefined;
+      if (activeGetTokenInstance !== undefined) {
+        if (source === "claudeAgent") {
+          const defaultClaudeHome = resolveClaudeConfigDir("", hostEnvironment.CLAUDE_CONFIG_DIR);
+          yield* registerHome(defaultClaudeHome, activeGetTokenInstance.instanceId);
+        } else if (source === "codex") {
+          const defaultCodexConfig = decodeCodexSettings({});
+          if (Option.isSome(defaultCodexConfig)) {
+            const codexHomeEnv = hostEnvironment.CODEX_HOME?.trim();
+            const layout = yield* resolveCodexHomeLayout(
+              codexHomeEnv
+                ? { ...defaultCodexConfig.value, homePath: codexHomeEnv }
+                : defaultCodexConfig.value,
+            ).pipe(Effect.provideService(Path.Path, path));
+            yield* registerHome(layout.sharedHomePath, activeGetTokenInstance.instanceId);
+          }
+          const switchCodexHomes = yield* readLocalGetTokenSwitchCodexHomes(homeDir).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+          for (const switchHome of switchCodexHomes) {
+            yield* registerHome(switchHome, activeGetTokenInstance.instanceId);
+          }
+        }
       }
 
       const transcriptCandidates: Array<TranscriptCandidate> = [];
@@ -1922,6 +1988,8 @@ export const make = Effect.gen(function* () {
           selectedTranscripts,
           metadataBudget,
           importedByFile,
+          importedByDriverFile,
+          nowMs,
         )),
       );
       metadataTruncated ||= metadataBudget.truncated;
@@ -1942,6 +2010,7 @@ export const make = Effect.gen(function* () {
         path: string;
         sources: Array<AgentSessionSource>;
         threadCount: number;
+        unimportedRecentThreadCount: number;
         lastActiveAtMs: number | null;
         git: AgentSessionProjectGit | null;
       }
@@ -1965,6 +2034,7 @@ export const make = Effect.gen(function* () {
           path: project.path,
           sources: [candidate.source],
           threadCount: candidate.threadCount,
+          unimportedRecentThreadCount: candidate.unimportedRecentThreadCount,
           lastActiveAtMs: candidate.lastActiveAtMs,
           git: project.git,
         });
@@ -1974,6 +2044,7 @@ export const make = Effect.gen(function* () {
         existing.sources.push(candidate.source);
       }
       existing.threadCount += candidate.threadCount;
+      existing.unimportedRecentThreadCount += candidate.unimportedRecentThreadCount;
       existing.lastActiveAtMs =
         existing.lastActiveAtMs === null || candidate.lastActiveAtMs === null
           ? (existing.lastActiveAtMs ?? candidate.lastActiveAtMs)
@@ -2007,6 +2078,7 @@ export const make = Effect.gen(function* () {
         ...(importedProject === undefined ? {} : { projectId: importedProject.id }),
         sources: entry.sources,
         threadCount: entry.threadCount,
+        unimportedRecentThreadCount: entry.unimportedRecentThreadCount,
         lastActiveAt:
           entry.lastActiveAtMs === null
             ? null
@@ -2122,6 +2194,10 @@ export const make = Effect.gen(function* () {
       completedSources,
       (source) => `${source.providerInstanceId}\0${source.filePath}`,
     );
+    const completedByDriverFile = Map.groupBy(
+      completedSources,
+      (source) => `${source.provider}\0${source.filePath}`,
+    );
     const importedSessions = new Set<string>();
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
     let bytesRemaining = MAX_IMPORT_BYTES;
@@ -2180,9 +2256,9 @@ export const make = Effect.gen(function* () {
     return Stream.fromIteratorSucceed(eligibleTranscripts.values(), 1).pipe(
       Stream.mapEffect(({ candidate, transcript }) =>
         Effect.gen(function* () {
-          const completed = completedByFile.get(
-            `${candidate.providerInstanceId}\0${transcript.filePath}`,
-          );
+          const completed =
+            completedByFile.get(`${candidate.providerInstanceId}\0${transcript.filePath}`) ??
+            completedByDriverFile.get(`${candidate.source}\0${transcript.filePath}`);
           if (completed === undefined && (transcriptsRemaining === 0 || bytesRemaining === 0)) {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }

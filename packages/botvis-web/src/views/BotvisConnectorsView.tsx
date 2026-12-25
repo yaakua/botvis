@@ -26,6 +26,8 @@ import {
   type BotvisCapabilityConfigMap,
   type McpConnectorDomain,
   type McpConnectorItem,
+  type McpConnectorSourceRef,
+  type McpConnectorSourceTarget,
   type McpConnectorsInventoryResponse,
   type McpConnectorStatus,
   type McpConnectorTransport,
@@ -65,6 +67,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { resolveCapabilityDefaultDisplaySummary } from "../components/capabilityModelDisplay.logic.ts";
 import { McpConnectorCredentialDialog } from "../components/McpConnectorCredentialDialog.tsx";
+import { McpOrganizeDialog } from "../components/McpOrganizeDialog.tsx";
 import { McpUpstreamServiceBadge } from "../components/McpUpstreamBrandIcon.tsx";
 import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -74,7 +77,10 @@ import {
   collectDomainCounts,
   filterMcpConnectors,
   getMcpDomainLabel,
+  isConnectorUnavailableInSession,
+  normalizeUnavailableServerNames,
   parseKeyValueLines,
+  sortConnectorsWithUnavailableFirst,
   type ConnectorDomainFilter,
   type ConnectorProviderFilter,
   type ConnectorSourceFilter,
@@ -184,7 +190,19 @@ function localizedStatusReason(
   return item.statusReason ?? t("Disabled in configuration.", "当前配置已禁用。");
 }
 
-function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
+export interface BotvisConnectorsContentProps {
+  readonly embedded: boolean;
+  readonly unavailableServerNames?: ReadonlyArray<string> | undefined;
+  readonly initialQuery?: string | undefined;
+  readonly inModal?: boolean | undefined;
+}
+
+export function BotvisConnectorsContent({
+  embedded,
+  unavailableServerNames,
+  initialQuery = "",
+  inModal = false,
+}: BotvisConnectorsContentProps) {
   const api = useBotvisApi();
   const t = useBotvisText();
   const locale = useBotvisLocale();
@@ -199,14 +217,23 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   // Filters
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [providerFilter, setProviderFilter] = useState<ConnectorProviderFilter>("all");
   const [domainFilter, setDomainFilter] = useState<ConnectorDomainFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<ConnectorSourceFilter>("all");
+  const [onlyUnavailable, setOnlyUnavailable] = useState(false);
 
   // Detail modal
   const [selectedConnector, setSelectedConnector] = useState<McpConnectorItem | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedConfigPath, setCopiedConfigPath] = useState<string | null>(null);
+
+  // Organize & Delete confirmation dialogs
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    readonly connector: McpConnectorItem;
+    readonly sources: ReadonlyArray<McpConnectorSourceRef>;
+  } | null>(null);
 
   // Add custom MCP modal
   const [addOpen, setAddOpen] = useState(false);
@@ -240,6 +267,9 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
         ]);
         if (seq !== loadSeqRef.current) return;
         setInventory(res);
+        setSelectedConnector((prev) =>
+          prev ? (res.connectors.find((c) => c.id === prev.id) ?? null) : null,
+        );
         if (catRes) {
           setCapCatalog(catRes.catalog);
           setCapConfig(catRes.config);
@@ -274,21 +304,54 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
     readyCount: 0,
     disabledCount: 0,
     scannedSources: 0,
+    duplicateGroupCount: 0,
   };
 
   const sourceClients = useMemo(() => collectDetectedSourceClients(connectors), [connectors]);
   const domainCounts = useMemo(() => collectDomainCounts(connectors), [connectors]);
-
-  const filteredConnectors = useMemo(
-    () =>
-      filterMcpConnectors(connectors, {
-        query,
-        providerFilter,
-        sourceFilter,
-        domainFilter,
-      }),
-    [connectors, query, providerFilter, sourceFilter, domainFilter],
+  const normalizedUnavailableList = useMemo(
+    () => [...new Set((unavailableServerNames ?? []).map((name) => name.trim()).filter(Boolean))],
+    [unavailableServerNames],
   );
+  const unavailableNameSet = useMemo(
+    () => normalizeUnavailableServerNames(normalizedUnavailableList),
+    [normalizedUnavailableList],
+  );
+  const connectorsByLowerName = useMemo(() => {
+    const map = new Map<string, McpConnectorItem>();
+    for (const item of connectors) {
+      map.set(item.name.trim().toLowerCase(), item);
+    }
+    return map;
+  }, [connectors]);
+  const matchedUnavailableCount = useMemo(
+    () =>
+      normalizedUnavailableList.filter((name) => connectorsByLowerName.has(name.toLowerCase()))
+        .length,
+    [connectorsByLowerName, normalizedUnavailableList],
+  );
+
+  const filteredConnectors = useMemo(() => {
+    const filtered = filterMcpConnectors(connectors, {
+      query,
+      providerFilter,
+      sourceFilter,
+      domainFilter,
+      ...(onlyUnavailable && normalizedUnavailableList.length > 0
+        ? { onlyServerNames: normalizedUnavailableList }
+        : {}),
+    });
+    return sortConnectorsWithUnavailableFirst(filtered, unavailableNameSet);
+  }, [
+    connectors,
+    query,
+    providerFilter,
+    sourceFilter,
+    domainFilter,
+    onlyUnavailable,
+    normalizedUnavailableList,
+    unavailableNameSet,
+  ]);
 
   const resetAddForm = () => {
     setNewName("");
@@ -457,6 +520,110 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
     }
   };
 
+  const toSourceTargets = (
+    serverName: string,
+    sources: ReadonlyArray<McpConnectorSourceRef>,
+  ): McpConnectorSourceTarget[] =>
+    sources
+      .filter((src): src is McpConnectorSourceRef & { configPath: string } =>
+        Boolean(src.configPath && src.manageable),
+      )
+      .map((src) => ({
+        serverName,
+        client: src.client,
+        configPath: src.configPath,
+        projectPath: src.projectPath,
+      }));
+
+  const handleToggleExternalSources = async (
+    item: McpConnectorItem,
+    sources: ReadonlyArray<McpConnectorSourceRef>,
+    enabled: boolean,
+  ) => {
+    const targets = toSourceTargets(item.name, sources);
+    if (targets.length === 0) return;
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const res = await api.toggleMcpConnectorSources(targets, enabled);
+      if (!res.ok && res.errors.length > 0) {
+        setNotice({
+          kind: "error",
+          text: res.errors.map((e) => `${e.target}: ${e.message}`).join("; "),
+        });
+      } else {
+        const hasClaudeStash = !enabled && targets.some((s) => s.client === "claude");
+        setNotice({
+          kind: "ok",
+          text: enabled
+            ? t(
+                `Enabled "${item.name}" across ${res.modifiedCount} config source(s).`,
+                `已重新启用「${item.name}」（更新 ${res.modifiedCount} 个配置文件）。`,
+              )
+            : hasClaudeStash
+              ? t(
+                  `Disabled "${item.name}" (${res.modifiedCount} source(s) updated; Claude Code entry safely stashed for 1-click restore).`,
+                  `已临时禁用「${item.name}」（已更新 ${res.modifiedCount} 个配置源；Claude Code 配置已安全暂存，随时可一键恢复）。`,
+                )
+              : t(
+                  `Disabled "${item.name}" across ${res.modifiedCount} config source(s).`,
+                  `已临时禁用「${item.name}」（更新 ${res.modifiedCount} 个配置文件）。`,
+                ),
+        });
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteExternalSources = async (
+    item: McpConnectorItem,
+    sources: ReadonlyArray<McpConnectorSourceRef>,
+  ) => {
+    const targets = toSourceTargets(item.name, sources);
+    if (targets.length === 0) return;
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const res = await api.deleteMcpConnectorSources(targets);
+      setDeleteConfirmTarget(null);
+      if (!res.ok && res.errors.length > 0) {
+        setNotice({
+          kind: "error",
+          text: res.errors.map((e) => `${e.target}: ${e.message}`).join("; "),
+        });
+      } else {
+        setNotice({
+          kind: "ok",
+          text:
+            res.backupFiles.length > 0
+              ? t(
+                  `Uninstalled "${item.name}" from ${res.modifiedCount} config source(s) (backup saved locally).`,
+                  `已从 ${res.modifiedCount} 个配置文件中卸载删除「${item.name}」（已自动保存本地 0600 备份）。`,
+                )
+              : t(
+                  `Removed "${item.name}" from ${res.modifiedCount} config source(s).`,
+                  `已移除「${item.name}」（更新 ${res.modifiedCount} 个配置源）。`,
+                ),
+        });
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleCopySnippet = async (item: McpConnectorItem) => {
     try {
       await navigator.clipboard.writeText(buildMcpSnippetPreview(item));
@@ -467,8 +634,37 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
     }
   };
 
+  const handleCopyConfigPath = async (configPath: string) => {
+    try {
+      await navigator.clipboard.writeText(configPath);
+      setCopiedConfigPath(configPath);
+      setTimeout(() => {
+        setCopiedConfigPath((current) => (current === configPath ? null : current));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const duplicateBadgeCount = summary.duplicateGroupCount ?? 0;
+
   const headerActions = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        size="xs"
+        variant="outline"
+        data-mcp-organize-button=""
+        disabled={loading}
+        onClick={() => setOrganizeOpen(true)}
+      >
+        <SparklesIcon className="size-3.5 text-primary" />
+        <span>{t("Organize", "一键整理")}</span>
+        {duplicateBadgeCount > 0 ? (
+          <Badge variant="warning" size="sm" className="ml-0.5 px-1 font-mono text-[10px]">
+            {duplicateBadgeCount}
+          </Badge>
+        ) : null}
+      </Button>
       <Button
         size="xs"
         variant="outline"
@@ -494,7 +690,7 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
   const body = (
     <div data-botvis-connectors-view="" className="mx-auto flex w-full max-w-6xl flex-col gap-5">
       {/* Header Banner */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className={`flex flex-wrap items-start justify-between gap-3 ${inModal ? "pr-10" : ""}`}>
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -513,6 +709,66 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
         </div>
         {embedded ? headerActions : null}
       </div>
+
+      {/* Session-unavailable MCP servers banner */}
+      {normalizedUnavailableList.length > 0 ? (
+        <div
+          data-mcp-unavailable-callout=""
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs"
+        >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
+              <AlertTriangleIcon className="size-3.5 shrink-0" />
+              <span>{t("Unavailable in current session:", "当前会话不可用的 MCP 服务器：")}</span>
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {normalizedUnavailableList.map((serverName) => {
+                const matched = connectorsByLowerName.get(serverName.toLowerCase());
+                return matched ? (
+                  <button
+                    key={serverName}
+                    type="button"
+                    data-mcp-unavailable-pill={serverName}
+                    onClick={() => {
+                      setCopiedSnippet(false);
+                      setCopiedConfigPath(null);
+                      setSelectedConnector(matched);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-amber-500/40 bg-background px-2 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:border-amber-500/70 hover:bg-amber-500/10"
+                  >
+                    <span>{serverName}</span>
+                    <EyeIcon className="size-3 text-muted-foreground" />
+                  </button>
+                ) : (
+                  <span
+                    key={serverName}
+                    data-mcp-unavailable-pill={serverName}
+                    className="inline-flex items-center gap-1 rounded-md border border-border/75 bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground"
+                  >
+                    <code className="font-mono text-foreground">{serverName}</code>
+                    <span>{t("(not in scanned configs)", "（未在已扫描配置中发现）")}</span>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+          {matchedUnavailableCount > 0 ? (
+            <Button
+              size="xs"
+              variant={onlyUnavailable ? "default" : "outline"}
+              data-mcp-filter-unavailable-toggle=""
+              onClick={() => setOnlyUnavailable((prev) => !prev)}
+            >
+              {onlyUnavailable
+                ? t("Show all connectors", "显示全部连接器")
+                : t(
+                    `Show only unavailable (${matchedUnavailableCount})`,
+                    `仅看不可用 (${matchedUnavailableCount})`,
+                  )}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Notice / Error Banner */}
       {notice ? (
@@ -814,14 +1070,33 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                   capSummary?.isOfficialFallback || item.pricingNotice,
                 );
                 const hasSelectableGatewayModels = (catalogEntry?.models.length ?? 0) > 1;
+                const manageableExternalSources =
+                  item.category === "external_mcp" && !item.editable
+                    ? item.sources.filter((src) => src.manageable && Boolean(src.configPath))
+                    : [];
+                const isSessionUnavailable = isConnectorUnavailableInSession(
+                  item,
+                  unavailableNameSet,
+                );
 
                 return (
-                  <TableRow key={item.id} data-mcp-connector-row={item.name} className="group">
+                  <TableRow
+                    key={item.id}
+                    data-mcp-connector-row={item.name}
+                    data-mcp-session-unavailable={isSessionUnavailable ? "true" : undefined}
+                    className={`group ${isSessionUnavailable ? "bg-amber-500/6 hover:bg-amber-500/10" : ""}`}
+                  >
                     {/* Connector Name & Summary */}
                     <TableCell className="max-w-[300px] whitespace-normal py-3 pl-4">
                       <div className="flex flex-col gap-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-foreground">{title}</span>
+                          {isSessionUnavailable ? (
+                            <Badge variant="warning" size="sm" className="gap-1">
+                              <AlertTriangleIcon className="size-2.5" />
+                              <span>{t("Unavailable in session", "当前会话不可用")}</span>
+                            </Badge>
+                          ) : null}
                           {title !== item.name ? (
                             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                               {item.name}
@@ -1076,6 +1351,37 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                               void handleToggleCodexAudioGen(item, checked)
                             }
                           />
+                        ) : manageableExternalSources.length > 0 ? (
+                          <>
+                            <Switch
+                              checked={item.status !== "disabled"}
+                              disabled={busyId === item.id}
+                              data-mcp-external-toggle={item.name}
+                              aria-label={t(`Toggle ${item.name}`, `启用或禁用 ${item.name}`)}
+                              onCheckedChange={(checked) =>
+                                void handleToggleExternalSources(
+                                  item,
+                                  manageableExternalSources,
+                                  checked,
+                                )
+                              }
+                            />
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              disabled={busyId === item.id}
+                              data-mcp-external-delete={item.name}
+                              aria-label={t(`Uninstall ${item.name}`, `卸载删除 ${item.name}`)}
+                              onClick={() =>
+                                setDeleteConfirmTarget({
+                                  connector: item,
+                                  sources: manageableExternalSources,
+                                })
+                              }
+                            >
+                              <Trash2Icon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                            </Button>
+                          </>
                         ) : item.editable ? (
                           <>
                             <Switch
@@ -1136,6 +1442,7 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                           variant="outline"
                           onClick={() => {
                             setCopiedSnippet(false);
+                            setCopiedConfigPath(null);
                             setSelectedConnector(item);
                           }}
                         >
@@ -1367,7 +1674,12 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                           ) : (
                             <Badge variant="secondary" size="sm" className="gap-1">
                               <LockIcon className="size-3" />
-                              <span>{t("Not Customizable", "不可自定义（官方专属）")}</span>
+                              <span>
+                                {!selectedConnector.capabilityCode &&
+                                selectedConnector.providerKind === "user"
+                                  ? t("Managed in Client Config", "由外部客户端配置管理")
+                                  : t("Not Customizable", "不可自定义（官方专属）")}
+                              </span>
                             </Badge>
                           )}
                         </div>
@@ -1436,11 +1748,12 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                   <div className="space-y-1.5">
                     {selectedConnector.sources.map((src, idx) => (
                       <div
-                        key={`${src.client}:${src.configPath ?? idx}`}
+                        key={`${src.client}:${src.configPath ?? idx}:${src.projectPath ?? ""}`}
+                        data-mcp-detail-source={`${src.client}:${selectedConnector.name}`}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-3 py-2 text-xs"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 font-medium text-foreground">
+                          <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                             <span>{src.clientLabel}</span>
                             <Badge variant="outline" size="sm">
                               {src.scope === "builtin"
@@ -1449,16 +1762,85 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                                   ? t("Project", "项目级")
                                   : t("User", "用户级")}
                             </Badge>
+                            {src.stashed ? (
+                              <Badge variant="warning" size="sm">
+                                {t("Stashed", "已暂存")}
+                              </Badge>
+                            ) : null}
                           </div>
-                          {src.configPath ? (
-                            <code className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground">
-                              {src.configPath}
+                          {src.endpointOrCommand &&
+                          src.endpointOrCommand !== selectedConnector.endpointOrCommand ? (
+                            <code className="mt-0.5 block truncate font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                              {src.endpointOrCommand}
                             </code>
                           ) : null}
+                          {src.configPath ? (
+                            <div className="mt-0.5 flex items-center gap-1.5">
+                              <code className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                                {src.configPath}
+                              </code>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                className="h-5 shrink-0 px-1.5 text-[10px]"
+                                onClick={() => void handleCopyConfigPath(src.configPath!)}
+                              >
+                                {copiedConfigPath === src.configPath ? (
+                                  <>
+                                    <CheckIcon className="size-2.5 text-emerald-500" />
+                                    <span>{t("Copied", "已复制")}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CopyIcon className="size-2.5" />
+                                    <span>{t("Copy path", "复制路径")}</span>
+                                  </>
+                                )}
+                              </Button>
+                            </div>
+                          ) : null}
                         </div>
-                        <Badge variant={src.enabled ? "success" : "secondary"} size="sm">
-                          {src.enabled ? t("Enabled", "已启用") : t("Disabled", "已禁用")}
-                        </Badge>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Badge variant={src.enabled ? "success" : "secondary"} size="sm">
+                            {src.enabled ? t("Enabled", "已启用") : t("Disabled", "已禁用")}
+                          </Badge>
+                          {src.manageable && src.configPath ? (
+                            <>
+                              <Switch
+                                checked={src.enabled}
+                                disabled={busyId === selectedConnector.id}
+                                aria-label={t(
+                                  `Toggle ${selectedConnector.name} in ${src.clientLabel}`,
+                                  `在 ${src.clientLabel} 中启用或禁用 ${selectedConnector.name}`,
+                                )}
+                                onCheckedChange={(checked) =>
+                                  void handleToggleExternalSources(
+                                    selectedConnector,
+                                    [src],
+                                    checked,
+                                  )
+                                }
+                              />
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                disabled={busyId === selectedConnector.id}
+                                aria-label={t(
+                                  `Uninstall ${selectedConnector.name} from ${src.clientLabel}`,
+                                  `从 ${src.clientLabel} 中卸载 ${selectedConnector.name}`,
+                                )}
+                                onClick={() =>
+                                  setDeleteConfirmTarget({
+                                    connector: selectedConnector,
+                                    sources: [src],
+                                  })
+                                }
+                              >
+                                <Trash2Icon className="size-3.5 text-muted-foreground hover:text-destructive" />
+                              </Button>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1803,6 +2185,112 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
           void loadInventory({ silent: true });
         }}
       />
+
+      <McpOrganizeDialog
+        open={organizeOpen}
+        onOpenChange={setOrganizeOpen}
+        onApplied={(message) => {
+          setNotice({ kind: "ok", text: message });
+          void loadInventory({ silent: true });
+        }}
+      />
+
+      {/* Uninstall / Delete External MCP Confirmation Dialog */}
+      <Dialog
+        open={deleteConfirmTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteConfirmTarget(null);
+        }}
+      >
+        <DialogPopup className="max-w-md" data-testid="mcp-delete-confirm-dialog">
+          {deleteConfirmTarget ? (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <Trash2Icon className="size-4 text-destructive" />
+                  <span>
+                    {t(
+                      `Uninstall "${deleteConfirmTarget.connector.name}"?`,
+                      `卸载删除「${deleteConfirmTarget.connector.name}」？`,
+                    )}
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  {t(
+                    "This removes the entry from the listed client config file(s). A local 0600 backup is saved automatically before modifying any file.",
+                    "将从以下客户端配置文件中移除该 MCP 条目；修改前会自动在 Botvis 本地保存 0600 权限备份。",
+                  )}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogPanel className="space-y-3 text-xs">
+                {(deleteConfirmTarget.connector.referencedByBots?.length ?? 0) > 0 ? (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300">
+                    {t(
+                      `Referenced by ${deleteConfirmTarget.connector.referencedByBots.length} Bot(s): ${deleteConfirmTarget.connector.referencedByBots.map((r) => r.botName).join(", ")}.`,
+                      `注意：当前被以下 Bot 引用：${deleteConfirmTarget.connector.referencedByBots.map((r) => r.botName).join("、")}。`,
+                    )}
+                  </div>
+                ) : null}
+                <div className="space-y-1.5">
+                  {deleteConfirmTarget.sources.map((src, idx) => (
+                    <div
+                      key={`${src.client}:${src.configPath ?? idx}:${src.projectPath ?? ""}`}
+                      className="rounded-lg border border-border/70 bg-muted/30 px-2.5 py-2"
+                    >
+                      <div className="flex items-center gap-1.5 font-medium text-foreground">
+                        <span>{src.clientLabel}</span>
+                        <Badge variant="outline" size="sm">
+                          {src.scope === "project" ? t("Project", "项目级") : t("User", "用户级")}
+                        </Badge>
+                      </div>
+                      {src.configPath ? (
+                        <code className="mt-0.5 block break-all font-mono text-[10px] text-muted-foreground">
+                          {src.configPath}
+                        </code>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </DialogPanel>
+              <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busyId === deleteConfirmTarget.connector.id}
+                  onClick={() => {
+                    const target = deleteConfirmTarget;
+                    setDeleteConfirmTarget(null);
+                    void handleToggleExternalSources(target.connector, target.sources, false);
+                  }}
+                >
+                  {t("Disable instead", "改为临时禁用")}
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setDeleteConfirmTarget(null)}>
+                    {t("Cancel", "取消")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    data-mcp-delete-confirm-button=""
+                    disabled={busyId === deleteConfirmTarget.connector.id}
+                    onClick={() =>
+                      void handleDeleteExternalSources(
+                        deleteConfirmTarget.connector,
+                        deleteConfirmTarget.sources,
+                      )
+                    }
+                  >
+                    {busyId === deleteConfirmTarget.connector.id
+                      ? t("Removing...", "移除中...")
+                      : t("Uninstall & Delete", "确认卸载删除")}
+                  </Button>
+                </div>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogPopup>
+      </Dialog>
     </div>
   );
 

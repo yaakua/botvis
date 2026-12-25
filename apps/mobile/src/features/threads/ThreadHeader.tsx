@@ -12,6 +12,7 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { cancelOpeningEnvironmentThread } from "../../state/threads";
 import {
   threadTerminalMenu,
   useThreadGitMenuDefinition,
@@ -104,7 +105,11 @@ export function ThreadHeader(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const goBack = useWorkspaceBackNavigation();
+  const navigateBack = useWorkspaceBackNavigation();
+  const goBack = () => {
+    cancelOpeningEnvironmentThread();
+    navigateBack();
+  };
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);

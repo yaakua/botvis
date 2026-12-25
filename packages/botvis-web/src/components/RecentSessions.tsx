@@ -27,11 +27,12 @@ import {
   type AllBotSessionItem,
   type AllBotSessionsModel,
 } from "./BotAllSessionsDialog.logic.ts";
+import { SessionOwnerAvatar, SessionStatusLabel } from "./BotAllSessionsDialog.tsx";
 import {
-  SessionOwnerAvatar,
-  SessionStatusLabel,
-  sessionStatusColors,
-} from "./BotAllSessionsDialog.tsx";
+  BreathingStatusDot,
+  SIDEBAR_STATUS_DOT_CLASS,
+  SidebarStatusPill,
+} from "./StatusBadges.tsx";
 import type { BotSidebarStatusSummary } from "./BotvisSidebarSection.logic.ts";
 import {
   clampRecentSessionsHeight,
@@ -104,14 +105,21 @@ export function RecentSessions({
         >
           <MessagesSquareIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
           {pinnedStatus.compactLabel && (
-            <span
-              aria-hidden="true"
-              className={cn(
-                "absolute top-1 right-1 flex items-center text-[11px] font-medium tabular-nums",
-                sessionStatusColors[pinnedStatus.kind],
+            <span aria-hidden="true" className="absolute top-1 right-1 flex items-center">
+              {pinnedStatus.kind === "running" ? (
+                <BreathingStatusDot
+                  className="size-1.5"
+                  dotClassName="bg-sky-500"
+                  haloClassName="bg-sky-500/45"
+                />
+              ) : (
+                <span
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    SIDEBAR_STATUS_DOT_CLASS[pinnedStatus.kind],
+                  )}
+                />
               )}
-            >
-              <span className="size-1.5 shrink-0 rounded-full bg-current" />
             </span>
           )}
         </button>
@@ -206,17 +214,12 @@ export function RecentSessions({
 
         <div className="pointer-events-none ml-auto flex min-w-0 shrink-0 items-center gap-2">
           {rightStatus.compactLabel && (
-            <span
-              aria-hidden="true"
-              data-botvis-recent-sessions-status={rightStatus.kind}
-              className={cn(
-                "flex min-w-0 items-center gap-1 text-[11px] font-medium tabular-nums",
-                sessionStatusColors[rightStatus.kind],
-              )}
-            >
-              <span className="size-1.5 shrink-0 rounded-full bg-current" />
-              <span className="truncate">{rightStatus.compactLabel}</span>
-            </span>
+            <SidebarStatusPill
+              kind={rightStatus.kind}
+              label={rightStatus.compactLabel}
+              ariaHidden
+              statusAttribute={rightStatus.kind}
+            />
           )}
           <ChevronDownIcon
             aria-hidden="true"
@@ -475,13 +478,13 @@ function RecentSessionsPanel({
                             : "hover:bg-sidebar-row-hover",
                         )}
                       >
-                        <SessionOwnerAvatar item={item} />
+                        <SessionOwnerAvatar item={item} showStatusDot />
                         <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-2">
-                            <SessionStatusLabel item={item} />
+                          <span className="flex items-center justify-between gap-1.5">
                             <span className="truncate text-[13px] font-medium text-sidebar-foreground">
                               {title}
                             </span>
+                            <SessionStatusLabel item={item} />
                           </span>
                           {title !== item.ownerName && (
                             <span className="block truncate text-[11px] text-sidebar-muted-foreground">

@@ -11,6 +11,7 @@ export { BotConversationTabBar } from "./components/BotConversationTabBar.tsx";
 export { BotvisHubView } from "./views/BotvisHubView.tsx";
 export { default as BotvisHubRoute } from "./views/BotvisHubRoute.tsx";
 export { BotvisOntologyView } from "./views/BotvisOntologyView.tsx";
+export { ConnectorsManagerModal } from "./components/ConnectorsManagerModal.tsx";
 export { DataHubTables } from "./views/DataHubTables.tsx";
 export {
   QuickCommandProposalCard,
@@ -43,8 +44,10 @@ export * from "./components/quickCommands.logic.ts";
 export * from "./components/sessionBackgroundTasks.logic.ts";
 export {
   bumpBotvisEventVersion,
+  closeBotvisConnectorsModal,
   closeBotvisQuickCommandLogDrawer,
   openBotvisAllSessionsDialog,
+  openBotvisConnectorsModal,
   openBotvisCreditTopupModal,
   openBotvisQuickCommandLogDrawer,
   openBotvisSessionBackgroundLogDrawer,
@@ -52,6 +55,7 @@ export {
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
+  type BotvisConnectorsModalOptions,
   type BotvisCreditTopupModalOptions,
   type BotvisQuickCommandLogTarget,
 } from "./context/BotvisContext.tsx";

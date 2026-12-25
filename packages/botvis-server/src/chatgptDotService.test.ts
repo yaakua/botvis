@@ -25,6 +25,8 @@ class FakeDotBrowserDriver implements ChatGptDotBrowserDriver {
   open = new Set<string>();
   disconnected: string[] = [];
   cleared: string[] = [];
+  prepareCalls: ChatGptDotBinding[] = [];
+  verifyCalls: ChatGptDotBinding[] = [];
   sentCalls: DotDriverSendInput[] = [];
   verifyResult: DotDriverActionResult = {
     ok: true,
@@ -55,11 +57,13 @@ class FakeDotBrowserDriver implements ChatGptDotBrowserDriver {
     return this.awaiting.has(bindingId);
   }
   async prepareLogin(binding: ChatGptDotBinding) {
+    this.prepareCalls.push(binding);
     this.open.add(binding.id);
     this.awaiting.add(binding.id);
     return { ok: true, browserName: "chrome" as const };
   }
   async verifyAndBind(binding: ChatGptDotBinding) {
+    this.verifyCalls.push(binding);
     if (this.verifyResult.ok) this.awaiting.delete(binding.id);
     return this.verifyResult;
   }
@@ -233,6 +237,53 @@ describe("ChatGptDotService", () => {
       expect(NodeFS.existsSync(bound.profilePath)).toBe(false);
       expect(store.getBot(bound.companionBotId)).toBeNull();
       restarted.dispose();
+    } finally {
+      service.dispose();
+      store.close();
+      NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("disconnects prior browser engine and uses switched transport for login and direct verification", async () => {
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-dot-switch-"));
+    const store = new BotvisProjectionsStore({ dbPath: ":memory:" });
+    const driver = new FakeDotBrowserDriver();
+    const service = new ChatGptDotService({
+      dataDir: tmpDir,
+      store,
+      browserDriver: driver,
+      disableBackgroundPolling: true,
+    });
+
+    try {
+      const created = service.createBinding({
+        displayName: "ChatGPT Dot",
+        transport: "managed_chrome",
+      });
+
+      const preparedManaged = await service.prepareLogin(created.id);
+      expect(preparedManaged.runtime.status).toBe("awaiting_login");
+      expect(driver.prepareCalls.at(-1)?.transport).toBe("managed_chrome");
+
+      // Switch engine to ego_browser: old driver is disconnected and awaiting_login clears.
+      const switched = await service.updateBinding(created.id, { transport: "ego_browser" });
+      expect(switched.transport).toBe("ego_browser");
+      expect(switched.runtime.status).toBe("unbound");
+      expect(driver.disconnected).toContain(created.id);
+
+      // Subsequent prepareLogin uses ego_browser.
+      const preparedEgo = await service.prepareLogin(created.id);
+      expect(preparedEgo.transport).toBe("ego_browser");
+      expect(preparedEgo.runtime.status).toBe("awaiting_login");
+      expect(driver.prepareCalls.at(-1)?.transport).toBe("ego_browser");
+
+      // Direct verify after switching back to managed_chrome (already signed in) uses managed_chrome.
+      const switchedBack = await service.updateBinding(created.id, { transport: "managed_chrome" });
+      expect(switchedBack.runtime.status).toBe("unbound");
+      const bound = await service.verifyAndBind(created.id);
+      expect(bound.enabled).toBe(true);
+      expect(bound.transport).toBe("managed_chrome");
+      expect(driver.verifyCalls.at(-1)?.transport).toBe("managed_chrome");
     } finally {
       service.dispose();
       store.close();

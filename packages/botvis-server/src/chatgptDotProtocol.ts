@@ -516,20 +516,24 @@ export function pickSafeBindingDisplayName(
 
 // Multi-language DOM selectors for official rendered chatgpt.com/dots pages.
 // Zero private endpoints, zero cookie extraction, zero network interception.
-export const DOT_COMPOSER_SELECTOR = [
+export const DOT_COMPOSER_SELECTORS = [
   'div[role="textbox"][contenteditable="true"]',
   '[contenteditable="true"][data-testid="prompt-textarea"]',
   'textarea[data-testid="prompt-textarea"]',
   'div[contenteditable="true"]',
-].join(", ");
+] as const;
 
-export const DOT_SEND_BUTTON_SELECTOR = [
+export const DOT_COMPOSER_SELECTOR = DOT_COMPOSER_SELECTORS.join(", ");
+
+export const DOT_SEND_BUTTON_SELECTORS = [
   'button[aria-label="发送"]',
   'button[aria-label="Send"]',
   'button[aria-label="Send message"]',
   'button[aria-label="发送消息"]',
   'button[data-testid="send-button"]',
-].join(", ");
+] as const;
+
+export const DOT_SEND_BUTTON_SELECTOR = DOT_SEND_BUTTON_SELECTORS.join(", ");
 
 export const DOT_DOM_READ_MESSAGES_JS = `(() => {
   const inline = (n) => {
@@ -661,50 +665,93 @@ const input = JSON.parse(await fs.readFile(INPUT_FILE, "utf8"));
 const binding = input.binding;
 const NAME = "botvis-dot-" + binding.id;
 const URL = binding.dotUrl || ${JSON.stringify(CHATGPT_DOTS_HOME_URL)};
+const COMPOSER_SELECTORS = ${JSON.stringify(DOT_COMPOSER_SELECTORS)};
+const SEND_BUTTON_SELECTORS = ${JSON.stringify(DOT_SEND_BUTTON_SELECTORS)};
+const COMPOSER_SELECTOR = ${JSON.stringify(DOT_COMPOSER_SELECTOR)};
+const SEND_BUTTON_SELECTOR = ${JSON.stringify(DOT_SEND_BUTTON_SELECTOR)};
+const cleanUrl = (u) => (typeof u === "string" ? u.split("?")[0].split("#")[0] : "");
 const validDotURL = (url) => ${DOT_URL_RE.toString()}.test(url);
 const result = (x) => console.log("BOTVIS_DOT_RESULT:" + JSON.stringify(x));
 try {
-  if (!binding.id || !binding.profileId) throw Error("Dot binding invalid.");
+  if (!binding.id) throw Error("Dot binding invalid.");
   const entry = (await listTaskSpaces()).find((s) => s.name === NAME);
-  if (entry && entry.profileId !== binding.profileId) {
-    throw Error("Browser profile mismatch. Stopped to avoid cross-account mixup.");
-  }
-  if (entry?.ownership === "agentDelegatedToUser" && input.action !== "verify") {
+  if (
+    entry?.ownership === "agentDelegatedToUser" &&
+    input.action !== "verify" &&
+    input.action !== "prepare"
+  ) {
     throw Error("Browser is handed off to user for login. Complete sign-in and verify binding.");
   }
   const task = !entry
-    ? await createTaskSpace(NAME, { profileId: binding.profileId })
+    ? await createTaskSpace(NAME)
     : entry.ownership === "agentDelegatedToUser"
       ? await takeOverTaskSpace(NAME)
       : entry.ownership === "user"
         ? await claimTaskSpace(NAME)
         : await useTaskSpace(NAME);
-  const page = task.page("p1");
+  const tabs = await task.tabs();
+  const dotTab =
+    tabs.find((t) => (binding.dotUrl ? cleanUrl(t.url) === URL : validDotURL(cleanUrl(t.url)))) ||
+    tabs.find((t) => cleanUrl(t.url).startsWith("https://chatgpt.com/dots")) ||
+    tabs.find((t) => cleanUrl(t.url).startsWith("https://chatgpt.com")) ||
+    tabs.find((t) => t.active) ||
+    tabs[0];
+  const page = dotTab?.page || (await task.newPage());
   if (input.action === "prepare") {
-    try { await page.goto(URL); } catch {}
+    const current = cleanUrl(await page.url());
+    if (!current.startsWith("https://chatgpt.com")) {
+      try { await page.goto(URL); } catch {}
+    }
     await task.handOff();
     result({ ok: true });
   } else {
     if (input.action !== "verify" && !binding.dotUrl) throw Error("This Dot is not bound yet.");
-    const current = (await page.url()).split("?")[0];
-    if ((binding.dotUrl && current !== URL) || (!binding.dotUrl && !validDotURL(current))) {
+    const current = cleanUrl(await page.url());
+    if (
+      (binding.dotUrl && current !== URL) ||
+      (!binding.dotUrl && !validDotURL(current) && !current.startsWith("https://chatgpt.com/dots"))
+    ) {
       try { await page.goto(URL); } catch {}
     }
-    await page.waitForSelector(${JSON.stringify(DOT_COMPOSER_SELECTOR)}, { timeout: 12000 });
-    const actual = (await page.url()).split("?")[0];
+    try {
+      await page.waitForFunction(
+        ({ sel, expectedUrl }) => {
+          const clean = location.href.split("?")[0].split("#")[0];
+          const valid = ${DOT_URL_RE.toString()}.test(clean);
+          if (!valid) return false;
+          if (expectedUrl && clean !== expectedUrl) return false;
+          return Boolean(document.querySelector(sel));
+        },
+        { sel: COMPOSER_SELECTOR, expectedUrl: binding.dotUrl || "" },
+        { timeout: 12000 },
+      );
+    } catch {}
+    const actual = cleanUrl(await page.url());
     if (!validDotURL(actual) || (binding.dotUrl && actual !== URL)) {
-      throw Error("Please open your official ChatGPT Dot conversation page first.");
+      if (input.action === "verify") {
+        try { await task.handOff(); } catch {}
+      }
+      throw Error("Please open your official ChatGPT Dot conversation page (https://chatgpt.com/dots/<id>) first.");
+    }
+    const hasComposer = await page.evaluate((sel) => Boolean(document.querySelector(sel)), COMPOSER_SELECTOR);
+    if (!hasComposer) {
+      if (input.action === "verify") {
+        try { await task.handOff(); } catch {}
+      }
+      throw Error("ChatGPT Dot composer is not ready yet. Confirm you are signed in and open your Dot page.");
     }
     if (input.action === "verify") {
       const settings = await task.newPage();
       let email = null;
       try {
         try { await settings.goto(${JSON.stringify(CHATGPT_SETTINGS_URL)}); } catch {}
-        await settings.waitForFunction(
-          () => Boolean(${DOT_DOM_READ_SETTINGS_EMAIL_JS}),
-          undefined,
-          { timeout: 12000 },
-        );
+        try {
+          await settings.waitForFunction(
+            () => Boolean(${DOT_DOM_READ_SETTINGS_EMAIL_JS}),
+            undefined,
+            { timeout: 12000 },
+          );
+        } catch {}
         email = await settings.evaluate(() => ${DOT_DOM_READ_SETTINGS_EMAIL_JS});
       } finally {
         try { await settings.close(); } catch {}
@@ -722,13 +769,23 @@ try {
       if (input.action === "send") {
         const draft = await page.evaluate(() => ${DOT_DOM_READ_DRAFT_JS});
         if (draft) throw Error("Existing unsent draft detected on chatgpt.com. Refused to overwrite.");
-        if (input.wireText) await page.fill(${JSON.stringify(DOT_COMPOSER_SELECTOR)}, input.wireText);
-        const ready = await page.evaluate(() => {
-          const btn = document.querySelector(${JSON.stringify(DOT_SEND_BUTTON_SELECTOR)});
-          return Boolean(btn && !btn.disabled);
-        });
-        if (!ready) throw Error("Send button is not ready on chatgpt.com.");
-        await page.click(${JSON.stringify(DOT_SEND_BUTTON_SELECTOR)});
+        if (input.wireText) {
+          const matchedComposer = await page.evaluate(
+            (sels) => sels.find((s) => Boolean(document.querySelector(s))) || null,
+            COMPOSER_SELECTORS,
+          );
+          if (!matchedComposer) throw Error("ChatGPT Dot composer is not ready on chatgpt.com.");
+          await page.fill("css=" + matchedComposer + " >> nth=0", input.wireText);
+        }
+        const matchedSendBtn = await page.evaluate((sels) => {
+          for (const s of sels) {
+            const btn = document.querySelector(s);
+            if (btn && !btn.disabled) return s;
+          }
+          return null;
+        }, SEND_BUTTON_SELECTORS);
+        if (!matchedSendBtn) throw Error("Send button is not ready on chatgpt.com.");
+        await page.click("css=" + matchedSendBtn + " >> nth=0");
         try {
           await page.waitForFunction(
             (ids) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   ArrowUpCircleIcon,
@@ -136,11 +136,21 @@ const CAPABILITY_META: Readonly<
   },
 };
 
-export function BotvisBotStoreContent({
-  initialDetailTemplateId = null,
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    botStoreTemplateId?: string;
+  }
+}
+
+function BotvisBotStoreContent({
+  selectedTemplateId,
+  onBack,
+  onDeepLink,
 }: {
-  readonly initialDetailTemplateId?: string | null;
-} = {}) {
+  readonly selectedTemplateId: string | null;
+  readonly onBack: () => void;
+  readonly onDeepLink: (id: string) => void;
+}) {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const locale = useBotvisLocale();
@@ -161,9 +171,9 @@ export function BotvisBotStoreContent({
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
-    initialDetailTemplateId,
-  );
+  const openTemplate = (id: string) => {
+    void navigate({ to: ".", search: true, state: { botStoreTemplateId: id } });
+  };
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
   const [publishPromptMode, setPublishPromptMode] = useState<BotStorePromptMode>("publish");
   const [selectedPromptBotIds, setSelectedPromptBotIds] = useState<string[]>([]);
@@ -227,7 +237,7 @@ export function BotvisBotStoreContent({
       deepLinkOpenedRef.current = parsed.slug;
       const existingCloud = cloudListings.find((item) => item.slug === parsed.slug);
       if (existingCloud) {
-        setSelectedTemplateId(`cloud:${existingCloud.slug}`);
+        onDeepLink(`cloud:${existingCloud.slug}`);
         return;
       }
       if (typeof api.getCloudBotStoreListing === "function") {
@@ -237,7 +247,7 @@ export function BotvisBotStoreContent({
             setCloudListings((prev) =>
               prev.some((x) => x.slug === res.listing.slug) ? prev : [res.listing, ...prev],
             );
-            setSelectedTemplateId(`cloud:${res.listing.slug}`);
+            onDeepLink(`cloud:${res.listing.slug}`);
           })
           .catch((err) => {
             setError(
@@ -254,7 +264,7 @@ export function BotvisBotStoreContent({
     handleDeepLink();
     window.addEventListener("hashchange", handleDeepLink);
     return () => window.removeEventListener("hashchange", handleDeepLink);
-  }, [api, cloudListings, t]);
+  }, [api, cloudListings, onDeepLink, t]);
 
   type ImportPreview = Awaited<ReturnType<typeof api.previewImportBotPack>>;
   const [pendingFile, setPendingFile] = useState<ImportPreview | null>(null);
@@ -575,7 +585,6 @@ export function BotvisBotStoreContent({
         });
         const installed = await api.installBotPack(payload);
         bumpBotvisEventVersion();
-        setSelectedTemplateId(null);
         await loadTemplates();
         selectBotvisBot(installed.primaryBotId);
         setBotvisDraftConversation(installed.primaryBotId, true);
@@ -592,7 +601,6 @@ export function BotvisBotStoreContent({
           installedLink?.botId ? { updateExistingBotId: installedLink.botId } : undefined,
         );
         bumpBotvisEventVersion();
-        setSelectedTemplateId(null);
         await loadTemplates();
         selectBotvisBot(pulled.bot.id);
         setBotvisDraftConversation(pulled.bot.id, true);
@@ -608,7 +616,6 @@ export function BotvisBotStoreContent({
           reuseExisting: tpl.kind === "cluster",
         });
         bumpBotvisEventVersion();
-        setSelectedTemplateId(null);
         selectBotvisBot(installed.primaryBotId);
         setBotvisDraftConversation(installed.primaryBotId, true);
         setBotvisSettingsOpen(false);
@@ -635,7 +642,6 @@ export function BotvisBotStoreContent({
         enabled: true,
       });
       bumpBotvisEventVersion();
-      setSelectedTemplateId(null);
       selectBotvisBot(created.id);
       setBotvisDraftConversation(created.id, true);
       setBotvisSettingsOpen(false);
@@ -688,11 +694,10 @@ export function BotvisBotStoreContent({
         accountState={accountState}
         capabilityConfigs={capabilityConfigs}
         installingId={installingId}
-        onBack={() => setSelectedTemplateId(null)}
+        onBack={onBack}
         onDeploy={handleDeployTemplate}
         onOpenBot={handleOpenBot}
         onOpenGatewaySettings={() => {
-          setSelectedTemplateId(null);
           void navigate({ to: "/connectors" as never });
         }}
       />
@@ -1223,7 +1228,7 @@ export function BotvisBotStoreContent({
                       <div className="min-w-0">
                         <button
                           type="button"
-                          onClick={() => setSelectedTemplateId(tpl.id)}
+                          onClick={() => openTemplate(tpl.id)}
                           className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-foreground hover:text-primary"
                         >
                           {title}
@@ -1341,7 +1346,7 @@ export function BotvisBotStoreContent({
                     size="xs"
                     variant="outline"
                     className="flex-1"
-                    onClick={() => setSelectedTemplateId(tpl.id)}
+                    onClick={() => openTemplate(tpl.id)}
                   >
                     <EyeIcon className="size-3" />
                     <span>{t("Details & Deps", "查看详情")}</span>
@@ -1367,7 +1372,7 @@ export function BotvisBotStoreContent({
                         void handleOpenUpdateMerge(action.pack);
                         return;
                       }
-                      setSelectedTemplateId(tpl.id);
+                      openTemplate(tpl.id);
                     }}
                   >
                     <PlusIcon className="size-3.5" />
@@ -1881,9 +1886,28 @@ export function BotvisBotStoreContent({
 
 export default function BotvisBotStoreView() {
   const t = useBotvisText();
+  const router = useRouter();
+  const templateId = useLocation({ select: (location) => location.state.botStoreTemplateId });
+  const [deepLinkId, setDeepLinkId] = useState<string | null>(null);
+  const closeTemplate = () => {
+    if (templateId && router.history.canGoBack()) {
+      router.history.back();
+      return;
+    }
+    setDeepLinkId(null);
+    void router.navigate({ to: "/$", params: { _splat: "bot-store" }, replace: true });
+  };
   return (
-    <BotvisShell section="bot-store" title={t("Bot Store", "Bot 商城")}>
-      <BotvisBotStoreContent />
+    <BotvisShell
+      section="bot-store"
+      title={t("Bot Store", "Bot 商城")}
+      onBack={templateId || deepLinkId ? closeTemplate : undefined}
+    >
+      <BotvisBotStoreContent
+        selectedTemplateId={templateId ?? deepLinkId}
+        onBack={closeTemplate}
+        onDeepLink={setDeepLinkId}
+      />
     </BotvisShell>
   );
 }

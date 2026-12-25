@@ -64,11 +64,18 @@ export interface MobileAllBotSessionItem {
   readonly latestReplyAt: string | null;
 }
 
+export interface MobileAllSessionsSourceCounts {
+  readonly bot: number;
+  readonly project: number;
+  readonly schedule: number;
+}
+
 export interface MobileAllBotSessionsModel {
   readonly items: ReadonlyArray<MobileAllBotSessionItem>;
   readonly unreadItems: ReadonlyArray<MobileAllBotSessionItem>;
   readonly processingItems: ReadonlyArray<MobileAllBotSessionItem>;
   readonly readItems: ReadonlyArray<MobileAllBotSessionItem>;
+  readonly recentReadItems: ReadonlyArray<MobileAllBotSessionItem>;
   readonly hiddenReadCount: number;
   readonly totalUnreadCount: number;
   readonly totalProcessingCount: number;
@@ -77,6 +84,7 @@ export interface MobileAllBotSessionsModel {
   readonly unreadOnlyCount: number;
   readonly runningCount: number;
   readonly waitingCount: number;
+  readonly sourceCounts: MobileAllSessionsSourceCounts;
 }
 
 export interface BuildMobileAllBotSessionsModelInput {
@@ -91,6 +99,7 @@ export interface BuildMobileAllBotSessionsModelInput {
   readonly cachedMessagePreviewByThreadKey?:
     | Readonly<Record<string, CachedThreadMessagePreview | string | null>>
     | undefined;
+  readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly localBotReadState?: Readonly<Record<string, BotLocalReadOverride>> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly searchQuery?: string | undefined;
@@ -165,6 +174,35 @@ function pickHigherPriorityStatus(a: BotRowStatusKind, b: BotRowStatusKind): Bot
   return THREAD_STATUS_PRIORITY[b] > THREAD_STATUS_PRIORITY[a] ? b : a;
 }
 
+function resolveEffectiveVisitedMs(
+  thread: EnvironmentThreadShell,
+  localLastVisitedAt: string | undefined,
+): number {
+  const serverMs = parseTimestampMs(thread.lastVisitedAt);
+  const localMs = parseTimestampMs(localLastVisitedAt);
+  if (Number.isFinite(serverMs) && Number.isFinite(localMs)) {
+    return Math.max(serverMs, localMs);
+  }
+  if (Number.isFinite(localMs)) return localMs;
+  if (Number.isFinite(serverMs)) return serverMs;
+  return Number.NaN;
+}
+
+function resolveEffectiveLastVisitedAt(
+  serverLastVisitedAt: string | null | undefined,
+  localLastVisitedAt: string | undefined,
+): string | null | undefined {
+  const localMs = parseTimestampMs(localLastVisitedAt);
+  if (!Number.isFinite(localMs)) {
+    return serverLastVisitedAt;
+  }
+  const serverMs = parseTimestampMs(serverLastVisitedAt);
+  if (Number.isFinite(serverMs) && serverMs >= localMs) {
+    return serverLastVisitedAt;
+  }
+  return localLastVisitedAt;
+}
+
 function resolveEffectiveBotReadMs(
   bot: BotRosterItem,
   localOverride: BotLocalReadOverride | undefined,
@@ -183,9 +221,10 @@ function resolveEffectiveBotReadMs(
 function resolveThreadStatus(input: {
   readonly thread: EnvironmentThreadShell;
   readonly bot: BotRosterItem;
+  readonly localLastVisitedAt: string | undefined;
   readonly localBotOverride: BotLocalReadOverride | undefined;
 }): BotRowStatusKind {
-  const { thread, bot, localBotOverride } = input;
+  const { thread, bot, localLastVisitedAt, localBotOverride } = input;
   const runtimeStatus = thread.runtime?.status ?? null;
 
   if (isThreadPendingApprovalOrInput(thread)) {
@@ -215,7 +254,7 @@ function resolveThreadStatus(input: {
     return "unread";
   }
 
-  const visitedMs = parseTimestampMs(thread.lastVisitedAt);
+  const visitedMs = resolveEffectiveVisitedMs(thread, localLastVisitedAt);
   if (Number.isFinite(visitedMs)) {
     const botOverrideReadMs =
       localBotOverride?.mode === "read" ? parseTimestampMs(localBotOverride.readAt) : Number.NaN;
@@ -238,8 +277,9 @@ function resolveThreadStatus(input: {
 function resolveProjectThreadStatus(input: {
   readonly thread: EnvironmentThreadShell;
   readonly nowMs: number;
+  readonly localLastVisitedAt: string | undefined;
 }): BotRowStatusKind {
-  const { thread, nowMs } = input;
+  const { thread, nowMs, localLastVisitedAt } = input;
   const runtimeStatus = thread.runtime?.status ?? null;
 
   if (isThreadPendingApprovalOrInput(thread)) {
@@ -255,7 +295,15 @@ function resolveProjectThreadStatus(input: {
     return "waiting";
   }
 
-  const badge = resolveProjectThreadBadge(thread, nowMs);
+  const effectiveLastVisitedAt = resolveEffectiveLastVisitedAt(
+    thread.lastVisitedAt,
+    localLastVisitedAt,
+  );
+  const effectiveThread =
+    effectiveLastVisitedAt === thread.lastVisitedAt
+      ? thread
+      : { ...thread, lastVisitedAt: effectiveLastVisitedAt };
+  const badge = resolveProjectThreadBadge(effectiveThread, nowMs, localLastVisitedAt);
   if (badge === "pending_approval") return "attention";
   if (badge === "running") return "running";
   if (badge === "unread") {
@@ -271,8 +319,9 @@ function resolveProjectThreadStatus(input: {
 function resolveScheduleRunStatus(input: {
   readonly run: MobileScheduleRunItem;
   readonly localRunReadState: Readonly<Record<string, TaskRunLocalReadOverride>> | undefined;
+  readonly threadLastVisitedAtById: Readonly<Record<string, string>> | undefined;
 }): BotRowStatusKind {
-  const { run, localRunReadState } = input;
+  const { run, localRunReadState, threadLastVisitedAtById } = input;
   if (run.needsApproval || run.needsInput) {
     return "attention";
   }
@@ -282,8 +331,12 @@ function resolveScheduleRunStatus(input: {
   if (run.status === "pending") {
     return "waiting";
   }
+  const localThreadLastVisitedAt = run.threadId
+    ? threadLastVisitedAtById?.[`${run.environmentId}:${run.threadId}`]
+    : undefined;
   const unread = isTaskRunUnread(run, {
     localOverride: localRunReadState?.[run.key] ?? null,
+    localThreadLastVisitedAt,
   });
   if (!unread) {
     return "idle";
@@ -631,6 +684,7 @@ export function buildMobileAllBotSessionsModel(
     environmentId = null,
     livePreviewByThreadKey,
     cachedMessagePreviewByThreadKey,
+    threadLastVisitedAtById,
     localBotReadState,
     silentConversationIds,
     searchQuery = "",
@@ -719,8 +773,16 @@ export function buildMobileAllBotSessionsModel(
       map.set(key, run);
       return;
     }
-    const existingStatus = resolveScheduleRunStatus({ run: existing, localRunReadState });
-    const nextStatus = resolveScheduleRunStatus({ run, localRunReadState });
+    const existingStatus = resolveScheduleRunStatus({
+      run: existing,
+      localRunReadState,
+      threadLastVisitedAtById,
+    });
+    const nextStatus = resolveScheduleRunStatus({
+      run,
+      localRunReadState,
+      threadLastVisitedAtById,
+    });
     if (THREAD_STATUS_PRIORITY[nextStatus] > THREAD_STATUS_PRIORITY[existingStatus]) {
       map.set(key, run);
       return;
@@ -784,9 +846,11 @@ export function buildMobileAllBotSessionsModel(
     const bot = botById.get(conv.botId);
     if (!bot) continue;
 
+    const localLastVisitedAt = threadLastVisitedAtById?.[`${thread.environmentId}:${thread.id}`];
     const status = resolveThreadStatus({
       thread,
       bot,
+      localLastVisitedAt,
       localBotOverride: localBotReadState?.[bot.id],
     });
     const updatedMs = parseTimestampMs(
@@ -902,7 +966,11 @@ export function buildMobileAllBotSessionsModel(
     if (matchedRun) {
       status = pickHigherPriorityStatus(
         status,
-        resolveScheduleRunStatus({ run: matchedRun, localRunReadState }),
+        resolveScheduleRunStatus({
+          run: matchedRun,
+          localRunReadState,
+          threadLastVisitedAtById,
+        }),
       );
     }
 
@@ -1014,7 +1082,8 @@ export function buildMobileAllBotSessionsModel(
       consumedRunKeys.add(matchedRun.key);
     }
 
-    let status = resolveProjectThreadStatus({ thread, nowMs });
+    const localLastVisitedAt = threadLastVisitedAtById?.[threadKey];
+    let status = resolveProjectThreadStatus({ thread, nowMs, localLastVisitedAt });
     if (
       supersededScheduleThreadKeys.has(threadKey) &&
       status !== "running" &&
@@ -1026,7 +1095,11 @@ export function buildMobileAllBotSessionsModel(
     if (matchedRun) {
       status = pickHigherPriorityStatus(
         status,
-        resolveScheduleRunStatus({ run: matchedRun, localRunReadState }),
+        resolveScheduleRunStatus({
+          run: matchedRun,
+          localRunReadState,
+          threadLastVisitedAtById,
+        }),
       );
     }
 
@@ -1087,7 +1160,11 @@ export function buildMobileAllBotSessionsModel(
     if (consumedRunKeys.has(run.key)) continue;
 
     const bot = run.botId ? (botById.get(run.botId) ?? null) : null;
-    const status = resolveScheduleRunStatus({ run, localRunReadState });
+    const status = resolveScheduleRunStatus({
+      run,
+      localRunReadState,
+      threadLastVisitedAtById,
+    });
     const createdAt = run.startedAt ?? run.scheduledAt;
     const lastActivityAt = getTaskRunActivityAt(run);
     const previewText = formatBotPreviewText(run.error ?? run.summary);
@@ -1142,11 +1219,18 @@ export function buildMobileAllBotSessionsModel(
   let unreadOnlyCount = 0;
   let runningCount = 0;
   let waitingCount = 0;
+  let botSourceCount = 0;
+  let projectSourceCount = 0;
+  let scheduleSourceCount = 0;
   for (const item of items) {
     if (item.status === "attention") attentionCount += 1;
     else if (item.status === "unread") unreadOnlyCount += 1;
     else if (item.status === "running") runningCount += 1;
     else if (item.status === "waiting") waitingCount += 1;
+
+    if (item.sourceKind === "bot") botSourceCount += 1;
+    else if (item.sourceKind === "project") projectSourceCount += 1;
+    else if (item.sourceKind === "schedule") scheduleSourceCount += 1;
   }
 
   return {
@@ -1154,6 +1238,7 @@ export function buildMobileAllBotSessionsModel(
     unreadItems,
     processingItems,
     readItems: visibleReadItems,
+    recentReadItems,
     hiddenReadCount,
     totalUnreadCount: unreadItems.length,
     totalProcessingCount: processingItems.length,
@@ -1162,6 +1247,107 @@ export function buildMobileAllBotSessionsModel(
     unreadOnlyCount,
     runningCount,
     waitingCount,
+    sourceCounts: {
+      bot: botSourceCount,
+      project: projectSourceCount,
+      schedule: scheduleSourceCount,
+    },
+  };
+}
+
+/**
+ * Matches PC `RecentSessionsPanel`: the inline sidebar/header disclosure shows only
+ * active sessions (unread/attention first, then processing), keeping read history in
+ * the dedicated history sheet.
+ */
+export function resolveMobileRecentSessionRows(
+  model: Pick<MobileAllBotSessionsModel, "unreadItems" | "processingItems">,
+): MobileAllBotSessionItem[] {
+  return [...model.unreadItems, ...model.processingItems];
+}
+
+export interface MobileMarkAllUnreadSessionsPlan {
+  readonly count: number;
+  readonly botReads: ReadonlyArray<{
+    readonly botId: string;
+    readonly readAt: string;
+  }>;
+  readonly threadVisits: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly visitedAt: string;
+  }>;
+  readonly scheduleRuns: ReadonlyArray<MobileScheduleRunItem>;
+}
+
+function resolveLaterIso(
+  nowMs: number,
+  ...candidates: ReadonlyArray<string | null | undefined>
+): string {
+  let maxMs = nowMs;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const parsed = parseTimestampMs(candidate);
+    if (Number.isFinite(parsed) && parsed > maxMs) {
+      maxMs = parsed;
+    }
+  }
+  return new Date(maxMs).toISOString();
+}
+
+/**
+ * Mirrors PC `buildMarkAllUnreadSessionsPlan`: clears only `status === "unread"` items while
+ * preserving actionable `attention` (approvals/input) and active `running`/`waiting` items.
+ */
+export function buildMobileMarkAllUnreadSessionsPlan(
+  unreadItems: ReadonlyArray<MobileAllBotSessionItem>,
+  nowMs: number = Date.now(),
+): MobileMarkAllUnreadSessionsPlan {
+  const botReadAtById = new Map<string, string>();
+  const threadVisitByKey = new Map<
+    string,
+    { readonly environmentId: string; readonly threadId: string; readonly visitedAt: string }
+  >();
+  const scheduleRunByKey = new Map<string, MobileScheduleRunItem>();
+  let count = 0;
+
+  for (const item of unreadItems) {
+    if (item.status !== "unread") continue;
+    count += 1;
+
+    const readAt = resolveLaterIso(
+      nowMs,
+      item.lastActivityAt,
+      item.bot?.lastCompletedAt,
+      item.thread?.latestRun?.completedAt,
+      item.thread?.updatedAt,
+    );
+
+    if (item.botId) {
+      const prev = botReadAtById.get(item.botId);
+      botReadAtById.set(item.botId, resolveLaterIso(nowMs, prev, readAt));
+    }
+
+    if (item.thread) {
+      const key = `${item.thread.environmentId}:${item.thread.id}`;
+      const prev = threadVisitByKey.get(key);
+      threadVisitByKey.set(key, {
+        environmentId: item.thread.environmentId,
+        threadId: item.thread.id,
+        visitedAt: resolveLaterIso(nowMs, prev?.visitedAt, readAt),
+      });
+    }
+
+    if (item.scheduleRun && !scheduleRunByKey.has(item.scheduleRun.key)) {
+      scheduleRunByKey.set(item.scheduleRun.key, item.scheduleRun);
+    }
+  }
+
+  return {
+    count,
+    botReads: Array.from(botReadAtById, ([botId, readAt]) => ({ botId, readAt })),
+    threadVisits: Array.from(threadVisitByKey.values()),
+    scheduleRuns: Array.from(scheduleRunByKey.values()),
   };
 }
 
@@ -1204,4 +1390,26 @@ export function resolveMobileAllSessionsPinnedStatus(
     count: 0,
     characterState: "idle",
   };
+}
+
+/**
+ * Mirrors PC `RecentSessions`: when the Mark-All-Read button is visible (with its own unread count
+ * badge) and the top status is `unread`, hide the redundant unread pill and fall through to the
+ * next active status (e.g. `running` / `waiting` / `idle`).
+ */
+export function resolveMobileRecentSessionsHeaderStatus(
+  model: Pick<
+    MobileAllBotSessionsModel,
+    "attentionCount" | "unreadOnlyCount" | "runningCount" | "waitingCount"
+  >,
+  showMarkAllRead: boolean,
+): BotRowStatus {
+  const pinned = resolveMobileAllSessionsPinnedStatus(model);
+  if (showMarkAllRead && pinned.kind === "unread") {
+    return resolveMobileAllSessionsPinnedStatus({
+      ...model,
+      unreadOnlyCount: 0,
+    });
+  }
+  return pinned;
 }

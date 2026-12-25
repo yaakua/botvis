@@ -6,7 +6,9 @@ import {
   collectDetectedSourceClients,
   collectDomainCounts,
   filterMcpConnectors,
+  normalizeUnavailableServerNames,
   parseKeyValueLines,
+  sortConnectorsWithUnavailableFirst,
 } from "./botvisConnectors.logic.ts";
 
 const sampleConnectors: McpConnectorItem[] = [
@@ -189,5 +191,21 @@ describe("botvisConnectors.logic", () => {
     const snippet = buildMcpSnippetPreview(sampleConnectors[1]!);
     expect(snippet).toContain('"plausible"');
     expect(snippet).toContain('"Authorization": "<Authorization>"');
+  });
+
+  it("sorts and filters session-unavailable MCP servers case-insensitively", () => {
+    const unavailable = normalizeUnavailableServerNames(["Plausible", " missing "]);
+    expect(
+      sortConnectorsWithUnavailableFirst(sampleConnectors, unavailable).map((c) => c.id),
+    ).toEqual(["external:plausible", "official:audio.tts"]);
+
+    expect(
+      filterMcpConnectors(sampleConnectors, {
+        query: "",
+        providerFilter: "all",
+        sourceFilter: "all",
+        onlyServerNames: ["Plausible"],
+      }).map((c) => c.id),
+    ).toEqual(["external:plausible"]);
   });
 });

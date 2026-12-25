@@ -1,4 +1,4 @@
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -8,6 +8,7 @@ import {
   extractRelayOriginFromEnvironmentUrl,
   getAppUpdateStatus,
   installAppUpdateChecks,
+  isBackgroundUpdateRestartSupported,
   isReloadWithoutLaunchedUpdateError,
   resetAppliedRelayUpdateUrlForTests,
   runAppUpdateCheck,
@@ -27,6 +28,9 @@ vi.mock("react-native", () => ({
   AppState: {
     currentState: "active",
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+  Platform: {
+    OS: "ios",
   },
 }));
 
@@ -350,6 +354,43 @@ describe("runAppUpdateCheck", () => {
     expect(client.checkForUpdateAsync).toHaveBeenCalledOnce();
     expect(reentrantStates).toEqual(["checking", "current"]);
   });
+  it.each(["ios", "android"] as const)(
+    "skips automatic background reloadAsync on %s so backgrounded sessions are not restarted",
+    async (os) => {
+      expect(isBackgroundUpdateRestartSupported(os)).toBe(false);
+
+      const originalOs = Platform.OS;
+      const listeners: Array<(state: string) => void> = [];
+      const addListenerSpy = vi
+        .mocked(AppState.addEventListener)
+        .mockImplementation((_type, listener) => {
+          listeners.push(listener as (state: string) => void);
+          return { remove: vi.fn() };
+        });
+      const client = makeAvailableUpdateClient();
+      const deferral = createAppUpdateDeferral();
+
+      try {
+        Object.defineProperty(Platform, "OS", { configurable: true, value: os });
+        Object.defineProperty(AppState, "currentState", {
+          configurable: true,
+          value: "background",
+        });
+
+        await runAppUpdateCheck({ client, deferral });
+        for (const listener of listeners) listener("background");
+        await Promise.resolve();
+
+        expect(deferral.pendingInstall).toBe(true);
+        expect(client.reloadAsync).not.toHaveBeenCalled();
+      } finally {
+        Object.defineProperty(Platform, "OS", { configurable: true, value: originalOs });
+        Object.defineProperty(AppState, "currentState", { configurable: true, value: "active" });
+        addListenerSpy.mockReset();
+        addListenerSpy.mockReturnValue({ remove: vi.fn() });
+      }
+    },
+  );
 });
 
 describe("installAppUpdateChecks", () => {

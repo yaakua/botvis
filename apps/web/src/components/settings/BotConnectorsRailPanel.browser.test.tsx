@@ -338,7 +338,8 @@ vi.mock("@botvis/web/i18n", async (importOriginal) => {
 });
 
 const { BotConnectorsPanel } = await import("@botvis/web/connectors-panel");
-const { BOT_CONNECTORS_SURFACE_ID, BotTaskStatusBar } = await import("@botvis/web/task-status-bar");
+const { BOT_CONNECTORS_SURFACE_ID, BotComposerToolsMenu } =
+  await import("@botvis/web/task-status-bar");
 
 const ENV_ID = "env-test" as EnvironmentId;
 const THREAD_ID = "thread-bot-connectors" as ThreadId;
@@ -390,43 +391,74 @@ function BotChatRailAndConnectorsHarness() {
     );
 
   return (
-    <div className="flex h-[760px] w-full bg-background text-foreground">
-      <div className="flex flex-1 flex-col items-center justify-center border-r border-border/70 p-6 text-xs text-muted-foreground">
-        <div className="font-medium text-foreground">视频与图文发布 Bot 对话区</div>
-        <div className="mt-1">点击右侧快捷栏的「连接器」图标，直接查看与编辑关联连接器</div>
+    <div className="flex h-[760px] w-full flex-col bg-background text-foreground">
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/70 px-4">
+        <div className="text-sm font-medium text-foreground">视频与图文发布 Bot</div>
+        <button
+          type="button"
+          aria-label={rightPanelState.isOpen ? "收起右侧面板" : "展开右侧面板"}
+          data-right-panel-toggle=""
+          onClick={() => useRightPanelStore.getState().toggleVisibility(threadRef)}
+          className="flex size-8 items-center justify-center rounded-full text-foreground/75 hover:bg-foreground/[0.06]"
+        >
+          {rightPanelState.isOpen ? "×" : "◫"}
+        </button>
       </div>
-      {connectorsOpen ? (
-        <div className="flex w-[380px] shrink-0 flex-col border-r border-border/70">
-          <BotConnectorsPanel bot={bot} />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex flex-1 flex-col justify-between p-6">
+          <div className="flex flex-1 flex-col items-center justify-center text-xs text-muted-foreground">
+            <div className="font-medium text-foreground">视频与图文发布 Bot 对话区</div>
+            <div className="mt-1">点击输入框底部的工具按钮，直接查看与编辑关联连接器</div>
+          </div>
+          <div className="mx-auto w-full max-w-[760px] rounded-3xl border border-border/80 bg-card p-3 shadow-xs">
+            <textarea
+              rows={2}
+              placeholder="想问什么都可以"
+              className="w-full resize-none bg-transparent text-sm outline-none"
+            />
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <BotComposerToolsMenu
+                environmentId={ENV_ID}
+                threadId={THREAD_ID}
+                botId={bot.id}
+                bridgeOverride={{
+                  botTasks: [],
+                  projectsById: new Map(),
+                  pendingProposalCount: 0,
+                  connectorStatus: {
+                    totalCount: 3,
+                    readyCount: 1,
+                    gapCount: 2,
+                    requiredGapCount: 2,
+                    optionalGapCount: 0,
+                    overrideCount: 1,
+                    badgeCount: 2,
+                    badgeTone: "warning",
+                    badgePosition: "top-right",
+                  },
+                }}
+              />
+              <button
+                type="button"
+                aria-label="发送"
+                className="flex size-8 items-center justify-center rounded-full bg-foreground/15 text-muted-foreground"
+              >
+                ↑
+              </button>
+            </div>
+          </div>
         </div>
-      ) : null}
-      <BotTaskStatusBar
-        environmentId={ENV_ID}
-        threadId={THREAD_ID}
-        layout="sidebar"
-        botId={bot.id}
-        botTasks={[]}
-        projectsById={new Map()}
-        pendingProposalCount={0}
-        onOpenSession={() => {}}
-        onOpenTaskDetail={() => {}}
-        connectorStatus={{
-          totalCount: 3,
-          readyCount: 1,
-          gapCount: 2,
-          requiredGapCount: 2,
-          optionalGapCount: 0,
-          overrideCount: 1,
-          badgeCount: 2,
-          badgeTone: "warning",
-          badgePosition: "top-right",
-        }}
-      />
+        {connectorsOpen ? (
+          <div className="flex w-[380px] shrink-0 flex-col border-l border-border/70">
+            <BotConnectorsPanel bot={bot} />
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
 
-it("shows warning count badge on the Bot right rail connectors icon and opens inline editable panel", async () => {
+it("shows warning count badge on the composer tools trigger and opens inline editable connectors panel", async () => {
   await page.viewport(1200, 800);
   const screenshotDir =
     (import.meta.env.VITE_CONNECTORS_RAIL_SCREENSHOT_DIR as string | undefined) ||
@@ -434,18 +466,34 @@ it("shows warning count badge on the Bot right rail connectors icon and opens in
 
   await using screen = await render(<BotChatRailAndConnectorsHarness />, { router: false });
 
-  // 1. Rail icon renders with amber warning badge count = 2
-  const railBtn = screen.container.querySelector(
-    'button[data-botvis-rail-item="connectors"]',
+  // 1. Composer tools trigger renders with amber warning badge count = 2
+  const toolsTrigger = screen.container.querySelector(
+    "button[data-chat-tools-trigger]",
   ) as HTMLButtonElement;
-  await expect.element(railBtn).toBeVisible();
-  expect(railBtn.getAttribute("data-botvis-connector-warning-count")).toBe("2");
-  const badge = railBtn.querySelector('[data-botvis-rail-badge-tone="warning"]') as HTMLElement;
+  await expect.element(toolsTrigger).toBeVisible();
+  expect(toolsTrigger.getAttribute("data-chat-tools-indicator-tone")).toBe("warning");
+  const triggerBadge = toolsTrigger.querySelector(
+    "[data-chat-tools-indicator-badge]",
+  ) as HTMLElement;
+  await expect.element(triggerBadge).toBeVisible();
+  await expect.element(triggerBadge).toHaveTextContent("2");
+
+  // 2. Open menu -> Connectors item shows warning badge count = 2
+  await userEvent.click(toolsTrigger);
+  const connectorsItem = page
+    .getByRole("menuitem", { name: /Connectors|连接器/ })
+    .element() as HTMLElement;
+  await expect.element(connectorsItem).toBeVisible();
+  expect(connectorsItem.getAttribute("data-botvis-rail-item")).toBe("connectors");
+  expect(connectorsItem.getAttribute("data-botvis-connector-warning-count")).toBe("2");
+  const badge = connectorsItem.querySelector(
+    '[data-botvis-rail-badge-tone="warning"]',
+  ) as HTMLElement;
   await expect.element(badge).toBeVisible();
   await expect.element(badge).toHaveTextContent("2");
 
-  // 2. Click rail icon -> opens BotConnectorsPanel right beside chat
-  await userEvent.click(railBtn);
+  // 3. Click connectors menu item -> opens BotConnectorsPanel right beside chat
+  await userEvent.click(connectorsItem);
 
   const panel = screen.container.querySelector("[data-botvis-bot-connectors-pane]") as HTMLElement;
   await expect.element(panel).toBeVisible();

@@ -1,15 +1,75 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   normalizeProviderAccentColor,
   providerAccentForegroundColor,
   providerInstanceInitials,
+  resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "./providerInstanceDisplay.ts";
 
 const codex = ProviderDriverKind.make("codex");
+const claude = ProviderDriverKind.make("claudeAgent");
+const antigravity = ProviderDriverKind.make("antigravity");
 const acpRegistry = ProviderDriverKind.make("acpRegistry");
+
+describe("resolveProviderInstanceDisplayName", () => {
+  it("formats auto-numbered accounts without a space before the number", () => {
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("codex_2"),
+        driver: codex,
+        displayName: "Codex",
+      }),
+    ).toBe("Codex2");
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("codex_4"),
+        driver: codex,
+        displayName: undefined,
+      }),
+    ).toBe("Codex4");
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("claudeAgent_2"),
+        driver: claude,
+        displayName: "Claude",
+      }),
+    ).toBe("Claude2");
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("antigravity_3"),
+        driver: antigravity,
+        displayName: "Antigravity",
+      }),
+    ).toBe("Antigravity3");
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("codex_work_2"),
+        driver: codex,
+        displayName: undefined,
+      }),
+    ).toBe("Codex Work2");
+  });
+
+  it("preserves explicit custom display names and default provider labels", () => {
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: codex,
+        displayName: "Codex",
+      }),
+    ).toBe("Codex");
+    expect(
+      resolveProviderInstanceDisplayName({
+        instanceId: ProviderInstanceId.make("codex_2"),
+        driver: codex,
+        displayName: "Codex - work@example.com",
+      }),
+    ).toBe("Codex - work@example.com");
+  });
+});
 
 describe("providerInstanceInitials", () => {
   it("treats punctuation and camel-case humps as word breaks but keeps apostrophes between letters", () => {

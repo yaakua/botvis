@@ -278,11 +278,22 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         editedSummary?: string;
         editedSkillName?: string;
         editedCategory?: BotMemoryCategory;
+        editedRecallMode?: BotMemoryRecallMode;
         editedTargetScope?: MemoryProposalTargetScope;
         editedTargetProjectId?: string | null;
       }>();
       if (body.decision !== "accept" && body.decision !== "reject" && body.decision !== "edit") {
         throw new ValidationError("Field 'decision' must be 'accept', 'reject', or 'edit'");
+      }
+      if (
+        body.editedRecallMode !== undefined &&
+        body.editedRecallMode !== "auto" &&
+        body.editedRecallMode !== "always" &&
+        body.editedRecallMode !== "on_demand"
+      ) {
+        throw new ValidationError(
+          "Field 'editedRecallMode' must be 'auto', 'always', or 'on_demand'",
+        );
       }
       const decision = body.decision;
       return runWithIdempotency(ctx, "memory_proposal.resolve", async () => {
@@ -292,6 +303,7 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           editedSummary: body.editedSummary,
           editedSkillName: body.editedSkillName,
           editedCategory: body.editedCategory,
+          editedRecallMode: body.editedRecallMode,
           editedTargetScope: body.editedTargetScope,
           editedTargetProjectId: body.editedTargetProjectId,
         });

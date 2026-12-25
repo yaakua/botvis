@@ -2,17 +2,26 @@ import {
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
   type CreateCustomMcpConnectorInput,
+  type McpConnectorSourceActionInput,
+  type McpConnectorsOrganizeApplyInput,
   type UpdateCodexAudioGenSettingsInput,
   type UpdateCustomMcpConnectorInput,
 } from "@botvis/contracts";
 import * as Effect from "effect/Effect";
+import { HttpServerRequest } from "effect/http";
 import {
   ServerSettingsService,
   defineHttpRouteContribution,
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
-import { NotFoundError, ValidationError } from "./errors.ts";
-import { defineBotvisRoute, jsonResponse, requireParam } from "./httpHelpers.ts";
+import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
+import { defineBotvisRoute, jsonResponse, parseJsonString, requireParam } from "./httpHelpers.ts";
+import {
+  applyMcpConnectorsOrganize,
+  buildMcpConnectorsOrganizePlan,
+  deleteMcpConnectorSources,
+  toggleMcpConnectorSources,
+} from "./mcpConfigManager.ts";
 import {
   buildMcpConnectorsInventory,
   createCustomMcpConnector,
@@ -85,8 +94,187 @@ const listMcpConnectorsRoute = defineHttpRouteContribution({
       extraCodexHomes,
       ...(providerInstances ? { providerInstances } : {}),
     });
-    return jsonResponse(inventory, 200);
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const organizePlan = buildMcpConnectorsOrganizePlan({
+      dataDir: cp.dataDirLayout.dataDir,
+      projectRoots,
+      extraClaudeConfigDirs,
+      extraCodexHomes,
+    });
+    return jsonResponse(
+      {
+        ...inventory,
+        summary: {
+          ...inventory.summary,
+          duplicateGroupCount: organizePlan.actionableCount + organizePlan.driftCount,
+        },
+      },
+      200,
+    );
   }) as unknown as HttpRouteContribution["handler"],
+});
+
+const getMcpOrganizePlanRoute = defineHttpRouteContribution({
+  id: "connectors.mcp.organize.plan",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "GET",
+  path: BOTVIS_HTTP_ROUTES.mcpConnectorsOrganizePlan,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const providerInstances = settings?.providerInstances as Record<string, unknown> | undefined;
+    const { extraClaudeConfigDirs, extraCodexHomes } = extractExtraClientDirs(providerInstances);
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const plan = buildMcpConnectorsOrganizePlan({
+      dataDir: cp.dataDirLayout.dataDir,
+      projectRoots,
+      extraClaudeConfigDirs,
+      extraCodexHomes,
+    });
+    return jsonResponse(plan, 200);
+  }) as unknown as HttpRouteContribution["handler"],
+});
+
+const toggleMcpSourcesRoute = defineHttpRouteContribution({
+  id: "connectors.mcp.sources.toggle",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.mcpConnectorSourcesToggle,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const providerInstances = settings?.providerInstances as Record<string, unknown> | undefined;
+    const { extraClaudeConfigDirs, extraCodexHomes } = extractExtraClientDirs(providerInstances);
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const body = yield* Effect.try({
+      try: () => parseJsonString(rawBody) as unknown as McpConnectorSourceActionInput,
+      catch: (err) => err,
+    });
+    if (!Array.isArray(body.sources) || body.sources.length === 0) {
+      return jsonResponse({ error: "Field 'sources' must be a non-empty array" }, 400);
+    }
+    const enabled = body.enabled;
+    if (typeof enabled !== "boolean") {
+      return jsonResponse({ error: "Field 'enabled' must be a boolean" }, 400);
+    }
+    const result = yield* Effect.try({
+      try: () =>
+        toggleMcpConnectorSources(
+          {
+            dataDir: cp.dataDirLayout.dataDir,
+            projectRoots,
+            extraClaudeConfigDirs,
+            extraCodexHomes,
+          },
+          body.sources,
+          enabled,
+        ),
+      catch: (err) => err,
+    });
+    return jsonResponse(result, 200);
+  }).pipe(
+    Effect.catch((err) => Effect.succeed(mapErrorToHttp(err))),
+  ) as unknown as HttpRouteContribution["handler"],
+});
+
+const deleteMcpSourcesRoute = defineHttpRouteContribution({
+  id: "connectors.mcp.sources.delete",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.mcpConnectorSourcesDelete,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const providerInstances = settings?.providerInstances as Record<string, unknown> | undefined;
+    const { extraClaudeConfigDirs, extraCodexHomes } = extractExtraClientDirs(providerInstances);
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const body = yield* Effect.try({
+      try: () => parseJsonString(rawBody) as unknown as McpConnectorSourceActionInput,
+      catch: (err) => err,
+    });
+    if (!Array.isArray(body.sources) || body.sources.length === 0) {
+      return jsonResponse({ error: "Field 'sources' must be a non-empty array" }, 400);
+    }
+    const result = yield* Effect.try({
+      try: () =>
+        deleteMcpConnectorSources(
+          {
+            dataDir: cp.dataDirLayout.dataDir,
+            projectRoots,
+            extraClaudeConfigDirs,
+            extraCodexHomes,
+          },
+          body.sources,
+        ),
+      catch: (err) => err,
+    });
+    return jsonResponse(result, 200);
+  }).pipe(
+    Effect.catch((err) => Effect.succeed(mapErrorToHttp(err))),
+  ) as unknown as HttpRouteContribution["handler"],
+});
+
+const applyMcpOrganizeRoute = defineHttpRouteContribution({
+  id: "connectors.mcp.organize.apply",
+  ownerId: BOTVIS_EXTENSION_OWNER_ID,
+  version: 1,
+  method: "POST",
+  path: BOTVIS_HTTP_ROUTES.mcpConnectorsOrganizeApply,
+  handler: Effect.gen(function* () {
+    const cp = yield* BotvisControlPlaneService;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const settings =
+      serverSettingsOpt._tag === "Some"
+        ? yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const providerInstances = settings?.providerInstances as Record<string, unknown> | undefined;
+    const { extraClaudeConfigDirs, extraCodexHomes } = extractExtraClientDirs(providerInstances);
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const body = yield* Effect.try({
+      try: () => parseJsonString(rawBody) as unknown as McpConnectorsOrganizeApplyInput,
+      catch: (err) => err,
+    });
+    if (!Array.isArray(body.operations) || body.operations.length === 0) {
+      return jsonResponse({ error: "Field 'operations' must be a non-empty array" }, 400);
+    }
+    const result = yield* Effect.try({
+      try: () =>
+        applyMcpConnectorsOrganize(
+          {
+            dataDir: cp.dataDirLayout.dataDir,
+            projectRoots,
+            extraClaudeConfigDirs,
+            extraCodexHomes,
+          },
+          body.operations,
+        ),
+      catch: (err) => err,
+    });
+    return jsonResponse(result, 200);
+  }).pipe(
+    Effect.catch((err) => Effect.succeed(mapErrorToHttp(err))),
+  ) as unknown as HttpRouteContribution["handler"],
 });
 
 const getCodexAudioGenStatusRoute = defineHttpRouteContribution({
@@ -113,6 +301,10 @@ const getCodexAudioGenStatusRoute = defineHttpRouteContribution({
 
 export const BOTVIS_CONNECTOR_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   listMcpConnectorsRoute,
+  getMcpOrganizePlanRoute,
+  toggleMcpSourcesRoute,
+  deleteMcpSourcesRoute,
+  applyMcpOrganizeRoute,
   getCodexAudioGenStatusRoute,
 
   defineBotvisRoute(

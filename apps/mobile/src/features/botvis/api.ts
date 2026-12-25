@@ -33,6 +33,7 @@ import {
   normalizeProjectActionProposal,
   normalizeQuickCommandProposal,
 } from "./threadContext.logic";
+import { normalizeBotSidebarAppearance } from "./sidebarAppearance.logic";
 import type {
   BotApprovalRequest,
   BotBatchTaskAction,
@@ -48,6 +49,7 @@ import type {
   BotQuickCommandProposalItem,
   BotResolveInboxProposalResponse,
   BotRosterItem,
+  BotSidebarAppearancePatch,
   BotSidebarLayout,
   BotSidebarPreferences,
   BotStarterPrompt,
@@ -408,6 +410,10 @@ export const botvisMobileApi = {
               : {},
           botOrder: Array.isArray(layoutRec.botOrder) ? layoutRec.botOrder.map(String) : [],
         },
+        appearance:
+          raw.appearance !== null && raw.appearance !== undefined
+            ? normalizeBotSidebarAppearance(raw.appearance)
+            : null,
         updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
       };
     } catch {
@@ -420,6 +426,7 @@ export const botvisMobileApi = {
     input: {
       readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
       readonly layout?: BotSidebarLayout | undefined;
+      readonly appearance?: BotSidebarAppearancePatch | undefined;
     },
   ): Promise<BotSidebarPreferences | null> {
     if (isBotvisDemoEnvironmentId(environmentId)) {
@@ -433,6 +440,7 @@ export const botvisMobileApi = {
           body: {
             ...(input.pinnedBotIds !== undefined ? { pinnedBotIds: input.pinnedBotIds } : {}),
             ...(input.layout !== undefined ? { layout: input.layout } : {}),
+            ...(input.appearance !== undefined ? { appearance: input.appearance } : {}),
           },
         }),
       );
@@ -462,6 +470,10 @@ export const botvisMobileApi = {
               : {},
           botOrder: Array.isArray(layoutRec.botOrder) ? layoutRec.botOrder.map(String) : [],
         },
+        appearance:
+          raw.appearance !== null && raw.appearance !== undefined
+            ? normalizeBotSidebarAppearance(raw.appearance)
+            : null,
         updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
       };
     } catch {

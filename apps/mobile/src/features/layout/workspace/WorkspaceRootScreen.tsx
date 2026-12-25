@@ -27,7 +27,8 @@ import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
-import { openQuickSettingsDrawer } from "../../botvis/state";
+import { openQuickSettingsDrawer, useBotvisMobileAppearance } from "../../botvis/state";
+import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import {
@@ -126,11 +127,17 @@ function WorkspaceRootContent() {
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
-  const systemTabBar = useSystemWorkspaceTabBar();
+  const syncedAppearance = useBotvisMobileAppearance();
+  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
+  const showBottomTabs = viewPlacement.showBottomBar;
+  const rawSystemTabBar = useSystemWorkspaceTabBar();
+  const rawCompactTabs = useCompactWorkspaceTabs();
+  const rawSidebarTabs = useSidebarWorkspaceTabs();
+  const systemTabBar = rawSystemTabBar && showBottomTabs;
   useWorkspaceTabDeepLink(!systemTabBar);
-  const compactTabs = useCompactWorkspaceTabs();
+  const compactTabs = rawCompactTabs && showBottomTabs;
   const enabled = useEnabledNavigationTabs();
-  const sidebarTabs = useSidebarWorkspaceTabs();
+  const sidebarTabs = showBottomTabs ? rawSidebarTabs : null;
   const sidebarPicker = sidebarTabs === "picker" || (deviceType === "pad" && layout.usesSplitView);
   const sidebarNavigation =
     primaryColumn !== null &&

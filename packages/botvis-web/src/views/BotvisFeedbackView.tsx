@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import type { BotvisFeedbackCategory, BotvisFeedbackItem } from "@botvis/contracts";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import {
@@ -57,14 +57,9 @@ const CATEGORY_OPTIONS: ReadonlyArray<{
 
 const OS_LABELS = { darwin: "macOS", linux: "Linux", windows: "Windows", unknown: null } as const;
 
-function readFeedbackIdFromUrl(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const id = params.get("id")?.trim();
-    return id || null;
-  } catch {
-    return null;
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    fromFeedbackList?: boolean;
   }
 }
 
@@ -148,10 +143,11 @@ export default function BotvisFeedbackView() {
   const t = useBotvisText();
 
   const [items, setItems] = useState<BotvisFeedbackItem[]>(() => [...storeItems]);
-  const [localSelectedId, setLocalSelectedId] = useState<string | null>(() =>
-    readFeedbackIdFromUrl(),
-  );
-  const selectedId = activeFeedbackId ?? localSelectedId;
+  const router = useRouter();
+  const feedbackIdFromUrl = useLocation({
+    select: (location) => new URLSearchParams(location.searchStr).get("id")?.trim(),
+  });
+  const selectedId = feedbackIdFromUrl || activeFeedbackId;
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -266,24 +262,25 @@ export default function BotvisFeedbackView() {
   }, [api, selectedItem]);
 
   const openDetail = (feedbackId: string) => {
-    setLocalSelectedId(feedbackId);
-    setBotvisActiveFeedbackId(feedbackId);
     setReplyText("");
     setReplyError(null);
-    if (typeof window !== "undefined") {
-      const nextUrl = `/feedback?id=${encodeURIComponent(feedbackId)}`;
-      window.history.replaceState(null, "", nextUrl);
-    }
+    void navigate({
+      to: "/$",
+      params: { _splat: "feedback" },
+      search: { id: feedbackId } as never,
+      state: { fromFeedbackList: true },
+    });
   };
 
   const closeDetail = () => {
-    setLocalSelectedId(null);
     setBotvisActiveFeedbackId(null);
     setReplyText("");
     setReplyError(null);
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", "/feedback");
+    if (router.state.location.state.fromFeedbackList && router.history.canGoBack()) {
+      router.history.back();
+      return;
     }
+    void navigate({ to: "/$", params: { _splat: "feedback" }, replace: true });
   };
 
   const handleSubmitFeedback = async (event: React.FormEvent) => {
@@ -383,6 +380,7 @@ export default function BotvisFeedbackView() {
   return (
     <BotvisShell
       section="feedback"
+      onBack={selectedItem && !router.history.canGoBack() ? closeDetail : undefined}
       title={t("Feedback & Support", "反馈与客服")}
       actions={
         <div className="flex items-center gap-1.5">

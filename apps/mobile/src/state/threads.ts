@@ -79,6 +79,33 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
 const OPENING_THREAD_HOLD_MS = 3_000;
 
+let activeOpeningHold: {
+  readonly key: string;
+  readonly release: () => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+} | null = null;
+
+/**
+ * Releases an active pre-open thread hold immediately so navigating back or switching
+ * conversations while a thread is still loading interrupts its background fetch at once.
+ */
+export function cancelOpeningEnvironmentThread(target?: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}): void {
+  const current = activeOpeningHold;
+  if (current === null) return;
+  if (
+    target !== undefined &&
+    current.key !== scopedThreadKey(target.environmentId, target.threadId)
+  ) {
+    return;
+  }
+  activeOpeningHold = null;
+  clearTimeout(current.timer);
+  current.release();
+}
+
 /**
  * Starts loading a thread being opened before its screen renders and subscribes, which
  * otherwise waits for navigation to commit.
@@ -86,17 +113,29 @@ const OPENING_THREAD_HOLD_MS = 3_000;
 export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
   // A thread whose creation is still queued would load as not found and stay deleted;
   // the opened screen loads it once creation is delivered.
+  const key = scopedThreadKey(environmentId, threadId);
   const { detailRef } = selectThreadCreationDetail({
     threadRef: { environmentId, threadId },
-    threadKey: scopedThreadKey(environmentId, threadId),
+    threadKey: key,
     queuedMessagesByThreadKey: appAtomRegistry.get(
       threadOutboxManager.queuedMessagesByThreadKeyAtom,
     ),
     outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
   });
   if (detailRef === null) return;
+  cancelOpeningEnvironmentThread();
   const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
-  setTimeout(release, OPENING_THREAD_HOLD_MS);
+  const hold: NonNullable<typeof activeOpeningHold> = {
+    key,
+    release,
+    timer: setTimeout(() => {
+      if (activeOpeningHold === hold) {
+        activeOpeningHold = null;
+      }
+      release();
+    }, OPENING_THREAD_HOLD_MS),
+  };
+  activeOpeningHold = hold;
 }
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

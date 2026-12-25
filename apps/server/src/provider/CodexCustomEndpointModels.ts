@@ -31,6 +31,7 @@ import {
   resolveGetTokenModelChannelsUrl,
   resolveModelPlazaUrl,
   resolveModelPricingUrl,
+  stripModelChannelLabels,
 } from "./GetTokenModelCatalog.ts";
 
 const CODEX_CUSTOM_ENDPOINT_MODELS_TIMEOUT_MS = 5_000;
@@ -625,9 +626,11 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             parseModelPricingTableMetadata,
           );
           if (pricingTableMeta) {
-            return applyModelPlazaMetadata(
-              filterModelsByPricingCatalog(models, pricingTableMeta),
-              pricingTableMeta,
+            return stripModelChannelLabels(
+              applyModelPlazaMetadata(
+                filterModelsByPricingCatalog(models, pricingTableMeta),
+                pricingTableMeta,
+              ),
             );
           }
           const plazaMeta = yield* fetchPublicJson(
@@ -635,7 +638,9 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             resolveModelPlazaUrl(effectiveBaseUrl),
             parseModelPlazaMetadata,
           );
-          return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
+          return stripModelChannelLabels(
+            plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models,
+          );
         }
       }
 

@@ -283,17 +283,37 @@ type BotSidebarLayout struct {
 	BotOrder     []string          `json:"botOrder"`
 }
 
-// BotSidebarPreferences stores pinned bots and directory layout synced between PC and mobile.
-type BotSidebarPreferences struct {
-	PinnedBotIDs []string         `json:"pinnedBotIds"`
-	Layout       BotSidebarLayout `json:"layout"`
-	UpdatedAt    *string          `json:"updatedAt"`
+// BotSidebarAppearancePreferences stores UI layout & feature visibility preferences synced between PC and mobile.
+type BotSidebarAppearancePreferences struct {
+	BotLayout             string   `json:"botLayout"`
+	RecentSessionsEnabled bool     `json:"recentSessionsEnabled"`
+	HostSwitcherEnabled   bool     `json:"hostSwitcherEnabled"`
+	ViewSwitcherEnabled   bool     `json:"viewSwitcherEnabled"`
+	HiddenViewModes       []string `json:"hiddenViewModes"`
 }
 
-// UpdateBotSidebarPreferencesInput patches pinned bots and/or directory layout.
+// BotSidebarAppearancePatch partially updates BotSidebarAppearancePreferences.
+type BotSidebarAppearancePatch struct {
+	BotLayout             *string   `json:"botLayout,omitempty"`
+	RecentSessionsEnabled *bool     `json:"recentSessionsEnabled,omitempty"`
+	HostSwitcherEnabled   *bool     `json:"hostSwitcherEnabled,omitempty"`
+	ViewSwitcherEnabled   *bool     `json:"viewSwitcherEnabled,omitempty"`
+	HiddenViewModes       *[]string `json:"hiddenViewModes,omitempty"`
+}
+
+// BotSidebarPreferences stores pinned bots, directory layout, and UI appearance synced between PC and mobile.
+type BotSidebarPreferences struct {
+	PinnedBotIDs []string                         `json:"pinnedBotIds"`
+	Layout       BotSidebarLayout                 `json:"layout"`
+	Appearance   *BotSidebarAppearancePreferences `json:"appearance,omitempty"`
+	UpdatedAt    *string                          `json:"updatedAt"`
+}
+
+// UpdateBotSidebarPreferencesInput patches pinned bots, directory layout, and/or UI appearance.
 type UpdateBotSidebarPreferencesInput struct {
-	PinnedBotIDs *[]string         `json:"pinnedBotIds,omitempty"`
-	Layout       *BotSidebarLayout `json:"layout,omitempty"`
+	PinnedBotIDs *[]string                  `json:"pinnedBotIds,omitempty"`
+	Layout       *BotSidebarLayout          `json:"layout,omitempty"`
+	Appearance   *BotSidebarAppearancePatch `json:"appearance,omitempty"`
 }
 
 // Conversation represents a chat thread scoped globally, to a portfolio, or to a project.

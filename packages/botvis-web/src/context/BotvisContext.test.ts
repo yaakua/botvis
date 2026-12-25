@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   clearBotvisChatReturnTarget,
+  closeBotvisConnectorsModal,
   closeBotvisCreditTopupModal,
   consumeBotvisChatReturnTarget,
   getBotvisStoreSnapshot,
@@ -15,6 +16,7 @@ import {
   openBotvisAllSessionsDialog,
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
+  openBotvisConnectorsModal,
   openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
   openBotvisTaskDrawer,
@@ -195,6 +197,23 @@ describe("BotvisContext navigation return target", () => {
     closeBotvisCreditTopupModal();
     expect(getBotvisStoreSnapshot().creditTopupModalOpen).toBe(false);
     expect(getBotvisStoreSnapshot().creditTopupModalOptions).toBeNull();
+  });
+
+  it("tracks connectors modal unavailable server names and clears them when closed", () => {
+    resetBotvisNavigationStateForTest();
+
+    openBotvisConnectorsModal({
+      unavailableServerNames: ["rube", " pencil ", "rube", ""],
+    });
+    expect(getBotvisStoreSnapshot().connectorsModalOpen).toBe(true);
+    expect(getBotvisStoreSnapshot().connectorsModalOptions?.unavailableServerNames).toEqual([
+      "rube",
+      "pencil",
+    ]);
+
+    closeBotvisConnectorsModal();
+    expect(getBotvisStoreSnapshot().connectorsModalOpen).toBe(false);
+    expect(getBotvisStoreSnapshot().connectorsModalOptions).toBeNull();
   });
 });
 

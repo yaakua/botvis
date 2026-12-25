@@ -1485,6 +1485,185 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         ]);
       }),
     );
+
+    it.effect(
+      "discovers GetTokenSwitch and tombstoned default CLI sessions under active GetToken platform instances",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const fakeHome = yield* makeTempDir("t3code-gettoken-home-");
+          const workspaceCodexDefault = yield* makeTempDir("t3code-ws-codex-default-");
+          const workspaceGts = yield* makeTempDir("t3code-ws-gts-");
+          const workspaceClaudeDefault = yield* makeTempDir("t3code-ws-claude-default-");
+          const emptyIsolatedCodex = path.join(fakeHome, ".codex-gettoken");
+          const emptyIsolatedClaude = path.join(fakeHome, ".claude-gettoken");
+          yield* fileSystem.makeDirectory(emptyIsolatedCodex, { recursive: true });
+          yield* fileSystem.makeDirectory(emptyIsolatedClaude, { recursive: true });
+
+          // Historical Codex rollout in tombstoned default ~/.codex
+          yield* writeTranscript({
+            filePath: path.join(
+              fakeHome,
+              ".codex",
+              "sessions",
+              "2026",
+              "08",
+              "24",
+              "rollout-2026-08-24T10-00-00-019a5f00-0000-7000-8000-000000000101.jsonl",
+            ),
+            contents: [
+              encodeTranscriptRecord({
+                type: "session_meta",
+                payload: {
+                  id: "019a5f00-0000-7000-8000-000000000101",
+                  cwd: workspaceCodexDefault,
+                },
+              }),
+              encodeTranscriptRecord({
+                type: "event_msg",
+                payload: { type: "user_message", message: "Resume from default codex" },
+              }),
+            ].join("\n"),
+            mtimeMs: nowMs - 1_000,
+          });
+
+          // Historical Codex rollout inside ~/.gettokenswitch/instances/main/home
+          const gtsCodexHome = path.join(fakeHome, ".gettokenswitch", "instances", "main", "home");
+          yield* fileSystem.makeDirectory(gtsCodexHome, { recursive: true });
+          yield* writeTranscript({
+            filePath: path.join(
+              gtsCodexHome,
+              "sessions",
+              "2026",
+              "08",
+              "24",
+              "rollout-2026-08-24T11-00-00-019a5f00-0000-7000-8000-000000000102.jsonl",
+            ),
+            contents: [
+              encodeTranscriptRecord({
+                type: "session_meta",
+                payload: {
+                  id: "019a5f00-0000-7000-8000-000000000102",
+                  cwd: workspaceGts,
+                },
+              }),
+              encodeTranscriptRecord({
+                type: "event_msg",
+                payload: { type: "user_message", message: "Resume from GetTokenSwitch" },
+              }),
+            ].join("\n"),
+            mtimeMs: nowMs - 500,
+          });
+
+          // Historical Claude session in tombstoned default ~/.claude
+          yield* writeTranscript({
+            filePath: path.join(
+              fakeHome,
+              ".claude",
+              "projects",
+              "claude-proj",
+              "11111111-1111-4111-8111-111111111111.jsonl",
+            ),
+            contents: [
+              encodeTranscriptRecord({
+                type: "user",
+                cwd: workspaceClaudeDefault,
+                sessionId: "11111111-1111-4111-8111-111111111111",
+                message: { content: "Resume from default claude" },
+              }),
+            ].join("\n"),
+            mtimeMs: nowMs - 200,
+          });
+
+          const codexGetTokenId = ProviderInstanceId.make("codex_gettoken");
+          const claudeGetTokenId = ProviderInstanceId.make("claudeAgent_gettoken");
+          const result = yield* Effect.gen(function* () {
+            const scanner = yield* AgentSessionScanner.AgentSessionScanner;
+            const scan = yield* scanner.scan;
+            const gtsOutcomes = yield* scanner.recentThreads(workspaceGts).pipe(Stream.runCollect);
+            const claudeOutcomes = yield* scanner
+              .recentThreads(workspaceClaudeDefault)
+              .pipe(Stream.runCollect);
+            return { scan, gtsOutcomes, claudeOutcomes };
+          }).pipe(
+            Effect.provide(
+              layerScannerTest({
+                claudeHomePath: emptyIsolatedClaude,
+                codexHomePath: emptyIsolatedCodex,
+                providerInstances: {
+                  [ProviderInstanceId.make("codex")]: {
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: false,
+                    removed: true,
+                  },
+                  [ProviderInstanceId.make("claudeAgent")]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled: false,
+                    removed: true,
+                  },
+                  [codexGetTokenId]: {
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: true,
+                    config: {
+                      setupMode: "existing",
+                      homePath: emptyIsolatedCodex,
+                      apiBaseUrl: "https://api.clawto.link",
+                      relayProvider: "gettoken",
+                    },
+                  },
+                  [claudeGetTokenId]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled: true,
+                    config: {
+                      homePath: emptyIsolatedClaude,
+                      apiBaseUrl: "https://api.clawto.link",
+                      relayProvider: "gettoken",
+                    },
+                  },
+                },
+              }),
+            ),
+            Effect.provideService(HostProcess.HomeDirectory, fakeHome),
+            Effect.provideService(HostProcess.Environment, {}),
+          );
+
+          expect(
+            result.scan.candidates.map((candidate) => ({
+              path: candidate.path,
+              sources: candidate.sources,
+              unimportedRecentThreadCount: candidate.unimportedRecentThreadCount,
+            })),
+          ).toEqual([
+            {
+              path: workspaceClaudeDefault,
+              sources: ["claudeAgent"],
+              unimportedRecentThreadCount: 1,
+            },
+            { path: workspaceGts, sources: ["codex"], unimportedRecentThreadCount: 1 },
+            { path: workspaceCodexDefault, sources: ["codex"], unimportedRecentThreadCount: 1 },
+          ]);
+
+          expect(result.gtsOutcomes).toHaveLength(1);
+          expect(result.gtsOutcomes[0]).toMatchObject({
+            _tag: "Importable",
+            thread: {
+              providerInstanceId: codexGetTokenId,
+              title: "Resume from GetTokenSwitch",
+            },
+          });
+          expect(result.claudeOutcomes).toHaveLength(1);
+          expect(result.claudeOutcomes[0]).toMatchObject({
+            _tag: "Importable",
+            thread: {
+              providerInstanceId: claudeGetTokenId,
+              title: "Resume from default claude",
+            },
+          });
+        }),
+    );
   });
 
   describe("recentThreads", () => {

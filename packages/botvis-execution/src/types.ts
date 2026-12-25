@@ -907,6 +907,22 @@ export type MemoryProposalAction =
 export type MemoryProposalTargetScope = "global" | "bot" | "project" | "conversation" | "skill";
 export type MemoryProposalStatus = "pending" | "accepted" | "rejected" | "edited";
 
+export type MemoryOptimizationSuggestionKind = "downgrade_recall" | "narrow_rule" | "forget";
+
+export interface MemoryProposalDiagnostic {
+  kind: "session_anomaly";
+  threadId: string;
+  runId: string;
+  durationMs: number;
+  toolCallCount: number;
+  firstAssistantTextDelayMs?: number | null | undefined;
+  heavyActivities: ReadonlyArray<string>;
+  signals: ReadonlyArray<string>;
+  originalContent: string;
+  originalRecallMode: Exclude<BotMemoryRecallMode, "auto">;
+  suggestionKind: MemoryOptimizationSuggestionKind;
+}
+
 export interface MemoryProposal {
   id: string;
   sourceRef?: string | null | undefined;
@@ -922,6 +938,8 @@ export interface MemoryProposal {
   proposedContent: string;
   proposedSummary?: string | null | undefined;
   proposedSkillName?: string | null | undefined;
+  proposedRecallMode?: BotMemoryRecallMode | null | undefined;
+  diagnostic?: MemoryProposalDiagnostic | null | undefined;
   category?: BotMemoryCategory | undefined;
   reason: string;
   status: MemoryProposalStatus;

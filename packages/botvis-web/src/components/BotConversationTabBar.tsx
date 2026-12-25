@@ -26,6 +26,7 @@ import {
 import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
+import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
   closeConversationShortcutLabel,
   computeConversationMenuBadgeCount,
@@ -47,17 +48,27 @@ function ConversationTabStatusDot({
   readonly status: Exclude<BotSidebarStatusKind, "idle">;
   readonly label: string;
 }) {
-  if (status === "running" || status === "waiting") {
-    const dotClass =
-      status === "running"
-        ? "bg-sky-500 ring-2 ring-sky-400/35 motion-safe:animate-pulse"
-        : "bg-muted-foreground";
+  if (status === "running") {
     return (
       <span
         aria-label={label}
         className="relative inline-flex size-3 shrink-0 items-center justify-center"
       >
-        <span className={`relative inline-flex size-2 rounded-full ${dotClass}`} />
+        <BreathingStatusDot
+          className="size-2"
+          dotClassName="bg-sky-500"
+          haloClassName="bg-sky-500/45"
+        />
+      </span>
+    );
+  }
+  if (status === "waiting") {
+    return (
+      <span
+        aria-label={label}
+        className="relative inline-flex size-3 shrink-0 items-center justify-center"
+      >
+        <span className="relative inline-flex size-2 rounded-full bg-muted-foreground" />
       </span>
     );
   }

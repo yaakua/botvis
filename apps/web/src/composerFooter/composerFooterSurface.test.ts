@@ -209,5 +209,76 @@ describe("composerModelPickerParts", () => {
       modelLabel: "china/deepseek-v3",
       fullText: "Codex API (.codex-gettoken) · china/deepseek-v3",
     });
+
+    const codex4Id = ProviderInstanceId.make("codex_4");
+    const codex4Snapshot: ServerProvider = {
+      instanceId: codex4Id,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex4",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "sniff_sea8g@icloud.com" },
+      checkedAt: "2026-10-22T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const codex4Entry: ProviderInstanceEntry = {
+      instanceId: codex4Id,
+      driverKind: codex4Snapshot.driver,
+      displayName: "Codex4",
+      enabled: true,
+      installed: true,
+      status: codex4Snapshot.status,
+      isDefault: false,
+      isAvailable: true,
+      snapshot: codex4Snapshot,
+      models: [],
+    };
+    expect(
+      composerModelPickerParts(
+        {
+          activeInstanceId: codex4Id,
+          model: "gpt-5.4",
+          instanceEntries: [codex4Entry],
+          modelOptionsByInstance: new Map([
+            [codex4Id, [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false }]],
+          ]),
+        },
+        gtFallback,
+      ),
+    ).toEqual({
+      providerLabel: "Codex",
+      accountLabel: "sniff_sea8g@icloud.com",
+      modelLabel: "GPT-5.4",
+      fullText: "Codex4 · GPT-5.4",
+    });
+
+    // Legacy spaced numbered names ("Codex 4") without email fall back cleanly to "Codex4" without duplicating provider.
+    const codexSpacedEntry: ProviderInstanceEntry = {
+      ...codex4Entry,
+      displayName: "Codex 4",
+      snapshot: { ...codex4Snapshot, displayName: "Codex 4", auth: { status: "authenticated" } },
+    };
+    expect(
+      composerModelPickerParts(
+        {
+          activeInstanceId: codex4Id,
+          model: "gpt-5.4",
+          instanceEntries: [codexSpacedEntry],
+          modelOptionsByInstance: new Map([
+            [codex4Id, [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false }]],
+          ]),
+        },
+        gtFallback,
+      ),
+    ).toEqual({
+      providerLabel: "Codex",
+      accountLabel: "Codex4",
+      modelLabel: "GPT-5.4",
+      fullText: "Codex 4 · GPT-5.4",
+    });
   });
 });

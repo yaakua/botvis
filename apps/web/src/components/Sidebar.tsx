@@ -2146,9 +2146,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const selectProjectSearchResult = (project: SidebarProjectSnapshot) => {
     if (projectFolders !== null || hasBotvisFeature) {
-      locateProjectFolder(project);
       clearThreadSearch();
-      openProjectPrimarySession(project);
+      startThreadInProjectFolder(project);
       return;
     }
     setThreadsSectionOpen(true);

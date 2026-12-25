@@ -42,44 +42,41 @@ class InvalidThreadCache extends Schema.TaggedError<InvalidThreadCache>()(
   {},
 ) {}
 
-const decodeCompatible = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Union([StoredCompactThreadSnapshot, StoredOrchestrationThreadSnapshot]),
-  ),
-);
-
 const EncodedRows = Schema.Array(Schema.Unknown);
 const ProjectionWithEncodedRows = OrchestrationV2ThreadProjectionJson.mapFields((fields) => ({
   ...fields,
   turnItems: EncodedRows,
   visibleTurnItems: EncodedRows,
 }));
-const encodeFullEnvelope = Schema.encodeEffect(
-  Schema.fromJsonString(
-    StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
-      ...fields,
-      snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-        ...snapshotFields,
-        projection: ProjectionWithEncodedRows,
-      })),
-    })),
-  ),
-);
-const encodeCompactEnvelope = Schema.encodeEffect(
-  Schema.fromJsonString(
-    StoredCompactThreadSnapshot.mapFields((fields) => ({
-      ...fields,
-      snapshot: fields.snapshot.mapFields((snapshotFields) => ({
-        ...snapshotFields,
-        projection: ProjectionWithEncodedRows,
-      })),
-    })),
-  ),
-);
+const StoredFullEnvelope = StoredOrchestrationThreadSnapshot.mapFields((fields) => ({
+  ...fields,
+  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
+    ...snapshotFields,
+    projection: ProjectionWithEncodedRows,
+  })),
+}));
+const StoredCompactEnvelope = StoredCompactThreadSnapshot.mapFields((fields) => ({
+  ...fields,
+  snapshot: fields.snapshot.mapFields((snapshotFields) => ({
+    ...snapshotFields,
+    projection: ProjectionWithEncodedRows,
+  })),
+}));
+const encodeFullEnvelope = Schema.encodeEffect(Schema.fromJsonString(StoredFullEnvelope));
+const encodeCompactEnvelope = Schema.encodeEffect(Schema.fromJsonString(StoredCompactEnvelope));
+const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeFullEnvelope = Schema.decodeUnknownEffect(StoredFullEnvelope);
+const decodeCompactEnvelope = Schema.decodeUnknownEffect(StoredCompactEnvelope);
 const encodeTurnItemChunk = Schema.encodeEffect(
   OrchestrationV2ThreadProjectionJson.fields.turnItems,
 );
 const encodeVisibleRowChunk = Schema.encodeEffect(
+  OrchestrationV2ThreadProjectionJson.fields.visibleTurnItems,
+);
+const decodeTurnItemChunk = Schema.decodeUnknownEffect(
+  OrchestrationV2ThreadProjectionJson.fields.turnItems,
+);
+const decodeVisibleRowChunk = Schema.decodeUnknownEffect(
   OrchestrationV2ThreadProjectionJson.fields.visibleTurnItems,
 );
 
@@ -222,12 +219,75 @@ export function makeStoredThreadSnapshotEncoder(options: {
 }
 
 /** @public Used by apps/mobile, which Botvis keeps outside the pnpm workspace. */
-export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(function* (raw: string) {
-  const stored = yield* decodeCompatible(raw);
-  if (stored.schemaVersion !== COMPACT_THREAD_CACHE_SCHEMA_VERSION) return stored;
+export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(function* (
+  raw: string,
+  options?: { readonly yieldToHost?: Effect.Effect<void> },
+) {
+  const yieldToHost = options?.yieldToHost ?? yieldToHostTimer;
+  const parsed = yield* decodeUnknownJson(raw).pipe(
+    Effect.mapError(() => new InvalidThreadCache()),
+  );
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return yield* new InvalidThreadCache();
+  }
+  const schemaVersion = (parsed as { readonly schemaVersion?: unknown }).schemaVersion;
+  let hasWorked = false;
+  const decodeRows = Effect.fnUntraced(function* <Row>(
+    rows: ReadonlyArray<unknown>,
+    decodeChunk: (
+      chunk: ReadonlyArray<unknown>,
+    ) => Effect.Effect<ReadonlyArray<Row>, Schema.SchemaError>,
+  ) {
+    if (rows.length === 0) return [] as Array<Row>;
+    const decoded: Array<Row> = [];
+    for (let offset = 0; offset < rows.length; offset += ROWS_PER_CHUNK) {
+      if (hasWorked) yield* yieldToHost;
+      hasWorked = true;
+      const chunk = yield* decodeChunk(rows.slice(offset, offset + ROWS_PER_CHUNK));
+      for (const item of chunk) decoded.push(item);
+    }
+    return decoded;
+  });
+
+  if (schemaVersion === ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION) {
+    const envelope = yield* decodeFullEnvelope(parsed);
+    const turnItems = yield* decodeRows(
+      envelope.snapshot.projection.turnItems,
+      decodeTurnItemChunk,
+    );
+    const visibleTurnItems = yield* decodeRows(
+      envelope.snapshot.projection.visibleTurnItems,
+      decodeVisibleRowChunk,
+    );
+    return {
+      ...envelope,
+      snapshot: {
+        ...envelope.snapshot,
+        projection: {
+          ...envelope.snapshot.projection,
+          turnItems,
+          visibleTurnItems,
+        },
+      },
+    };
+  }
+  if (schemaVersion !== COMPACT_THREAD_CACHE_SCHEMA_VERSION) {
+    return yield* new InvalidThreadCache();
+  }
+
+  const envelope = yield* decodeCompactEnvelope(parsed);
   const { turnItemsOmitLocalVisible, turnItemCount, visibleTurnItemCount, ...snapshot } =
-    stored.snapshot;
-  const { projection } = snapshot;
+    envelope.snapshot;
+  const turnItems = yield* decodeRows(snapshot.projection.turnItems, decodeTurnItemChunk);
+  const visibleTurnItems = yield* decodeRows(
+    snapshot.projection.visibleTurnItems,
+    decodeVisibleRowChunk,
+  );
+  const projection: Projection = {
+    ...snapshot.projection,
+    turnItems,
+    visibleTurnItems,
+  };
   const threadId = projection.thread.id;
   let previousPosition = -1;
   const visibleIds = new Set<string>();
@@ -257,7 +317,7 @@ export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(functi
     return valid;
   });
   if (
-    stored.threadId !== threadId ||
+    envelope.threadId !== threadId ||
     restored.turnItems.length !== turnItemCount ||
     projection.visibleTurnItems.length !== visibleTurnItemCount ||
     !validRows ||
@@ -268,5 +328,5 @@ export const decodeStoredThreadSnapshot = Effect.fn("ThreadCache.decode")(functi
   ) {
     return yield* new InvalidThreadCache();
   }
-  return { ...stored, snapshot: { ...snapshot, projection: restored } };
+  return { ...envelope, snapshot: { ...snapshot, projection: restored } };
 });

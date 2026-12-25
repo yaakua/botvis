@@ -237,6 +237,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      compositor updates discrete frames instead of every vsync. */
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-status-ping: status-ping 2s infinite;
+  /* Calm breathing indicator for active processing badges and status dots. */
+  --animate-status-breathe: status-breathe 2.4s ease-in-out infinite;
+  --animate-status-breathe-dot: status-breathe-dot 2.4s ease-in-out infinite;
+  --animate-status-breathe-halo: status-breathe-halo 2.4s ease-in-out infinite;
   /* Stash pulses hold a highlight for 1.2s; the row then eases back over 200ms, the count snaps.
      The row alternates two identical keyframes so each stash restarts it without a remount. */
   --animate-stash-pulse-row: stash-pulse-row 1400ms;
@@ -369,6 +373,37 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     100% {
       opacity: 0;
       scale: 2;
+    }
+  }
+  @keyframes status-breathe {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.68;
+    }
+  }
+  @keyframes status-breathe-dot {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.8;
+      transform: scale(0.9);
+    }
+  }
+  @keyframes status-breathe-halo {
+    0%,
+    100% {
+      opacity: 0.48;
+      transform: scale(2.05);
+    }
+    50% {
+      opacity: 0.08;
+      transform: scale(1);
     }
   }
 }

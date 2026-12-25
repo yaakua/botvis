@@ -20,6 +20,7 @@ export const LAUNCH_SPLASH_LOGO_SIZE = 120;
 export const MIN_SPLASH_ANIMATION_MS = 650;
 
 const EXIT_DURATION_MS = 160;
+const EXIT_FALLBACK_MS = EXIT_DURATION_MS + 180;
 
 function AnimatedBotvisSplashLogo({ play }: { readonly play: boolean }) {
   const size = LAUNCH_SPLASH_LOGO_SIZE;
@@ -172,12 +173,19 @@ export function AnimatedLaunchSplash(props: {
           duration: EXIT_DURATION_MS,
           easing: exitEase,
         },
-        (finished) => {
-          if (finished) runOnJS(finishExit)();
+        () => {
+          runOnJS(finishExit)();
         },
       ),
     );
   }, [canDismiss, finishExit, overlayOpacity, skipMinWait]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- guarantees the splash overlay unmounts even if Android interrupts or drops the Reanimated completion callback
+  useEffect(() => {
+    if (!canDismiss || dismissed || skipMinWait) return;
+    const timer = setTimeout(finishExit, EXIT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [canDismiss, dismissed, finishExit, skipMinWait]);
 
   const overlayAnimatedStyle = useAnimatedStyle(() => ({
     opacity: overlayOpacity.value,
@@ -189,9 +197,11 @@ export function AnimatedLaunchSplash(props: {
 
   return (
     <Animated.View
-      accessible
-      accessibilityLabel="Botvis"
-      accessibilityRole="image"
+      accessible={!canDismiss}
+      accessibilityElementsHidden={canDismiss}
+      accessibilityLabel={canDismiss ? undefined : "Botvis"}
+      accessibilityRole={canDismiss ? undefined : "image"}
+      importantForAccessibility={canDismiss ? "no-hide-descendants" : "yes"}
       onLayout={handleLayout}
       pointerEvents={canDismiss ? "none" : "auto"}
       style={[StyleSheet.absoluteFill, styles.overlay, { backgroundColor }, overlayAnimatedStyle]}

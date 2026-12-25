@@ -574,6 +574,17 @@ const MEDIA_SUFFIX_MODEL_PATTERN =
   /(?:^|[-_./])image(?:$|[-_.](?:gen|generation|edit|preview|flash|pro|mini|ultra|v\d|\d))|(?:^|[-_./])video(?:$|[-_.](?:gen|generation|edit|preview|flash|pro|mini|ultra|v\d|\d))|[-_.]image$/i;
 
 /**
+ * Matches Claude model slugs only; never trusts relay protocol hints like `platform: "anthropic"`.
+ */
+export function isClaudeModelSlug(slug: string): boolean {
+  const trimmed = slug.trim();
+  if (trimmed.length === 0) return false;
+  const slashIndex = trimmed.lastIndexOf("/");
+  const baseSlug = slashIndex >= 0 ? trimmed.slice(slashIndex + 1).trim() : trimmed;
+  return /(?:^|\.)claude(?:[-_.\s\d]|$)/i.test(baseSlug);
+}
+
+/**
  * Returns false for wildcard routing rules (e.g. `glm-*`) and non-chat media/embedding/audio
  * models that should never appear in coding/chat model pickers.
  */

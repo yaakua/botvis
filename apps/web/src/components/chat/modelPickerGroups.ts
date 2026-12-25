@@ -348,7 +348,12 @@ export function resolveModelPickerAccountDisplay(input: {
       ? PROVIDER_DISPLAY_NAMES[activeEntry.driverKind]
       : undefined;
   const groupLabel = driverLabel ?? activeEntry.displayName;
-  const accountLabel = formatAccountShortLabel(activeEntry, groupLabel);
+  const rawName = activeEntry.displayName.trim();
+  const email = activeEntry.snapshot.auth.email?.trim();
+  const isAutoNumberedName =
+    groupLabel.length > 0 && new RegExp(`^${escapeRegExp(groupLabel)}\\s*\\d+$`, "i").test(rawName);
+  const accountLabel =
+    isAutoNumberedName && email ? email : formatAccountShortLabel(activeEntry, groupLabel);
 
   const supportsAutoSwitch = isAutoSwitchableDriver(activeEntry.driverKind);
   const isAuto =
@@ -418,7 +423,6 @@ export function formatModelPickerSourceLabel(input: {
   if (entry.relayProvider === "botvis") {
     pushUniqueSourcePart(parts, "Botvis");
     pushUniqueSourcePart(parts, driverLabel);
-    pushUniqueSourcePart(parts, channel);
     pushUniqueSourcePart(parts, input.subProvider);
     return parts.join(" · ");
   }

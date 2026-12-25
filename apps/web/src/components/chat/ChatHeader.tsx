@@ -10,6 +10,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { useCanGoBack, useRouter } from "@tanstack/react-router";
+import { WorkspaceBackButton } from "../WorkspaceBackButton";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, ChevronDownIcon, CopyIcon, HashIcon } from "lucide-react";
 import {
@@ -76,6 +78,12 @@ function resolveRenameCommit(input: {
   if (trimmed.length === 0) return { action: "reject-empty" };
   if (trimmed === input.originalTitle) return { action: "noop" };
   return { action: "commit", title: trimmed };
+}
+
+function DraftBackButton() {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  return canGoBack ? <WorkspaceBackButton onClick={() => router.history.back()} /> : null;
 }
 
 export const ChatHeader = memo(function ChatHeader({
@@ -313,6 +321,7 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
+      {!isServerThread ? <DraftBackButton /> : null}
       <WorkspaceBreadcrumb
         ariaLabel={gt("Thread breadcrumb")}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"

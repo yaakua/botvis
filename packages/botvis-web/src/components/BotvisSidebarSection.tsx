@@ -60,6 +60,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { readLocalApi } from "~/localApi";
 import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
 import { useUiStateStore } from "~/uiStateStore";
@@ -123,6 +124,7 @@ import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { RecentSessions } from "./RecentSessions.tsx";
+import { BreathingStatusDot, SidebarStatusPill } from "./StatusBadges.tsx";
 import { useAllUnifiedSessions } from "./useAllUnifiedSessions.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
@@ -191,18 +193,33 @@ function writeStoredPinnedBotIds(ids: ReadonlyArray<string>): void {
 function BotActivityDot({
   kind,
   className = "",
+  dotClassName = "",
   label,
 }: {
   readonly kind: "running" | "waiting";
   readonly className?: string;
+  readonly dotClassName?: string;
   readonly label?: string | null;
 }) {
-  const dotClass = kind === "running" ? "bg-sky-500" : "bg-muted-foreground";
+  if (kind === "running") {
+    return (
+      <BreathingStatusDot
+        label={label}
+        className={cn("size-2", className)}
+        dotClassName={cn("bg-sky-500", dotClassName)}
+        haloClassName="bg-sky-500/45"
+      />
+    );
+  }
   return (
     <span
       aria-label={label ?? undefined}
       aria-hidden={label ? undefined : true}
-      className={`inline-flex size-2 shrink-0 rounded-full ${dotClass} ${className}`}
+      className={cn(
+        "inline-flex size-2 shrink-0 rounded-full bg-muted-foreground",
+        dotClassName,
+        className,
+      )}
     />
   );
 }
@@ -994,7 +1011,8 @@ function BotvisBotsSidebarSection() {
               {status.kind === "running" || status.kind === "waiting" ? (
                 <BotActivityDot
                   kind={status.kind}
-                  className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                  className="absolute -top-0.5 -right-0.5"
+                  dotClassName="ring-2 ring-sidebar"
                 />
               ) : status.kind === "attention" ? (
                 <span
@@ -1237,13 +1255,15 @@ function BotvisBotsSidebarSection() {
               <BotActivityDot
                 kind="running"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5"
+                dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "waiting" ? (
               <BotActivityDot
                 kind="waiting"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5"
+                dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "attention" ? (
               <span
@@ -1275,37 +1295,9 @@ function BotvisBotsSidebarSection() {
                   {bot.name}
                 </span>
               </span>
-              {status.kind === "running" || status.kind === "waiting" ? (
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium transition-opacity group-hover/bot-row:opacity-0 ${
-                    status.kind === "running"
-                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-400"
-                      : "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full ${
-                      status.kind === "running" ? "bg-sky-500" : "bg-muted-foreground"
-                    }`}
-                  />
-                  <span className="tabular-nums">{status.compactLabel}</span>
-                </span>
-              ) : status.kind === "attention" ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-amber-300">
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                  />
-                  <span className="tabular-nums">{status.compactLabel}</span>
-                </span>
-              ) : status.kind === "unread" ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] leading-none font-medium text-emerald-700 transition-opacity group-hover/bot-row:opacity-0 dark:text-emerald-400">
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                  />
-                  <span>{status.compactLabel}</span>
+              {status.kind !== "idle" && status.compactLabel ? (
+                <span className="inline-flex shrink-0 transition-opacity group-hover/bot-row:opacity-0">
+                  <SidebarStatusPill kind={status.kind} label={status.compactLabel} />
                 </span>
               ) : null}
             </div>
@@ -1491,13 +1483,15 @@ function BotvisBotsSidebarSection() {
               <BotActivityDot
                 kind="running"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5"
+                dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "waiting" ? (
               <BotActivityDot
                 kind="waiting"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5"
+                dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "attention" ? (
               <span
@@ -1522,28 +1516,32 @@ function BotvisBotsSidebarSection() {
           >
             {bot.name}
           </span>
-          {status.kind === "running" || status.kind === "waiting" ? (
+          {status.kind === "running" ? (
             <span
-              className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
-                status.kind === "running"
-                  ? "text-sky-700 dark:text-sky-400"
-                  : "text-amber-600 dark:text-amber-400"
-              }`}
+              ref={observeVisibleAnimation}
+              data-visible-animation=""
+              data-botvis-status-pill="running"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 text-[10px] leading-tight font-medium text-sky-700 motion-safe:animate-status-breathe dark:text-sky-400"
             >
+              <BreathingStatusDot
+                observe={false}
+                className="size-1.5"
+                dotClassName="bg-sky-500"
+                haloClassName="bg-sky-500/45"
+              />
+              <span className="truncate">{status.compactLabel}</span>
+            </span>
+          ) : status.kind === "waiting" ? (
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-muted-foreground">
               <span
                 aria-hidden="true"
-                className={`size-1.5 shrink-0 rounded-full ${
-                  status.kind === "running" ? "bg-sky-500" : "bg-amber-500"
-                }`}
+                className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
               />
               <span className="truncate">{status.compactLabel}</span>
             </span>
           ) : status.kind === "attention" ? (
-            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]">
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-              />
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-amber-700 dark:text-amber-300">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
               <span className="truncate">{status.compactLabel}</span>
             </span>
           ) : status.kind === "unread" ? (
@@ -1718,7 +1716,11 @@ function BotvisBotsSidebarSection() {
             {group.collapsed && hasAttention ? (
               <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : group.collapsed && hasRunning ? (
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+              <BreathingStatusDot
+                className="size-1.5"
+                dotClassName="bg-sky-500"
+                haloClassName="bg-sky-500/45"
+              />
             ) : group.collapsed && hasWaiting ? (
               <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             ) : group.collapsed && hasUnread ? (

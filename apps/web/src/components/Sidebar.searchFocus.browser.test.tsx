@@ -13,7 +13,7 @@ import {
   requestSidebarProjectLocate,
   resetSidebarViewModeForTest,
 } from "../sidebarViewMode/sidebarViewMode";
-import { useProjects, useQuietThreadShells } from "../state/entities";
+import { useProjects, useQuietThreadShells, useSettledEnvironmentIds } from "../state/entities";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project } from "../types";
 import { useUiStateStore } from "../uiStateStore";
@@ -73,6 +73,7 @@ describe("sidebar fixed-header search focus", () => {
     vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
     vi.mocked(useProjects).mockReturnValue([projectA, projectB]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useSettledEnvironmentIds).mockReturnValue(new Set([projectB.environmentId]));
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
       activeThread: null,
@@ -141,6 +142,7 @@ describe("sidebar fixed-header search focus", () => {
     vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
     vi.mocked(useProjects).mockReturnValue([projectA, projectB]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useSettledEnvironmentIds).mockReturnValue(new Set([projectB.environmentId]));
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
       activeThread: null,
@@ -179,5 +181,76 @@ describe("sidebar fixed-header search focus", () => {
     await vi.waitFor(() => {
       expect(getPendingSidebarProjectLocate()).toBeNull();
     });
+  });
+
+  it("starts a new thread instead of opening an existing thread when selecting a project search result", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    stack.defer(() => resetSidebarViewModeForTest());
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    resetSidebarViewModeForTest("projects");
+
+    const projectA = makeProject("botvis");
+    const projectB = makeProject("ai-pose-changer");
+    const threads = [
+      makeThread(projectA.id, "Botvis task", 1),
+      makeThread(projectB.id, "Existing pose session", 2),
+    ];
+    const handleNewThread = vi.fn().mockResolvedValue(null);
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([projectA, projectB]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useSettledEnvironmentIds).mockReturnValue(new Set([projectB.environmentId]));
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: projectA.environmentId,
+        projectId: projectA.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread,
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/local/thread-1" },
+    );
+
+    const searchInput = screen.getByRole("combobox", { name: "Search threads" });
+    await userEvent.click(searchInput);
+    await userEvent.keyboard("ai-pose");
+
+    const projectOption = screen.getByRole("option", { name: /ai-pose-changer/ });
+    await expect.element(projectOption).toBeVisible();
+    await userEvent.click(projectOption);
+
+    expect(handleNewThread).toHaveBeenCalledTimes(1);
+    expect(handleNewThread).toHaveBeenCalledWith({
+      environmentId: projectB.environmentId,
+      projectId: projectB.id,
+    });
+    await expect.element(searchInput).toHaveValue("");
+    expect(screen.router?.state.location.pathname).toBe("/local/thread-1");
+
+    await userEvent.click(searchInput);
+    await userEvent.keyboard("ai-pose{Enter}");
+
+    expect(handleNewThread).toHaveBeenCalledTimes(2);
+    expect(handleNewThread).toHaveBeenLastCalledWith({
+      environmentId: projectB.environmentId,
+      projectId: projectB.id,
+    });
+    await expect.element(searchInput).toHaveValue("");
+    expect(screen.router?.state.location.pathname).toBe("/local/thread-1");
   });
 });

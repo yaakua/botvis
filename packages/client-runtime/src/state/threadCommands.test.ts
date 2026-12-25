@@ -95,12 +95,14 @@ const SNAPSHOT: OrchestrationV2ShellSnapshot = {
 const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (options?: {
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly wakeMissing?: (threadId: ThreadId) => Effect.Effect<void>;
 }) {
   const requests = yield* Queue.unbounded<{
     command: OrchestrationV2Command;
     reply: Deferred.Deferred<{ sequence: number }, Error>;
   }>();
   const reconciled = yield* Queue.unbounded<ThreadId>();
+  const wokenMissing = yield* Queue.unbounded<ThreadId>();
   const connectionFollowed = yield* Deferred.make<void>();
   const connection = yield* SubscriptionRef.make<SupervisorConnectionState>({
     ...AVAILABLE_CONNECTION_STATE,
@@ -151,6 +153,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
           loadEarlier: () => options?.loadEarlier?.() ?? Effect.die("unused"),
           reconcilePendingWork: (_environmentId, threadId) =>
             options?.reconcilePendingWork?.(threadId) ?? Queue.offer(reconciled, threadId),
+          wakeMissing: (_environmentId, threadId) =>
+            options?.wakeMissing?.(threadId) ?? Queue.offer(wokenMissing, threadId),
         }),
       ),
     ),
@@ -170,6 +174,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     visibleAtom,
     requests,
     reconciled,
+    wokenMissing,
     connection,
     connectionFollowed,
   };
@@ -753,6 +758,36 @@ describe("remote thread lifecycle commands", () => {
       expect(snoozed?.pendingRuntimeRequest).toEqual(USER_INPUT);
       yield* Deferred.succeed(request.reply, { sequence: 2 });
       expect((yield* Fiber.join(result))._tag).toBe("Success");
+    }),
+  );
+
+  it.effect("wakes a missing thread subscription as soon as create succeeds", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const createdThreadId = ThreadId.make("thread-created-now");
+      const result = yield* Effect.forkChild(
+        Effect.exit(
+          h.commands.create.run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: {
+              threadId: createdThreadId,
+              projectId: ProjectId.make("project-1"),
+              title: "New thread",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+            },
+          }),
+        ),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      expect(yield* Queue.size(h.wokenMissing)).toBe(0);
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      expect((yield* Fiber.join(result))._tag).toBe("Success");
+      expect(yield* Queue.take(h.wokenMissing)).toBe(createdThreadId);
     }),
   );
 });

@@ -7,6 +7,7 @@ import {
   BOTVIS_DOT_IMAGES_START,
   buildDotForwardPayload,
   buildDotForwardSnapshotMessage,
+  buildEgoBrowserDotRelayScript,
   canBindChatGptDot,
   decodeDotLocalImagesWire,
   encodeDotLocalImagesWire,
@@ -315,5 +316,13 @@ describe("chatgptDotProtocol", () => {
     expect(isSafeManagedProfilePath("/root/profiles/dot_1", "/root/profiles", NodePath)).toBe(true);
     expect(isSafeManagedProfilePath("/root/profiles", "/root/profiles", NodePath)).toBe(false);
     expect(isSafeManagedProfilePath("/root/other/dot_1", "/root/profiles", NodePath)).toBe(false);
+  });
+
+  it("generates ego-browser relay script that reuses ego-browser profile and scans open tabs", () => {
+    const script = buildEgoBrowserDotRelayScript();
+    expect(script).toContain("await createTaskSpace(NAME)");
+    expect(script).not.toContain("{ profileId: binding.profileId }");
+    expect(script).toContain("await task.tabs()");
+    expect(script).toContain('input.action !== "prepare"');
   });
 });

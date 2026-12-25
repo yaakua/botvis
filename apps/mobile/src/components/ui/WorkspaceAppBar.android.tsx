@@ -1,7 +1,6 @@
 import { useGT } from "gt-react-native";
 import { Box, Icon, IconButton, RNHostView } from "@expo/ui/jetpack-compose";
 import { size } from "@expo/ui/jetpack-compose/modifiers";
-import type { MenuAction } from "@react-native-menu/menu";
 import {
   createContext,
   use,
@@ -18,6 +17,9 @@ import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
+import { createWorkspaceAppBarStore, type WorkspaceAppBarProps } from "./workspaceAppBarStore";
+
+export type { WorkspaceAppBarProps };
 
 const SEARCH_ICON = require("../../../assets/icons/search.xml");
 const FILTER_ICON = require("../../../assets/icons/filter.xml");
@@ -25,54 +27,6 @@ const FILTER_FILLED_ICON = require("../../../assets/icons/filter-filled.xml");
 // Material TopAppBar: 48dp icon buttons, the last one 4dp from the end.
 const ACTION_SIZE = 48;
 const ACTION_END_INSET = 4;
-
-export interface WorkspaceAppBarProps {
-  readonly title: string;
-  readonly titleContent?: ReactNode;
-  readonly search?: {
-    readonly accessibilityLabel: string;
-    readonly active: boolean;
-    readonly field: ReactNode;
-    readonly onOpen: () => void;
-    readonly onClose: () => void;
-  };
-  /** Stays trailing while searching, so it never moves and still narrows the results. */
-  readonly filter?: {
-    readonly accessibilityLabel: string;
-    readonly customized: boolean;
-    readonly actions: MenuAction[];
-    readonly onSelect: (id: string) => void;
-  };
-}
-
-function createWorkspaceAppBarStore() {
-  let owner: object | null = null;
-  let content: WorkspaceAppBarProps | null = null;
-  const listeners = new Set<() => void>();
-  const emit = () => {
-    for (const listener of listeners) listener();
-  };
-  return {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    get: () => content,
-    set: (nextOwner: object, next: WorkspaceAppBarProps) => {
-      owner = nextOwner;
-      content = next;
-      emit();
-    },
-    clear: (previousOwner: object) => {
-      if (owner !== previousOwner) return;
-      owner = null;
-      content = null;
-      emit();
-    },
-  };
-}
 
 const WorkspaceAppBarStoreContext = createContext<ReturnType<
   typeof createWorkspaceAppBarStore
@@ -101,7 +55,30 @@ export function WorkspaceAppBarScope(props: {
 function WorkspaceAppBarHost() {
   const store = use(WorkspaceAppBarStoreContext)!;
   const content = useSyncExternalStore(store.subscribe, store.get, store.get);
-  return <WorkspaceAppBarView {...(content ?? { title: "" })} />;
+  if (!content) return <WorkspaceAppBarView title="" />;
+  return (
+    <WorkspaceAppBarView
+      title={content.title}
+      titleContent={content.titleContent}
+      search={
+        content.search
+          ? {
+              ...content.search,
+              onOpen: store.invokeSearchOpen,
+              onClose: store.invokeSearchClose,
+            }
+          : undefined
+      }
+      filter={
+        content.filter
+          ? {
+              ...content.filter,
+              onSelect: store.invokeFilterSelect,
+            }
+          : undefined
+      }
+    />
+  );
 }
 
 export function useHasWorkspaceAppBar() {

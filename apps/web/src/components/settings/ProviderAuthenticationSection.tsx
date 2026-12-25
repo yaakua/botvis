@@ -39,6 +39,7 @@ export function ProviderAuthenticationSection({
   provider,
   readOnly,
   openBrowserOnStart = true,
+  onSignedIn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
@@ -47,6 +48,7 @@ export function ProviderAuthenticationSection({
   readonly readOnly: boolean;
   /** Open the sign-in page as soon as a started sign-in has one. */
   readonly openBrowserOnStart?: boolean;
+  readonly onSignedIn?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
@@ -65,6 +67,7 @@ export function ProviderAuthenticationSection({
   const terminalQueue = useRef<ProviderAuthRespondInput[]>([]);
   const terminalSending = useRef(false);
   const openWhenStarted = useRef(false);
+  const awaitingSignInCompletionRef = useRef(false);
   const auth = query.data;
   const interaction = auth?.interaction;
   const active =
@@ -191,6 +194,23 @@ export function ProviderAuthenticationSection({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the external OS browser once the async provider auth stream publishes the sign-in URL after user click
   useEffect(() => openStartedSignIn(active && url ? url : undefined), [active, url]);
 
+  const notifySignedIn = useEffectEvent(() => {
+    onSignedIn?.();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fires once when an active sign-in flow transitions to succeeded
+  useEffect(() => {
+    if (active) {
+      awaitingSignInCompletionRef.current = true;
+      return;
+    }
+    if (awaitingSignInCompletionRef.current && (auth?.phase === "succeeded" || signedIn)) {
+      awaitingSignInCompletionRef.current = false;
+      notifySignedIn();
+    } else if (auth?.phase === "failed" || auth?.phase === "cancelled") {
+      awaitingSignInCompletionRef.current = false;
+    }
+  }, [active, auth?.phase, signedIn]);
+
   function updateDraft(name: string, value: string) {
     setDraft({ id: draftId, values: { ...values, [name]: value } });
   }
@@ -200,6 +220,7 @@ export function ProviderAuthenticationSection({
 
   function startSignIn() {
     openWhenStarted.current = openBrowserOnStart;
+    awaitingSignInCompletionRef.current = true;
     void run(() =>
       start({
         environmentId,
@@ -209,12 +230,16 @@ export function ProviderAuthenticationSection({
         },
       }),
     ).then((started) => {
-      if (!started) openWhenStarted.current = false;
+      if (!started) {
+        openWhenStarted.current = false;
+        awaitingSignInCompletionRef.current = false;
+      }
     });
   }
 
   function reSignIn() {
     openWhenStarted.current = openBrowserOnStart;
+    awaitingSignInCompletionRef.current = true;
     const canLogout = Boolean(provider.auth.canLogout ?? provider.setup?.canAuthenticate);
     void run(async () => {
       if (canLogout) {
@@ -229,7 +254,10 @@ export function ProviderAuthenticationSection({
         },
       });
     }).then((started) => {
-      if (!started) openWhenStarted.current = false;
+      if (!started) {
+        openWhenStarted.current = false;
+        awaitingSignInCompletionRef.current = false;
+      }
     });
   }
 

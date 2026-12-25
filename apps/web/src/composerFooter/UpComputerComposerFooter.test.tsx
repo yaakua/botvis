@@ -416,6 +416,71 @@ describe("UpComputerComposerFooter", () => {
     );
     expect(manualBadge?.getAttribute("data-account-selection-mode")).toBe("manual");
     expect(manualBadge?.textContent).toBe("alpha@example.com");
+
+    // Auto-numbered Codex accounts show "Codex" as provider and the account email in the badge.
+    const codex2Id = ProviderInstanceId.make("codex_2");
+    const codex4Id = ProviderInstanceId.make("codex_4");
+    const numberedEntries = deriveProviderInstanceEntries([
+      {
+        instanceId: codex2Id,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated", email: "two@icloud.com" },
+        checkedAt: "2026-10-06T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: codex4Id,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated", email: "sniff_sea8g@icloud.com" },
+        checkedAt: "2026-10-06T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const numberedOptions = new Map(
+      numberedEntries.map((e) => [e.instanceId, [{ slug: "gpt-5.4", name: "GPT-5.4" }]]),
+    );
+
+    await render(
+      footerProps({
+        modelPicker: (
+          <ComposerFooterModelPicker
+            environmentId={null}
+            activeInstanceId={codex4Id}
+            model="gpt-5.4"
+            accountSelectionMode="auto"
+            lockedProvider={null}
+            instanceEntries={numberedEntries}
+            modelOptionsByInstance={numberedOptions}
+            onInstanceModelChange={spies.onModelChange}
+          />
+        ),
+      }),
+    );
+
+    const numberedLabel = container.querySelector('[data-chat-provider-model-picker-label="true"]');
+    expect(numberedLabel?.textContent).not.toContain("Codex4");
+    expect(numberedLabel?.textContent).toContain("Codex");
+    expect(numberedLabel?.textContent).toContain("GPT-5.4");
+    const numberedBadge = container.querySelector<HTMLElement>(
+      '[data-composer-account-badge="true"]',
+    );
+    expect(numberedBadge?.getAttribute("data-account-selection-mode")).toBe("auto");
+    expect(numberedBadge?.textContent).toContain("Auto");
+    expect(numberedBadge?.textContent).toContain("sniff_sea8g@icloud.com");
   });
 
   it("shows access as its text label, with upstream's access menu", async () => {

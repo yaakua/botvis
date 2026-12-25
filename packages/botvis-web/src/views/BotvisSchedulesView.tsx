@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
-  ArrowLeftIcon,
   BotIcon,
   CalendarClockIcon,
   CheckIcon,
@@ -97,13 +96,10 @@ import {
 import { OccurrenceStatusBadge } from "../components/StatusBadges.tsx";
 import {
   bumpBotvisEventVersion,
-  consumeBotvisChatReturnTarget,
   openBotvisTaskDrawer,
-  setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisEnvironmentId,
   useBotvisRefreshEffect,
-  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
@@ -173,7 +169,6 @@ export function BotvisSchedulesContent({
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const navigate = useNavigate();
-  const { chatReturnTarget } = useBotvisStore();
   const currentEnvironmentId = useBotvisEnvironmentId();
   const activeEnvironmentId = initialEnvironmentId ?? currentEnvironmentId;
   const supportsBotHooks =
@@ -3239,33 +3234,6 @@ export function BotvisSchedulesContent({
         section="schedules"
         title={t("Schedules", "定时任务")}
         flush
-        leading={
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              data-botvis-back-to-chat=""
-              title={
-                chatReturnTarget
-                  ? t(
-                      `Back to ${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                      `返回对话：${chatReturnTarget.botName ?? "Bot"}${chatReturnTarget.conversationTitle ? ` · ${chatReturnTarget.conversationTitle}` : ""}`,
-                    )
-                  : t("Back to Chat", "返回对话")
-              }
-              onClick={() => {
-                consumeBotvisChatReturnTarget();
-                setBotvisWorkspaceMode("bot");
-                void navigate({ to: "/$", params: { _splat: "botvis" } });
-              }}
-            >
-              <ArrowLeftIcon className="size-3.5" />
-              <span>{t("Back to Chat", "返回对话")}</span>
-            </Button>
-            <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-          </div>
-        }
         actions={headerActions}
       >
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-5 lg:overflow-hidden">

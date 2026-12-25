@@ -310,6 +310,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     loadEarlier: (throughEntryId?: string) =>
       historyController.loadEarlier(TARGET.environmentId, THREAD_ID, throughEntryId),
     reconcilePendingWork: historyController.reconcilePendingWork(TARGET.environmentId, THREAD_ID),
+    wakeMissing: historyController.wakeMissing(TARGET.environmentId, THREAD_ID),
     inputs,
     observed,
     latest,
@@ -836,6 +837,33 @@ describe("EnvironmentThreads", () => {
       const state = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
       expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
       expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+    }),
+  );
+
+  it.effect("wakes a missing thread retry immediately when notified that the thread exists", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        httpSnapshots: [
+          { _tag: "missing" },
+          { _tag: "missing" },
+          { _tag: "missing" },
+          {
+            _tag: "present",
+            snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection: BASE_PROJECTION },
+          },
+        ],
+      });
+      yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+      // Drive the backoff up to 1s (250ms -> 500ms -> sleeping 1000ms).
+      yield* TestClock.adjust("250 millis");
+      yield* TestClock.adjust("500 millis");
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+
+      // Waking while asleep must retry immediately without advancing the clock.
+      yield* harness.wakeMissing;
+      const state = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(4);
     }),
   );
 

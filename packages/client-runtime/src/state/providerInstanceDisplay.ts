@@ -5,9 +5,14 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function humanizeSlug(slug: string): string {
   return slug
     .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+(\d+)$/, "$1")
     .replace(/[_-]+/g, " ")
     .trim()
     .replace(/\b\w/g, (char) => char.toUpperCase());
@@ -19,7 +24,14 @@ export function resolveProviderInstanceDisplayName(
   const trimmedSnapshotName = snapshot.displayName?.trim();
   const kindLabel = PROVIDER_DISPLAY_NAMES[snapshot.driver] ?? humanizeSlug(snapshot.driver);
   if (trimmedSnapshotName && trimmedSnapshotName !== kindLabel) return trimmedSnapshotName;
-  if (snapshot.instanceId !== defaultInstanceIdForDriver(snapshot.driver)) {
+  const defaultId = defaultInstanceIdForDriver(snapshot.driver);
+  if (snapshot.instanceId !== defaultId) {
+    const numberedMatch = new RegExp(`^${escapeRegExp(defaultId)}[_-](\\d+)$`).exec(
+      snapshot.instanceId,
+    );
+    if (numberedMatch?.[1]) {
+      return `${kindLabel}${numberedMatch[1]}`;
+    }
     const humanized = humanizeSlug(snapshot.instanceId);
     if (humanized.length > 0) return humanized;
   }

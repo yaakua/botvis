@@ -1,9 +1,10 @@
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
-  AuthSettingsWriteScope,
-  AuthProvidersManageScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
 } from "@t3tools/contracts";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { useAtomValue } from "@effect/atom-react";
@@ -150,6 +151,12 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
+import {
+  PostSignInProjectImportDialog,
+  usePostSignInProjectImportPrompt,
+} from "./PostSignInProjectImportDialog";
+import { toAgentSessionSources } from "./postSignInProjectImport.logic";
+import { Spinner } from "../ui/spinner";
 import { DiscoveredLocalAccountsSection } from "./DiscoveredLocalAccountsSection";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
@@ -749,6 +756,7 @@ export function EnvironmentProviderSettings({
     !readOnly && managedPolicy?.limits?.providers?.allowedDrivers?.length !== 0;
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
+  const canScanLocalSessions = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
@@ -1737,6 +1745,7 @@ export function EnvironmentProviderSettings({
     },
   );
 
+  const postSignInImport = usePostSignInProjectImportPrompt(environmentId);
   const stableUpdateModelPreferences = useStableCallback(updateModelPreferences);
   const stableToggleModelFavorite = useStableCallback(toggleModelFavorite);
   const actions: ProviderInstanceRowActions = {
@@ -1753,6 +1762,12 @@ export function EnvironmentProviderSettings({
     selectDetailSection,
     refreshInstance: refreshProviderInstance,
     dismissVerifiedNotice,
+    onProviderSignedIn: (driverKind) => {
+      postSignInImport.triggerScanForDrivers([driverKind]);
+    },
+    onScanLocalSessions: (drivers) => {
+      postSignInImport.triggerManualScanForDrivers(drivers);
+    },
   };
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
   const favorites = settings.favorites.length > 0 ? settings.favorites : NO_FAVORITES;
@@ -1785,6 +1800,8 @@ export function EnvironmentProviderSettings({
         isRefreshing={isRefreshingProviders || refreshingInstanceIds.has(row.instanceId)}
         verificationOutcome={verificationOutcomeByInstanceId.get(row.instanceId) ?? null}
         canRefresh={canRefreshProviders}
+        canScanLocalSessions={canScanLocalSessions && !readOnly}
+        isScanningLocalSessions={postSignInImport.isScanning}
         quotaNow={effectiveQuotaNow}
         settings={settings}
         platformOs={platformOs}
@@ -1897,9 +1914,11 @@ export function EnvironmentProviderSettings({
               driver,
               ...(createdRelay ? { relay: createdRelay } : {}),
             });
+            postSignInImport.triggerScanForDrivers([driver]);
           }}
         />
       ) : null}
+      <PostSignInProjectImportDialog {...postSignInImport.dialogProps} />
       <AlertDialog
         open={pendingDeleteTarget !== null}
         onOpenChange={(open) => {
@@ -2057,6 +2076,13 @@ export function EnvironmentProviderSettings({
         categoryRows.some((row) => refreshingInstanceIds.has(row.instanceId));
       const representativeDriver = categoryRows[0]?.driver ?? ProviderDriverKind.make("codex");
       const canAddRelay = canAddProvider && categoryRelay === "gettoken";
+      const scannableRelayDrivers = Array.from(
+        new Set(
+          categoryRows
+            .map((row) => row.driver)
+            .filter((driverKind) => toAgentSessionSources([driverKind]).length > 0),
+        ),
+      );
 
       return (
         <>
@@ -2104,19 +2130,40 @@ export function EnvironmentProviderSettings({
               ) : null
             }
             headerAction={
-              canRefreshProviders && categorySummary.enabled > 0 ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={isRefreshingCategory}
-                  aria-busy={isRefreshingCategory}
-                  onClick={() => void refreshCategoryQuota(categoryRows)}
-                >
-                  <RefreshIcon refreshing={isRefreshingCategory} />
-                  {isRefreshingCategory ? gt("Refreshing…") : gt("Refresh quota")}
-                </Button>
-              ) : null
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canRefreshProviders && categorySummary.enabled > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={isRefreshingCategory}
+                    aria-busy={isRefreshingCategory}
+                    onClick={() => void refreshCategoryQuota(categoryRows)}
+                  >
+                    <RefreshIcon refreshing={isRefreshingCategory} />
+                    {isRefreshingCategory ? gt("Refreshing…") : gt("Refresh quota")}
+                  </Button>
+                ) : null}
+                {canScanLocalSessions && !readOnly && scannableRelayDrivers.length > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={postSignInImport.isScanning}
+                    aria-busy={postSignInImport.isScanning}
+                    onClick={() =>
+                      postSignInImport.triggerManualScanForDrivers(scannableRelayDrivers)
+                    }
+                  >
+                    {postSignInImport.isScanning ? (
+                      <Spinner className="size-3.5" />
+                    ) : (
+                      <FolderSearchIcon aria-hidden />
+                    )}
+                    {postSignInImport.isScanning ? gt("Scanning…") : gt("Scan projects & sessions")}
+                  </Button>
+                ) : null}
+              </div>
             }
             variant="plain"
           >
@@ -2296,6 +2343,25 @@ export function EnvironmentProviderSettings({
                   >
                     <FolderSearchIcon aria-hidden />
                     <T>Scan local accounts</T>
+                  </Button>
+                ) : null}
+                {canScanLocalSessions &&
+                !readOnly &&
+                toAgentSessionSources([categoryDriver]).length > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={postSignInImport.isScanning}
+                    aria-busy={postSignInImport.isScanning}
+                    onClick={() => postSignInImport.triggerManualScanForDrivers([categoryDriver])}
+                  >
+                    {postSignInImport.isScanning ? (
+                      <Spinner className="size-3.5" />
+                    ) : (
+                      <FolderSearchIcon aria-hidden />
+                    )}
+                    {postSignInImport.isScanning ? gt("Scanning…") : gt("Scan projects & sessions")}
                   </Button>
                 ) : null}
               </div>
@@ -3723,6 +3789,8 @@ interface ProviderInstanceRowActions {
   ) => void;
   readonly refreshInstance: (instanceId: ProviderInstanceId) => Promise<void>;
   readonly dismissVerifiedNotice: (instanceId: ProviderInstanceId) => void;
+  readonly onProviderSignedIn: (driverKind: ProviderDriverKind) => void;
+  readonly onScanLocalSessions: (drivers: ReadonlyArray<ProviderDriverKind>) => void;
 }
 
 const NO_MODELS: ReadonlyArray<string> = [];
@@ -3745,6 +3813,8 @@ function ProviderInstanceRow({
   isRefreshing,
   verificationOutcome,
   canRefresh,
+  canScanLocalSessions,
+  isScanningLocalSessions,
   quotaNow,
   settings,
   platformOs,
@@ -3772,6 +3842,8 @@ function ProviderInstanceRow({
   readonly isRefreshing: boolean;
   readonly verificationOutcome: VerificationRecheckOutcome | null;
   readonly canRefresh: boolean;
+  readonly canScanLocalSessions: boolean;
+  readonly isScanningLocalSessions: boolean;
   readonly quotaNow: number;
   readonly settings: UnifiedSettings;
   readonly platformOs: import("@t3tools/contracts").ExecutionEnvironmentPlatformOs;
@@ -3876,6 +3948,107 @@ function ProviderInstanceRow({
       ) : null
     ) : undefined;
 
+  const primarySetup =
+    mode === "editor" && driver === "antigravity" ? (
+      <ProviderSetupSection
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        instanceId={instanceId}
+        provider={liveProvider}
+        binaryPath={configuredBinaryPath(instance.config)}
+        authMethod={readAntigravityAuthMethod(instance.config)}
+        enabled={resolveProviderInstanceEnabled(instance)}
+        readOnly={readOnly}
+        onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
+      />
+    ) : mode === "editor" &&
+      !readOnly &&
+      liveProvider &&
+      (liveProvider.setup?.canAuthenticate ||
+        (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
+      <ProviderAuthenticationSection
+        key={`${environmentId}:${instanceId}`}
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        instanceId={instanceId}
+        provider={liveProvider}
+        readOnly={readOnly}
+        onSignedIn={() => actions.onProviderSignedIn(driver)}
+      />
+    ) : mode === "editor" &&
+      !readOnly &&
+      driver === "cursor" &&
+      liveProvider?.setup?.canAuthenticate === false ? (
+      <SettingsRow
+        title={gt("Cursor account")}
+        description={gt(
+          "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
+        )}
+      />
+    ) : mode === "editor" && driver === "opencode" && isManagedOpenCodeBinaryPath(binaryPath) ? (
+      <SettingsRow
+        title={gt("Managed by Botvis")}
+        description={gt("Botvis installed this OpenCode and updates it with app releases.")}
+      />
+    ) : mode === "editor" ? (
+      <ProviderCliSetupSection
+        environmentId={environmentId}
+        instanceId={instanceId}
+        driver={driver}
+        providerLabel={resetLabel}
+        provider={liveProvider}
+        binaryPath={binaryPath}
+        settings={settings}
+        readOnly={readOnly}
+        onRunUpdate={
+          !readOnly && updateCandidate
+            ? () => {
+                if (!isInstanceUpdateRunning) void actions.runProviderUpdate(updateCandidate);
+              }
+            : undefined
+        }
+        isUpdating={isInstanceUpdateRunning}
+        onSignedIn={() => actions.onProviderSignedIn(driver)}
+      />
+    ) : null;
+
+  const localSessionsScanRow =
+    mode === "editor" && canScanLocalSessions && toAgentSessionSources([driver]).length > 0 ? (
+      <SettingsRow
+        title={gt("Local projects & sessions")}
+        description={gt(
+          "Scan this computer for historical projects and recent sessions to import.",
+        )}
+        control={
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={isScanningLocalSessions}
+            aria-busy={isScanningLocalSessions}
+            onClick={() => actions.onScanLocalSessions([driver])}
+          >
+            {isScanningLocalSessions ? (
+              <Spinner className="size-3.5" />
+            ) : (
+              <FolderSearchIcon aria-hidden />
+            )}
+            {isScanningLocalSessions ? gt("Scanning…") : gt("Scan & import")}
+          </Button>
+        }
+      />
+    ) : null;
+
+  const setupContent =
+    primarySetup && localSessionsScanRow ? (
+      <>
+        {primarySetup}
+        {localSessionsScanRow}
+      </>
+    ) : (
+      (primarySetup ?? localSessionsScanRow)
+    );
+
   return (
     <ProviderInstanceCard
       environmentId={environmentId}
@@ -3905,70 +4078,7 @@ function ProviderInstanceRow({
       onDismissVerifiedNotice={() => actions.dismissVerifiedNotice(instanceId)}
       readOnly={readOnly}
       canWriteSettings={canWriteSettings}
-      setup={
-        mode === "editor" && driver === "antigravity" ? (
-          <ProviderSetupSection
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={instanceId}
-            provider={liveProvider}
-            binaryPath={configuredBinaryPath(instance.config)}
-            authMethod={readAntigravityAuthMethod(instance.config)}
-            enabled={resolveProviderInstanceEnabled(instance)}
-            readOnly={readOnly}
-            onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
-          />
-        ) : mode === "editor" &&
-          !readOnly &&
-          liveProvider &&
-          (liveProvider.setup?.canAuthenticate ||
-            (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
-          <ProviderAuthenticationSection
-            key={`${environmentId}:${instanceId}`}
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={instanceId}
-            provider={liveProvider}
-            readOnly={readOnly}
-          />
-        ) : mode === "editor" &&
-          !readOnly &&
-          driver === "cursor" &&
-          liveProvider?.setup?.canAuthenticate === false ? (
-          <SettingsRow
-            title={gt("Cursor account")}
-            description={gt(
-              "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
-            )}
-          />
-        ) : mode === "editor" &&
-          driver === "opencode" &&
-          isManagedOpenCodeBinaryPath(binaryPath) ? (
-          <SettingsRow
-            title={gt("Managed by Botvis")}
-            description={gt("Botvis installed this OpenCode and updates it with app releases.")}
-          />
-        ) : mode === "editor" ? (
-          <ProviderCliSetupSection
-            environmentId={environmentId}
-            instanceId={instanceId}
-            driver={driver}
-            providerLabel={resetLabel}
-            provider={liveProvider}
-            binaryPath={binaryPath}
-            settings={settings}
-            readOnly={readOnly}
-            onRunUpdate={
-              !readOnly && updateCandidate
-                ? () => {
-                    if (!isInstanceUpdateRunning) void actions.runProviderUpdate(updateCandidate);
-                  }
-                : undefined
-            }
-            isUpdating={isInstanceUpdateRunning}
-          />
-        ) : null
-      }
+      setup={setupContent}
       onUpdate={(next) => actions.updateInstance(instanceId, instance, next)}
       onDelete={readOnly ? undefined : () => actions.deleteInstance(instanceId, instance)}
       headerAction={

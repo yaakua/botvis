@@ -5,7 +5,6 @@ import {
   subscribeSilentScheduleTargets,
 } from "@t3tools/client-runtime/state/task-run-badges";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
-import { ThreadId } from "@t3tools/contracts";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useQuietThreadProjection, useThreadShells } from "~/state/entities";
@@ -38,9 +37,10 @@ export function useLiveBotRoster() {
         thread.environmentId === activeEnvId &&
         (thread.id === expectedPrefix || thread.id.startsWith(`${expectedPrefix}:`)),
     );
+    if (!matching) return null;
     return {
       environmentId: activeEnvId,
-      threadId: matching ? matching.id : ThreadId.make(expectedPrefix),
+      threadId: matching.id,
     };
   }, [activeEnvId, selectedConversationId, threads]);
 

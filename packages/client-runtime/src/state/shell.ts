@@ -45,6 +45,7 @@ import {
 } from "./shellReducer.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
+import * as ThreadHistoryController from "./threadHistoryController.ts";
 
 export type EnvironmentShellStatus = "empty" | "cached" | "synchronizing" | "live";
 
@@ -307,6 +308,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // Server items and deferred link fills both read the snapshot and write it back; one at a
   // time, so neither can overwrite what the other wrote in between.
   const snapshotWriteLock = yield* Semaphore.make(1);
+  const historyController = yield* Effect.serviceOption(
+    ThreadHistoryController.ThreadHistoryController,
+  );
 
   const applyLocked = Effect.fnUntraced(function* (
     items: ReadonlyArray<OrchestrationV2ShellStreamItem>,
@@ -425,6 +429,16 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     yield* SubscriptionRef.set(state, next);
     if (next.snapshot !== initial.snapshot && Option.isSome(next.snapshot)) {
       yield* Queue.offer(persistence, next.snapshot.value);
+      if (Option.isSome(historyController)) {
+        const previousIds = Option.isSome(initial.snapshot)
+          ? new Set(initial.snapshot.value.threads.map((thread) => thread.id))
+          : null;
+        for (const thread of next.snapshot.value.threads) {
+          if (previousIds === null || !previousIds.has(thread.id)) {
+            yield* historyController.value.wakeMissing(environmentId, thread.id);
+          }
+        }
+      }
     }
   });
 

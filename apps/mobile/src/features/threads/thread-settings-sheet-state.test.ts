@@ -28,6 +28,7 @@ import {
   resolveActiveAccountForAgent,
   resolveActiveAgentKey,
   resolveAutoSwitchAccountForAgent,
+  resolveMobileComposerAccountDisplay,
   resolveImmediateModelSelection,
   resolveTargetModelForAccountSwitch,
   splitFooterOptionDescriptors,
@@ -689,5 +690,110 @@ describe("thread settings sheet state", () => {
       { pool: "gemini", active: false },
       { pool: "3p", active: true },
     ]);
+  });
+
+  it("resolves mobile composer account badge for multi-account providers and hides it for single-account or relay providers", () => {
+    const nowIso = "2026-12-25T12:00:00.000Z";
+    const codex2: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex_2"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "two@icloud.com" },
+      checkedAt: nowIso,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const codex4: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex_4"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex 4",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "sniff_sea8g@icloud.com" },
+      checkedAt: nowIso,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const claudeSingle: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "solo@example.com" },
+      checkedAt: nowIso,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const codexRelay: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex_botvis_official"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - Botvis",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://gateway.botvis.dev" },
+      checkedAt: nowIso,
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const providers = [codex2, codex4, claudeSingle, codexRelay];
+
+    expect(
+      resolveMobileComposerAccountDisplay({
+        provider: codex4,
+        providers,
+        settings: {
+          autoSwitchProviderAccounts: true,
+          providerInstances: {},
+        } as ServerConfig["settings"],
+      }),
+    ).toEqual({ mode: "auto", accountLabel: "sniff_sea8g@icloud.com" });
+
+    expect(
+      resolveMobileComposerAccountDisplay({
+        provider: codex2,
+        providers,
+        settings: {
+          autoSwitchProviderAccounts: false,
+          providerInstances: {},
+        } as ServerConfig["settings"],
+      }),
+    ).toEqual({ mode: "manual", accountLabel: "two@icloud.com" });
+
+    expect(
+      resolveMobileComposerAccountDisplay({
+        provider: claudeSingle,
+        providers,
+        settings: {
+          autoSwitchProviderAccounts: true,
+          providerInstances: {},
+        } as ServerConfig["settings"],
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveMobileComposerAccountDisplay({
+        provider: codexRelay,
+        providers,
+        settings: {
+          autoSwitchProviderAccounts: true,
+          providerInstances: {},
+        } as ServerConfig["settings"],
+      }),
+    ).toBeNull();
   });
 });

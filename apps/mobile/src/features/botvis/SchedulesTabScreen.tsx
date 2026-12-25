@@ -102,8 +102,10 @@ import {
 } from "./schedules.logic";
 import {
   bumpBotvisMobileRefresh,
+  clearMobileThreadVisited,
   getMobileScheduleRunReadState,
   markMobileScheduleRunRead,
+  markMobileThreadVisited,
   restoreMobileScheduleRunReadOverrides,
   setMobileScheduleRunReadOverrides,
   useBotvisWorkspaceSnapshot,
@@ -431,6 +433,11 @@ export function SchedulesTabScreen(
 
     const existingThreadIds = new Set(envThreads.map((thread) => String(thread.id)));
     for (const visit of batch.threadVisits) {
+      markMobileThreadVisited(
+        visit.environmentId as EnvironmentId,
+        visit.threadId,
+        visit.visitedAt,
+      );
       if (existingThreadIds.has(visit.threadId)) {
         void visitThread({
           environmentId: visit.environmentId as EnvironmentId,
@@ -478,6 +485,7 @@ export function SchedulesTabScreen(
       undoBatch.restoredOverrides,
     );
     for (const revert of undoBatch.threadUnreads) {
+      clearMobileThreadVisited(revert.environmentId as EnvironmentId, revert.threadId);
       if (snapshotToRestore.existingThreadIds.has(revert.threadId)) {
         void markThreadUnread({
           environmentId: revert.environmentId as EnvironmentId,
@@ -529,6 +537,7 @@ export function SchedulesTabScreen(
   const syncRunReadToServer = (run: MobileScheduleRunItem, threadId: ThreadId | null) => {
     const readAt = markMobileScheduleRunRead(run);
     if (threadId) {
+      markMobileThreadVisited(run.environmentId, String(threadId), readAt);
       void visitThread({
         environmentId: run.environmentId,
         input: {

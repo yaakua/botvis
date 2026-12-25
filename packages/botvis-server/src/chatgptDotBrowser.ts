@@ -421,14 +421,35 @@ export class ManagedCdpDotBrowserDriver implements ChatGptDotBrowserDriver {
         const target = binding.dotUrl ?? CHATGPT_DOTS_HOME_URL;
         const { session, page } = await this.ensureConnectedPage(binding, target, false);
         const context = session.context!;
+        const findDotTab = () =>
+          context
+            .pages()
+            .find((p) => isValidChatGptDotUrl(p.url().split("?")[0]?.split("#")[0] ?? ""));
         // If user opened Dot in a different tab inside the same profile window, prefer that tab.
-        const dotTab = context
-          .pages()
-          .find((p) => isValidChatGptDotUrl(p.url().split("?")[0]?.split("#")[0] ?? ""));
-        const activeDotPage = dotTab ?? page;
+        // Also allow a brief SPA redirect window when an already-signed-in profile lands on /dots.
+        let activeDotPage = findDotTab() ?? page;
+        let actualUrl = activeDotPage.url().split("?")[0]?.split("#")[0] ?? "";
+        if (
+          !isValidChatGptDotUrl(actualUrl) &&
+          (actualUrl === "" ||
+            actualUrl === "about:blank" ||
+            actualUrl.startsWith("https://chatgpt.com/dots"))
+        ) {
+          const redirectDeadline = Date.now() + 6_000;
+          while (Date.now() < redirectDeadline) {
+            const matched = findDotTab();
+            if (matched) {
+              activeDotPage = matched;
+              actualUrl = matched.url().split("?")[0]?.split("#")[0] ?? "";
+              break;
+            }
+            actualUrl = activeDotPage.url().split("?")[0]?.split("#")[0] ?? "";
+            if (isValidChatGptDotUrl(actualUrl)) break;
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+        }
         session.page = activeDotPage;
 
-        const actualUrl = activeDotPage.url().split("?")[0]?.split("#")[0] ?? "";
         if (!isValidChatGptDotUrl(actualUrl)) {
           return {
             ok: false,
@@ -732,9 +753,12 @@ export class EgoBrowserDotDriver implements ChatGptDotBrowserDriver {
           const lines = combined.split("\n").reverse();
           const line = lines.find((l) => l.startsWith("BOTVIS_DOT_RESULT:"));
           if (!line) {
+            const detail = (err.trim() || out.trim()).slice(0, 180);
             resolve({
               ok: false,
-              error: "ego-browser relay did not return a result. Check ego-browser status.",
+              error: detail
+                ? `ego-browser relay did not return a result (${detail}).`
+                : "ego-browser relay did not return a result. Check ego-browser status.",
             });
             return;
           }
@@ -805,6 +829,10 @@ export class CompositeChatGptDotBrowserDriver implements ChatGptDotBrowserDriver
     return binding.transport === "ego_browser" ? this.ego : this.managed;
   }
 
+  private pickOther(binding: ChatGptDotBinding): ChatGptDotBrowserDriver {
+    return binding.transport === "ego_browser" ? this.managed : this.ego;
+  }
+
   getBrowserAvailability(): Promise<ChatGptDotBrowserAvailability> {
     return this.managed.getBrowserAvailability();
   }
@@ -817,12 +845,21 @@ export class CompositeChatGptDotBrowserDriver implements ChatGptDotBrowserDriver
     return this.managed.isAwaitingLogin(bindingId) || this.ego.isAwaitingLogin(bindingId);
   }
 
-  prepareLogin(binding: ChatGptDotBinding): Promise<DotDriverActionResult> {
+  async prepareLogin(binding: ChatGptDotBinding): Promise<DotDriverActionResult> {
+    await this.pickOther(binding)
+      .disconnect(binding.id)
+      .catch(() => undefined);
     return this.pick(binding).prepareLogin(binding);
   }
 
-  verifyAndBind(binding: ChatGptDotBinding): Promise<DotDriverActionResult> {
-    return this.pick(binding).verifyAndBind(binding);
+  async verifyAndBind(binding: ChatGptDotBinding): Promise<DotDriverActionResult> {
+    const res = await this.pick(binding).verifyAndBind(binding);
+    if (res.ok) {
+      await this.pickOther(binding)
+        .disconnect(binding.id)
+        .catch(() => undefined);
+    }
+    return res;
   }
 
   sync(binding: ChatGptDotBinding): Promise<DotDriverActionResult> {

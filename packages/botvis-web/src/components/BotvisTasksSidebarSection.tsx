@@ -46,6 +46,7 @@ import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
 import { cn, isMacPlatform } from "~/lib/utils";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { readLocalApi } from "~/localApi";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -74,6 +75,7 @@ import {
 import { localizeBotvisError, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, formatShortTimestamp } from "../sorting.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
   dismissScheduleAlertKeys,
   extractTaskSessionTarget,
@@ -227,7 +229,11 @@ function ScheduleHealthDot({ group }: { readonly group: SidebarScheduleGroup }) 
         aria-hidden="true"
         className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
       >
-        <span className="relative inline-flex size-1.5 rounded-full bg-sky-500 ring-2 ring-sky-400/35 motion-safe:animate-pulse" />
+        <BreathingStatusDot
+          className="size-1.5"
+          dotClassName="bg-sky-500"
+          haloClassName="bg-sky-500/45"
+        />
       </span>
     );
   }
@@ -257,7 +263,7 @@ function getRunStatusLabel(
   const base = (() => {
     switch (status) {
       case "running":
-        return t("Running", "运行中");
+        return t("Running", "处理中");
       case "failed":
         return t("Failed", "失败");
       case "completed":
@@ -1088,7 +1094,7 @@ export function BotvisTasksSidebarSection() {
     },
     {
       mode: "running",
-      label: t("Running", "运行中"),
+      label: t("Running", "处理中"),
       count: counts.running,
       dotClass: "bg-sky-500",
     },
@@ -1357,7 +1363,7 @@ export function BotvisTasksSidebarSection() {
                   render={
                     <button
                       type="button"
-                      aria-label={t("Filter running", "筛选运行中")}
+                      aria-label={t("Filter running", "筛选处理中")}
                       aria-pressed={statusFilter === "running"}
                       onClick={() =>
                         setStatusFilter((prev) => (prev === "running" ? "all" : "running"))
@@ -1371,14 +1377,15 @@ export function BotvisTasksSidebarSection() {
                     />
                   }
                 >
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse"
+                  <BreathingStatusDot
+                    className="size-1.5"
+                    dotClassName="bg-sky-500"
+                    haloClassName="bg-sky-500/45"
                   />
                   <span>{counts.running}</span>
                 </TooltipTrigger>
                 <TooltipPopup side="bottom">
-                  {t(`${counts.running} running`, `${counts.running} 个运行中`)}
+                  {t(`${counts.running} running`, `${counts.running} 个处理中`)}
                 </TooltipPopup>
               </Tooltip>
             ) : null}
@@ -1740,12 +1747,15 @@ export function BotvisTasksSidebarSection() {
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex items-center justify-between gap-1.5">
                                     <span
+                                      ref={
+                                        rowStyle.titlePulse ? observeVisibleAnimation : undefined
+                                      }
+                                      data-visible-animation={rowStyle.titlePulse ? "" : undefined}
                                       className={cn(
                                         "truncate text-[12.5px] leading-snug",
                                         rowStyle.titleFontWeightClassName,
                                         rowStyle.titleColorClassName,
-                                        rowStyle.titlePulse &&
-                                          "animate-pulse motion-reduce:animate-none",
+                                        rowStyle.titlePulse && "motion-safe:animate-status-breathe",
                                       )}
                                     >
                                       {run.scheduleName}
@@ -2138,11 +2148,17 @@ export function BotvisTasksSidebarSection() {
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center justify-between gap-1.5 text-[11.5px]">
                                       <span
+                                        ref={
+                                          rowStyle.titlePulse ? observeVisibleAnimation : undefined
+                                        }
+                                        data-visible-animation={
+                                          rowStyle.titlePulse ? "" : undefined
+                                        }
                                         className={cn(
                                           rowStyle.statusFontWeightClassName,
                                           rowStyle.statusColorClassName,
                                           rowStyle.titlePulse &&
-                                            "animate-pulse motion-reduce:animate-none",
+                                            "motion-safe:animate-status-breathe",
                                           !unread &&
                                             !active &&
                                             "group-hover/run-row:text-foreground",

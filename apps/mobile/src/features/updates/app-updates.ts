@@ -556,7 +556,7 @@ async function defaultConfirmInstallNow(): Promise<boolean> {
       m(msg("Update ready")),
       m(
         msg(
-          "A new version has been downloaded and installs automatically the next time you leave the app. Install it now instead?",
+          "A new version has been downloaded and installs automatically the next time you restart the app. Install it now instead?",
         ),
       ),
       [
@@ -579,13 +579,23 @@ async function defaultFlushPendingWrites(): Promise<void> {
   if (failed) throw failed.reason;
 }
 
+/**
+ * Background `Updates.reloadAsync()` can freeze touch input on Android (`onStop` + `ReloadScreenView`)
+ * or race `ReloadScreenManager`'s alert-level overlay on iOS; apply updates on cold start or foreground install.
+ */
+export function isBackgroundUpdateRestartSupported(_os?: string): boolean {
+  return false;
+}
+
 async function defaultIsSafeToRestartInBackground(): Promise<boolean> {
+  if (!isBackgroundUpdateRestartSupported()) return false;
   const { isForegroundHandoffActive } = await import("../../lib/foreground-handoff");
   if (isForegroundHandoffActive()) return false;
   return AppState.currentState === "background";
 }
 
 function defaultOnNextBackground(apply: () => void, includeCurrent: boolean): void {
+  if (!isBackgroundUpdateRestartSupported()) return;
   const subscription = AppState.addEventListener("change", (state) => {
     if (state !== "background") return;
     subscription.remove();

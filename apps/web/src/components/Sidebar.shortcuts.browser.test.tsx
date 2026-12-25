@@ -107,3 +107,40 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
   );
   await whileHoldingControl(() => expect(jumpHint()).not.toBeNull());
 });
+
+it("returns through workspace shortcuts to the thread that opened More", async () => {
+  const thread = threadWithHistory("more-navigation", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1280, 780);
+  const origin = `/${ENVIRONMENT_ID}/${thread.id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [origin] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await page.getByTestId("sidebar-more-actions-button").first().click();
+  await page.getByRole("button", { name: /Bot Store/ }).click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Data Hub").click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/assets"));
+  await router.navigate({ href: "/ontology" });
+  await button("Memory & Registry").click();
+  await vi.waitFor(() =>
+    expect(router.state.location.state.workspaceTabs?.ontology).toBe("registry"),
+  );
+  await button("Back").click();
+  await vi.waitFor(() =>
+    expect(router.state.location.state.workspaceTabs?.ontology).toBeUndefined(),
+  );
+  expect(router.state.location.pathname).toBe("/ontology");
+  for (const path of ["/assets", "/bot-store", origin]) {
+    await button("Back").click();
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(path));
+  }
+});

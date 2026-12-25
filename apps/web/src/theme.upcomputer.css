@@ -395,7 +395,8 @@ html[data-theme-id="upcomputer"] {
 
 /* Status pulses and pings run only while on screen and the window is visible.
  * Components that carry the attribute register with observeVisibleAnimation. */
-[data-visible-animation] {
+[data-visible-animation],
+[data-visible-animation] [data-visible-animation-child] {
   animation-play-state: var(--visible-animation-state, paused);
 }
 

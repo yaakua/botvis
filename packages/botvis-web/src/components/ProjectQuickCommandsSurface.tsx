@@ -89,6 +89,7 @@ import {
 } from "./QuickCommandEditorDialog.tsx";
 import { QuickCommandLogViewer } from "./QuickCommandLogViewer.tsx";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
+import { BreathingStatusDot } from "./StatusBadges.tsx";
 import { SessionBackgroundLogViewer } from "./SessionBackgroundLogViewer.tsx";
 import { SessionBackgroundTasksSection } from "./SessionBackgroundTasksSection.tsx";
 import {
@@ -178,7 +179,7 @@ function getRunStatusMeta(
   readonly label: string;
   readonly variant: "info" | "success" | "error" | "warning" | "secondary";
 } | null {
-  if (status === "running") return { label: t("Running", "运行中"), variant: "info" };
+  if (status === "running") return { label: t("Running", "处理中"), variant: "info" };
   if (status === "succeeded") return { label: t("Passed", "成功"), variant: "success" };
   if (status === "failed") return { label: t("Failed", "失败"), variant: "error" };
   if (status === "stopped") return { label: t("Stopped", "已停止"), variant: "warning" };
@@ -891,9 +892,13 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
                 }`}
               >
                 {runningCount > 0 ? (
-                  <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+                  <BreathingStatusDot
+                    className="size-1.5"
+                    dotClassName="bg-primary"
+                    haloClassName="bg-primary/45"
+                  />
                 ) : null}
-                <span>{t("Running", "运行中")}</span>
+                <span>{t("Running", "处理中")}</span>
                 {runningCount > 0 ? (
                   <span className="font-mono text-[10px] tabular-nums">{runningCount}</span>
                 ) : null}
@@ -1316,10 +1321,10 @@ export function ProjectQuickCommandsHeaderAccessory(props: ExperimentalWebThread
     runningCount > 0 && pendingCount > 0
       ? t(
           `Quick Commands (${runningCount} running, ${pendingCount} suggestions)`,
-          `快捷命令 (${runningCount} 运行中，${pendingCount} 条待确认)`,
+          `快捷命令 (${runningCount} 处理中，${pendingCount} 条待确认)`,
         )
       : runningCount > 0
-        ? t(`Quick Commands (${runningCount} running)`, `快捷命令 (${runningCount} 运行中)`)
+        ? t(`Quick Commands (${runningCount} running)`, `快捷命令 (${runningCount} 处理中)`)
         : pendingCount > 0
           ? t(
               `Quick Commands (${pendingCount} pending suggestions)`,

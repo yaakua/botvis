@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 
 import type { BotMobileCharacterState } from "./BotvisMobileBotAvatar";
 import { extractBotConversationIdFromThread } from "./projectIdentity";
+import { normalizeBotSidebarAppearance } from "./sidebarAppearance.logic";
 import type {
   BotRosterItem,
   BotSidebarGroup,
@@ -819,6 +820,7 @@ export const EMPTY_BOT_SIDEBAR_LAYOUT: BotSidebarLayout = {
 export const DEFAULT_BOT_SIDEBAR_PREFERENCES: BotSidebarPreferences = {
   pinnedBotIds: [DEFAULT_BOT_ID],
   layout: EMPTY_BOT_SIDEBAR_LAYOUT,
+  appearance: null,
   updatedAt: null,
 };
 
@@ -931,6 +933,10 @@ export function normalizeBotSidebarPreferences(
   return {
     pinnedBotIds: normalizePinnedBotIds(raw.pinnedBotIds),
     layout: normalizeBotSidebarLayout(raw.layout),
+    appearance:
+      raw.appearance !== null && raw.appearance !== undefined
+        ? normalizeBotSidebarAppearance(raw.appearance)
+        : null,
     updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt.length > 0 ? raw.updatedAt : null,
   };
 }

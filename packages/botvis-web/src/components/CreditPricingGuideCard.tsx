@@ -34,19 +34,6 @@ export interface CreditPricingGuideCardProps {
   readonly refreshing?: boolean | undefined;
 }
 
-function channelSourceLabel(source: string, t: ReturnType<typeof useBotvisText>): string {
-  switch (source) {
-    case "tencent_tokenhub":
-      return t("Tencent TokenHub", "腾讯云 TokenHub");
-    case "official":
-      return t("Official", "官方通道");
-    case "third_party":
-      return t("Third-party", "第三方上游");
-    default:
-      return source;
-  }
-}
-
 function speedTierClassName(speed: number | null | undefined): string {
   if (speed === null || speed === undefined || !Number.isFinite(speed)) {
     return "border-border/70 bg-muted/60 text-muted-foreground";
@@ -390,14 +377,11 @@ export function CreditPricingGuideCard({
                             </Badge>
                           ) : null}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                          {item.displayName !== item.modelCode ? (
+                        {item.displayName !== item.modelCode ? (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                             <span className="font-mono">{item.modelCode}</span>
-                          ) : null}
-                          {item.channelSource ? (
-                            <span>{channelSourceLabel(item.channelSource, t)}</span>
-                          ) : null}
-                        </div>
+                          </div>
+                        ) : null}
                       </td>
 
                       {/* Input */}

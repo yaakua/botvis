@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeftIcon,
   ArrowUpRightIcon,
   BrainIcon,
   Edit3Icon,
@@ -21,7 +20,6 @@ import {
   UnlockIcon,
   XIcon,
 } from "lucide-react";
-import { useNavigate } from "@tanstack/react-router";
 import type {
   BotMemoryCategory,
   BotMemoryEntry,
@@ -51,6 +49,7 @@ import {
 } from "../components/MemoryProposalReview.tsx";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisProjectPicker } from "../components/BotvisProjectPicker.tsx";
+import { useWorkspaceTab } from "./useWorkspaceTab.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   MemoryCategoryBadge,
@@ -74,8 +73,6 @@ import {
 import { BOTVIS_V02_LABELS, MEMORY_CATEGORY_LABELS, useBotvisText } from "../i18n.ts";
 import { formatShortTimestamp, parseCsvTokens } from "../sorting.ts";
 
-type WorkspaceViewMode = "graph" | "registry";
-type RegistryTab = "global" | "project" | "ontology";
 type QuickPanelKind = "none" | "global_memory" | "entity_relation" | "session_link";
 
 const ENTITY_KINDS: ReadonlyArray<OntologyEntityKind> = [
@@ -122,7 +119,6 @@ const EMPTY_GRAPH: OntologyGraphSnapshot = {
 
 export function BotvisOntologyContent({ embedded = false }: { readonly embedded?: boolean }) {
   const api = useBotvisApi();
-  const navigate = useNavigate();
   const t = useBotvisText();
 
   const [graph, setGraph] = useState<OntologyGraphSnapshot>(EMPTY_GRAPH);
@@ -133,8 +129,8 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
   const [bots, setBots] = useState<BotRosterItem[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
 
-  const [viewMode, setViewMode] = useState<WorkspaceViewMode>("graph");
-  const [registryTab, setRegistryTab] = useState<RegistryTab>("global");
+  const [viewMode, setViewMode] = useWorkspaceTab("ontology", "graph", embedded);
+  const [registryTab, setRegistryTab] = useWorkspaceTab("registry", "global", embedded);
   const [preset, setPreset] = useState<OntologyFilterPreset>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [globalStatusFilter, setGlobalStatusFilter] = useState<BotMemoryStatus | "">("active");
@@ -2174,16 +2170,6 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       title={t(BOTVIS_V02_LABELS.ontology.title[0], BOTVIS_V02_LABELS.ontology.title[1])}
       actions={
         <>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => {
-              void navigate({ to: "/$", params: { _splat: "botvis" } });
-            }}
-          >
-            <ArrowLeftIcon className="size-3.5" />
-            <span>{t("Back to Bots", "返回工作台")}</span>
-          </Button>
           <Button
             size="icon-xs"
             variant="ghost"

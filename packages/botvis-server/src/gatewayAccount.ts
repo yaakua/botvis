@@ -3622,7 +3622,7 @@ export class BotvisGatewayService {
             item.displayName ?? item.display_name ?? item.modelCode ?? item.model_code ?? "",
           ),
           vendor: String(item.vendor ?? item.platform ?? ""),
-          channelSource: String(item.channelSource ?? item.channel_source ?? "tencent_tokenhub"),
+          channelSource: String(item.channelSource ?? item.channel_source ?? ""),
           billingMode: String(item.billingMode ?? item.billing_mode ?? "token"),
           inputCreditsPer1M:
             parseOptionalFiniteNumber(item.inputCreditsPer1M ?? item.input_credits_per_1m) ?? 0,

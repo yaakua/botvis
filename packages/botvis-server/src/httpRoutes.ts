@@ -16,6 +16,7 @@ import { BOTVIS_RUN_SCHEDULE_ROUTES } from "./routes-runs-schedules.ts";
 import { BOTVIS_SSH_HOST_ROUTES } from "./routes-ssh-hosts.ts";
 import { BOTVIS_TASK_ROUTES } from "./routes-tasks.ts";
 import { BOTVIS_VAULT_ROUTES } from "./routes-vault.ts";
+import { THREAD_DIAGNOSE_MEMORY_ROUTE } from "./sessionAnomalyDiagnostics.ts";
 
 export { BOTVIS_DISCOVERY_ROUTES } from "./routes-discovery.ts";
 export { BOTVIS_TASK_ROUTES } from "./routes-tasks.ts";
@@ -53,4 +54,5 @@ export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContributio
   ...BOTVIS_ASSET_ROUTES,
   ...BOTVIS_CHATGPT_DOT_ROUTES,
   ...BOTVIS_CONNECTOR_ROUTES,
+  THREAD_DIAGNOSE_MEMORY_ROUTE,
 ];

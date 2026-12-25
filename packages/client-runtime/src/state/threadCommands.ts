@@ -126,6 +126,18 @@ export function createThreadEnvironmentAtoms<R, E>(
     );
   });
 
+  const createThreadAndWake = Effect.fn("ThreadCommands.create")(function* (
+    input: Parameters<typeof createThread>[0],
+  ) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const controller = yield* Effect.serviceOption(ThreadHistoryController.ThreadHistoryController);
+    const result = yield* createThread(input);
+    if (Option.isSome(controller)) {
+      yield* controller.value.wakeMissing(supervisor.target.environmentId, input.threadId);
+    }
+    return result;
+  });
+
   const armTitleRegeneration = Effect.fn("ThreadCommands.armTitleRegeneration")(function* (input: {
     readonly threadId: ThreadId;
   }) {
@@ -165,7 +177,7 @@ export function createThreadEnvironmentAtoms<R, E>(
 
     create: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:create",
-      execute: createThread,
+      execute: createThreadAndWake,
       scheduler,
       concurrency,
     }),

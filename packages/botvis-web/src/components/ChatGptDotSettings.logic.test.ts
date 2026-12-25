@@ -4,6 +4,7 @@ import {
   convertChatGptDotMessagesToTimelineEntries,
   extractChatGptDotBindingId,
   findMatchingDotBindingForCodex,
+  getChatGptDotBindingSyncPatch,
   isChatGptDotCompanionBot,
   isOfficialChatGptCodexInstance,
   resolveDotStatusMeta,
@@ -144,5 +145,31 @@ describe("ChatGptDotSettings.logic", () => {
     );
     expect(resolveDotStatusMeta("connected", "zh").label).toBe("已连接");
     expect(resolveDotStatusMeta("paused", "en").label).toBe("Paused");
+
+    expect(
+      getChatGptDotBindingSyncPatch(binding, {
+        displayName: "Dot 1",
+        transport: "managed_chrome",
+        deliveryMode: "local_reference",
+      }),
+    ).toBeNull();
+    expect(
+      getChatGptDotBindingSyncPatch(binding, {
+        displayName: "Dot 1",
+        transport: "ego_browser",
+        deliveryMode: "local_reference",
+      }),
+    ).toEqual({ transport: "ego_browser" });
+    expect(
+      getChatGptDotBindingSyncPatch(binding, {
+        displayName: "  Dot Work  ",
+        transport: "ego_browser",
+        deliveryMode: "inline_text",
+      }),
+    ).toEqual({
+      displayName: "Dot Work",
+      transport: "ego_browser",
+      deliveryMode: "inline_text",
+    });
   });
 });

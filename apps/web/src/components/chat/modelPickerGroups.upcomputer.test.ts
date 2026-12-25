@@ -393,6 +393,36 @@ describe("groupModelPickerInstances", () => {
         environmentAutoSwitch: false,
       }),
     ).toEqual({ mode: "auto", accountLabel: "beta@example.com" });
+
+    // Auto-numbered accounts ("Codex4" / legacy "Codex 4") surface their email in the compact badge.
+    const numberedEntries = deriveProviderInstanceEntries([
+      makeSnapshot({
+        instanceId: "codex_2",
+        displayName: "Codex2",
+        auth: { status: "authenticated", email: "two@icloud.com" },
+      }),
+      makeSnapshot({
+        instanceId: "codex_4",
+        displayName: "Codex 4",
+        auth: { status: "authenticated", email: "sniff_sea8g@icloud.com" },
+      }),
+    ]);
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: numberedEntries[0]!,
+        entries: numberedEntries,
+        environmentAutoSwitch: true,
+        hasEnvironment: true,
+      }),
+    ).toEqual({ mode: "auto", accountLabel: "two@icloud.com" });
+    expect(
+      resolveModelPickerAccountDisplay({
+        activeEntry: numberedEntries[1]!,
+        entries: numberedEntries,
+        environmentAutoSwitch: true,
+        hasEnvironment: true,
+      }),
+    ).toEqual({ mode: "auto", accountLabel: "sniff_sea8g@icloud.com" });
   });
 
   it("surfaces Botvis and GetToken relays as unified tabs and separates custom endpoints from native drivers", () => {
@@ -515,6 +545,7 @@ describe("groupModelPickerInstances", () => {
       formatModelPickerSourceLabel({
         entry: entries[3]!,
         hasMultipleAccountsInGroup: false,
+        channelLabel: "tencent_tokenhub",
       }),
     ).toBe("Botvis · Codex");
     expect(

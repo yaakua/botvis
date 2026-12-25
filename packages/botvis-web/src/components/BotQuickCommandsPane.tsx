@@ -44,6 +44,7 @@ import {
 } from "./QuickCommandEditorDialog.tsx";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
 import { SessionBackgroundTasksSection } from "./SessionBackgroundTasksSection.tsx";
+import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
   filterQuickCommands,
   getAvailableQuickCommandCategories,
@@ -400,9 +401,13 @@ export function BotQuickCommandsPane({
                   }`}
                 >
                   {runningCount > 0 ? (
-                    <span className="size-1.5 rounded-full bg-primary" aria-hidden="true" />
+                    <BreathingStatusDot
+                      className="size-1.5"
+                      dotClassName="bg-primary"
+                      haloClassName="bg-primary/45"
+                    />
                   ) : null}
-                  <span>{t("Running", "运行中")}</span>
+                  <span>{t("Running", "处理中")}</span>
                   {runningCount > 0 ? (
                     <span className="font-mono text-[10px] tabular-nums">{runningCount}</span>
                   ) : null}

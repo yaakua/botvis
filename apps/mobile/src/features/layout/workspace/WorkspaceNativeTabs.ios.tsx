@@ -35,7 +35,8 @@ import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
-import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
 import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 import { useSelectWorkspaceTab, useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
@@ -163,10 +164,15 @@ export function WorkspaceNativeTabs(props: {
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
   const tabBadges = useWorkspaceTabStatusBadges();
+  const syncedAppearance = useBotvisMobileAppearance();
+  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
   const order = useEnabledNavigationTabs();
-  const primaryTabs: readonly NavigationTab[] = order
+  const allMobileTabs: readonly NavigationTab[] = order
     .filter((tab) => tab !== "projects")
     .slice(0, 3);
+  const primaryTabs: readonly NavigationTab[] = viewPlacement.showBottomBar
+    ? viewPlacement.bottomTabs
+    : allMobileTabs;
   const selectTab = useSelectWorkspaceTab();
   useWorkspaceTabDeepLink();
   const [provenance, setProvenance] = useState(0);
@@ -187,8 +193,11 @@ export function WorkspaceNativeTabs(props: {
   const selectedTab =
     workspace.state.selectedTab === "projects" ? "threads" : workspace.state.selectedTab;
   const selectedSlot = primaryTabs.indexOf(selectedTab);
+  const effectiveSelectedSlot = selectedSlot >= 0 ? selectedSlot : 0;
   const selectedScreenKey =
-    selectedSlot >= 0 ? NATIVE_WORKSPACE_TAB_SLOTS[selectedSlot]! : NATIVE_WORKSPACE_TAB_SLOTS[0]!;
+    NATIVE_WORKSPACE_TAB_SLOTS[effectiveSelectedSlot] ?? NATIVE_WORKSPACE_TAB_SLOTS[0]!;
+  // Hide the native tab bar when disabled in synced PC Appearance or when viewing a drawer-only tab.
+  const hideTabBarByAppearance = !viewPlacement.showBottomBar || selectedSlot < 0;
   // A slot renders its body the first time it's selected. Until it has, UIKit keeps the last
   // tab's snapshot over it, so the switch never shows a half-built tab.
   const [mountedSlots, setMountedSlots] = useState<ReadonlySet<string>>(() => new Set());
@@ -223,7 +232,7 @@ export function WorkspaceNativeTabs(props: {
       <WorkspaceColumnMetricsContext value={sharedColumnMetrics}>
         <Tabs.Host
           navStateRequest={request}
-          tabBarHidden={props.hidden || !systemTabBar}
+          tabBarHidden={props.hidden || !systemTabBar || hideTabBarByAppearance}
           ios={{
             tabBarControllerMode: "tabBar",
             tabBarMinimizeBehavior: "never",
@@ -321,7 +330,7 @@ export function WorkspaceNativeTabs(props: {
                   prewarm={prewarm}
                   setMountedSlots={setMountedSlots}
                   setPrewarmRequests={setPrewarmRequests}
-                  active={selectedSlot === index}
+                  active={effectiveSelectedSlot === index}
                 >
                   {props.children}
                 </RetainedWorkspaceTab>
@@ -335,6 +344,7 @@ export function WorkspaceNativeTabs(props: {
         (layout.variant === "medium" &&
           !workspaceUsesColumns(selectedTab, workspace.settingsOpen))) &&
       !props.hidden &&
+      !hideTabBarByAppearance &&
       !props.tabsInSidebarColumn &&
       !hiddenWithSidebar ? (
         <View

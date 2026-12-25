@@ -17,6 +17,7 @@ import {
 import type {
   BotMemoryEntry,
   BotMemoryRecallMode,
+  BotSidebarAppearancePreferences,
   MemoryProposal,
   OntologyContextHighlight,
 } from "@botvis/contracts";
@@ -24,6 +25,13 @@ import { ThreadId } from "@t3tools/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import {
+  getClientSettings,
+  isClientSettingsHydrated,
+  persistClientSettingsPatch,
+  useClientSettings,
+  useClientSettingsHydrated,
+} from "~/hooks/useSettings";
 import type { ExperimentalWebRightPanelSurfaceProps } from "~/product/WebFeature";
 import { setSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
@@ -46,6 +54,7 @@ import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { ChatGptDotForwardSection } from "./ChatGptDotSettings.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
+import { ConnectorsManagerModal } from "./ConnectorsManagerModal.tsx";
 import { CreditTopupModal } from "./CreditTopupModal.tsx";
 import { InterruptedTasksCoordinator } from "./InterruptedTasksCoordinator.tsx";
 import { WelcomeOnboardingModal } from "./WelcomeOnboardingModal.tsx";
@@ -70,6 +79,13 @@ import {
   resolveTaskNavigationTarget,
   resolveTaskTargetDisplay,
 } from "./BotvisThreadIntegration.logic.ts";
+import {
+  areSidebarAppearancesEqual,
+  extractSidebarAppearanceFromClientSettings,
+  hasCustomSidebarAppearance,
+  normalizeSidebarAppearance,
+  sidebarAppearanceToClientSettingsPatch,
+} from "./sidebarAppearanceSync.logic.ts";
 import { canRetryTask, retryTask } from "../taskActions.ts";
 
 function getProposalScopeLabel(
@@ -83,8 +99,106 @@ function getProposalScopeLabel(
   return t(entry[0], entry[1]);
 }
 
+function useBotvisSidebarAppearanceSync() {
+  const api = useBotvisApi();
+  const hydrated = useClientSettingsHydrated();
+  const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
+  const sidebarRecentSessionsEnabled = useClientSettings(
+    (settings) => settings.sidebarRecentSessionsEnabled,
+  );
+  const sidebarHostSwitcherEnabled = useClientSettings(
+    (settings) => settings.sidebarHostSwitcherEnabled,
+  );
+  const sidebarViewSwitcherEnabled = useClientSettings(
+    (settings) => settings.sidebarViewSwitcherEnabled,
+  );
+  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
+
+  const localAppearance = useMemo(
+    () =>
+      extractSidebarAppearanceFromClientSettings({
+        sidebarBotLayout,
+        sidebarRecentSessionsEnabled,
+        sidebarHostSwitcherEnabled,
+        sidebarViewSwitcherEnabled,
+        sidebarHiddenViewModes,
+      }),
+    [
+      sidebarBotLayout,
+      sidebarRecentSessionsEnabled,
+      sidebarHostSwitcherEnabled,
+      sidebarViewSwitcherEnabled,
+      sidebarHiddenViewModes,
+    ],
+  );
+
+  const lastSyncedRef = useRef<BotSidebarAppearancePreferences | null>(null);
+  const pulledEnvKeyRef = useRef<string | null>(null);
+  const activeEnvKeyRef = useRef<string | null>(null);
+  const seededServerRef = useRef(false);
+  const envKey = api.baseUrl;
+
+  const pullAppearance = useCallback(async () => {
+    try {
+      const prefs = await api.getBotSidebarPreferences();
+      pulledEnvKeyRef.current = envKey;
+      if (prefs.appearance) {
+        const remote = normalizeSidebarAppearance(prefs.appearance);
+        lastSyncedRef.current = remote;
+        const currentLocal = extractSidebarAppearanceFromClientSettings(getClientSettings());
+        if (!areSidebarAppearancesEqual(currentLocal, remote)) {
+          await persistClientSettingsPatch(sidebarAppearanceToClientSettingsPatch(remote));
+        }
+        return;
+      }
+      if (!isClientSettingsHydrated() || seededServerRef.current) return;
+      const currentLocal = extractSidebarAppearanceFromClientSettings(getClientSettings());
+      lastSyncedRef.current = currentLocal;
+      if (hasCustomSidebarAppearance(currentLocal)) {
+        seededServerRef.current = true;
+        await api.updateBotSidebarPreferences({ appearance: currentLocal }).catch(() => {
+          seededServerRef.current = false;
+        });
+      }
+    } catch {
+      // Leave local appearance untouched if backend is temporarily unreachable.
+    }
+  }, [api, envKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reset sync cursor when switching active environment
+  useEffect(() => {
+    if (activeEnvKeyRef.current === envKey) return;
+    activeEnvKeyRef.current = envKey;
+    pulledEnvKeyRef.current = null;
+    lastSyncedRef.current = null;
+    seededServerRef.current = false;
+  }, [envKey]);
+
+  useBotvisRefreshEffect(pullAppearance, undefined, {
+    eventTypes: ["bot.sidebar_preferences_updated"],
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- push local PC appearance changes to server so mobile stays in sync
+  useEffect(() => {
+    if (!hydrated || pulledEnvKeyRef.current !== envKey) return;
+    if (areSidebarAppearancesEqual(lastSyncedRef.current, localAppearance)) return;
+    if (lastSyncedRef.current === null && !hasCustomSidebarAppearance(localAppearance)) {
+      lastSyncedRef.current = localAppearance;
+      return;
+    }
+    lastSyncedRef.current = localAppearance;
+    void api.updateBotSidebarPreferences({ appearance: localAppearance }).catch(() => {
+      // Allow retry on next edit if the server was unreachable.
+      if (areSidebarAppearancesEqual(lastSyncedRef.current, localAppearance)) {
+        lastSyncedRef.current = null;
+      }
+    });
+  }, [api, envKey, hydrated, localAppearance]);
+}
+
 export function BotvisCoordinator() {
   useBotvisLiveSync();
+  useBotvisSidebarAppearanceSync();
   const api = useBotvisApi();
   const navigate = useNavigate();
   const handledDeepLinkRef = useRef<string | null>(null);
@@ -135,6 +249,7 @@ export function BotvisCoordinator() {
       <BotAllSessionsDialogHost />
       <WelcomeOnboardingModal />
       <CreditTopupModal />
+      <ConnectorsManagerModal />
       <UiBundleUpdateBanner />
     </>
   );

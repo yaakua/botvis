@@ -83,6 +83,8 @@ import {
   ComposerToolbarRow,
 } from "../../components/ComposerToolbar";
 import { formatTokens } from "@t3tools/shared/usageFormat";
+import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resolveMobileComposerAccountDisplay } from "./thread-settings-sheet-state";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
 import {
   composerStripAttachments,
@@ -514,11 +516,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const footerProjectTitle =
     project && !isInternalBotvisChatProject(project) ? project.title.trim() || null : null;
+  const composerAccountDisplay = resolveMobileComposerAccountDisplay({
+    provider: selectedProviderStatus,
+    providers: props.serverConfig?.providers,
+    settings: props.serverConfig?.settings,
+  });
   const footerAccountLabel = (() => {
     if (!selectedProviderStatus) return null;
+    if (composerAccountDisplay !== null && compactEditor.isExpanded) {
+      return null;
+    }
+    if (composerAccountDisplay !== null) {
+      return composerAccountDisplay.accountLabel;
+    }
     const explicit =
-      selectedProviderStatus.displayName?.trim() ||
       selectedProviderStatus.auth.email?.trim() ||
+      resolveProviderInstanceDisplayName(selectedProviderStatus) ||
       selectedProviderStatus.auth.label?.trim();
     if (explicit) return explicit;
     if (String(selectedProviderStatus.instanceId) !== String(selectedProviderStatus.driver)) {
@@ -870,6 +883,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         selection={currentModelSelection}
         provider={selectedProviderStatus?.driver}
         reportedSelection={props.reportedModelSelection}
+        accountDisplay={composerAccountDisplay}
         prompt={draftMessage}
         surfaceColor={composerPanel}
         iconOnly={!compactEditor.isExpanded}

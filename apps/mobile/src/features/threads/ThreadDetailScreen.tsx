@@ -1,4 +1,5 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { markMobileThreadVisited } from "../botvis/state";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -389,10 +390,25 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`mobile-thread-visit-shell:${key}`));
 });
 
+const optimisticVisit: typeof threadEnvironment.visit = {
+  label: threadEnvironment.visit.label,
+  run: (registry, target) => {
+    markMobileThreadVisited(
+      target.environmentId,
+      String(target.input.threadId),
+      target.input.visitedAt,
+    );
+    return threadEnvironment.visit.run(registry, target);
+  },
+};
+
 const threadVisitTracker = createThreadVisitTracker({
   threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
   sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
-  visit: threadEnvironment.visit,
+  visit: optimisticVisit,
+  markLocalVisit: (ref, visitedAt) => {
+    markMobileThreadVisited(ref.environmentId, String(ref.threadId), visitedAt);
+  },
 });
 
 // Past the composer's 180 ms height animation.

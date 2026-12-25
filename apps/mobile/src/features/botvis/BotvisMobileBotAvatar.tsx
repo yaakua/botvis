@@ -24,6 +24,8 @@ import Svg, {
   Stop,
 } from "react-native-svg";
 
+import { useAppActive } from "../../lib/appState";
+
 export type BotMobileShape =
   | "drop"
   | "triangle"
@@ -263,6 +265,7 @@ function useBotCharacterMotion(input: {
 }) {
   const { state, active, seed, pixels } = input;
   const reducedMotion = useReducedMotion();
+  const appActive = useAppActive();
   const isWorking = state === "working";
   const isWaiting = state === "waiting";
   const isAttention = state === "attention";
@@ -285,6 +288,20 @@ function useBotCharacterMotion(input: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives UI-thread Reanimated character state & live conversing motion
   useEffect(() => {
+    if (!appActive) {
+      cancelAnimation(poseY);
+      cancelAnimation(poseX);
+      cancelAnimation(poseRotate);
+      cancelAnimation(poseScaleX);
+      cancelAnimation(poseScaleY);
+      cancelAnimation(gazeX);
+      cancelAnimation(gazeY);
+      cancelAnimation(blinkScaleY);
+      cancelAnimation(typingOpacity);
+      cancelAnimation(propRotate);
+      return;
+    }
+
     const restX = isWaiting ? -6 * scaleFactor : isAttention ? -5 * scaleFactor : 0;
     const restY = isWorking ? -2 * scaleFactor : isAttention ? -1.5 * scaleFactor : 0;
     const restRot = isWorking ? -2 : 0;
@@ -514,6 +531,7 @@ function useBotCharacterMotion(input: {
       cancelAnimation(propRotate);
     };
   }, [
+    appActive,
     blinkScaleY,
     compact,
     gazeX,

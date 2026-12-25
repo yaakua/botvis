@@ -66,8 +66,15 @@ import {
   resolveWorkspaceTabStatusBadge,
   type WorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
+import {
+  DEFAULT_BOT_SIDEBAR_APPEARANCE,
+  mergeBotSidebarAppearancePatch,
+  normalizeBotSidebarAppearance,
+} from "./sidebarAppearance.logic";
 import type {
   BotRosterItem,
+  BotSidebarAppearancePatch,
+  BotSidebarAppearancePreferences,
   BotSidebarLayout,
   BotSidebarPreferences,
   Conversation,
@@ -171,6 +178,42 @@ export function useQuickSettingsDrawerOpen(): boolean {
   );
 }
 
+let recentSessionsHistorySheetOpen = false;
+const recentSessionsHistorySheetListeners = new Set<() => void>();
+
+function notifyRecentSessionsHistorySheetListeners(): void {
+  for (const listener of recentSessionsHistorySheetListeners) {
+    listener();
+  }
+}
+
+export function openRecentSessionsHistorySheet(): void {
+  if (recentSessionsHistorySheetOpen) return;
+  recentSessionsHistorySheetOpen = true;
+  notifyRecentSessionsHistorySheetListeners();
+}
+
+export function closeRecentSessionsHistorySheet(): void {
+  if (!recentSessionsHistorySheetOpen) return;
+  recentSessionsHistorySheetOpen = false;
+  notifyRecentSessionsHistorySheetListeners();
+}
+
+function subscribeRecentSessionsHistorySheet(listener: () => void): () => void {
+  recentSessionsHistorySheetListeners.add(listener);
+  return () => {
+    recentSessionsHistorySheetListeners.delete(listener);
+  };
+}
+
+export function useRecentSessionsHistorySheetOpen(): boolean {
+  return useSyncExternalStore(
+    subscribeRecentSessionsHistorySheet,
+    () => recentSessionsHistorySheetOpen,
+    () => recentSessionsHistorySheetOpen,
+  );
+}
+
 let selectedBotvisEnvironmentId: EnvironmentId | null = null;
 const selectedEnvListeners = new Set<() => void>();
 
@@ -204,6 +247,8 @@ const localReadStateByEnv = new Map<
 >();
 const runReadsByEnv = new Map<EnvironmentId, Readonly<Record<string, TaskRunLocalReadOverride>>>();
 const emptyRunReads: Readonly<Record<string, TaskRunLocalReadOverride>> = {};
+const threadVisitsByEnv = new Map<EnvironmentId, Readonly<Record<string, string>>>();
+const emptyThreadVisits: Readonly<Record<string, string>> = {};
 const localReadListeners = new Set<() => void>();
 
 function notifyLocalReadListeners(): void {
@@ -220,6 +265,65 @@ function subscribeLocalReadState(listener: () => void): () => void {
 }
 
 const MAX_STORED_MOBILE_RUN_READS = 1000;
+const MAX_STORED_MOBILE_THREAD_VISITS = 1000;
+
+function trimMobileThreadVisits(state: Record<string, string>): Readonly<Record<string, string>> {
+  const entries = Object.entries(state);
+  if (entries.length <= MAX_STORED_MOBILE_THREAD_VISITS) {
+    return state;
+  }
+  return Object.fromEntries(entries.slice(-MAX_STORED_MOBILE_THREAD_VISITS));
+}
+
+export function getMobileThreadLastVisitedAtById(
+  environmentId: EnvironmentId | null,
+): Readonly<Record<string, string>> {
+  return environmentId
+    ? (threadVisitsByEnv.get(environmentId) ?? emptyThreadVisits)
+    : emptyThreadVisits;
+}
+
+export function useMobileThreadLastVisitedAtById(
+  environmentId: EnvironmentId | null,
+): Readonly<Record<string, string>> {
+  const getSnapshot = useCallback(
+    () => getMobileThreadLastVisitedAtById(environmentId),
+    [environmentId],
+  );
+  return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+}
+
+export function markMobileThreadVisited(
+  environmentId: EnvironmentId,
+  threadId: string,
+  visitedAt?: string | null,
+): string {
+  const effectiveVisitedAt = resolveMarkReadTimestamp(visitedAt);
+  const visitedMs = Date.parse(effectiveVisitedAt);
+  const key = `${environmentId}:${threadId}`;
+  const current = threadVisitsByEnv.get(environmentId) ?? emptyThreadVisits;
+  const existing = current[key];
+  const existingMs = existing ? Date.parse(existing) : Number.NaN;
+  if (Number.isFinite(existingMs) && Number.isFinite(visitedMs) && existingMs >= visitedMs) {
+    return existing!;
+  }
+  const next: Record<string, string> = { ...current };
+  delete next[key];
+  next[key] = effectiveVisitedAt;
+  threadVisitsByEnv.set(environmentId, trimMobileThreadVisits(next));
+  notifyLocalReadListeners();
+  return effectiveVisitedAt;
+}
+
+export function clearMobileThreadVisited(environmentId: EnvironmentId, threadId: string): void {
+  const key = `${environmentId}:${threadId}`;
+  const current = threadVisitsByEnv.get(environmentId);
+  if (!current || !(key in current)) return;
+  const next = { ...current };
+  delete next[key];
+  threadVisitsByEnv.set(environmentId, next);
+  notifyLocalReadListeners();
+}
 
 function trimMobileRunReads(
   state: Record<string, TaskRunLocalReadOverride>,
@@ -405,7 +509,8 @@ function applyServerSidebarPreferences(
     existing &&
     existing.updatedAt === normalized.updatedAt &&
     JSON.stringify(existing.pinnedBotIds) === JSON.stringify(normalized.pinnedBotIds) &&
-    JSON.stringify(existing.layout) === JSON.stringify(normalized.layout)
+    JSON.stringify(existing.layout) === JSON.stringify(normalized.layout) &&
+    JSON.stringify(existing.appearance ?? null) === JSON.stringify(normalized.appearance ?? null)
   ) {
     return;
   }
@@ -418,13 +523,19 @@ export function updateBotvisMobileSidebarPreferences(
   updater: (prev: BotSidebarPreferences) => {
     readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
     readonly layout?: BotSidebarLayout | undefined;
+    readonly appearance?: BotSidebarAppearancePatch | undefined;
   },
 ): BotSidebarPreferences {
   const current = sidebarPreferencesByEnv.get(environmentId) ?? DEFAULT_BOT_SIDEBAR_PREFERENCES;
   const patch = updater(current);
+  const nextAppearance =
+    patch.appearance !== undefined
+      ? mergeBotSidebarAppearancePatch(current.appearance, patch.appearance)
+      : (current.appearance ?? null);
   const next = normalizeBotSidebarPreferences({
     pinnedBotIds: patch.pinnedBotIds ?? current.pinnedBotIds,
     layout: patch.layout ?? current.layout,
+    appearance: nextAppearance,
     updatedAt: new Date().toISOString(),
   });
   const nextRev = (sidebarPreferencesRevByEnv.get(environmentId) ?? 0) + 1;
@@ -436,6 +547,9 @@ export function updateBotvisMobileSidebarPreferences(
     .updateBotSidebarPreferences(environmentId, {
       ...(patch.pinnedBotIds !== undefined ? { pinnedBotIds: next.pinnedBotIds } : {}),
       ...(patch.layout !== undefined ? { layout: next.layout } : {}),
+      ...(patch.appearance !== undefined && next.appearance !== null
+        ? { appearance: next.appearance }
+        : {}),
     })
     .then((saved) => {
       applyServerSidebarPreferences(environmentId, saved, nextRev);
@@ -456,6 +570,21 @@ export function useBotvisMobileSidebarPreferences(
     [environmentId],
   );
   return useSyncExternalStore(subscribeSidebarPreferences, getSnapshot, getSnapshot);
+}
+
+export function useBotvisMobileAppearance(
+  environmentId?: EnvironmentId | null,
+): BotSidebarAppearancePreferences {
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  const targetEnvId = environmentId === undefined ? primaryEnv.environmentId : environmentId;
+  const prefs = useBotvisMobileSidebarPreferences(targetEnvId);
+  return useMemo(
+    () =>
+      prefs.appearance
+        ? normalizeBotSidebarAppearance(prefs.appearance)
+        : DEFAULT_BOT_SIDEBAR_APPEARANCE,
+    [prefs.appearance],
+  );
 }
 
 export interface BotvisHeaderSummary {
@@ -1863,6 +1992,7 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
   const getRunReads = () =>
     environmentId ? (runReadsByEnv.get(environmentId) ?? emptyRunReads) : emptyRunReads;
   const localRunReadState = useSyncExternalStore(subscribeLocalReadState, getRunReads, getRunReads);
+  const threadLastVisitedAtById = useMobileThreadLastVisitedAtById(environmentId);
   const hostTasks = useEnvironmentQuery(
     environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
   ).data?.tasks;
@@ -1888,8 +2018,14 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
     [bots, conversations, threads, localReadState, silentConversationIds],
   );
   const projectCounts = useMemo(
-    () => countProjectBadges({ projects, threads, nowMs: Date.parse(now) }),
-    [projects, threads, now],
+    () =>
+      countProjectBadges({
+        projects,
+        threads,
+        threadLastVisitedAtById,
+        nowMs: Date.parse(now),
+      }),
+    [projects, threads, threadLastVisitedAtById, now],
   );
   const runs = useMemo(
     () =>
@@ -1917,10 +2053,10 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
       bots: resolveWorkspaceTabStatusBadge(botCounts),
       threads: resolveWorkspaceTabStatusBadge(projectCounts),
       schedules: resolveWorkspaceTabStatusBadge(
-        countTaskRunBadgeCounts(runs, { localRunReadState }),
+        countTaskRunBadgeCounts(runs, { localRunReadState, threadLastVisitedAtById }),
       ),
     }),
-    [botCounts, projectCounts, runs, localRunReadState],
+    [botCounts, projectCounts, runs, localRunReadState, threadLastVisitedAtById],
   );
 }
 
@@ -2386,6 +2522,11 @@ export interface OpenExistingConversationResult {
   readonly threadId: ThreadId;
 }
 
+export interface OpenExistingConversationOptions {
+  readonly skipBotWideRead?: boolean | undefined;
+  readonly readAt?: string | null | undefined;
+}
+
 export interface OpenBotConversationController {
   readonly openingBotId: string | null;
   readonly openLatestOrCreateBotConversation: (
@@ -2398,6 +2539,7 @@ export interface OpenBotConversationController {
   ) => Promise<OpenBotConversationResult | null>;
   readonly openExistingConversation: (
     conversation: Conversation,
+    opts?: OpenExistingConversationOptions,
   ) => Promise<OpenExistingConversationResult | null>;
 }
 
@@ -2487,6 +2629,7 @@ async function performStartNewBotConversation(
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
+  markMobileThreadVisited(environmentId, String(threadId), readAt);
   void botvisMobileApi
     .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
     .catch(() => undefined);
@@ -2580,6 +2723,7 @@ async function performOpenLatestOrCreateBotConversation(
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
+  markMobileThreadVisited(environmentId, String(threadId), readAt);
   void botvisMobileApi
     .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
     .catch(() => undefined);
@@ -2599,6 +2743,7 @@ async function performOpenExistingConversation(
   environmentId: EnvironmentId,
   conversation: Conversation,
   threads: ReadonlyArray<EnvironmentThreadShell>,
+  opts?: OpenExistingConversationOptions,
 ): Promise<OpenExistingConversationResult> {
   const cachedThread = findCachedHostThreadForConversation({
     environmentId,
@@ -2612,8 +2757,19 @@ async function performOpenExistingConversation(
           (await botvisMobileApi.ensureConversationThread(environmentId, conversation.id)).threadId,
         );
   startOpeningEnvironmentThread(environmentId, threadId);
-  if (conversation.botId) {
-    const readAt = markBotvisMobileBotReadOptimistic(environmentId, conversation.botId);
+  const effectiveReadAt = resolveMarkReadTimestamp(
+    opts?.readAt ??
+      cachedThread?.latestRun?.completedAt ??
+      conversation.lastMessageAt ??
+      conversation.updatedAt,
+  );
+  markMobileThreadVisited(environmentId, String(threadId), effectiveReadAt);
+  if (conversation.botId && !opts?.skipBotWideRead) {
+    const readAt = markBotvisMobileBotReadOptimistic(
+      environmentId,
+      conversation.botId,
+      effectiveReadAt,
+    );
     void botvisMobileApi
       .markBotRead(environmentId, conversation.botId, { readAt, conversationId: conversation.id })
       .catch(() => undefined);
@@ -2632,8 +2788,11 @@ function seedInitialDraftPrompt(
   setComposerDraftText(scopedThreadKey(environmentId, threadId), initialPrompt);
 }
 
-export function useOpenBotConversation(): OpenBotConversationController {
-  const { environmentId } = usePrimaryBotvisEnvironment();
+export function useOpenBotConversation(
+  targetEnvironmentId?: EnvironmentId | null,
+): OpenBotConversationController {
+  const { environmentId: primaryEnvironmentId } = usePrimaryBotvisEnvironment();
+  const environmentId = targetEnvironmentId ?? primaryEnvironmentId;
   const locale = useBotvisMobileLocale();
   const localeRef = useRef<BotvisMobileLocale>("en");
   const [openingBotId, setOpeningBotId] = useState<string | null>(null);
@@ -2705,7 +2864,10 @@ export function useOpenBotConversation(): OpenBotConversationController {
   );
 
   const openExistingConversation = useCallback(
-    async (conversation: Conversation): Promise<OpenExistingConversationResult | null> => {
+    async (
+      conversation: Conversation,
+      opts?: OpenExistingConversationOptions,
+    ): Promise<OpenExistingConversationResult | null> => {
       if (environmentId === null) {
         return null;
       }
@@ -2719,11 +2881,13 @@ export function useOpenBotConversation(): OpenBotConversationController {
       if (cachedThread === null) {
         setOpeningBotId(busyKey);
       }
-      return performOpenExistingConversation(environmentId, conversation, threads).finally(() => {
-        if (cachedThread === null) {
-          setOpeningBotId((current) => (current === busyKey ? null : current));
-        }
-      });
+      return performOpenExistingConversation(environmentId, conversation, threads, opts).finally(
+        () => {
+          if (cachedThread === null) {
+            setOpeningBotId((current) => (current === busyKey ? null : current));
+          }
+        },
+      );
     },
     [environmentId],
   );

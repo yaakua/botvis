@@ -679,6 +679,56 @@ export function HomeScreen(props: HomeScreenProps) {
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
+  const scopedThreadsForSummary = useMemo(() => {
+    const projectRefKeys =
+      v2ScopedProjectGroup === null
+        ? null
+        : new Set(
+            v2ScopedProjectGroup.projectRefs.map((ref) =>
+              scopedProjectKey(ref.environmentId, ref.projectId),
+            ),
+          );
+    return props.threads.filter((thread) => {
+      if (thread.archivedAt !== null) return false;
+      if (
+        props.selectedEnvironmentId !== null &&
+        thread.environmentId !== props.selectedEnvironmentId
+      ) {
+        return false;
+      }
+      if (
+        projectRefKeys !== null &&
+        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [props.selectedEnvironmentId, props.threads, v2ScopedProjectGroup]);
+  const sessionStatusSummary = useMemo(
+    () => summarizeSessionStatusCounts(scopedThreadsForSummary, { now }),
+    [scopedThreadsForSummary, now],
+  );
+  const projectFilterOptions = useMemo(() => {
+    const scratchRootsByEnv = new Map<string, string | undefined>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
+    }
+    const sortedScopes = pickableProjectGroups(
+      sortHomeProjectScopes({
+        scopes: projectScopes,
+        threads: props.threads,
+        pendingTasks: [],
+        projectSortOrder: "updated_at",
+      }),
+    );
+    return buildProjectFilterOptions({
+      scopes: sortedScopes,
+      threads: props.threads,
+      scratchRootsByEnv,
+      now,
+    });
+  }, [now, projectScopes, props.threads, serverConfigs]);
 
   if (!hasAnyThreads) {
     return (
@@ -729,37 +779,6 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
-
-  const scopedThreadsForSummary = useMemo(() => {
-    const projectRefKeys =
-      v2ScopedProjectGroup === null
-        ? null
-        : new Set(
-            v2ScopedProjectGroup.projectRefs.map((ref) =>
-              scopedProjectKey(ref.environmentId, ref.projectId),
-            ),
-          );
-    return props.threads.filter((thread) => {
-      if (thread.archivedAt !== null) return false;
-      if (
-        props.selectedEnvironmentId !== null &&
-        thread.environmentId !== props.selectedEnvironmentId
-      ) {
-        return false;
-      }
-      if (
-        projectRefKeys !== null &&
-        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [props.selectedEnvironmentId, props.threads, v2ScopedProjectGroup]);
-  const sessionStatusSummary = useMemo(
-    () => summarizeSessionStatusCounts(scopedThreadsForSummary, { now }),
-    [scopedThreadsForSummary, now],
-  );
   const handleToggleStatusFilter = (target: Exclude<SessionStatusFilter, null>) => {
     void Haptics.selectionAsync().catch(() => {});
     setStatusFilter((current) => toggleSessionStatusFilter(current, target));
@@ -820,26 +839,6 @@ export function HomeScreen(props: HomeScreenProps) {
         ) : null}
       </View>
     ) : null;
-  const projectFilterOptions = useMemo(() => {
-    const scratchRootsByEnv = new Map<string, string | undefined>();
-    for (const [envId, config] of serverConfigs.entries()) {
-      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
-    }
-    const sortedScopes = pickableProjectGroups(
-      sortHomeProjectScopes({
-        scopes: projectScopes,
-        threads: props.threads,
-        pendingTasks: [],
-        projectSortOrder: "updated_at",
-      }),
-    );
-    return buildProjectFilterOptions({
-      scopes: sortedScopes,
-      threads: props.threads,
-      scratchRootsByEnv,
-      now,
-    });
-  }, [now, projectScopes, props.threads, serverConfigs]);
   // Fixed filter & status toolbar pinned below the top header; only the session list below scrolls.
   const fixedFilterHeader = hasFixedFilterBar ? (
     <View

@@ -128,6 +128,7 @@ import {
   BotProfile,
   BotProjectExecutionMode,
   BotProjectScope,
+  BotSidebarAppearancePatch,
   BotSidebarLayout,
   BotSidebarPreferences,
   BotSkill,
@@ -150,7 +151,12 @@ import {
   ExternalDataDirStatus,
   LocalAssetHubStatus,
   McpConnectorItem,
+  McpConnectorSourceActionResult,
+  McpConnectorSourceTarget,
   McpConnectorsInventoryResponse,
+  McpConnectorsOrganizeApplyResult,
+  McpConnectorsOrganizePlan,
+  McpOrganizeOperation,
   UpdateCodexAudioGenSettingsInput,
   UpdateCustomMcpConnectorInput,
   UpdateLocalAssetHubSettingsInput,
@@ -232,7 +238,12 @@ export type {
   BotvisBillingCatalog,
   BotvisCapabilityCatalog,
   BotvisCapabilityConfigMap,
+  McpConnectorSourceActionResult,
+  McpConnectorSourceTarget,
   McpConnectorsInventoryResponse,
+  McpConnectorsOrganizeApplyResult,
+  McpConnectorsOrganizePlan,
+  McpOrganizeOperation,
 } from "@botvis/contracts";
 
 import { BOTVIS_HTTP_BASE_PATH, BOTVIS_HTTP_ROUTES } from "./contracts.ts";
@@ -327,6 +338,7 @@ export interface ResolveMemoryProposalRequest {
   readonly editedSummary?: string | undefined;
   readonly editedSkillName?: string | undefined;
   readonly editedCategory?: BotMemoryCategory | undefined;
+  readonly editedRecallMode?: BotMemoryRecallMode | undefined;
   readonly editedTargetScope?: MemoryProposalTargetScope | undefined;
   readonly editedTargetProjectId?: string | null | undefined;
 }
@@ -1838,12 +1850,14 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
     async updateBotSidebarPreferences(input: {
       readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
       readonly layout?: BotSidebarLayout | undefined;
+      readonly appearance?: BotSidebarAppearancePatch | undefined;
     }): Promise<BotSidebarPreferences> {
       return request<BotSidebarPreferences>(BOTVIS_HTTP_ROUTES.botSidebarPreferences, {
         method: "PUT",
         body: {
           ...(input.pinnedBotIds !== undefined ? { pinnedBotIds: input.pinnedBotIds } : {}),
           ...(input.layout !== undefined ? { layout: input.layout } : {}),
+          ...(input.appearance !== undefined ? { appearance: input.appearance } : {}),
         },
       });
     },
@@ -4639,6 +4653,41 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.mcpConnectorById, { connectorId }),
         {
           method: "DELETE",
+        },
+      );
+    },
+
+    async toggleMcpConnectorSources(
+      sources: ReadonlyArray<McpConnectorSourceTarget>,
+      enabled: boolean,
+    ): Promise<McpConnectorSourceActionResult> {
+      return request<McpConnectorSourceActionResult>(BOTVIS_HTTP_ROUTES.mcpConnectorSourcesToggle, {
+        method: "POST",
+        body: { sources, enabled },
+      });
+    },
+
+    async deleteMcpConnectorSources(
+      sources: ReadonlyArray<McpConnectorSourceTarget>,
+    ): Promise<McpConnectorSourceActionResult> {
+      return request<McpConnectorSourceActionResult>(BOTVIS_HTTP_ROUTES.mcpConnectorSourcesDelete, {
+        method: "POST",
+        body: { sources },
+      });
+    },
+
+    async getMcpConnectorsOrganizePlan(): Promise<McpConnectorsOrganizePlan> {
+      return request<McpConnectorsOrganizePlan>(BOTVIS_HTTP_ROUTES.mcpConnectorsOrganizePlan);
+    },
+
+    async applyMcpConnectorsOrganize(
+      operations: ReadonlyArray<McpOrganizeOperation>,
+    ): Promise<McpConnectorsOrganizeApplyResult> {
+      return request<McpConnectorsOrganizeApplyResult>(
+        BOTVIS_HTTP_ROUTES.mcpConnectorsOrganizeApply,
+        {
+          method: "POST",
+          body: { operations },
         },
       );
     },

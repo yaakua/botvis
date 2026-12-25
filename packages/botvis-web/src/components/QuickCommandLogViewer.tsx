@@ -82,7 +82,7 @@ function getRunStatusBadgeMeta(
   readonly variant: "info" | "success" | "error" | "warning" | "secondary";
 } {
   if (status === "running") {
-    return { label: t("Running", "运行中"), variant: "info" };
+    return { label: t("Running", "处理中"), variant: "info" };
   }
   if (status === "succeeded") {
     return { label: t("Succeeded", "已成功"), variant: "success" };

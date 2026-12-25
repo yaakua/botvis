@@ -120,6 +120,7 @@ export function buildGetTokenCodexInstanceConfig(input: {
       enabled: true,
       setupMode: "existing",
       apiBaseUrl: cleanBaseUrl,
+      customEndpointModelFilter: "non-claude",
       relayProvider: "gettoken",
     },
     environment: [
@@ -149,6 +150,7 @@ export function buildGetTokenClaudeInstanceConfig(input: {
     config: {
       enabled: true,
       apiBaseUrl: cleanBaseUrl,
+      customEndpointModelFilter: "claude-only",
       relayProvider: "gettoken",
     },
     environment: [
@@ -234,6 +236,7 @@ export function inspectGetTokenIntegrationStatus(
 
   if (providerInstances) {
     for (const [instanceId, instance] of Object.entries(providerInstances)) {
+      if (instance.removed || instance.enabled === false) continue;
       const baseUrl =
         instance.config && typeof instance.config === "object"
           ? (instance.config as Record<string, unknown>).apiBaseUrl

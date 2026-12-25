@@ -1637,6 +1637,82 @@ func normalizeBotSidebarLayout(in domain.BotSidebarLayout) domain.BotSidebarLayo
 	}
 }
 
+func defaultBotSidebarAppearance() domain.BotSidebarAppearancePreferences {
+	return domain.BotSidebarAppearancePreferences{
+		BotLayout:             "hybrid",
+		RecentSessionsEnabled: true,
+		HostSwitcherEnabled:   false,
+		ViewSwitcherEnabled:   true,
+		HiddenViewModes:       []string{},
+	}
+}
+
+func normalizeBotSidebarLayoutMode(raw string, fallback string) string {
+	switch strings.TrimSpace(raw) {
+	case "hybrid", "list", "cards":
+		return strings.TrimSpace(raw)
+	default:
+		return fallback
+	}
+}
+
+func normalizeHiddenViewModes(modes []string) []string {
+	out := make([]string, 0, len(modes))
+	seen := make(map[string]struct{}, len(modes))
+	for _, raw := range modes {
+		trimmed := strings.TrimSpace(raw)
+		switch trimmed {
+		case "bots", "projects", "tasks":
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+func normalizeBotSidebarAppearance(in *domain.BotSidebarAppearancePreferences) *domain.BotSidebarAppearancePreferences {
+	if in == nil {
+		return nil
+	}
+	defaults := defaultBotSidebarAppearance()
+	normalized := domain.BotSidebarAppearancePreferences{
+		BotLayout:             normalizeBotSidebarLayoutMode(in.BotLayout, defaults.BotLayout),
+		RecentSessionsEnabled: in.RecentSessionsEnabled,
+		HostSwitcherEnabled:   in.HostSwitcherEnabled,
+		ViewSwitcherEnabled:   in.ViewSwitcherEnabled,
+		HiddenViewModes:       normalizeHiddenViewModes(in.HiddenViewModes),
+	}
+	return &normalized
+}
+
+func applyBotSidebarAppearancePatch(current *domain.BotSidebarAppearancePreferences, patch *domain.BotSidebarAppearancePatch) *domain.BotSidebarAppearancePreferences {
+	if patch == nil {
+		return normalizeBotSidebarAppearance(current)
+	}
+	base := defaultBotSidebarAppearance()
+	if current != nil {
+		base = *normalizeBotSidebarAppearance(current)
+	}
+	if patch.BotLayout != nil {
+		base.BotLayout = normalizeBotSidebarLayoutMode(*patch.BotLayout, base.BotLayout)
+	}
+	if patch.RecentSessionsEnabled != nil {
+		base.RecentSessionsEnabled = *patch.RecentSessionsEnabled
+	}
+	if patch.HostSwitcherEnabled != nil {
+		base.HostSwitcherEnabled = *patch.HostSwitcherEnabled
+	}
+	if patch.ViewSwitcherEnabled != nil {
+		base.ViewSwitcherEnabled = *patch.ViewSwitcherEnabled
+	}
+	if patch.HiddenViewModes != nil {
+		base.HiddenViewModes = normalizeHiddenViewModes(*patch.HiddenViewModes)
+	}
+	return &base
+}
+
 func defaultBotSidebarPreferences() domain.BotSidebarPreferences {
 	return domain.BotSidebarPreferences{
 		PinnedBotIDs: []string{defaultPinnedBotID},
@@ -1645,11 +1721,12 @@ func defaultBotSidebarPreferences() domain.BotSidebarPreferences {
 			BotGroupByID: map[string]string{},
 			BotOrder:     []string{},
 		},
-		UpdatedAt: nil,
+		Appearance: nil,
+		UpdatedAt:  nil,
 	}
 }
 
-// GetBotSidebarPreferences reads the persisted pinned bots & directory layout from app_metadata.
+// GetBotSidebarPreferences reads the persisted pinned bots, directory layout, and UI appearance from app_metadata.
 func (s *Service) GetBotSidebarPreferences(ctx context.Context) (domain.BotSidebarPreferences, error) {
 	raw, found, err := s.st.GetMeta(ctx, botSidebarPreferencesMetaKey)
 	if err != nil {
@@ -1670,11 +1747,12 @@ func (s *Service) GetBotSidebarPreferences(ctx context.Context) (domain.BotSideb
 	return domain.BotSidebarPreferences{
 		PinnedBotIDs: normalizePinnedBotIDs(parsed.PinnedBotIDs),
 		Layout:       normalizeBotSidebarLayout(parsed.Layout),
+		Appearance:   normalizeBotSidebarAppearance(parsed.Appearance),
 		UpdatedAt:    updatedAt,
 	}, nil
 }
 
-// UpdateBotSidebarPreferences persists pinned bots and directory layout in app_metadata.
+// UpdateBotSidebarPreferences persists pinned bots, directory layout, and UI appearance in app_metadata.
 func (s *Service) UpdateBotSidebarPreferences(ctx context.Context, input domain.UpdateBotSidebarPreferencesInput) (domain.BotSidebarPreferences, error) {
 	current, err := s.GetBotSidebarPreferences(ctx)
 	if err != nil {
@@ -1688,10 +1766,12 @@ func (s *Service) UpdateBotSidebarPreferences(ctx context.Context, input domain.
 	if input.Layout != nil {
 		layout = normalizeBotSidebarLayout(*input.Layout)
 	}
+	appearance := applyBotSidebarAppearancePatch(current.Appearance, input.Appearance)
 	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
 	next := domain.BotSidebarPreferences{
 		PinnedBotIDs: pinned,
 		Layout:       layout,
+		Appearance:   appearance,
 		UpdatedAt:    &nowISO,
 	}
 	encoded, err := json.Marshal(next)
@@ -1702,9 +1782,10 @@ func (s *Service) UpdateBotSidebarPreferences(ctx context.Context, input domain.
 		return domain.BotSidebarPreferences{}, err
 	}
 	if ev, evErr := s.st.Events().Append(ctx, "bot", "sidebar-preferences", "bot.sidebar_preferences_updated", map[string]any{
-		"pinnedCount": len(next.PinnedBotIDs),
-		"groupCount":  len(next.Layout.Groups),
-		"updatedAt":   nowISO,
+		"pinnedCount":   len(next.PinnedBotIDs),
+		"groupCount":    len(next.Layout.Groups),
+		"hasAppearance": next.Appearance != nil,
+		"updatedAt":     nowISO,
 	}); evErr == nil {
 		s.st.Events().Publish(ev)
 	}

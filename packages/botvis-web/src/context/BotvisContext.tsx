@@ -193,6 +193,11 @@ export interface BotvisCreditTopupModalOptions {
   readonly reason?: "insufficient_balance" | undefined;
 }
 
+export interface BotvisConnectorsModalOptions {
+  readonly unavailableServerNames?: ReadonlyArray<string> | undefined;
+  readonly initialQuery?: string | undefined;
+}
+
 interface BotvisUiStoreState {
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly sseStatus: BotvisSseStatus;
@@ -220,6 +225,9 @@ interface BotvisUiStoreState {
   readonly creditTopupModalOpen: boolean;
   readonly creditTopupModalOpenCount: number;
   readonly creditTopupModalOptions: BotvisCreditTopupModalOptions | null;
+  readonly connectorsModalOpen: boolean;
+  readonly connectorsModalOpenCount: number;
+  readonly connectorsModalOptions: BotvisConnectorsModalOptions | null;
   readonly accountSummary: BotvisAccountState | null;
   readonly onboardingState: BotvisOnboardingState | null;
   readonly badges: BotvisBadgeCounts;
@@ -339,6 +347,9 @@ let storeState: BotvisUiStoreState = {
   creditTopupModalOpen: false,
   creditTopupModalOpenCount: 0,
   creditTopupModalOptions: null,
+  connectorsModalOpen: false,
+  connectorsModalOpenCount: 0,
+  connectorsModalOptions: null,
   accountSummary: null,
   onboardingState: null,
   badges: {
@@ -724,6 +735,8 @@ const CLOSED_TRANSIENT_OVERLAYS = {
   attentionDrawerOpen: false,
   createBotDialogOpen: false,
   allSessionsDialogOpen: false,
+  connectorsModalOpen: false,
+  connectorsModalOptions: null,
   activeTaskId: null,
   activeScheduleTarget: null,
   handoffTarget: null,
@@ -735,6 +748,7 @@ function hasOpenTransientOverlay(state: BotvisUiStoreState): boolean {
     state.attentionDrawerOpen ||
     state.createBotDialogOpen ||
     state.allSessionsDialogOpen ||
+    state.connectorsModalOpen ||
     state.activeTaskId !== null ||
     state.activeScheduleTarget !== null ||
     state.handoffTarget !== null ||
@@ -1072,6 +1086,35 @@ export function closeBotvisCreditTopupModal() {
   setStoreState((prev) =>
     prev.creditTopupModalOpen || prev.creditTopupModalOptions !== null
       ? { ...prev, creditTopupModalOpen: false, creditTopupModalOptions: null }
+      : prev,
+  );
+}
+
+export function openBotvisConnectorsModal(options?: BotvisConnectorsModalOptions) {
+  const unavailableServerNames = options?.unavailableServerNames
+    ? [...new Set(options.unavailableServerNames.map((name) => name.trim()).filter(Boolean))]
+    : undefined;
+  const normalizedOptions: BotvisConnectorsModalOptions | null =
+    options !== undefined
+      ? {
+          ...(unavailableServerNames && unavailableServerNames.length > 0
+            ? { unavailableServerNames }
+            : {}),
+          ...(options.initialQuery !== undefined ? { initialQuery: options.initialQuery } : {}),
+        }
+      : null;
+  setStoreState((prev) => ({
+    ...prev,
+    connectorsModalOpen: true,
+    connectorsModalOpenCount: prev.connectorsModalOpenCount + 1,
+    connectorsModalOptions: normalizedOptions,
+  }));
+}
+
+export function closeBotvisConnectorsModal() {
+  setStoreState((prev) =>
+    prev.connectorsModalOpen || prev.connectorsModalOptions !== null
+      ? { ...prev, connectorsModalOpen: false, connectorsModalOptions: null }
       : prev,
   );
 }

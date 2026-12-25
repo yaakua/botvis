@@ -12,6 +12,7 @@ import type {
 
 import type { BotRosterItem } from "../api.ts";
 import type { HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
+import type { BotConnectorRailStatusSummary } from "./botConnectorReadiness.logic.ts";
 import type { TaskSessionTarget } from "./BotTaskStatusBar.logic.ts";
 import type { PendingThreadProjectAction } from "./BotvisThreadIntegration.logic.ts";
 import type { SessionBackgroundTaskItem } from "./sessionBackgroundTasks.logic.ts";
@@ -26,6 +27,8 @@ export function makeBotRightPanelThreadKey(
 export interface BotRightPanelBridgeState {
   readonly botId: string;
   readonly bot?: BotRosterItem | null | undefined;
+  readonly connectorStatus?: BotConnectorRailStatusSummary | undefined;
+  readonly onOpenChangedFiles?: (() => void) | undefined;
   readonly onConnectorsChanged?: (() => void | Promise<void>) | undefined;
   readonly botTasks: ReadonlyArray<InboxTask>;
   readonly botSchedules: ReadonlyArray<Schedule>;

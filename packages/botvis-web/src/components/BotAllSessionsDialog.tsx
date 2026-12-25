@@ -37,6 +37,11 @@ import {
 } from "./BotAllSessionsDialog.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import {
+  BreathingStatusDot,
+  SIDEBAR_STATUS_DOT_CLASS,
+  SidebarStatusPill,
+} from "./StatusBadges.tsx";
+import {
   type BotSidebarStatusKind,
   formatSidebarPreviewText,
   resolveBotCharacterState,
@@ -79,10 +84,10 @@ function formatCreatedTimestamp(iso: string | null | undefined, locale: "en" | "
 }
 
 export const sessionStatusColors = {
-  attention: "text-[var(--botvis-signal,#e54826)]",
+  attention: "text-amber-700 dark:text-amber-300",
   unread: "text-emerald-700 dark:text-emerald-400",
-  running: "text-blue-600 dark:text-blue-400",
-  waiting: "text-amber-700 dark:text-amber-400",
+  running: "text-sky-700 dark:text-sky-300",
+  waiting: "text-muted-foreground",
   idle: "text-muted-foreground",
 } satisfies Record<BotSidebarStatusKind, string>;
 
@@ -91,23 +96,25 @@ export function SessionStatusLabel({ item }: { readonly item: AllBotSessionItem 
   const labels = {
     attention: t("Needs action", "待处理"),
     unread: t("Unread", "未读"),
-    running: t("Running", "运行中"),
+    running: t("Running", "处理中"),
     waiting: t("Waiting", "等待中"),
     idle: t("Read", "已读"),
   };
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium ${sessionStatusColors[item.status]}`}
-    >
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {item.needsConfirmation ? t("To confirm", "待确认") : labels[item.status]}
-    </span>
-  );
+  const effectiveKind: BotSidebarStatusKind = item.needsConfirmation ? "attention" : item.status;
+  const label = item.needsConfirmation ? t("To confirm", "待确认") : labels[item.status];
+  return <SidebarStatusPill kind={effectiveKind} label={label} />;
 }
 
-export function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem }) {
+export function SessionOwnerAvatar({
+  item,
+  showStatusDot = false,
+}: {
+  readonly item: AllBotSessionItem;
+  readonly showStatusDot?: boolean | undefined;
+}) {
+  const effectiveStatus: BotSidebarStatusKind = item.needsConfirmation ? "attention" : item.status;
   return (
-    <div className="mt-0.5 shrink-0">
+    <div className="relative mt-0.5 shrink-0">
       {item.bot ? (
         <BotvisBotAvatar
           avatar={item.bot.avatar}
@@ -129,6 +136,18 @@ export function SessionOwnerAvatar({ item }: { readonly item: AllBotSessionItem 
           <FolderGit2Icon className="size-4" />
         </div>
       )}
+      {showStatusDot && effectiveStatus === "running" ? (
+        <BreathingStatusDot
+          className="absolute -top-0.5 -right-0.5 size-2"
+          dotClassName="bg-sky-500 ring-2 ring-sidebar"
+          haloClassName="bg-sky-500/45"
+        />
+      ) : showStatusDot && effectiveStatus !== "idle" ? (
+        <span
+          aria-hidden="true"
+          className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-sidebar ${SIDEBAR_STATUS_DOT_CLASS[effectiveStatus]}`}
+        />
+      ) : null}
     </div>
   );
 }
@@ -190,11 +209,10 @@ function SessionRow({
               : "border-border/60 bg-card/40 hover:border-border hover:bg-accent/40"
       }`}
     >
-      <SessionOwnerAvatar item={item} />
+      <SessionOwnerAvatar item={item} showStatusDot />
 
       <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex items-center gap-2">
-          <SessionStatusLabel item={item} />
+        <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="max-w-[55%] truncate text-sm font-semibold text-foreground">
               {item.ownerName}
@@ -224,6 +242,7 @@ function SessionRow({
               </span>
             ) : null}
           </div>
+          <SessionStatusLabel item={item} />
         </div>
 
         <p

@@ -801,3 +801,48 @@ describe("buildBotRoster", () => {
     expect(bot?.pendingConfirmations).toBe(1);
   });
 });
+
+describe("botSidebarPreferences appearance sync", () => {
+  it("persists, merges partial patches, and normalizes appearance preferences", () => {
+    const { cp } = createTestStore();
+    const initial = cp.getBotSidebarPreferences();
+    expect(initial.appearance).toBeNull();
+
+    const first = cp.updateBotSidebarPreferences({
+      appearance: {
+        botLayout: "cards",
+        recentSessionsEnabled: false,
+        hiddenViewModes: ["tasks", "tasks", "bogus" as never],
+      },
+    });
+    expect(first.appearance).toEqual({
+      botLayout: "cards",
+      recentSessionsEnabled: false,
+      hostSwitcherEnabled: false,
+      viewSwitcherEnabled: true,
+      hiddenViewModes: ["tasks"],
+    });
+
+    // Updating pinned bots alone preserves existing appearance.
+    const afterPin = cp.updateBotSidebarPreferences({
+      pinnedBotIds: ["bot-default", "bot-ops"],
+    });
+    expect(afterPin.appearance).toEqual(first.appearance);
+
+    // Partial appearance patch merges onto stored appearance.
+    const second = cp.updateBotSidebarPreferences({
+      appearance: {
+        hostSwitcherEnabled: true,
+        viewSwitcherEnabled: false,
+      },
+    });
+    expect(second.appearance).toEqual({
+      botLayout: "cards",
+      recentSessionsEnabled: false,
+      hostSwitcherEnabled: true,
+      viewSwitcherEnabled: false,
+      hiddenViewModes: ["tasks"],
+    });
+    expect(cp.getBotSidebarPreferences().appearance).toEqual(second.appearance);
+  });
+});

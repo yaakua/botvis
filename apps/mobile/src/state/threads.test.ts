@@ -12,9 +12,10 @@ import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
-import { startOpeningEnvironmentThread } from "./threads";
+import { cancelOpeningEnvironmentThread, startOpeningEnvironmentThread } from "./threads";
 
 const loads = vi.hoisted(() => [] as string[]);
+const unloads = vi.hoisted(() => [] as string[]);
 
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../connection/catalog", () => ({ environmentCatalog: {} }));
@@ -22,10 +23,13 @@ vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("@t3tools/client-runtime/state/threads", async (importOriginal) => {
   const { Atom } = await import("effect/reactivity");
   const stateAtom = Atom.family((key: string) =>
-    Atom.make(() => {
+    Atom.make((get) => {
       loads.push(key);
+      get.addFinalizer(() => {
+        unloads.push(key);
+      });
       return null;
-    }),
+    }).pipe(Atom.setIdleTTL(0)),
   );
   return {
     ...(await importOriginal<object>()),
@@ -70,6 +74,7 @@ describe("startOpeningEnvironmentThread", () => {
     vi.runAllTimers();
     vi.useRealTimers();
     loads.length = 0;
+    unloads.length = 0;
     appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
     appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
   });
@@ -97,14 +102,27 @@ describe("startOpeningEnvironmentThread", () => {
     expect(loads).toEqual([]);
   });
 
-  it("loads threads without a pending creation", () => {
+  it("loads threads without a pending creation and releases prior holds when switching or cancelling", () => {
     const { creation: _creation, ...followUp } = creation;
     const otherThreadId = ThreadId.make("thread-2");
     appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
       [threadKey]: [followUp],
     });
     startOpeningEnvironmentThread(environmentId, threadId);
+    expect(loads).toEqual([threadKey]);
+    expect(unloads).toEqual([]);
+
     startOpeningEnvironmentThread(environmentId, otherThreadId);
+    vi.advanceTimersByTime(0);
     expect(loads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+    expect(unloads).toEqual([threadKey]);
+
+    cancelOpeningEnvironmentThread({ environmentId, threadId });
+    vi.advanceTimersByTime(0);
+    expect(unloads).toEqual([threadKey]);
+
+    cancelOpeningEnvironmentThread({ environmentId, threadId: otherThreadId });
+    vi.advanceTimersByTime(0);
+    expect(unloads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
   });
 });

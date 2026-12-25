@@ -2,7 +2,10 @@ import type {
   BotProfile,
   ChatGptDotBindingWithRuntime,
   ChatGptDotConnectionStatus,
+  ChatGptDotDeliveryMode,
   ChatGptDotMessage,
+  ChatGptDotTransport,
+  UpdateChatGptDotBindingInput,
 } from "@botvis/contracts";
 import type { MessageId } from "@t3tools/contracts";
 import type { TimelineEntry } from "~/session-logic";
@@ -188,4 +191,30 @@ export function findMatchingDotBindingForCodex(
         b.expectedEmail?.toLowerCase() === normalized,
     ) ?? null
   );
+}
+
+export function getChatGptDotBindingSyncPatch(
+  binding: Pick<ChatGptDotBindingWithRuntime, "displayName" | "transport" | "deliveryMode">,
+  draft: {
+    readonly displayName: string;
+    readonly transport: ChatGptDotTransport;
+    readonly deliveryMode: ChatGptDotDeliveryMode;
+  },
+): UpdateChatGptDotBindingInput | null {
+  const nextDisplayName = draft.displayName.trim() || binding.displayName;
+  const patch: {
+    displayName?: string;
+    transport?: ChatGptDotTransport;
+    deliveryMode?: ChatGptDotDeliveryMode;
+  } = {};
+  if (nextDisplayName !== binding.displayName) {
+    patch.displayName = nextDisplayName;
+  }
+  if (draft.transport !== binding.transport) {
+    patch.transport = draft.transport;
+  }
+  if (draft.deliveryMode !== binding.deliveryMode) {
+    patch.deliveryMode = draft.deliveryMode;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
 }

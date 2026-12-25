@@ -1,5 +1,6 @@
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
+import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   PROVIDER_DISPLAY_NAMES,
   ProviderInstanceId,
@@ -8,8 +9,12 @@ import {
   type ModelSelection,
   type ProviderOptionDescriptor,
   type ServerConfig,
+  type ServerProvider,
 } from "@t3tools/contracts";
-import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
+import {
+  isAutoSwitchableDriver,
+  isAutoSwitchableProviderInstance,
+} from "@t3tools/shared/providerAccountSwitch";
 import {
   summarizeMobileAccountQuota,
   type AccountQuotaDisplay,
@@ -495,4 +500,61 @@ export function providerSectionIsCollapsed(input: {
     return false;
   }
   return input.defaultExpanded ? input.hasExpansionOverride : !input.hasExpansionOverride;
+}
+
+export interface MobileComposerAccountDisplay {
+  readonly mode: "auto" | "manual";
+  readonly accountLabel: string;
+}
+
+/**
+ * Resolves the inline account pill for the mobile chat composer.
+ * Returns null for single-account providers or isolated relay/custom endpoints.
+ */
+export function resolveMobileComposerAccountDisplay(input: {
+  readonly provider: ServerProvider | null | undefined;
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
+  readonly settings: ServerConfig["settings"] | undefined;
+}): MobileComposerAccountDisplay | null {
+  const { provider, providers, settings } = input;
+  if (!provider || !providers || !isAutoSwitchableProviderInstance(provider, settings)) {
+    return null;
+  }
+
+  let groupCount = 0;
+  for (const candidate of providers) {
+    if (!candidate.enabled) continue;
+    if (candidate.driver !== provider.driver) continue;
+    if (!isAutoSwitchableProviderInstance(candidate, settings)) continue;
+    groupCount += 1;
+    if (groupCount > 1) break;
+  }
+  if (groupCount <= 1) return null;
+
+  const groupLabel =
+    isProviderDriverKind(provider.driver) &&
+    provider.driver !== "acpRegistry" &&
+    provider.driver !== "openaiCompatible"
+      ? (PROVIDER_DISPLAY_NAMES[provider.driver] ?? String(provider.driver))
+      : String(provider.driver);
+
+  const resolvedName = resolveProviderInstanceDisplayName(provider);
+  const email = provider.auth.email?.trim();
+  const isAutoNumberedName =
+    groupLabel.length > 0 &&
+    new RegExp(`^${escapeRegExp(groupLabel)}\\s*\\d+$`, "i").test(resolvedName.trim());
+  const accountLabel =
+    isAutoNumberedName && email
+      ? email
+      : formatAccountShortLabel({
+          displayName: resolvedName,
+          email,
+          groupLabel,
+          providerKey: String(provider.instanceId),
+        });
+
+  return {
+    mode: settings?.autoSwitchProviderAccounts === true ? "auto" : "manual",
+    accountLabel,
+  };
 }

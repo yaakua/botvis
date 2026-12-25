@@ -674,9 +674,29 @@ export interface BotSidebarLayout {
   readonly botOrder: ReadonlyArray<string>;
 }
 
+export type BotSidebarBotLayoutMode = "hybrid" | "list" | "cards";
+export type BotSidebarViewTab = "bots" | "projects" | "tasks";
+
+export interface BotSidebarAppearancePreferences {
+  readonly botLayout: BotSidebarBotLayoutMode;
+  readonly recentSessionsEnabled: boolean;
+  readonly hostSwitcherEnabled: boolean;
+  readonly viewSwitcherEnabled: boolean;
+  readonly hiddenViewModes: ReadonlyArray<BotSidebarViewTab>;
+}
+
+export interface BotSidebarAppearancePatch {
+  readonly botLayout?: BotSidebarBotLayoutMode | undefined;
+  readonly recentSessionsEnabled?: boolean | undefined;
+  readonly hostSwitcherEnabled?: boolean | undefined;
+  readonly viewSwitcherEnabled?: boolean | undefined;
+  readonly hiddenViewModes?: ReadonlyArray<BotSidebarViewTab> | undefined;
+}
+
 export interface BotSidebarPreferences {
   readonly pinnedBotIds: ReadonlyArray<string>;
   readonly layout: BotSidebarLayout;
+  readonly appearance?: BotSidebarAppearancePreferences | null | undefined;
   readonly updatedAt: string | null;
 }
 
@@ -1306,6 +1326,22 @@ export type MemoryProposalTargetScope = "global" | "bot" | "project" | "conversa
 
 export type MemoryProposalStatus = "pending" | "accepted" | "rejected" | "edited";
 
+export type MemoryOptimizationSuggestionKind = "downgrade_recall" | "narrow_rule" | "forget";
+
+export interface MemoryProposalDiagnostic {
+  kind: "session_anomaly";
+  threadId: string;
+  runId: string;
+  durationMs: number;
+  toolCallCount: number;
+  firstAssistantTextDelayMs?: number | null | undefined;
+  heavyActivities: ReadonlyArray<string>;
+  signals: ReadonlyArray<string>;
+  originalContent: string;
+  originalRecallMode: Exclude<BotMemoryRecallMode, "auto">;
+  suggestionKind: MemoryOptimizationSuggestionKind;
+}
+
 export interface MemoryProposal {
   sourceRef?: string | null | undefined;
   linkedEntityIds?: string[] | undefined;
@@ -1321,6 +1357,8 @@ export interface MemoryProposal {
   proposedContent: string;
   proposedSummary?: string | null | undefined;
   proposedSkillName?: string | null | undefined;
+  proposedRecallMode?: BotMemoryRecallMode | null | undefined;
+  diagnostic?: MemoryProposalDiagnostic | null | undefined;
   category?: BotMemoryCategory | undefined;
   reason: string;
   status: MemoryProposalStatus;
@@ -3035,6 +3073,14 @@ export interface McpConnectorSourceRef {
   configPath: string | null;
   projectPath: string | null;
   enabled: boolean;
+  /** True when the entry is temporarily stashed by Botvis (used for clients without a native disable field, e.g. Claude Code). */
+  stashed?: boolean | undefined;
+  /** Per-source endpoint or command summary for comparing drifted configs across clients. */
+  endpointOrCommand?: string | null | undefined;
+  /** Per-source transport hint. */
+  transport?: McpConnectorTransport | undefined;
+  /** True when Botvis can safely toggle/remove this entry in its config file. */
+  manageable?: boolean | undefined;
 }
 
 export interface CodexAudioGenAccountSummary {
@@ -3109,7 +3155,108 @@ export interface McpConnectorsSummary {
   readyCount: number;
   disabledCount: number;
   scannedSources: number;
+  /** Count of actionable cleanup groups (same-file duplicates, alias duplicates, legacy duplicates, or drifted configs). */
+  duplicateGroupCount?: number | undefined;
   byDomain: Record<McpConnectorDomain, number>;
+}
+
+export interface McpConnectorSourceTarget {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly configPath: string;
+  readonly projectPath: string | null;
+}
+
+export interface McpConnectorSourceActionInput {
+  readonly sources: ReadonlyArray<McpConnectorSourceTarget>;
+  readonly enabled?: boolean | undefined;
+}
+
+export interface McpConnectorSourceActionResult {
+  readonly ok: boolean;
+  readonly modifiedCount: number;
+  readonly skippedCount: number;
+  readonly backupFiles: string[];
+  readonly errors: Array<{ readonly target: string; readonly message: string }>;
+}
+
+export type McpDuplicateGroupKind =
+  | "same_file_alias"
+  | "same_file_endpoint"
+  | "legacy_config_duplicate"
+  | "config_drift"
+  | "cross_client_shared";
+
+export interface McpDuplicateEntry {
+  readonly entryKey: string;
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly clientLabel: string;
+  readonly scope: "user" | "project";
+  readonly configPath: string;
+  readonly projectPath: string | null;
+  readonly transport: McpConnectorTransport;
+  readonly endpointOrCommand: string | null;
+  readonly enabled: boolean;
+  readonly stashed?: boolean | undefined;
+  readonly recommendedKeep?: boolean | undefined;
+  readonly reason?: string | undefined;
+}
+
+export interface McpDuplicateGroup {
+  readonly id: string;
+  readonly kind: McpDuplicateGroupKind;
+  readonly titleEn: string;
+  readonly titleZh: string;
+  readonly summaryEn: string;
+  readonly summaryZh: string;
+  readonly severity: "actionable" | "warning" | "info";
+  readonly entries: McpDuplicateEntry[];
+}
+
+export interface McpConnectorsOrganizePlan {
+  readonly scannedAt: string;
+  readonly actionableCount: number;
+  readonly driftCount: number;
+  readonly sharedCount: number;
+  readonly groups: McpDuplicateGroup[];
+}
+
+export type McpOrganizeOperation =
+  | {
+      readonly op: "disable";
+      readonly serverName: string;
+      readonly client: McpConnectorSourceClient;
+      readonly configPath: string;
+      readonly projectPath: string | null;
+    }
+  | {
+      readonly op: "delete";
+      readonly serverName: string;
+      readonly client: McpConnectorSourceClient;
+      readonly configPath: string;
+      readonly projectPath: string | null;
+    }
+  | {
+      readonly op: "unify_endpoint";
+      readonly serverName: string;
+      readonly sourceClient: McpConnectorSourceClient;
+      readonly sourceConfigPath: string;
+      readonly sourceProjectPath: string | null;
+      readonly targetClient: McpConnectorSourceClient;
+      readonly targetConfigPath: string;
+      readonly targetProjectPath: string | null;
+    };
+
+export interface McpConnectorsOrganizeApplyInput {
+  readonly operations: ReadonlyArray<McpOrganizeOperation>;
+}
+
+export interface McpConnectorsOrganizeApplyResult {
+  readonly ok: boolean;
+  readonly appliedCount: number;
+  readonly backupFiles: string[];
+  readonly errors: Array<{ readonly target: string; readonly message: string }>;
 }
 
 export interface McpConnectorsInventoryResponse {

@@ -12,7 +12,8 @@ import {
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
-import { useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
 import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";
 
@@ -42,12 +43,16 @@ export function WorkspaceSidebarTabs(props: {
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
   const tabBadges = useWorkspaceTabStatusBadges();
+  const syncedAppearance = useBotvisMobileAppearance();
+  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
   const { layout } = useAdaptiveWorkspaceLayout();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const tabs = visibleNavigationTabs(order, hidden)
-    .filter((tab) => tab !== "projects")
-    .slice(0, 3);
+  const tabs = viewPlacement.showBottomBar
+    ? viewPlacement.bottomTabs
+    : visibleNavigationTabs(order, hidden)
+        .filter((tab) => tab !== "projects")
+        .slice(0, 3);
   const tabLabels = {
     bots: formatTabBadgeAccessibilityLabel(m(WORKSPACE_TAB_LABELS.bots), tabBadges.bots, t),
     projects: formatTabBadgeAccessibilityLabel(
@@ -78,6 +83,7 @@ export function WorkspaceSidebarTabs(props: {
   }
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
+  if (!viewPlacement.showBottomBar) return null;
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.join(":");
   return (

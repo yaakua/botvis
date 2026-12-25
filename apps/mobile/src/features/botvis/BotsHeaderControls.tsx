@@ -14,10 +14,12 @@ import {
   setBotvisUnreadFilterOnly,
   setSelectedBotvisEnvironmentId,
   useBotvisHeaderSummary,
+  useBotvisMobileAppearance,
   useBotvisUnreadFilterOnly,
   usePrimaryBotvisEnvironment,
   type BotvisEnvironmentOption,
 } from "./state";
+import { useAfterModalDismiss } from "./useAfterModalDismiss";
 
 const BRAND_MAX_FONT_SCALE = 1.25;
 
@@ -51,108 +53,117 @@ function EnvironmentSwitcherModal(props: {
   readonly onSelect: (env: BotvisEnvironmentOption) => void;
   readonly onManageEnvironments: () => void;
   readonly onClose: () => void;
+  readonly onDismiss?: (() => void) | undefined;
 }) {
   const t = useBotvisMobileText();
   const insets = useSafeAreaInsets();
   const topOffset = insets.top + (Platform.OS === "ios" ? 52 : 56);
 
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <View className="flex-1 bg-black/25">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("Close environment switcher", "关闭设备切换菜单")}
-          className="absolute inset-0"
-          onPress={props.onClose}
-        />
-        <View
-          style={{ marginTop: topOffset, marginLeft: 16, maxWidth: 292 }}
-          className="overflow-hidden rounded-[22px] border border-border bg-card shadow-lg"
-        >
-          <View className="px-4 pt-3 pb-1.5">
-            <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-              {t("Switch Environment", "切换运行设备")}
-            </Text>
-          </View>
-
-          {props.environments.length === 0 ? (
-            <View className="px-4 py-3">
-              <Text textRole="footnote" className="text-foreground-muted">
-                {t("No environments configured yet.", "暂未配置运行环境。")}
+    <Modal
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
+    >
+      {props.visible ? (
+        <View className="flex-1 bg-black/25">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Close environment switcher", "关闭设备切换菜单")}
+            className="absolute inset-0"
+            onPress={props.onClose}
+          />
+          <View
+            style={{ marginTop: topOffset, marginLeft: 16, maxWidth: 292 }}
+            className="overflow-hidden rounded-[22px] border border-border bg-card shadow-lg"
+          >
+            <View className="px-4 pt-3 pb-1.5">
+              <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                {t("Switch Environment", "切换运行设备")}
               </Text>
             </View>
-          ) : (
-            <ScrollView
-              bounces={false}
-              showsVerticalScrollIndicator={false}
-              style={{ maxHeight: 280 }}
-              contentContainerClassName="gap-1 px-2 pb-2"
-            >
-              {props.environments.map((env) => {
-                const isSelected = env.environmentId === props.selectedEnvironmentId;
-                const statusText = connectionStatusLabel(env.connectionState, t);
-                return (
-                  <Pressable
-                    key={env.environmentId}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    onPress={() => props.onSelect(env)}
-                    className={cn(
-                      "flex-row items-center gap-2.5 rounded-2xl px-3 py-2.5 active:opacity-75",
-                      isSelected ? "bg-subtle" : "bg-transparent",
-                    )}
-                  >
-                    <View
-                      className={cn(
-                        "size-2 shrink-0 rounded-full",
-                        connectionDotClassName(env.connectionState),
-                      )}
-                    />
-                    <View className="min-w-0 flex-1 gap-0.5">
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className={cn(
-                          isSelected
-                            ? "font-t3-bold text-foreground"
-                            : "font-t3-medium text-foreground",
-                        )}
-                      >
-                        {env.label}
-                      </Text>
-                      <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                        {statusText}
-                      </Text>
-                    </View>
-                    {isSelected ? (
-                      <SymbolView
-                        name="checkmark"
-                        size={14}
-                        tintColorClassName="accent-primary-text"
-                      />
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          )}
 
-          <View className="border-t border-border-subtle px-2 py-1.5">
-            <Pressable
-              accessibilityRole="button"
-              onPress={props.onManageEnvironments}
-              className="flex-row items-center gap-2 rounded-xl px-3 py-2.5 active:opacity-75"
-            >
-              <View className="size-4.5 items-center justify-center rounded-full border border-foreground-muted">
-                <SymbolView name="plus" size={10} tintColorClassName="accent-icon-muted" />
+            {props.environments.length === 0 ? (
+              <View className="px-4 py-3">
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {t("No environments configured yet.", "暂未配置运行环境。")}
+                </Text>
               </View>
-              <Text textRole="footnote" className="font-t3-medium text-foreground">
-                {t("Manage Environments...", "管理运行环境...")}
-              </Text>
-            </Pressable>
+            ) : (
+              <ScrollView
+                bounces={false}
+                showsVerticalScrollIndicator={false}
+                style={{ maxHeight: 280 }}
+                contentContainerClassName="gap-1 px-2 pb-2"
+              >
+                {props.environments.map((env) => {
+                  const isSelected = env.environmentId === props.selectedEnvironmentId;
+                  const statusText = connectionStatusLabel(env.connectionState, t);
+                  return (
+                    <Pressable
+                      key={env.environmentId}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelected }}
+                      onPress={() => props.onSelect(env)}
+                      className={cn(
+                        "flex-row items-center gap-2.5 rounded-2xl px-3 py-2.5 active:opacity-75",
+                        isSelected ? "bg-subtle" : "bg-transparent",
+                      )}
+                    >
+                      <View
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          connectionDotClassName(env.connectionState),
+                        )}
+                      />
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className={cn(
+                            isSelected
+                              ? "font-t3-bold text-foreground"
+                              : "font-t3-medium text-foreground",
+                          )}
+                        >
+                          {env.label}
+                        </Text>
+                        <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                          {statusText}
+                        </Text>
+                      </View>
+                      {isSelected ? (
+                        <SymbolView
+                          name="checkmark"
+                          size={14}
+                          tintColorClassName="accent-primary-text"
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+
+            <View className="border-t border-border-subtle px-2 py-1.5">
+              <Pressable
+                accessibilityRole="button"
+                onPress={props.onManageEnvironments}
+                className="flex-row items-center gap-2 rounded-xl px-3 py-2.5 active:opacity-75"
+              >
+                <View className="size-4.5 items-center justify-center rounded-full border border-foreground-muted">
+                  <SymbolView name="plus" size={10} tintColorClassName="accent-icon-muted" />
+                </View>
+                <Text textRole="footnote" className="font-t3-medium text-foreground">
+                  {t("Manage Environments...", "管理运行环境...")}
+                </Text>
+              </Pressable>
+            </View>
           </View>
         </View>
-      </View>
+      ) : null}
     </Modal>
   );
 }
@@ -167,9 +178,12 @@ export function BotsHeaderControls(props: {
   const { scale } = useAndroidControlSizing();
   const { width } = useWindowDimensions();
   const primaryEnv = usePrimaryBotvisEnvironment();
+  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
+  const showHostSwitcherPill = syncedAppearance.hostSwitcherEnabled;
   const headerSummary = useBotvisHeaderSummary();
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherDismiss = useAfterModalDismiss();
 
   const deviceLabel =
     primaryEnv.label?.trim() ||
@@ -206,7 +220,7 @@ export function BotsHeaderControls(props: {
 
   const handleManageEnvironments = () => {
     setSwitcherOpen(false);
-    props.onOpenEnvironments();
+    switcherDismiss.schedule(() => props.onOpenEnvironments());
   };
 
   return (
@@ -238,38 +252,40 @@ export function BotsHeaderControls(props: {
         ) : null}
       </Pressable>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t("Current environment: {name}", "当前运行设备：{name}").replace(
-          "{name}",
-          deviceLabel,
-        )}
-        accessibilityHint={t("Switch or manage environments", "切换或管理运行环境")}
-        hitSlop={{ left: 3, right: 3, top: 10, bottom: 10 }}
-        onPress={() => {
-          void Haptics.selectionAsync();
-          setSwitcherOpen(true);
-        }}
-        className={cn(
-          "min-w-0 shrink flex-row items-center gap-1 rounded-full border border-border-subtle px-2 py-1 active:opacity-75",
-          switcherOpen ? "bg-card" : "bg-subtle",
-        )}
-      >
-        <View className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
-        <Text
-          allowFontScaling={false}
-          numberOfLines={1}
-          className="min-w-0 shrink font-t3-medium text-foreground"
-          style={{ fontSize: 12 * scale }}
+      {showHostSwitcherPill ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("Current environment: {name}", "当前运行设备：{name}").replace(
+            "{name}",
+            deviceLabel,
+          )}
+          accessibilityHint={t("Switch or manage environments", "切换或管理运行环境")}
+          hitSlop={{ left: 3, right: 3, top: 10, bottom: 10 }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setSwitcherOpen(true);
+          }}
+          className={cn(
+            "min-w-0 shrink flex-row items-center gap-1 rounded-full border border-border-subtle px-2 py-1 active:opacity-75",
+            switcherOpen ? "bg-card" : "bg-subtle",
+          )}
         >
-          {shortHostLabel ? t("Host", "主机") : deviceLabel}
-        </Text>
-        <SymbolView
-          name={switcherOpen ? "chevron.up" : "chevron.down"}
-          size={Math.round(10 * scale)}
-          tintColorClassName="accent-icon-muted"
-        />
-      </Pressable>
+          <View className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+          <Text
+            allowFontScaling={false}
+            numberOfLines={1}
+            className="min-w-0 shrink font-t3-medium text-foreground"
+            style={{ fontSize: 12 * scale }}
+          >
+            {shortHostLabel ? t("Host", "主机") : deviceLabel}
+          </Text>
+          <SymbolView
+            name={switcherOpen ? "chevron.up" : "chevron.down"}
+            size={Math.round(10 * scale)}
+            tintColorClassName="accent-icon-muted"
+          />
+        </Pressable>
+      ) : null}
 
       {showUnreadPill ? (
         <Pressable
@@ -308,6 +324,7 @@ export function BotsHeaderControls(props: {
         onSelect={handleSelectEnvironment}
         onManageEnvironments={handleManageEnvironments}
         onClose={() => setSwitcherOpen(false)}
+        onDismiss={switcherDismiss.onDismiss}
       />
     </View>
   );

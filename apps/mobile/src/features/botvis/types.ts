@@ -171,9 +171,29 @@ export interface BotSidebarLayout {
   readonly botOrder: ReadonlyArray<string>;
 }
 
+export type BotSidebarBotLayoutMode = "hybrid" | "list" | "cards";
+export type BotSidebarViewTab = "bots" | "projects" | "tasks";
+
+export interface BotSidebarAppearancePreferences {
+  readonly botLayout: BotSidebarBotLayoutMode;
+  readonly recentSessionsEnabled: boolean;
+  readonly hostSwitcherEnabled: boolean;
+  readonly viewSwitcherEnabled: boolean;
+  readonly hiddenViewModes: ReadonlyArray<BotSidebarViewTab>;
+}
+
+export interface BotSidebarAppearancePatch {
+  readonly botLayout?: BotSidebarBotLayoutMode | undefined;
+  readonly recentSessionsEnabled?: boolean | undefined;
+  readonly hostSwitcherEnabled?: boolean | undefined;
+  readonly viewSwitcherEnabled?: boolean | undefined;
+  readonly hiddenViewModes?: ReadonlyArray<BotSidebarViewTab> | undefined;
+}
+
 export interface BotSidebarPreferences {
   readonly pinnedBotIds: ReadonlyArray<string>;
   readonly layout: BotSidebarLayout;
+  readonly appearance?: BotSidebarAppearancePreferences | null | undefined;
   readonly updatedAt: string | null;
 }
 

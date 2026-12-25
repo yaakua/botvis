@@ -11,8 +11,118 @@ import type {
   TaskStatus,
 } from "@botvis/contracts";
 
+import { cn } from "~/lib/utils";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+
 import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import { useBotvisLocale } from "../i18n.ts";
+import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
+
+export function BreathingStatusDot({
+  className = "size-1.5",
+  dotClassName = "bg-sky-500",
+  haloClassName = "bg-sky-500/45",
+  observe = true,
+  label,
+}: {
+  readonly className?: string | undefined;
+  readonly dotClassName?: string | undefined;
+  readonly haloClassName?: string | undefined;
+  /** Set false when an ancestor already registers observeVisibleAnimation + data-visible-animation. */
+  readonly observe?: boolean | undefined;
+  readonly label?: string | null | undefined;
+}) {
+  return (
+    <span
+      ref={observe ? observeVisibleAnimation : undefined}
+      data-visible-animation={observe ? "" : undefined}
+      aria-label={label ?? undefined}
+      aria-hidden={label ? undefined : true}
+      className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
+    >
+      <span
+        aria-hidden="true"
+        data-visible-animation-child=""
+        className={cn(
+          "pointer-events-none absolute inset-0 rounded-full motion-safe:animate-status-breathe-halo",
+          haloClassName,
+        )}
+      />
+      <span
+        aria-hidden="true"
+        data-visible-animation-child=""
+        className={cn(
+          "relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot",
+          dotClassName,
+        )}
+      />
+    </span>
+  );
+}
+
+export const SIDEBAR_STATUS_DOT_CLASS: Readonly<Record<BotSidebarStatusKind, string>> = {
+  running: "bg-sky-500",
+  attention: "bg-amber-500",
+  unread: "bg-emerald-500",
+  waiting: "bg-muted-foreground",
+  idle: "bg-muted-foreground/60",
+};
+
+const SIDEBAR_STATUS_PILL_SURFACE: Readonly<Record<BotSidebarStatusKind, string>> = {
+  running:
+    "bg-sky-500/12 text-sky-700 ring-1 ring-inset ring-sky-500/20 motion-safe:animate-status-breathe dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25",
+  attention:
+    "bg-amber-500/12 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/15 dark:text-amber-300 dark:ring-amber-400/25",
+  unread:
+    "bg-emerald-500/12 text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/15 dark:text-emerald-400 dark:ring-emerald-400/25",
+  waiting: "bg-muted text-muted-foreground ring-1 ring-inset ring-border/60",
+  idle: "bg-muted/70 text-muted-foreground ring-1 ring-inset ring-border/50",
+};
+
+export function SidebarStatusPill({
+  kind,
+  label,
+  className,
+  ariaHidden,
+  statusAttribute,
+}: {
+  readonly kind: BotSidebarStatusKind;
+  readonly label: string;
+  readonly className?: string | undefined;
+  readonly ariaHidden?: boolean | undefined;
+  readonly statusAttribute?: string | undefined;
+}) {
+  const breathing = kind === "running";
+  return (
+    <span
+      ref={breathing ? observeVisibleAnimation : undefined}
+      data-visible-animation={breathing ? "" : undefined}
+      data-botvis-status-pill={kind}
+      data-botvis-recent-sessions-status={statusAttribute}
+      aria-hidden={ariaHidden || undefined}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] leading-none font-medium tabular-nums",
+        SIDEBAR_STATUS_PILL_SURFACE[kind],
+        className,
+      )}
+    >
+      {breathing ? (
+        <BreathingStatusDot
+          observe={false}
+          className="size-1.5"
+          dotClassName="bg-sky-500"
+          haloClassName="bg-sky-500/45"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className={cn("size-1.5 shrink-0 rounded-full", SIDEBAR_STATUS_DOT_CLASS[kind])}
+        />
+      )}
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
 
 export type StatusTone =
   | "signal"
@@ -52,11 +162,23 @@ function TactileStatusBadge({
   readonly tone: StatusTone;
   readonly children: string;
 }) {
+  const breathing = tone === "active";
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium leading-4 ${TONE_SURFACE[tone]}`}
+      ref={breathing ? observeVisibleAnimation : undefined}
+      data-visible-animation={breathing ? "" : undefined}
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium leading-4 ${TONE_SURFACE[tone]} ${
+        breathing ? "motion-safe:animate-status-breathe" : ""
+      }`}
     >
-      {tone !== "role" ? (
+      {tone === "active" ? (
+        <BreathingStatusDot
+          observe={false}
+          className="size-1.5"
+          dotClassName="bg-sky-500"
+          haloClassName="bg-sky-500/45"
+        />
+      ) : tone !== "role" ? (
         <span className={`size-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`} aria-hidden="true" />
       ) : null}
       <span>{children}</span>
@@ -297,7 +419,7 @@ export function ApprovalStatusBadge({ status }: { readonly status: ApprovalDecis
 }
 
 const RUN_STATUS_LABELS: Readonly<Record<string, readonly [string, string]>> = {
-  running: ["running", "运行中"],
+  running: ["running", "处理中"],
   checkpointing: ["checkpointing", "保存检查点"],
   handoff: ["handoff", "交接中"],
   completed: ["completed", "已完成"],
@@ -354,7 +476,7 @@ export function AccountHealthBadge({ health }: { readonly health: AgentAccountHe
 
 const OCCURRENCE_LABELS: Readonly<Record<string, readonly [string, string]>> = {
   completed: ["completed", "已完成"],
-  running: ["running", "运行中"],
+  running: ["running", "处理中"],
   failed: ["failed", "失败"],
   pending: ["pending", "等待中"],
   skipped: ["skipped", "已跳过"],

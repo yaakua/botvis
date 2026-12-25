@@ -85,7 +85,11 @@ export function detectRelayProvider(input: {
 
   const host = parseEndpointHostname(input.endpointUrl);
   if (host) {
-    if (host === "tokenapi.youidian.com" || host === "gateway.botvis.dev") {
+    if (
+      host === "tokenapi.youidian.com" ||
+      host === "gateway.botvis.dev" ||
+      host === "api.botvis.dev"
+    ) {
       return "botvis";
     }
     if (

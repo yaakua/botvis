@@ -35,6 +35,7 @@ export const AgentSessionProjectCandidate = Schema.Struct({
   projectId: Schema.optional(ProjectId),
   sources: Schema.Array(AgentSessionSource),
   threadCount: NonNegativeInt,
+  unimportedRecentThreadCount: Schema.optionalKey(NonNegativeInt),
   lastActiveAt: Schema.NullOr(IsoDateTime),
   alreadyImported: Schema.Boolean,
   git: Schema.optionalKey(Schema.NullOr(AgentSessionProjectGit)),

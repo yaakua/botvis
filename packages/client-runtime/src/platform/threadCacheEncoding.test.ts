@@ -112,14 +112,20 @@ describe("cooperative thread cache encoding", () => {
     }),
   );
 
-  it.effect("round-trips the compact format", () =>
+  it.effect("round-trips the compact and full formats cooperatively across chunks", () =>
     Effect.gen(function* () {
-      const projection = projectionWith(40);
-      const encoded = yield* makeStoredThreadSnapshotEncoder({ format: "compact" })(
-        stored(projection),
-      );
-      const decoded = yield* decodeStoredThreadSnapshot(Option.getOrThrow(encoded));
-      expect(decoded.snapshot.projection).toEqual(projection);
+      const projection = projectionWith(70);
+      for (const format of ["compact", "full"] as const) {
+        const encoded = yield* makeStoredThreadSnapshotEncoder({ format })(stored(projection));
+        let yields = 0;
+        const decoded = yield* decodeStoredThreadSnapshot(Option.getOrThrow(encoded), {
+          yieldToHost: Effect.sync(() => {
+            yields += 1;
+          }),
+        });
+        expect(decoded.snapshot.projection).toEqual(projection);
+        expect(yields).toBeGreaterThan(0);
+      }
     }),
   );
 

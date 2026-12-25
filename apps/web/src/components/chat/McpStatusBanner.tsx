@@ -2,7 +2,7 @@ import type { OrchestrationV2ProviderMcpStatus } from "@t3tools/contracts";
 import type { useGT } from "gt-react";
 import { PlugIcon, UnplugIcon } from "lucide-react";
 
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { mcpStatusNotices } from "./McpStatusBanner.logic";
 
@@ -16,6 +16,7 @@ export function mcpStatusBannerItems(
     readonly turnRunning: boolean;
     readonly reconnecting: boolean;
     readonly onReconnect: () => void;
+    readonly onManageConnectors?: ((failedServerNames: ReadonlyArray<string>) => void) | undefined;
     readonly userNoticeDismissed: (key: string) => boolean;
     readonly onDismissUserNotice: (key: string) => void;
   },
@@ -48,7 +49,8 @@ export function mcpStatusBannerItems(
       ) : null,
     });
   }
-  const userNoticeKey = `mcp-user:${input.threadKey}:${input.status?.failedUserServers.join("\n")}`;
+  const failedUserServers = input.status?.failedUserServers ?? [];
+  const userNoticeKey = `mcp-user:${input.threadKey}:${failedUserServers.join("\n")}`;
   if (notices.userServers !== null && !input.userNoticeDismissed(userNoticeKey)) {
     items.push({
       id: userNoticeKey,
@@ -56,6 +58,15 @@ export function mcpStatusBannerItems(
       icon: <PlugIcon />,
       title: notices.userServers.title,
       description: notices.userServers.description,
+      actions: input.onManageConnectors ? (
+        <InlineButton
+          touchTarget="padded"
+          data-mcp-manage-connectors=""
+          onClick={() => input.onManageConnectors?.(failedUserServers)}
+        >
+          {gt("Manage connectors")}
+        </InlineButton>
+      ) : null,
       dismissLabel: gt("Dismiss MCP server notice"),
       onDismiss: () => input.onDismissUserNotice(userNoticeKey),
     });

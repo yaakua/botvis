@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 import {
+  defaultInstanceIdForDriver,
   GetTokenConnectError,
   GETTOKEN_GATEWAYS,
   getTokenGateway,
@@ -27,20 +28,30 @@ import {
   type ProviderInstanceConfig,
   type ServerSettingsError,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type * as ServerSettingsService from "../serverSettings.ts";
+import { readClaudeSettingsEnv } from "./Drivers/ClaudeSkills.ts";
 import {
   formatRelayBaseModelName,
   isClaudeModelSlug,
   parseGetTokenModelChannelsPayload,
   splitGetTokenModelsForProviders,
 } from "./GetTokenModelCatalog.ts";
+import {
+  isExplicitGetTokenPlatformInstance,
+  parseCodexTomlRouting,
+} from "./GetTokenDeduplication.ts";
 
 const DEFAULT_GETTOKEN_BASE_URL = "https://gettoken.dev";
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -88,10 +99,11 @@ export interface GetTokenChannelStatsCache {
     string,
     { readonly fetchedAtMs: number; readonly data: GetTokenChannelStats }
   >;
+  readonly balanceModels: Map<string, string>;
 }
 
 export function createGetTokenChannelStatsCache(): GetTokenChannelStatsCache {
-  return { entries: new Map() };
+  return { entries: new Map(), balanceModels: new Map() };
 }
 
 const defaultChannelStatsCache = createGetTokenChannelStatsCache();
@@ -168,6 +180,24 @@ function extractApiErrorMessage(payload: unknown): string | undefined {
   return nonEmptyString(payload.message);
 }
 
+function extractApiErrorCode(payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  if (isRecord(payload.error)) {
+    return nonEmptyString(payload.error.code);
+  }
+  return nonEmptyString(payload.code);
+}
+
+function isBalanceModelRequiredResponse(status: number, payload: unknown): boolean {
+  if (status !== 400 && status !== 404) return false;
+  const code = extractApiErrorCode(payload)?.toLowerCase();
+  if (code === "model_not_found") return true;
+  const message = extractApiErrorMessage(payload)?.toLowerCase();
+  return message !== undefined && message.includes("model");
+}
+
+const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
 function unwrapApiData(payload: unknown): Record<string, unknown> | undefined {
   if (!isRecord(payload)) return undefined;
   if (isRecord(payload.data)) return payload.data;
@@ -227,6 +257,42 @@ function parseBalance(payload: unknown): GetTokenBalance | null {
   return { kind, remaining };
 }
 
+const readCodexHomeGetTokenAuth = Effect.fn("GetTokenConnect.readCodexHomeAuth")(function* (
+  codexHome: string,
+  needBaseUrl: boolean,
+  needCredential: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let baseUrl: string | undefined;
+  let credential: string | undefined;
+
+  if (needBaseUrl) {
+    const toml = yield* fs
+      .readFileString(path.join(codexHome, "config.toml"))
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (toml) {
+      baseUrl = parseCodexTomlRouting(toml).baseUrl;
+    }
+  }
+
+  if (needCredential) {
+    const authText = yield* fs
+      .readFileString(path.join(codexHome, "auth.json"))
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (authText) {
+      const parsed = Option.getOrUndefined(decodeUnknownJson(authText));
+      if (isRecord(parsed)) {
+        const apiKey = nonEmptyString(parsed.OPENAI_API_KEY);
+        const tokens = isRecord(parsed.tokens) ? parsed.tokens : undefined;
+        credential = apiKey ?? nonEmptyString(tokens?.access_token);
+      }
+    }
+  }
+
+  return { baseUrl, credential };
+});
+
 const resolveGetTokenInstanceAuth = Effect.fn("GetTokenConnect.resolveInstanceAuth")(function* (
   instanceId: ProviderInstanceId,
   serverSettings: Pick<ImportGetTokenProvidersDeps["serverSettings"], "getSettings">,
@@ -235,20 +301,111 @@ const resolveGetTokenInstanceAuth = Effect.fn("GetTokenConnect.resolveInstanceAu
   ServerSettingsError
 > {
   const instance = (yield* serverSettings.getSettings).providerInstances[instanceId];
-  if (!instance || instance.enabled === false || instance.removed || !isRecord(instance.config)) {
+  if (instance && (instance.enabled === false || instance.removed)) {
     return null;
   }
-  const gateway = getTokenGateway(instance.config.apiBaseUrl);
-  if (!gateway) return null;
-  const variables = instance.environment;
-  const read = (name: string) =>
+
+  const driver =
+    instance?.driver ??
+    (instanceId === defaultInstanceIdForDriver(CLAUDE_DRIVER)
+      ? CLAUDE_DRIVER
+      : instanceId === defaultInstanceIdForDriver(CODEX_DRIVER)
+        ? CODEX_DRIVER
+        : undefined);
+  if (driver !== CODEX_DRIVER && driver !== CLAUDE_DRIVER) {
+    return null;
+  }
+
+  const config = isRecord(instance?.config) ? instance.config : undefined;
+  const variables = instance?.environment;
+  const readInstanceEnv = (name: string) =>
     nonEmptyString(variables?.find((item) => item.name === name)?.value);
-  const credential =
-    instance.driver === CODEX_DRIVER
-      ? read("OPENAI_API_KEY")
-      : instance.driver === CLAUDE_DRIVER
-        ? (read("ANTHROPIC_AUTH_TOKEN") ?? read("ANTHROPIC_API_KEY"))
+
+  const explicitBaseUrl =
+    nonEmptyString(config?.apiBaseUrl) ??
+    readInstanceEnv(driver === CODEX_DRIVER ? "OPENAI_BASE_URL" : "ANTHROPIC_BASE_URL");
+  if (explicitBaseUrl !== undefined && getTokenGateway(explicitBaseUrl) === undefined) {
+    return null;
+  }
+
+  const explicitCredential =
+    driver === CODEX_DRIVER
+      ? readInstanceEnv("OPENAI_API_KEY")
+      : (readInstanceEnv("ANTHROPIC_AUTH_TOKEN") ?? readInstanceEnv("ANTHROPIC_API_KEY"));
+
+  if (explicitBaseUrl !== undefined && explicitCredential !== undefined) {
+    const gateway = getTokenGateway(explicitBaseUrl);
+    return gateway ? { gateway, credential: explicitCredential } : null;
+  }
+
+  const hostEnv = yield* HostProcess.Environment;
+  const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
+
+  if (driver === CLAUDE_DRIVER) {
+    const claudeConfigDir = readInstanceEnv("CLAUDE_CONFIG_DIR");
+    const claudeEnv: NodeJS.ProcessEnv = {
+      ...hostEnv,
+      ...(claudeConfigDir ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
+    };
+    const settingsEnv =
+      Option.isSome(fsOpt) && Option.isSome(pathOpt)
+        ? yield* readClaudeSettingsEnv(
+            { homePath: nonEmptyString(config?.homePath) ?? "" },
+            undefined,
+            claudeEnv,
+          ).pipe(
+            Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+            Effect.provideService(Path.Path, pathOpt.value),
+          )
         : undefined;
+
+    const baseUrl =
+      explicitBaseUrl ??
+      nonEmptyString(settingsEnv?.ANTHROPIC_BASE_URL) ??
+      nonEmptyString(hostEnv.ANTHROPIC_BASE_URL);
+    const gateway = getTokenGateway(baseUrl);
+    if (!gateway) return null;
+
+    const credential =
+      explicitCredential ??
+      nonEmptyString(settingsEnv?.ANTHROPIC_AUTH_TOKEN) ??
+      nonEmptyString(settingsEnv?.ANTHROPIC_API_KEY) ??
+      nonEmptyString(hostEnv.ANTHROPIC_AUTH_TOKEN) ??
+      nonEmptyString(hostEnv.ANTHROPIC_API_KEY);
+    if (!credential) return null;
+    return { gateway, credential };
+  }
+
+  let codexHomeAuth:
+    | { readonly baseUrl?: string | undefined; readonly credential?: string | undefined }
+    | undefined;
+  if (Option.isSome(fsOpt) && Option.isSome(pathOpt)) {
+    const homeDirectory = yield* HostProcess.HomeDirectory;
+    const rawHome =
+      nonEmptyString(config?.shadowHomePath) ??
+      nonEmptyString(config?.homePath) ??
+      readInstanceEnv("CODEX_HOME") ??
+      nonEmptyString(hostEnv.CODEX_HOME) ??
+      pathOpt.value.join(homeDirectory, ".codex");
+    const codexHome = pathOpt.value.resolve(expandHomePath(rawHome, homeDirectory));
+    codexHomeAuth = yield* readCodexHomeGetTokenAuth(
+      codexHome,
+      explicitBaseUrl === undefined,
+      explicitCredential === undefined,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+      Effect.provideService(Path.Path, pathOpt.value),
+    );
+  }
+
+  const baseUrl =
+    explicitBaseUrl ?? codexHomeAuth?.baseUrl ?? nonEmptyString(hostEnv.OPENAI_BASE_URL);
+  const gateway = getTokenGateway(baseUrl);
+  if (!gateway) return null;
+
+  const credential =
+    explicitCredential ?? codexHomeAuth?.credential ?? nonEmptyString(hostEnv.OPENAI_API_KEY);
   if (!credential) return null;
   return { gateway, credential };
 });
@@ -375,8 +532,12 @@ function parseChannelStats(payload: unknown): GetTokenChannelStats | null {
   const items: GetTokenChannelStatsItem[] = [];
   for (const rawItem of data.items) {
     const parsedItem = parseChannelStatsItem(rawItem);
-    if (!parsedItem) return null;
-    items.push(parsedItem);
+    if (parsedItem) {
+      items.push(parsedItem);
+    }
+  }
+  if (data.items.length > 0 && items.length === 0) {
+    return null;
   }
   const maxAgeSeconds = nonNegativeSafeInt(data.max_age_seconds);
   const refreshIntervalSeconds = nonNegativeSafeInt(data.refresh_interval_seconds);
@@ -403,19 +564,82 @@ function channelStatsCacheKey(gateway: GetTokenGateway, credential: string): str
 export const getTokenBalance = Effect.fn("GetTokenConnect.balance")(function* (
   { instanceId }: GetTokenBalanceInput,
   serverSettings: Pick<ImportGetTokenProvidersDeps["serverSettings"], "getSettings">,
+  options?: { readonly cache?: GetTokenChannelStatsCache },
 ) {
   const auth = yield* resolveGetTokenInstanceAuth(instanceId, serverSettings);
   if (!auth) return null;
 
-  const request = HttpClientRequest.get(`${GETTOKEN_GATEWAYS[auth.gateway]}/v1/user/balance`).pipe(
-    HttpClientRequest.bearerToken(auth.credential),
-  );
-  return yield* executeJsonRequest(request, "GetToken balance unavailable").pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.timeout(Duration.seconds(6)),
-    Effect.map(({ status, payload }) => (status === 200 ? parseBalance(payload) : null)),
-    Effect.orElseSucceed(() => null),
-  );
+  const cache = options?.cache ?? defaultChannelStatsCache;
+  const cacheKey = channelStatsCacheKey(auth.gateway, auth.credential);
+  const gatewayBase = GETTOKEN_GATEWAYS[auth.gateway];
+
+  const fetchBalance = (model?: string) => {
+    const url = model
+      ? `${gatewayBase}/v1/user/balance?model=${encodeURIComponent(model)}`
+      : `${gatewayBase}/v1/user/balance`;
+    const request = HttpClientRequest.get(url).pipe(
+      HttpClientRequest.setHeader("accept", "application/json"),
+      HttpClientRequest.bearerToken(auth.credential),
+    );
+    return executeJsonRequest(request, "GetToken balance unavailable").pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout(Duration.seconds(6)),
+      Effect.orElseSucceed(() => null),
+    );
+  };
+
+  const discoverBalanceModel = () => {
+    const request = HttpClientRequest.get(
+      `${gatewayBase}/v1/model-channels?include_stats=false`,
+    ).pipe(
+      HttpClientRequest.setHeader("accept", "application/json"),
+      HttpClientRequest.bearerToken(auth.credential),
+    );
+    return executeJsonRequest(request, "GetToken model channels unavailable").pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.timeout(Duration.seconds(6)),
+      Effect.map(({ status, payload }) => {
+        if (status !== 200) return undefined;
+        const channels = parseGetTokenModelChannelsPayload(payload);
+        if (!channels || channels.length === 0) return undefined;
+        return channels.find((item) => item.isDefaultChannel)?.baseModel ?? channels[0]?.baseModel;
+      }),
+      Effect.orElseSucceed(() => undefined),
+    );
+  };
+
+  const cachedModel = cache.balanceModels.get(cacheKey);
+  const first = yield* fetchBalance(cachedModel);
+  if (!first) return null;
+  if (first.status === 200) {
+    return parseBalance(first.payload);
+  }
+  if (!isBalanceModelRequiredResponse(first.status, first.payload)) {
+    return null;
+  }
+  if (cachedModel) {
+    cache.balanceModels.delete(cacheKey);
+  }
+
+  const statsModel = cache.entries.get(cacheKey)?.data.items[0]?.model;
+  if (statsModel && statsModel !== cachedModel) {
+    const retryFromStats = yield* fetchBalance(statsModel);
+    if (retryFromStats?.status === 200) {
+      cache.balanceModels.set(cacheKey, statsModel);
+      return parseBalance(retryFromStats.payload);
+    }
+  }
+
+  const discoveredModel = yield* discoverBalanceModel();
+  if (!discoveredModel || discoveredModel === statsModel) {
+    return null;
+  }
+  const retryFromCatalog = yield* fetchBalance(discoveredModel);
+  if (retryFromCatalog?.status === 200) {
+    cache.balanceModels.set(cacheKey, discoveredModel);
+    return parseBalance(retryFromCatalog.payload);
+  }
+  return null;
 });
 
 export const getTokenChannelStats = Effect.fn("GetTokenConnect.channelStats")(function* (
@@ -933,23 +1157,67 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
     ...Object.keys(currentSettings.providerInstances ?? {}),
   ]);
 
+  const findExistingGetTokenInstanceWithApiKey = (
+    driver: ProviderDriverKind,
+    apiKey: string,
+  ): ProviderInstanceId | undefined => {
+    const envNames =
+      driver === CODEX_DRIVER ? ["OPENAI_API_KEY"] : ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
+    for (const [rawId, entry] of Object.entries(currentSettings.providerInstances ?? {})) {
+      if (entry.driver !== driver || !isExplicitGetTokenPlatformInstance(entry, rawId)) continue;
+      const existingKey = entry.environment?.find(
+        (variable) => envNames.includes(variable.name) && typeof variable.value === "string",
+      );
+      if (
+        existingKey &&
+        typeof existingKey.value === "string" &&
+        existingKey.value.trim() === apiKey
+      ) {
+        return ProviderInstanceId.make(rawId);
+      }
+    }
+    return undefined;
+  };
+
+  const preservedHomeConfig = (
+    existingInstanceId: ProviderInstanceId | undefined,
+  ): Record<string, unknown> => {
+    if (!existingInstanceId) return {};
+    const existing = currentSettings.providerInstances?.[existingInstanceId];
+    const config =
+      existing?.config !== null && typeof existing?.config === "object"
+        ? (existing.config as Record<string, unknown>)
+        : undefined;
+    if (!config) return {};
+    return {
+      ...(typeof config.homePath === "string" && config.homePath.trim().length > 0
+        ? { homePath: config.homePath }
+        : {}),
+      ...(typeof config.shadowHomePath === "string" && config.shadowHomePath.trim().length > 0
+        ? { shadowHomePath: config.shadowHomePath }
+        : {}),
+    };
+  };
+
   const random = yield* SecureRandom.SecureRandom;
   let codexInstanceId: ProviderInstanceId | undefined;
   let claudeInstanceId: ProviderInstanceId | undefined;
 
   if (input.importCodex) {
     const displayName = input.codexDisplayName?.trim() || "GetToken";
-    const instanceId = allocateRelayInstanceId(
+    const existingInstanceId = findExistingGetTokenInstanceWithApiKey(
       CODEX_DRIVER,
-      "gettoken",
-      usedIds,
-      yield* random.uuidV4(),
+      credential.apiKey,
     );
+    const instanceId =
+      existingInstanceId ??
+      allocateRelayInstanceId(CODEX_DRIVER, "gettoken", usedIds, yield* random.uuidV4());
     const instance: ProviderInstanceConfig = {
       driver: CODEX_DRIVER,
       enabled: true,
       displayName,
       config: {
+        ...preservedHomeConfig(existingInstanceId),
         setupMode: "existing",
         apiBaseUrl: credential.gatewayBaseUrl,
         customEndpointModelFilter: "non-claude",
@@ -964,7 +1232,7 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
       ],
     };
     yield* deps.serverSettings.updateProviderInstance({
-      operation: "create",
+      operation: existingInstanceId ? "upsert" : "create",
       instanceId,
       instance,
     });
@@ -973,17 +1241,19 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
 
   if (input.importClaude) {
     const displayName = input.claudeDisplayName?.trim() || "GetToken";
-    const instanceId = allocateRelayInstanceId(
+    const existingInstanceId = findExistingGetTokenInstanceWithApiKey(
       CLAUDE_DRIVER,
-      "gettoken",
-      usedIds,
-      yield* random.uuidV4(),
+      credential.apiKey,
     );
+    const instanceId =
+      existingInstanceId ??
+      allocateRelayInstanceId(CLAUDE_DRIVER, "gettoken", usedIds, yield* random.uuidV4());
     const instance: ProviderInstanceConfig = {
       driver: CLAUDE_DRIVER,
       enabled: true,
       displayName,
       config: {
+        ...preservedHomeConfig(existingInstanceId),
         apiBaseUrl: credential.gatewayBaseUrl,
         customEndpointModelFilter: "claude-only",
         relayProvider: "gettoken",
@@ -997,7 +1267,7 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
       ],
     };
     yield* deps.serverSettings.updateProviderInstance({
-      operation: "create",
+      operation: existingInstanceId ? "upsert" : "create",
       instanceId,
       instance,
     });

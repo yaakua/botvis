@@ -150,13 +150,26 @@ function splitComposerProviderAccount(
       };
     }
 
-    if (
-      rawName.toLowerCase() === driverLabel.toLowerCase() &&
-      shouldShowInstanceBadge(entry, instanceEntries)
-    ) {
+    const numberedMatch = new RegExp(`^${escapedDriver}\\s*(\\d+)$`, "i").exec(rawName);
+    if (numberedMatch?.[1]) {
+      return {
+        providerLabel: driverLabel,
+        accountLabel: entry.snapshot.auth.email?.trim() || `${driverLabel}${numberedMatch[1]}`,
+      };
+    }
+
+    if (shouldShowInstanceBadge(entry, instanceEntries)) {
       const email = entry.snapshot.auth.email?.trim();
-      if (email) {
-        return { providerLabel: driverLabel, accountLabel: email };
+      if (rawName.toLowerCase() === driverLabel.toLowerCase()) {
+        if (email) {
+          return { providerLabel: driverLabel, accountLabel: email };
+        }
+      } else if (entry.relayProvider === undefined && entry.isCustomEndpoint !== true) {
+        const stripped = rawName.replace(new RegExp(`^${escapedDriver}\\s+`, "i"), "").trim();
+        return {
+          providerLabel: driverLabel,
+          accountLabel: stripped || rawName,
+        };
       }
     }
   }

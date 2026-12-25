@@ -2,9 +2,13 @@
 import type {
   AgentAccount,
   BotProfile,
+  BotSidebarAppearancePatch,
+  BotSidebarAppearancePreferences,
+  BotSidebarBotLayoutMode,
   BotSidebarGroup,
   BotSidebarLayout,
   BotSidebarPreferences,
+  BotSidebarViewTab,
   Conversation,
   DomainEvent,
   InboxTask,
@@ -190,6 +194,71 @@ function normalizeBotSidebarLayoutForStore(raw: unknown): BotSidebarLayout {
   };
 }
 
+const VALID_BOT_LAYOUT_MODES = new Set<BotSidebarBotLayoutMode>(["hybrid", "list", "cards"]);
+const VALID_SIDEBAR_VIEW_TABS = new Set<BotSidebarViewTab>(["bots", "projects", "tasks"]);
+
+export const DEFAULT_BOT_SIDEBAR_APPEARANCE: BotSidebarAppearancePreferences = {
+  botLayout: "hybrid",
+  recentSessionsEnabled: true,
+  hostSwitcherEnabled: false,
+  viewSwitcherEnabled: true,
+  hiddenViewModes: [],
+};
+
+function normalizeBotSidebarAppearanceForStore(
+  raw: unknown,
+  fallback: BotSidebarAppearancePreferences = DEFAULT_BOT_SIDEBAR_APPEARANCE,
+): BotSidebarAppearancePreferences | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const botLayout =
+    typeof obj.botLayout === "string" &&
+    VALID_BOT_LAYOUT_MODES.has(obj.botLayout as BotSidebarBotLayoutMode)
+      ? (obj.botLayout as BotSidebarBotLayoutMode)
+      : fallback.botLayout;
+  const recentSessionsEnabled =
+    typeof obj.recentSessionsEnabled === "boolean"
+      ? obj.recentSessionsEnabled
+      : fallback.recentSessionsEnabled;
+  const hostSwitcherEnabled =
+    typeof obj.hostSwitcherEnabled === "boolean"
+      ? obj.hostSwitcherEnabled
+      : fallback.hostSwitcherEnabled;
+  const viewSwitcherEnabled =
+    typeof obj.viewSwitcherEnabled === "boolean"
+      ? obj.viewSwitcherEnabled
+      : fallback.viewSwitcherEnabled;
+  let hiddenViewModes: BotSidebarViewTab[];
+  if (Array.isArray(obj.hiddenViewModes)) {
+    const seen = new Set<BotSidebarViewTab>();
+    hiddenViewModes = [];
+    for (const item of obj.hiddenViewModes) {
+      if (
+        typeof item === "string" &&
+        VALID_SIDEBAR_VIEW_TABS.has(item as BotSidebarViewTab) &&
+        !seen.has(item as BotSidebarViewTab)
+      ) {
+        seen.add(item as BotSidebarViewTab);
+        hiddenViewModes.push(item as BotSidebarViewTab);
+      }
+    }
+  } else {
+    hiddenViewModes = [...fallback.hiddenViewModes];
+  }
+  return {
+    botLayout,
+    recentSessionsEnabled,
+    hostSwitcherEnabled,
+    viewSwitcherEnabled,
+    hiddenViewModes,
+  };
+}
+
 export function normalizeBotSidebarPreferences(
   raw: unknown,
   fallbackUpdatedAt: string | null = null,
@@ -198,6 +267,7 @@ export function normalizeBotSidebarPreferences(
     return {
       pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
       layout: { groups: [], botGroupById: {}, botOrder: [] },
+      appearance: null,
       updatedAt: fallbackUpdatedAt,
     };
   }
@@ -205,6 +275,7 @@ export function normalizeBotSidebarPreferences(
   return {
     pinnedBotIds: normalizePinnedBotIdsForStore(obj.pinnedBotIds),
     layout: normalizeBotSidebarLayoutForStore(obj.layout),
+    appearance: normalizeBotSidebarAppearanceForStore(obj.appearance),
     updatedAt: isValidIsoTimestamp(obj.updatedAt) ? obj.updatedAt : fallbackUpdatedAt,
   };
 }
@@ -216,6 +287,7 @@ export function readBotSidebarPreferences(store: BotvisProjectionsStore): BotSid
     return {
       pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
       layout: { groups: [], botGroupById: {}, botOrder: [] },
+      appearance: null,
       updatedAt: null,
     };
   }
@@ -225,6 +297,7 @@ export function readBotSidebarPreferences(store: BotvisProjectionsStore): BotSid
     return {
       pinnedBotIds: [DEFAULT_PINNED_BOT_ID],
       layout: { groups: [], botGroupById: {}, botOrder: [] },
+      appearance: null,
       updatedAt: null,
     };
   }
@@ -235,10 +308,18 @@ export function writeBotSidebarPreferences(
   input: {
     readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
     readonly layout?: BotSidebarLayout | undefined;
+    readonly appearance?: BotSidebarAppearancePatch | undefined;
   },
   now: () => Date = () => new Date(),
 ): BotSidebarPreferences {
   const current = readBotSidebarPreferences(store);
+  const nextAppearance =
+    input.appearance !== undefined
+      ? normalizeBotSidebarAppearanceForStore(
+          input.appearance,
+          current.appearance ?? DEFAULT_BOT_SIDEBAR_APPEARANCE,
+        )
+      : (current.appearance ?? null);
   const next: BotSidebarPreferences = {
     pinnedBotIds:
       input.pinnedBotIds !== undefined
@@ -246,6 +327,7 @@ export function writeBotSidebarPreferences(
         : current.pinnedBotIds,
     layout:
       input.layout !== undefined ? normalizeBotSidebarLayoutForStore(input.layout) : current.layout,
+    appearance: nextAppearance,
     updatedAt: now().toISOString(),
   };
   if (typeof store.setMeta === "function") {

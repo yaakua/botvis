@@ -21,16 +21,26 @@ import { useLanguagePreference } from "../../i18n/I18nProvider";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { cn } from "../../lib/cn";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
+import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import { useDefaultAgentSummaryValue } from "../settings/SettingsDefaultAgentRouteScreen";
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { useBotvisMobileText } from "./i18n";
 import {
+  resolveMobileSidebarViewPlacement,
+  type MobileWorkspacePrimaryTab,
+} from "./sidebarAppearance.logic";
+import {
   closeQuickSettingsDrawer,
+  openRecentSessionsHistorySheet,
+  useBotvisMobileAppearance,
   usePrimaryBotvisEnvironment,
   useQuickSettingsDrawerOpen,
+  useWorkspaceTabStatusBadges,
 } from "./state";
+import { useAfterModalDismiss } from "./useAfterModalDismiss";
 
 interface QuickSettingItem {
   readonly id: string;
@@ -132,20 +142,12 @@ function VersionFooter({ onPress }: { readonly onPress: () => void }) {
   );
 }
 
+const DRAWER_CLOSE_DURATION_MS = 180;
+const DRAWER_CLOSE_FALLBACK_MS = DRAWER_CLOSE_DURATION_MS + 100;
+
 export function QuickSettingsDrawer() {
   const visible = useQuickSettingsDrawerOpen();
-  const navigation = useNavigation();
-  const t = useBotvisMobileText();
-  const { width: windowWidth } = useWindowDimensions();
-  const drawerWidth = Math.min(Math.round(windowWidth * 0.82), 320);
-
-  const primaryEnv = usePrimaryBotvisEnvironment();
-  const languagePreference = useLanguagePreference();
-  const { savedConnectionsById } = useSavedRemoteConnections();
-  const { selectedTargets } = useSettingsEnvironmentFilter();
-  const defaultAgentValue = useDefaultAgentSummaryValue();
-  const noServerTargets = selectedTargets.length === 0;
-  const envCount = Object.keys(savedConnectionsById).length;
+  const drawerDismiss = useAfterModalDismiss();
 
   const [prevVisible, setPrevVisible] = useState(visible);
   const [mounted, setMounted] = useState(visible);
@@ -157,32 +159,112 @@ export function QuickSettingsDrawer() {
   }
   const [progress] = useState(() => new Animated.Value(visible ? 1 : 0));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer slide animation and unmounts on completion
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives drawer slide animation and guarantees Modal unmount on close
   useEffect(() => {
+    let cancelled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
     if (visible && mounted) {
-      Animated.timing(progress, {
+      const animation = Animated.timing(progress, {
         toValue: 1,
         duration: 220,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
-      }).start();
-    } else if (!visible && mounted) {
-      Animated.timing(progress, {
-        toValue: 0,
-        duration: 180,
-        easing: Easing.in(Easing.cubic),
-        useNativeDriver: true,
-      }).start(({ finished }) => {
-        if (finished) {
-          setMounted(false);
-        }
       });
+      animation.start();
+      return () => {
+        cancelled = true;
+        animation.stop();
+      };
     }
+
+    if (!mounted) {
+      progress.setValue(0);
+      return undefined;
+    }
+
+    const finishClose = () => {
+      if (cancelled) return;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      setMounted(false);
+    };
+
+    const animation = Animated.timing(progress, {
+      toValue: 0,
+      duration: DRAWER_CLOSE_DURATION_MS,
+      easing: Easing.in(Easing.cubic),
+      useNativeDriver: true,
+    });
+    animation.start(finishClose);
+    fallbackTimer = setTimeout(finishClose, DRAWER_CLOSE_FALLBACK_MS);
+
+    return () => {
+      cancelled = true;
+      animation.stop();
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+      }
+    };
   }, [mounted, progress, visible]);
 
-  if (!mounted) {
-    return null;
-  }
+  const dismissForNavigation = (action: () => void) => {
+    setMounted(false);
+    closeQuickSettingsDrawer();
+    drawerDismiss.schedule(action);
+  };
+
+  return (
+    <Modal
+      visible={mounted}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={closeQuickSettingsDrawer}
+      onDismiss={drawerDismiss.onDismiss}
+    >
+      {mounted ? (
+        <QuickSettingsDrawerContent
+          progress={progress}
+          onDismissForNavigation={dismissForNavigation}
+        />
+      ) : null}
+    </Modal>
+  );
+}
+
+function QuickSettingsDrawerContent(props: {
+  readonly progress: Animated.Value;
+  readonly onDismissForNavigation: (action: () => void) => void;
+}) {
+  const { progress, onDismissForNavigation } = props;
+  const navigation = useNavigation();
+  const t = useBotvisMobileText();
+  const { width: windowWidth } = useWindowDimensions();
+  const drawerWidth = Math.min(Math.round(windowWidth * 0.82), 320);
+
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
+  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
+  const tabBadges = useWorkspaceTabStatusBadges();
+  const workspace = useWorkspaceTabs();
+  const selectWorkspaceTab = useSelectWorkspaceTab();
+  const activeTab: MobileWorkspacePrimaryTab =
+    workspace?.state.selectedTab === "projects"
+      ? "threads"
+      : workspace?.state.selectedTab === "schedules"
+        ? "schedules"
+        : workspace?.state.selectedTab === "threads"
+          ? "threads"
+          : "bots";
+  const languagePreference = useLanguagePreference();
+  const { savedConnectionsById } = useSavedRemoteConnections();
+  const { selectedTargets } = useSettingsEnvironmentFilter();
+  const defaultAgentValue = useDefaultAgentSummaryValue();
+  const noServerTargets = selectedTargets.length === 0;
+  const envCount = Object.keys(savedConnectionsById).length;
 
   const navigateDirect = (
     route:
@@ -197,8 +279,22 @@ export function QuickSettingsDrawer() {
       | "SettingsAbout",
   ) => {
     void Haptics.selectionAsync();
+    onDismissForNavigation(() => navigation.navigate(route));
+  };
+
+  const handleSelectWorkspaceView = (tab: MobileWorkspacePrimaryTab) => {
+    void Haptics.selectionAsync();
     closeQuickSettingsDrawer();
-    navigation.navigate(route);
+    selectWorkspaceTab(tab);
+  };
+
+  const viewTabMeta: Record<
+    MobileWorkspacePrimaryTab,
+    { readonly icon: AppSymbolName; readonly label: string }
+  > = {
+    bots: { icon: "robot", label: t("Bots", "机器人") },
+    threads: { icon: "folder", label: t("Projects & Sessions", "项目与会话") },
+    schedules: { icon: "calendar.badge.clock", label: t("Schedules", "定时任务") },
   };
 
   const languageValue =
@@ -287,158 +383,244 @@ export function QuickSettingsDrawer() {
   });
 
   return (
-    <Modal
-      visible={mounted}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      onRequestClose={closeQuickSettingsDrawer}
-    >
-      <SafeAreaProvider style={{ flex: 1 }}>
-        <View className="flex-1 flex-row">
-          <Animated.View
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: "rgba(0, 0, 0, 0.38)", opacity: backdropOpacity },
-            ]}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
-              className="flex-1"
-              onPress={closeQuickSettingsDrawer}
-            />
-          </Animated.View>
+    <SafeAreaProvider style={{ flex: 1 }}>
+      <View className="flex-1 flex-row">
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: "rgba(0, 0, 0, 0.38)", opacity: backdropOpacity },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
+            className="flex-1"
+            onPress={closeQuickSettingsDrawer}
+          />
+        </Animated.View>
 
-          <Animated.View
-            style={{
-              width: drawerWidth,
-              height: "100%",
-              transform: [{ translateX }],
-            }}
-          >
-            <View className="flex-1 border-r border-border-subtle bg-screen shadow-2xl">
-              <SafeAreaView edges={["top", "bottom", "left"]} style={{ flex: 1 }}>
-                {/* Drawer Header */}
-                <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
-                  <View className="flex-row items-center gap-2.5">
-                    <BotvisLogoMark size={40} />
-                    <View>
-                      <Text textRole="headline" className="font-t3-bold text-foreground">
-                        Botvis
-                      </Text>
-                      <Text textRole="micro" className="text-foreground-muted">
-                        {t("Quick Settings", "快捷设置")}
-                      </Text>
-                    </View>
+        <Animated.View
+          style={{
+            width: drawerWidth,
+            height: "100%",
+            transform: [{ translateX }],
+          }}
+        >
+          <View className="flex-1 border-r border-border-subtle bg-screen shadow-2xl">
+            <SafeAreaView edges={["top", "bottom", "left"]} style={{ flex: 1 }}>
+              {/* Drawer Header */}
+              <View className="flex-row items-center justify-between px-4 pt-3 pb-3">
+                <View className="flex-row items-center gap-2.5">
+                  <BotvisLogoMark size={40} />
+                  <View>
+                    <Text textRole="headline" className="font-t3-bold text-foreground">
+                      Botvis
+                    </Text>
+                    <Text textRole="micro" className="text-foreground-muted">
+                      {t("Quick Settings", "快捷设置")}
+                    </Text>
                   </View>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
+                  hitSlop={8}
+                  onPress={closeQuickSettingsDrawer}
+                  className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                >
+                  <SymbolView name="xmark" size={13} tintColorClassName="accent-icon-muted" />
+                </Pressable>
+              </View>
+
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                className="flex-1"
+                contentContainerClassName="gap-4 px-4 pt-1 pb-6"
+              >
+                {/* Host / Environments Card */}
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
+                    {t("ENVIRONMENT", "运行环境")}
+                  </Text>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={t("Close sidebar", "关闭侧边栏")}
-                    hitSlop={8}
-                    onPress={closeQuickSettingsDrawer}
-                    className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                    accessibilityLabel={t("Manage Environments", "管理运行环境")}
+                    onPress={() => navigateDirect("SettingsEnvironments")}
+                    className="flex-row items-center gap-3 rounded-[18px] border border-primary/20 bg-primary/10 px-3.5 py-4 active:opacity-75"
                   >
-                    <SymbolView name="xmark" size={13} tintColorClassName="accent-icon-muted" />
+                    <View className="size-9 items-center justify-center rounded-xl bg-screen">
+                      <SymbolView
+                        name="desktopcomputer"
+                        size={19}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    </View>
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <Text
+                        textRole="footnote"
+                        numberOfLines={1}
+                        className="font-t3-bold text-foreground"
+                      >
+                        {primaryEnv.label?.trim() || t("Environments", "运行环境")}
+                      </Text>
+                      <View className="flex-row items-center gap-1.5">
+                        <View className={cn("size-1.5 rounded-full", envDotClass)} />
+                        <Text textRole="micro" className="text-foreground-muted">
+                          {envStatusText}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {envCount}
+                    </Text>
+                    <SymbolView
+                      name="chevron.right"
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
                   </Pressable>
                 </View>
 
-                <ScrollView
-                  showsVerticalScrollIndicator={false}
-                  className="flex-1"
-                  contentContainerClassName="gap-4 px-4 pt-1 pb-6"
-                >
-                  {/* Host / Environments Card */}
+                {/* Relocated Workspace Views (when bottom navigation tabs are hidden in PC Appearance) */}
+                {viewPlacement.drawerTabs.length > 0 || !syncedAppearance.recentSessionsEnabled ? (
                   <View className="gap-1.5">
                     <Text
                       textRole="caption"
                       className="px-1 font-t3-semibold text-foreground-muted"
                     >
-                      {t("ENVIRONMENT", "运行环境")}
+                      {t("WORKSPACE VIEWS", "工作区视图")}
                     </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t("Manage Environments", "管理运行环境")}
-                      onPress={() => navigateDirect("SettingsEnvironments")}
-                      className="flex-row items-center gap-3 rounded-[18px] border border-primary/20 bg-primary/10 px-3.5 py-4 active:opacity-75"
-                    >
-                      <View className="size-9 items-center justify-center rounded-xl bg-screen">
-                        <SymbolView
-                          name="desktopcomputer"
-                          size={19}
-                          tintColorClassName="accent-primary-text"
+                    <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                      {viewPlacement.drawerTabs.map((tab, index) => {
+                        const meta = viewTabMeta[tab];
+                        const selected = !workspace?.settingsOpen && activeTab === tab;
+                        const badge = tabBadges[tab];
+                        const isLastRow =
+                          index === viewPlacement.drawerTabs.length - 1 &&
+                          syncedAppearance.recentSessionsEnabled;
+                        return (
+                          <Pressable
+                            key={tab}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected }}
+                            onPress={() => handleSelectWorkspaceView(tab)}
+                            className={cn(
+                              "flex-row items-center gap-3 px-3.5 py-3 active:opacity-70",
+                              !isLastRow && "border-b border-border-subtle",
+                              selected && "bg-primary/[0.08]",
+                            )}
+                          >
+                            <View className="size-9 items-center justify-center rounded-xl bg-screen">
+                              <SymbolView
+                                name={meta.icon}
+                                size={17}
+                                tintColorClassName={
+                                  selected ? "accent-primary-text" : "accent-icon"
+                                }
+                              />
+                            </View>
+                            <Text
+                              textRole="footnote"
+                              numberOfLines={1}
+                              className={cn(
+                                "min-w-0 flex-1 text-foreground",
+                                selected ? "font-t3-bold" : "font-t3-medium",
+                              )}
+                            >
+                              {meta.label}
+                            </Text>
+                            {badge.badgeText ? (
+                              <View
+                                style={
+                                  badge.badgeColor
+                                    ? { backgroundColor: badge.badgeColor }
+                                    : undefined
+                                }
+                                className="min-w-[20px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5"
+                              >
+                                <Text
+                                  textRole="micro"
+                                  className="font-t3-bold text-primary-foreground"
+                                >
+                                  {badge.badgeText}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {selected ? (
+                              <SymbolView
+                                name="checkmark"
+                                size={13}
+                                tintColorClassName="accent-primary-text"
+                              />
+                            ) : (
+                              <SymbolView
+                                name="chevron.right"
+                                size={12}
+                                tintColorClassName="accent-icon-muted"
+                              />
+                            )}
+                          </Pressable>
+                        );
+                      })}
+                      {!syncedAppearance.recentSessionsEnabled ? (
+                        <DrawerRow
+                          item={{
+                            id: "recent-sessions",
+                            icon: "bubble.left.and.bubble.right",
+                            label: t("Recent Sessions", "最近会话"),
+                            onPress: () => {
+                              void Haptics.selectionAsync();
+                              closeQuickSettingsDrawer();
+                              if (activeTab !== "bots") {
+                                selectWorkspaceTab("bots");
+                              }
+                              openRecentSessionsHistorySheet();
+                            },
+                          }}
+                          isLast
                         />
-                      </View>
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Text
-                          textRole="footnote"
-                          numberOfLines={1}
-                          className="font-t3-bold text-foreground"
-                        >
-                          {primaryEnv.label?.trim() || t("Environments", "运行环境")}
-                        </Text>
-                        <View className="flex-row items-center gap-1.5">
-                          <View className={cn("size-1.5 rounded-full", envDotClass)} />
-                          <Text textRole="micro" className="text-foreground-muted">
-                            {envStatusText}
-                          </Text>
-                        </View>
-                      </View>
-                      <Text textRole="caption" className="text-foreground-muted">
-                        {envCount}
-                      </Text>
-                      <SymbolView
-                        name="chevron.right"
-                        size={12}
-                        tintColorClassName="accent-icon-muted"
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+
+                {/* Preferences */}
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
+                    {t("PREFERENCES", "常用设置")}
+                  </Text>
+                  <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                    {preferencesItems.map((item, index) => (
+                      <DrawerRow
+                        key={item.id}
+                        item={item}
+                        isLast={index === preferencesItems.length - 1}
                       />
-                    </Pressable>
+                    ))}
                   </View>
+                </View>
 
-                  {/* Preferences */}
-                  <View className="gap-1.5">
-                    <Text
-                      textRole="caption"
-                      className="px-1 font-t3-semibold text-foreground-muted"
-                    >
-                      {t("PREFERENCES", "常用设置")}
-                    </Text>
-                    <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
-                      {preferencesItems.map((item, index) => (
-                        <DrawerRow
-                          key={item.id}
-                          item={item}
-                          isLast={index === preferencesItems.length - 1}
-                        />
-                      ))}
-                    </View>
+                {/* System & Agents */}
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
+                    {t("SYSTEM", "系统与账号")}
+                  </Text>
+                  <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                    {systemItems.map((item, index) => (
+                      <DrawerRow
+                        key={item.id}
+                        item={item}
+                        isLast={index === systemItems.length - 1}
+                      />
+                    ))}
                   </View>
-
-                  {/* System & Agents */}
-                  <View className="gap-1.5">
-                    <Text
-                      textRole="caption"
-                      className="px-1 font-t3-semibold text-foreground-muted"
-                    >
-                      {t("SYSTEM", "系统与账号")}
-                    </Text>
-                    <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
-                      {systemItems.map((item, index) => (
-                        <DrawerRow
-                          key={item.id}
-                          item={item}
-                          isLast={index === systemItems.length - 1}
-                        />
-                      ))}
-                    </View>
-                  </View>
-                </ScrollView>
-                <VersionFooter onPress={() => navigateDirect("SettingsAbout")} />
-              </SafeAreaView>
-            </View>
-          </Animated.View>
-        </View>
-      </SafeAreaProvider>
-    </Modal>
+                </View>
+              </ScrollView>
+              <VersionFooter onPress={() => navigateDirect("SettingsAbout")} />
+            </SafeAreaView>
+          </View>
+        </Animated.View>
+      </View>
+    </SafeAreaProvider>
   );
 }

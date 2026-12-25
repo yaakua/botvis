@@ -397,6 +397,7 @@ export interface ChatComposerHandle {
 export interface ChatComposerProps {
   isBotMode: boolean;
   hideModelPicker?: boolean | undefined;
+  composerToolsAction?: React.ReactNode | undefined;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -3738,6 +3739,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           />
         </>
       ) : null}
+      {!dictationTakesFooter ? props.composerToolsAction : null}
       <VoiceInputSetup
         environmentId={speechInput.transcriptionEnvironmentId}
         open={speechInput.setup.open}

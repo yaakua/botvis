@@ -440,15 +440,19 @@ export class ChatGptDotService {
     return this.toView(binding);
   }
 
-  updateBinding(
+  async updateBinding(
     bindingId: string,
     patch: UpdateChatGptDotBindingInput,
-  ): ChatGptDotBindingWithRuntime {
+  ): Promise<ChatGptDotBindingWithRuntime> {
     const existing = this.requireBinding(bindingId);
+    const nextTransport = patch.transport
+      ? normalizeTransport(patch.transport)
+      : existing.transport;
+    const transportChanged = nextTransport !== existing.transport;
     const next: ChatGptDotBinding = {
       ...existing,
       displayName: patch.displayName?.trim() || existing.displayName,
-      transport: patch.transport ? normalizeTransport(patch.transport) : existing.transport,
+      transport: nextTransport,
       deliveryMode: patch.deliveryMode
         ? normalizeDeliveryMode(patch.deliveryMode)
         : existing.deliveryMode,
@@ -456,6 +460,16 @@ export class ChatGptDotService {
     };
     this.bindings.set(bindingId, next);
     this.persistBindings();
+    if (transportChanged) {
+      const rt = this.getOrCreateRuntime(bindingId);
+      rt.connected = false;
+      rt.browserName = null;
+      rt.lastError = null;
+      rt.activity = null;
+      rt.awaitingReply = false;
+      await this.browserDriver.disconnect(bindingId).catch(() => undefined);
+      this.reconcilePollingTimer();
+    }
     if (next.dotUrl) {
       this.ensureCompanionBot(next);
     }

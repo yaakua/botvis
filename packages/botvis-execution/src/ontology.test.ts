@@ -422,6 +422,101 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     store.close();
   });
 
+  it("downgrades and unlocks a locked constraint memory via diagnostic update proposal and enforces cooldowns", () => {
+    let clockMs = Date.parse("2026-12-25T08:00:00.000Z");
+    const store = new BotvisProjectionsStore({ now: () => new Date(clockMs) });
+    store.saveProject(makeProject("proj_ui", "botvis", ["web"]));
+
+    const lockedConstraint = store.governance.saveBotMemory({
+      botId: null,
+      scope: "project",
+      projectId: "proj_ui",
+      category: "constraint",
+      userLocked: true,
+      recallMode: "always",
+      summary: "UI 改动必须截图",
+      sourceRef: "user:test",
+      contentRef: "inline:locked-ui-mem",
+      content: "涉及到 UI 改动时，交付前必须截图并展示给用户看最终效果。",
+    });
+    expect(lockedConstraint.userLocked).toBe(true);
+    expect(lockedConstraint.recallMode).toBe("always");
+
+    const proposal = store.governance.createMemoryProposal({
+      botId: "global",
+      action: "update",
+      targetScope: "project",
+      targetProjectId: "proj_ui",
+      targetMemoryId: lockedConstraint.id,
+      proposedContent: "仅在涉及视觉 UI 调整或用户明确要求时截 1 张最终效果图。",
+      proposedSummary: "按需截 UI 最终效果图",
+      proposedRecallMode: "on_demand",
+      category: "preference",
+      reason: "Detected unrequested screenshot runs.",
+      diagnostic: {
+        kind: "session_anomaly",
+        threadId: "thread-1",
+        runId: "run-1",
+        durationMs: 12 * 60_000,
+        toolCallCount: 64,
+        firstAssistantTextDelayMs: 9 * 60_000,
+        heavyActivities: ["browser_screenshot"],
+        signals: ["long_duration", "high_tool_count", "heavy_unrequested_activity"],
+        originalContent: lockedConstraint.content ?? "",
+        originalRecallMode: "always",
+        suggestionKind: "downgrade_recall",
+      },
+    });
+
+    // Pending proposal blocks duplicate alerts.
+    expect(store.governance.hasRecentDiagnosticProposalForMemory(lockedConstraint.id)).toBe(true);
+    expect(proposal.proposedRecallMode).toBe("on_demand");
+    expect(proposal.diagnostic?.toolCallCount).toBe(64);
+
+    // Accepting clears userLocked so on_demand takes effect.
+    const resolved = store.governance.resolveMemoryProposal(proposal.id, {
+      decision: "accept",
+    });
+    expect(resolved.proposal.status).toBe("accepted");
+    expect(resolved.memory?.recallMode).toBe("on_demand");
+    expect(resolved.memory?.userLocked).toBe(false);
+
+    // Recently resolved proposal stays in 7-day cooldown, then expires after 7 days.
+    expect(store.governance.hasRecentDiagnosticProposalForMemory(lockedConstraint.id)).toBe(true);
+    clockMs += 8 * 24 * 60 * 60 * 1000;
+    expect(store.governance.hasRecentDiagnosticProposalForMemory(lockedConstraint.id)).toBe(false);
+
+    // Rejected diagnostic proposal enforces a 30-day cooldown.
+    const secondProp = store.governance.createMemoryProposal({
+      botId: "global",
+      action: "update",
+      targetScope: "project",
+      targetProjectId: "proj_ui",
+      targetMemoryId: resolved.memory!.id,
+      proposedContent: "Updated proposal",
+      proposedRecallMode: "on_demand",
+      diagnostic: {
+        kind: "session_anomaly",
+        threadId: "thread-2",
+        runId: "run-2",
+        durationMs: 10 * 60_000,
+        toolCallCount: 50,
+        heavyActivities: ["browser_screenshot"],
+        signals: ["long_duration"],
+        originalContent: resolved.memory?.content ?? "",
+        originalRecallMode: "always",
+        suggestionKind: "downgrade_recall",
+      },
+    });
+    store.governance.resolveMemoryProposal(secondProp.id, { decision: "reject" });
+    clockMs += 15 * 24 * 60 * 60 * 1000;
+    expect(store.governance.hasRecentDiagnosticProposalForMemory(resolved.memory!.id)).toBe(true);
+    clockMs += 20 * 24 * 60 * 60 * 1000;
+    expect(store.governance.hasRecentDiagnosticProposalForMemory(resolved.memory!.id)).toBe(false);
+
+    store.close();
+  });
+
   it("manages OntologyStore CRUD, deduplication, native sync, session decisions, 1-hop/2-hop traversal, and graph-assisted BotContextAssembler", () => {
     const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
 

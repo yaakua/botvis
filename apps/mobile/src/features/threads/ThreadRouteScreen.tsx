@@ -108,6 +108,7 @@ import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 import {
+  cancelOpeningEnvironmentThread,
   startOpeningEnvironmentThread,
   steadyNavigationThreadShellsAtom,
   threadEnvironment,
@@ -135,6 +136,7 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
@@ -206,16 +208,47 @@ const THREAD_ROUTE_WORKSPACE_REFRESH_MAX_AGE_MS = 60_000;
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
 
-function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
+async function runBotConversationAction<T>(
+  action: () => Promise<T | null>,
+  options: {
+    readonly canNavigate: () => boolean;
+    readonly onOpened: (result: T) => void;
+    readonly errorTitle: string;
+    readonly fallbackError: string;
+  },
+): Promise<void> {
+  try {
+    const opened = await action();
+    if (opened !== null && options.canNavigate()) {
+      options.onOpened(opened);
+    }
+  } catch (error) {
+    if (options.canNavigate()) {
+      Dialog.alert(
+        options.errorTitle,
+        error instanceof Error ? error.message : options.fallbackError,
+      );
+    }
+  }
+}
+
+function ThreadRouteFallbackLayout(props: {
+  readonly children: ReactNode;
+  readonly header?: ReactNode;
+}) {
   const gt = useGT();
-  const goBack = useWorkspaceBackNavigation();
+  const navigateBack = useWorkspaceBackNavigation();
+  const goBack = () => {
+    cancelOpeningEnvironmentThread();
+    navigateBack();
+  };
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
   return (
     <ThreadScreenFallback
       header={
-        inspectorHeaderShown ? undefined : (
-          <AppBar title={gt("Thread")} onBackToList={goBack} hideBottomBorder />
-        )
+        inspectorHeaderShown
+          ? undefined
+          : (props.header ?? <AppBar title={gt("Thread")} onBackToList={goBack} hideBottomBorder />)
       }
     >
       {props.children}
@@ -223,12 +256,145 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   );
 }
 
-function OpeningThreadLoadingScreen() {
+function OpeningThreadLoadingScreen(props: {
+  readonly environmentId?: EnvironmentId | null;
+  readonly threadId?: string | null;
+}) {
   const gt = useGT();
+  const navigation = useNavigation();
+  const tBotvis = useBotvisMobileText();
+  const navigateBack = useWorkspaceBackNavigation();
+  const [botConversationsVisible, setBotConversationsVisible] = useState(false);
+  const [botConversationsFastClose, setBotConversationsFastClose] = useState(false);
+  const botDrawerDismiss = useAfterModalDismiss(300);
+
+  const environmentId = props.environmentId ?? null;
+  const threadId = props.threadId ?? null;
+  const botWorkspace = useBotvisWorkspaceSnapshotView(environmentId, {
+    deferInitialFetch: true,
+  });
+  const directConvId = threadId ? extractBotConversationIdFromThreadId(threadId) : null;
+  const matchedConversation =
+    threadId === null
+      ? null
+      : (botWorkspace.conversations.find(
+          (item) => (directConvId !== null && item.id === directConvId) || item.id === threadId,
+        ) ?? null);
+  const botConversationId =
+    directConvId ?? (matchedConversation?.botId ? matchedConversation.id : null);
+  const isBotThread = environmentId !== null && botConversationId !== null;
+  const activeBot =
+    matchedConversation !== null
+      ? (botWorkspace.bots.find((item) => item.id === matchedConversation.botId) ?? null)
+      : isBotThread
+        ? (botWorkspace.bots[0] ?? null)
+        : null;
+  const openBotConversation = useOpenBotConversation(environmentId);
+  const creatingNewBotConversation =
+    isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
+
+  const goBack = () => {
+    cancelOpeningEnvironmentThread();
+    navigateBack();
+  };
+
+  const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
+    if (!environmentId || !navigation.isFocused()) return;
+    startOpeningEnvironmentThread(environmentId, nextThreadId);
+    const replaceThread = () => {
+      if (!navigation.isFocused()) return;
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(environmentId),
+          threadId: nextThreadId,
+        }),
+      );
+    };
+    if (botConversationsVisible) {
+      setBotConversationsFastClose(true);
+      setBotConversationsVisible(false);
+      botDrawerDismiss.schedule(replaceThread);
+      return;
+    }
+    replaceThread();
+  };
+
+  const handleCreateNewBotConversation = () => {
+    if (!activeBot || !environmentId || openBotConversation.openingBotId === activeBot.id) return;
+    cancelOpeningEnvironmentThread();
+    return runBotConversationAction(() => openBotConversation.startNewBotConversation(activeBot), {
+      canNavigate: () => navigation.isFocused(),
+      onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+      errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
+      fallbackError: tBotvis("Request failed", "请求失败"),
+    });
+  };
+
+  const actions = isBotThread
+    ? buildThreadHeaderActions({
+        botMode: true,
+        botSessionsLabel: gt("Conversations"),
+        newBotConversationLabel: gt("New conversation"),
+        projectSessionsLabel: gt("Project sessions"),
+        botConversationsOpen: botConversationsVisible,
+        creatingNewBotConversation,
+        onCreateNewBotConversation: activeBot
+          ? () => {
+              void handleCreateNewBotConversation();
+            }
+          : undefined,
+        onOpenBotConversations: () => {
+          setBotConversationsFastClose(false);
+          setBotConversationsVisible(true);
+        },
+      })
+    : [];
+
   return (
-    <ThreadRouteFallbackLayout>
-      <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
-    </ThreadRouteFallbackLayout>
+    <>
+      <ThreadRouteFallbackLayout
+        header={
+          <AppBar
+            title={isBotThread ? (activeBot?.name ?? gt("Thread")) : gt("Thread")}
+            subtitle={isBotThread ? (matchedConversation?.title ?? undefined) : undefined}
+            onBackToList={goBack}
+            actions={actions}
+            hideBottomBorder
+          />
+        }
+      >
+        <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
+      </ThreadRouteFallbackLayout>
+      {isBotThread ? (
+        <BotConversationsDrawer
+          visible={botConversationsVisible}
+          dismissImmediately={botConversationsFastClose}
+          bot={activeBot}
+          botId={activeBot?.id ?? null}
+          botName={activeBot?.name ?? gt("Thread")}
+          currentConversationId={botConversationId}
+          environmentId={environmentId}
+          onClose={() => {
+            setBotConversationsFastClose(false);
+            setBotConversationsVisible(false);
+          }}
+          onDismiss={botDrawerDismiss.onDismiss}
+          onSelectConversation={(conversation) => {
+            cancelOpeningEnvironmentThread();
+            return runBotConversationAction(
+              () => openBotConversation.openExistingConversation(conversation),
+              {
+                canNavigate: () => navigation.isFocused(),
+                onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+                errorTitle: tBotvis("Could not open conversation", "无法打开对话"),
+                fallbackError: tBotvis("Request failed", "请求失败"),
+              },
+            );
+          }}
+          onNewConversation={handleCreateNewBotConversation}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -337,6 +503,14 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     environmentId !== null && threadIdRaw !== null
       ? scopedThreadKey(environmentId, ThreadId.make(threadIdRaw))
       : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this route's opening-thread hold on unmount so leaving a slow-loading thread cancels its background fetch
+  useEffect(() => {
+    if (environmentId === null || threadIdRaw === null) return;
+    const threadId = ThreadId.make(threadIdRaw);
+    return () => {
+      cancelOpeningEnvironmentThread({ environmentId, threadId });
+    };
+  }, [environmentId, threadIdRaw]);
   const selectedThreadKey =
     selectedThread === null
       ? null
@@ -393,7 +567,9 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   });
 
   if (stillHydrating) {
-    return withInspectorHeader(<OpeningThreadLoadingScreen />);
+    return withInspectorHeader(
+      <OpeningThreadLoadingScreen environmentId={environmentId} threadId={threadIdRaw} />,
+    );
   }
 
   if (
@@ -503,6 +679,7 @@ function ThreadRouteContent(
     replaceThread();
   };
   const handleStartNewProjectSession = (project: EnvironmentProject) => {
+    cancelOpeningEnvironmentThread();
     const replaceDraft = () => {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -522,7 +699,7 @@ function ThreadRouteContent(
     }
     replaceDraft();
   };
-  const openBotConversation = useOpenBotConversation();
+  const openBotConversation = useOpenBotConversation(selectedThread?.environmentId ?? null);
   const fallbackLineageConvId =
     selectedThread === null
       ? null
@@ -544,9 +721,10 @@ function ThreadRouteContent(
       ? (botWorkspace.bots.find((item) => item.id === activeBotConversation.botId) ?? null)
       : (botWorkspace.bots[0] ?? null);
   const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
-    if (!selectedThread) return;
+    if (!selectedThread || !navigation.isFocused()) return;
     startOpeningEnvironmentThread(selectedThread.environmentId, nextThreadId);
     const replaceThread = () => {
+      if (!navigation.isFocused()) return;
       navigation.dispatch(
         StackActions.replace("Thread", {
           environmentId: String(selectedThread.environmentId),
@@ -564,12 +742,15 @@ function ThreadRouteContent(
   };
   const creatingNewBotConversation =
     isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
-  const handleCreateNewBotConversation = async () => {
+  const handleCreateNewBotConversation = () => {
     if (!activeBot || !selectedThread || openBotConversation.openingBotId === activeBot.id) return;
-    const opened = await openBotConversation.startNewBotConversation(activeBot);
-    if (opened) {
-      handleOpenBotThreadById(opened.threadId);
-    }
+    cancelOpeningEnvironmentThread();
+    return runBotConversationAction(() => openBotConversation.startNewBotConversation(activeBot), {
+      canNavigate: () => navigation.isFocused(),
+      onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+      errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
+      fallbackError: tBotvis("Request failed", "请求失败"),
+    });
   };
   const handleOpenPendingTaskSession = async (target: BotPendingTaskSessionTarget) => {
     if (!selectedThread) return;
@@ -777,7 +958,7 @@ function ThreadRouteContent(
           needsAction: false,
           assignedBotId: isBotThread ? (activeBot?.id ?? null) : null,
           primaryProjectId: botvisThreadContext.context?.project?.id ?? null,
-          updatedAt: new Date().toISOString(),
+          updatedAt: "",
         },
       },
     });
@@ -1470,7 +1651,7 @@ function ThreadRouteContent(
     return (
       <>
         {inspectorHeader}
-        <OpeningThreadLoadingScreen />
+        <OpeningThreadLoadingScreen environmentId={environmentId} threadId={threadId} />
       </>
     );
   }
@@ -1706,11 +1887,17 @@ function ThreadRouteContent(
             setBotConversationsVisible(false);
           }}
           onDismiss={botDrawerDismiss.onDismiss}
-          onSelectConversation={async (conversation) => {
-            const opened = await openBotConversation.openExistingConversation(conversation);
-            if (opened) {
-              handleOpenBotThreadById(opened.threadId);
-            }
+          onSelectConversation={(conversation) => {
+            cancelOpeningEnvironmentThread();
+            return runBotConversationAction(
+              () => openBotConversation.openExistingConversation(conversation),
+              {
+                canNavigate: () => navigation.isFocused(),
+                onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+                errorTitle: tBotvis("Could not open conversation", "无法打开对话"),
+                fallbackError: tBotvis("Request failed", "请求失败"),
+              },
+            );
           }}
           onNewConversation={handleCreateNewBotConversation}
         />

@@ -66,6 +66,11 @@ import {
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { cleanupRemovedCodexAccountHome } from "./provider/CodexAccountImportService.ts";
+import {
+  deduplicateSupersededGetTokenInstances,
+  getActiveGetTokenPlatformDrivers,
+  isExplicitGetTokenPlatformInstance,
+} from "./provider/GetTokenDeduplication.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import {
   readSecretFieldValues,
@@ -1205,9 +1210,26 @@ const make = Effect.gen(function* () {
     const sourceControlMigration = hasLegacySourceControl
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
-    const migrated = settingsFileTrusted
+    const secretsMigrated = settingsFileTrusted
       ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;
+    const activeGetTokenDrivers = settingsFileTrusted
+      ? getActiveGetTokenPlatformDrivers(secretsMigrated.providerInstances)
+      : new Set<ProviderDriverKind>();
+    const dedupedGetToken =
+      settingsFileTrusted && activeGetTokenDrivers.size > 0
+        ? yield* deduplicateSupersededGetTokenInstances(secretsMigrated, {
+            drivers: activeGetTokenDrivers,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, pathService),
+          )
+        : secretsMigrated;
+    const migrated =
+      dedupedGetToken !== secretsMigrated &&
+      managedProviders.vetWrite(secretsMigrated, dedupedGetToken)._tag === "Allowed"
+        ? dedupedGetToken
+        : secretsMigrated;
     if (
       migrated !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
@@ -1762,7 +1784,29 @@ const make = Effect.gen(function* () {
             fs,
             pathService,
           });
-          return applyProviderInstanceMutation(patched, resolvedMutation);
+          const mutated = applyProviderInstanceMutation(patched, resolvedMutation);
+          if (
+            (resolvedMutation.operation === "create" || resolvedMutation.operation === "upsert") &&
+            isExplicitGetTokenPlatformInstance(
+              resolvedMutation.instance,
+              resolvedMutation.instanceId,
+            )
+          ) {
+            const deduped = yield* deduplicateSupersededGetTokenInstances(mutated, {
+              drivers: new Set([resolvedMutation.instance.driver]),
+              keepInstanceIds: new Set([resolvedMutation.instanceId]),
+              replacementByDriver: new Map([
+                [resolvedMutation.instance.driver, resolvedMutation.instanceId],
+              ]),
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, pathService),
+            );
+            if (managedProviders.vetWrite(current, deduped)._tag === "Allowed") {
+              return deduped;
+            }
+          }
+          return mutated;
         }),
       ).pipe(
         Effect.tapError((error) =>

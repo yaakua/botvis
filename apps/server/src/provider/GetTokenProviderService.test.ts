@@ -34,6 +34,8 @@ describe("GetTokenProviderService", () => {
       enabled: true,
       setupMode: "existing",
       apiBaseUrl: GETTOKEN_CN_BASE_URL,
+      customEndpointModelFilter: "non-claude",
+      relayProvider: "gettoken",
     });
     expect(codex.environment).toEqual([
       { name: "OPENAI_API_KEY", value: "sk-gt-test-123", sensitive: true },
@@ -48,6 +50,8 @@ describe("GetTokenProviderService", () => {
     expect(claude.config).toMatchObject({
       enabled: true,
       apiBaseUrl: GETTOKEN_GLOBAL_BASE_URL,
+      customEndpointModelFilter: "claude-only",
+      relayProvider: "gettoken",
     });
     expect(claude.environment).toEqual([
       { name: "ANTHROPIC_API_KEY", value: "sk-gt-test-456", sensitive: true },

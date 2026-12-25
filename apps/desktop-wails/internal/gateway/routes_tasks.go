@@ -85,6 +85,9 @@ func (s *Server) handleGetBotSidebarPreferences(w http.ResponseWriter, r *http.R
 	if prefs.Layout.BotGroupByID == nil {
 		prefs.Layout.BotGroupByID = map[string]string{}
 	}
+	if prefs.Appearance != nil {
+		prefs.Appearance.HiddenViewModes = nonNilSlice(prefs.Appearance.HiddenViewModes)
+	}
 	writeJSON(w, http.StatusOK, prefs)
 }
 
@@ -106,6 +109,9 @@ func (s *Server) handleUpdateBotSidebarPreferences(w http.ResponseWriter, r *htt
 	prefs.Layout.BotOrder = nonNilSlice(prefs.Layout.BotOrder)
 	if prefs.Layout.BotGroupByID == nil {
 		prefs.Layout.BotGroupByID = map[string]string{}
+	}
+	if prefs.Appearance != nil {
+		prefs.Appearance.HiddenViewModes = nonNilSlice(prefs.Appearance.HiddenViewModes)
 	}
 	writeJSON(w, http.StatusOK, prefs)
 }

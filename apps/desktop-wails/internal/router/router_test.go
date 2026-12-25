@@ -818,6 +818,48 @@ func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
 	if reloaded.UpdatedAt == nil || *reloaded.UpdatedAt != *saved.UpdatedAt {
 		t.Fatalf("expected persisted UpdatedAt=%v, got %v", saved.UpdatedAt, reloaded.UpdatedAt)
 	}
+	if reloaded.Appearance != nil {
+		t.Fatalf("expected nil appearance before first appearance write, got %+v", reloaded.Appearance)
+	}
+
+	cards := "cards"
+	showRecent := false
+	hidden := []string{"tasks", "invalid", "tasks"}
+	withAppearance, err := env.svc.UpdateBotSidebarPreferences(ctx, domain.UpdateBotSidebarPreferencesInput{
+		Appearance: &domain.BotSidebarAppearancePatch{
+			BotLayout:             &cards,
+			RecentSessionsEnabled: &showRecent,
+			HiddenViewModes:       &hidden,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateBotSidebarPreferences appearance: %v", err)
+	}
+	if withAppearance.Appearance == nil ||
+		withAppearance.Appearance.BotLayout != "cards" ||
+		withAppearance.Appearance.RecentSessionsEnabled != false ||
+		withAppearance.Appearance.HostSwitcherEnabled != false ||
+		withAppearance.Appearance.ViewSwitcherEnabled != true ||
+		len(withAppearance.Appearance.HiddenViewModes) != 1 ||
+		withAppearance.Appearance.HiddenViewModes[0] != "tasks" {
+		t.Fatalf("unexpected appearance after first write: %+v", withAppearance.Appearance)
+	}
+
+	showHost := true
+	merged, err := env.svc.UpdateBotSidebarPreferences(ctx, domain.UpdateBotSidebarPreferencesInput{
+		Appearance: &domain.BotSidebarAppearancePatch{
+			HostSwitcherEnabled: &showHost,
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateBotSidebarPreferences appearance patch: %v", err)
+	}
+	if merged.Appearance == nil ||
+		merged.Appearance.BotLayout != "cards" ||
+		merged.Appearance.RecentSessionsEnabled != false ||
+		merged.Appearance.HostSwitcherEnabled != true {
+		t.Fatalf("expected partial appearance patch to preserve prior fields, got %+v", merged.Appearance)
+	}
 }
 
 func TestListBotRosterIncludesConversationPreviewsAndStreamingState(t *testing.T) {

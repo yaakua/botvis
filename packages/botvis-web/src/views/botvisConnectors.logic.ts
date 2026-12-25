@@ -117,6 +117,44 @@ export interface ConnectorFilterCriteria {
   readonly providerFilter: ConnectorProviderFilter;
   readonly sourceFilter: ConnectorSourceFilter;
   readonly domainFilter?: ConnectorDomainFilter | undefined;
+  readonly onlyServerNames?: ReadonlyArray<string> | undefined;
+}
+
+export function normalizeUnavailableServerNames(
+  names: ReadonlyArray<string> | undefined,
+): ReadonlySet<string> {
+  const set = new Set<string>();
+  if (!names) return set;
+  for (const name of names) {
+    const trimmed = name.trim().toLowerCase();
+    if (trimmed) set.add(trimmed);
+  }
+  return set;
+}
+
+export function isConnectorUnavailableInSession(
+  connector: Pick<McpConnectorItem, "name">,
+  unavailableNames: ReadonlySet<string>,
+): boolean {
+  if (unavailableNames.size === 0) return false;
+  return unavailableNames.has(connector.name.trim().toLowerCase());
+}
+
+export function sortConnectorsWithUnavailableFirst(
+  connectors: ReadonlyArray<McpConnectorItem>,
+  unavailableNames: ReadonlySet<string>,
+): McpConnectorItem[] {
+  if (unavailableNames.size === 0) return [...connectors];
+  const unavailable: McpConnectorItem[] = [];
+  const rest: McpConnectorItem[] = [];
+  for (const item of connectors) {
+    if (isConnectorUnavailableInSession(item, unavailableNames)) {
+      unavailable.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+  return [...unavailable, ...rest];
 }
 
 export function filterMcpConnectors(
@@ -125,7 +163,11 @@ export function filterMcpConnectors(
 ): McpConnectorItem[] {
   const q = criteria.query.trim().toLowerCase();
   const domainFilter = criteria.domainFilter ?? "all";
+  const onlySet = normalizeUnavailableServerNames(criteria.onlyServerNames);
   return connectors.filter((item) => {
+    if (onlySet.size > 0 && !isConnectorUnavailableInSession(item, onlySet)) {
+      return false;
+    }
     if (criteria.providerFilter !== "all" && item.providerKind !== criteria.providerFilter) {
       return false;
     }

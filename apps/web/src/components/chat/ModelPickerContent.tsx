@@ -1028,6 +1028,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return targetSlug;
   };
 
+  const hasMultiModelSelection =
+    props.selectedModels !== undefined && props.selectedModels.length > 1;
+
   const handleSelectAccount = (nextInstanceId: ProviderInstanceId) => {
     if (selectedGroup) {
       selectedInstanceByGroupRef.current.set(selectedGroup.key, nextInstanceId);
@@ -1037,7 +1040,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     // When already using this provider in a single-model docked picker, switching account applies immediately.
     if (
       !props.docked ||
-      onToggleModel !== undefined ||
+      hasMultiModelSelection ||
       nextInstanceId === props.activeInstanceId ||
       selectedGroup === null ||
       activeEntry === undefined ||
@@ -1065,7 +1068,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     handleSelectInstance(nextInstanceId);
 
     if (
-      onToggleModel !== undefined ||
+      hasMultiModelSelection ||
       selectedGroup === null ||
       activeEntry === undefined ||
       !selectedGroup.entries.some((entry) => entry.instanceId === activeEntry.instanceId)
@@ -1201,6 +1204,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             : donor.channelLabel
               ? { channelLabel: donor.channelLabel }
               : {}),
+          ...(winner.channelRouteKey
+            ? {}
+            : donor.channelRouteKey
+              ? { channelRouteKey: donor.channelRouteKey }
+              : {}),
+          ...(winner.channelBaseModel
+            ? {}
+            : donor.channelBaseModel
+              ? { channelBaseModel: donor.channelBaseModel }
+              : {}),
         });
       }
       result = [...bySlug.values()];
@@ -1211,15 +1224,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           if (routes) routes.push(item);
           else channelsByModel.set(base, [item]);
         }
-        result = Array.from(
-          channelsByModel,
-          ([base, routes]) =>
+        result = Array.from(channelsByModel, ([base, routes]) => {
+          const preferredDriver = resolveRelayExecutionDriver(base);
+          return (
             routes.find(
               (item) => item.instanceId === props.activeInstanceId && item.slug === activeModelSlug,
             ) ??
+            routes.find((item) => item.driverKind === preferredDriver && item.slug === base) ??
+            routes.find((item) => item.driverKind === preferredDriver) ??
             routes.find((item) => item.slug === base) ??
-            routes[0]!,
-        );
+            routes[0]!
+          );
+        });
       }
     } else {
       result = result.filter((m) => m.instanceId === selectedInstanceId);

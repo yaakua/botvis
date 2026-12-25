@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   ArrowRightIcon,
   CheckCircle2Icon,
+  CheckIcon,
   ExternalLinkIcon,
   Globe2Icon,
   MessageSquareIcon,
@@ -57,6 +58,7 @@ import {
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   findMatchingDotBindingForCodex,
+  getChatGptDotBindingSyncPatch,
   isOfficialChatGptCodexInstance,
   resolveDotStatusMeta,
   type OfficialChatGptCodexCheckInput,
@@ -78,11 +80,10 @@ export interface ChatGptDotBindingDialogProps {
 }
 
 export function ChatGptDotBindingDialog(props: ChatGptDotBindingDialogProps) {
-  const { open, onOpenChange, binding, seedCodexAccount } = props;
-  const dialogKey = `${binding?.id ?? "new"}:${seedCodexAccount?.instanceId ?? ""}:${binding?.updatedAt ?? ""}`;
+  const { open, onOpenChange } = props;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {open ? <ChatGptDotBindingDialogBody key={dialogKey} {...props} /> : null}
+      {open ? <ChatGptDotBindingDialogBody {...props} /> : null}
     </Dialog>
   );
 }
@@ -101,6 +102,8 @@ function ChatGptDotBindingDialogBody({
   const locale = useBotvisLocale();
 
   const [binding, setBinding] = useState<ChatGptDotBindingWithRuntime | null>(initialBinding);
+  const [loadedAvailability, setLoadedAvailability] =
+    useState<ChatGptDotBrowserAvailability | null>(null);
   const [displayName, setDisplayName] = useState(
     initialBinding?.displayName ??
       (seedCodexAccount
@@ -117,26 +120,72 @@ function ChatGptDotBindingDialogBody({
   const [error, setError] = useState<string | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState(false);
 
-  const ensureCreated = async (): Promise<ChatGptDotBindingWithRuntime> => {
-    if (binding) return binding;
-    const created = await api.createChatGptDotBinding({
-      displayName: displayName.trim() || undefined,
-      codexInstanceId: seedCodexAccount?.instanceId ?? null,
-      expectedEmail: seedCodexAccount?.email ?? null,
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches browser engine availability once when caller did not preload it
+  useEffect(() => {
+    if (browserAvailability) return;
+    let cancelled = false;
+    void api
+      .getChatGptDotStatus()
+      .then((next) => {
+        if (!cancelled) setLoadedAvailability(next.browserAvailability);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api, browserAvailability]);
+
+  const ensureBindingSynced = async (): Promise<ChatGptDotBindingWithRuntime> => {
+    if (!binding) {
+      const created = await api.createChatGptDotBinding({
+        displayName: displayName.trim() || undefined,
+        codexInstanceId: seedCodexAccount?.instanceId ?? null,
+        expectedEmail: seedCodexAccount?.email ?? null,
+        transport,
+        deliveryMode,
+      });
+      setBinding(created);
+      onChanged?.(created);
+      bumpBotvisEventVersion();
+      return created;
+    }
+    const patch = getChatGptDotBindingSyncPatch(binding, {
+      displayName,
       transport,
       deliveryMode,
     });
-    setBinding(created);
-    onChanged?.(created);
+    if (!patch) return binding;
+    const updated = await api.updateChatGptDotBinding(binding.id, patch);
+    setBinding(updated);
+    onChanged?.(updated);
     bumpBotvisEventVersion();
-    return created;
+    return updated;
+  };
+
+  const handleTransportChange = async (nextTransport: ChatGptDotTransport) => {
+    setTransport(nextTransport);
+    setError(null);
+    if (!binding || binding.transport === nextTransport) return;
+    setBusy("transport");
+    try {
+      const updated = await api.updateChatGptDotBinding(binding.id, {
+        transport: nextTransport,
+      });
+      setBinding(updated);
+      onChanged?.(updated);
+      bumpBotvisEventVersion();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handlePrepare = async () => {
     setBusy("prepare");
     setError(null);
     try {
-      const target = await ensureCreated();
+      const target = await ensureBindingSynced();
       const updated = await api.prepareChatGptDotLogin(target.id);
       setBinding(updated);
       onChanged?.(updated);
@@ -155,7 +204,7 @@ function ChatGptDotBindingDialogBody({
     setBusy("verify");
     setError(null);
     try {
-      const target = await ensureCreated();
+      const target = await ensureBindingSynced();
       const updated = await api.verifyChatGptDotBinding(target.id);
       setBinding(updated);
       onChanged?.(updated);
@@ -208,7 +257,8 @@ function ChatGptDotBindingDialogBody({
     setBusy("sync");
     setError(null);
     try {
-      const res = await api.syncChatGptDotBinding(binding.id);
+      const target = await ensureBindingSynced();
+      const res = await api.syncChatGptDotBinding(target.id);
       setBinding(res.binding);
       onChanged?.(res.binding);
       bumpBotvisEventVersion();
@@ -239,7 +289,9 @@ function ChatGptDotBindingDialogBody({
 
   const statusMeta = binding ? resolveDotStatusMeta(binding.runtime.status, locale) : null;
   const isBound = Boolean(binding?.dotUrl);
-  const egoAvailable = browserAvailability?.egoBrowserInstalled === true;
+  const isAwaitingLogin = binding?.runtime.awaitingLogin === true;
+  const effectiveAvailability = browserAvailability ?? loadedAvailability;
+  const egoAvailable = effectiveAvailability?.egoBrowserInstalled === true;
 
   return (
     <DialogPopup className="max-w-lg">
@@ -322,16 +374,17 @@ function ChatGptDotBindingDialogBody({
             </Select>
           </div>
 
-          {egoAvailable ? (
+          {egoAvailable || transport === "ego_browser" ? (
             <div className="space-y-1.5">
               <label className="font-medium text-foreground">
                 {t("Browser runtime", "浏览器引擎")}
               </label>
               <Select
                 value={transport}
+                disabled={busy !== null}
                 onValueChange={(value) => {
                   if (value === "managed_chrome" || value === "ego_browser") {
-                    setTransport(value);
+                    void handleTransportChange(value);
                   }
                 }}
               >
@@ -347,7 +400,7 @@ function ChatGptDotBindingDialogBody({
                     {t("Managed Chrome/Edge (recommended)", "内置受管 Chrome/Edge（推荐）")}
                   </SelectItem>
                   <SelectItem value="ego_browser">
-                    {t("ego-browser (legacy relay)", "ego-browser（兼容模式）")}
+                    {t("ego-browser (reuses sign-in)", "ego-browser（可复用已登录态）")}
                   </SelectItem>
                 </SelectPopup>
               </Select>
@@ -356,48 +409,153 @@ function ChatGptDotBindingDialogBody({
         </div>
 
         {!isBound ? (
-          <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-3">
-            <div className="font-medium text-foreground">
-              {t("Two-step safe binding", "两步安全绑定")}
+          <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-medium text-foreground">
+                {t("Two-step safe binding", "两步安全绑定")}
+              </div>
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {isAwaitingLogin
+                  ? t("Step 2 of 2 · Ready to verify", "第 2 / 2 步 · 待验证绑定")
+                  : t("Step 1 of 2 · Open & sign in", "第 1 / 2 步 · 先打开登录页")}
+              </span>
             </div>
-            <ol className="list-decimal space-y-1.5 ps-4 text-muted-foreground">
-              <li>
-                {t(
-                  "Open the isolated browser window, sign in to ChatGPT, and enter your Dot conversation page.",
-                  "打开专属隔离浏览器窗口，登录对应 ChatGPT 账号并进入你的 Dot 会话页。",
-                )}
-              </li>
-              <li>
-                {t(
-                  "Click Verify and bind. Botvis checks the signed-in email in a temporary settings tab and locks the Dot URL.",
-                  "点击“验证并绑定”，Botvis 会临时校验官方设置页登录邮箱并锁定该 Dot 会话 URL。",
-                )}
-              </li>
-            </ol>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy !== null}
-                onClick={() => void handlePrepare()}
+
+            <div className="space-y-2">
+              <div
+                className={
+                  !isAwaitingLogin
+                    ? "rounded-lg border border-primary/40 bg-background p-2.5 shadow-xs transition-colors"
+                    : "rounded-lg border border-border/70 bg-background/60 p-2.5 transition-colors"
+                }
               >
-                <ExternalLinkIcon className="size-3.5" />
-                {busy === "prepare"
-                  ? t("Opening…", "正在打开…")
-                  : t("1. Open sign-in window", "1. 打开登录页面")}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void handleVerify()}
+                <div className="flex items-start gap-2.5">
+                  <span
+                    className={
+                      isAwaitingLogin
+                        ? "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                        : "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
+                    }
+                  >
+                    {isAwaitingLogin ? <CheckIcon className="size-3" /> : "1"}
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                        <span>
+                          {transport === "ego_browser"
+                            ? t(
+                                "Step 1 · Open Dot in ego-browser",
+                                "第一步 · 在 ego-browser 中打开 Dot 页面",
+                              )
+                            : t(
+                                "Step 1 · Open browser & sign in",
+                                "第一步 · 打开专属浏览器登录并进入 Dot",
+                              )}
+                        </span>
+                        {!isAwaitingLogin ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            className="border-primary/30 bg-primary/10 text-primary"
+                          >
+                            {t("Do this first", "先执行")}
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary" size="sm">
+                            {t("Opened", "已打开")}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="leading-relaxed text-muted-foreground">
+                        {transport === "ego_browser"
+                          ? t(
+                              "Reuses your existing ego-browser ChatGPT sign-in. Open your Dot conversation.",
+                              "可复用 ego-browser 已有 ChatGPT 登录态，进入目标 Dot 会话页。",
+                            )
+                          : t(
+                              "Opens an isolated Chrome/Edge window. Sign in and enter your Dot page.",
+                              "打开专属隔离 Chrome/Edge 窗口，登录对应账号并进入 Dot 会话页。",
+                            )}
+                      </p>
+                    </div>
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isAwaitingLogin ? "outline" : "default"}
+                        disabled={busy !== null}
+                        onClick={() => void handlePrepare()}
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                        {busy === "prepare"
+                          ? t("Opening…", "正在打开…")
+                          : isAwaitingLogin
+                            ? t("Reopen sign-in window", "重新打开登录页面")
+                            : t("Open sign-in window", "打开登录页面")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={
+                  isAwaitingLogin
+                    ? "rounded-lg border border-primary/40 bg-background p-2.5 shadow-xs transition-colors"
+                    : "rounded-lg border border-border/70 bg-background/60 p-2.5 transition-colors"
+                }
               >
-                <CheckCircle2Icon className="size-3.5" />
-                {busy === "verify"
-                  ? t("Verifying…", "正在验证…")
-                  : t("2. Verify and bind", "2. 验证并绑定")}
-              </Button>
+                <div className="flex items-start gap-2.5">
+                  <span
+                    className={
+                      isAwaitingLogin
+                        ? "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
+                        : "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground"
+                    }
+                  >
+                    2
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                        <span>
+                          {t("Step 2 · Verify & lock binding", "第二步 · 校验邮箱并锁定绑定")}
+                        </span>
+                        {isAwaitingLogin ? (
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            className="border-primary/30 bg-primary/10 text-primary"
+                          >
+                            {t("Next step", "下一步")}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p className="leading-relaxed text-muted-foreground">
+                        {t(
+                          "Checks your signed-in email in a temporary settings tab and locks the Dot URL. Already signed in? Click directly.",
+                          "临时校验官方设置页邮箱并锁定 Dot 会话 URL；若已登录成功，可直接点击此步。",
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isAwaitingLogin ? "default" : "outline"}
+                        disabled={busy !== null}
+                        onClick={() => void handleVerify()}
+                      >
+                        <CheckCircle2Icon className="size-3.5" />
+                        {busy === "verify"
+                          ? t("Verifying…", "正在验证…")
+                          : t("Verify and bind", "验证并绑定")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         ) : (
@@ -432,6 +590,32 @@ function ChatGptDotBindingDialogBody({
                 <RefreshCwIcon className="size-3.5" />
                 {t("Sync now", "立即同步")}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                onClick={() => void handlePrepare()}
+              >
+                <ExternalLinkIcon className="size-3.5" />
+                {busy === "prepare"
+                  ? t("Opening…", "正在打开…")
+                  : t("Open sign-in window", "打开登录页面")}
+              </Button>
+              {binding?.runtime.awaitingLogin || !binding?.runtime.connected ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={binding?.runtime.awaitingLogin ? "default" : "outline"}
+                  disabled={busy !== null}
+                  onClick={() => void handleVerify()}
+                >
+                  <CheckCircle2Icon className="size-3.5" />
+                  {busy === "verify"
+                    ? t("Verifying…", "正在验证…")
+                    : t("Verify and bind", "验证并绑定")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"

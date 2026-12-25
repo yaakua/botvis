@@ -1174,11 +1174,24 @@ function readCachedAntigravityTools(homeDir: string): Map<string, string[]> {
   return result;
 }
 
+export interface StashedLocalMcpEntry {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly configPath: string;
+  readonly projectPath: string | null;
+  readonly transport: McpConnectorTransport;
+  readonly endpointOrCommand: string | null;
+  readonly envKeys: string[];
+  readonly headerKeys: string[];
+  readonly toolNames: string[];
+}
+
 export interface DiscoverLocalMcpOptions {
   readonly homeDir?: string | undefined;
   readonly projectRoots?: ReadonlyArray<string> | undefined;
   readonly extraClaudeConfigDirs?: ReadonlyArray<string> | undefined;
   readonly extraCodexHomes?: ReadonlyArray<string> | undefined;
+  readonly stashedEntries?: ReadonlyArray<StashedLocalMcpEntry> | undefined;
 }
 
 export interface DiscoveredExternalMcpResult {
@@ -1273,6 +1286,9 @@ export function discoverLocalMcpServers(
           configPath: resolved,
           projectPath,
           enabled: parsed.enabled,
+          transport: parsed.transport,
+          endpointOrCommand: parsed.endpointOrCommand,
+          manageable: true,
         });
       }
     }
@@ -1297,6 +1313,9 @@ export function discoverLocalMcpServers(
             configPath: resolved,
             projectPath: projPath,
             enabled: parsed.enabled,
+            transport: parsed.transport,
+            endpointOrCommand: parsed.endpointOrCommand,
+            manageable: true,
           });
         }
       }
@@ -1319,6 +1338,9 @@ export function discoverLocalMcpServers(
           configPath: resolved,
           projectPath: null,
           enabled: parsed.enabled,
+          transport: parsed.transport,
+          endpointOrCommand: parsed.endpointOrCommand,
+          manageable: true,
         });
       }
     } catch {
@@ -1402,6 +1424,33 @@ export function discoverLocalMcpServers(
       "project",
       "mcpServers",
       root,
+    );
+  }
+
+  // 3. Merge temporarily stashed entries (e.g. Claude Code servers disabled via Botvis)
+  for (const st of options.stashedEntries ?? []) {
+    recordServer(
+      {
+        name: st.serverName,
+        transport: st.transport,
+        endpointOrCommand: st.endpointOrCommand,
+        enabled: false,
+        envKeys: st.envKeys,
+        headerKeys: st.headerKeys,
+        toolNames: st.toolNames,
+      },
+      {
+        client: st.client,
+        clientLabel: CLIENT_LABELS[st.client],
+        scope: st.projectPath ? "project" : "user",
+        configPath: NodePath.resolve(st.configPath),
+        projectPath: st.projectPath,
+        enabled: false,
+        stashed: true,
+        transport: st.transport,
+        endpointOrCommand: st.endpointOrCommand,
+        manageable: true,
+      },
     );
   }
 
@@ -2093,11 +2142,29 @@ export function buildMcpConnectorsInventory(
 
   // 6. Locally Perceived External MCP Servers (Claude, Codex, Cursor, Antigravity, Gemini, OpenCode, Kiro, project configs)
   const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+  let stashedEntries: StashedLocalMcpEntry[] = [];
+  try {
+    const stashPath = NodePath.join(cp.dataDirLayout.dataDir, "mcp-stashed-servers.json");
+    if (NodeFS.existsSync(stashPath)) {
+      const parsed = JSON.parse(NodeFS.readFileSync(stashPath, "utf8")) as {
+        entries?: StashedLocalMcpEntry[];
+      };
+      if (Array.isArray(parsed.entries)) {
+        stashedEntries = parsed.entries.filter(
+          (e): e is StashedLocalMcpEntry =>
+            Boolean(e) && typeof e.serverName === "string" && typeof e.configPath === "string",
+        );
+      }
+    }
+  } catch {
+    stashedEntries = [];
+  }
   const discovered = discoverLocalMcpServers({
     homeDir: options?.homeDir,
     projectRoots,
     extraClaudeConfigDirs: options?.extraClaudeConfigDirs,
     extraCodexHomes: options?.extraCodexHomes,
+    stashedEntries,
   });
 
   // 7. Custom User MCP Connectors persisted in Botvis

@@ -22,6 +22,14 @@ import {
 } from "./antigravityAuthSupport.ts";
 import { AntigravityCliKeyring } from "./antigravityUsageLimits.ts";
 import { antigravityAuthDirectory } from "./acp/AntigravityProfilePaths.ts";
+import {
+  getActiveGetTokenPlatformDrivers,
+  isGetTokenCodexModelProvider,
+  matchesGetTokenOrSwitchEndpoint,
+  normalizeEndpointKey,
+  parseCodexTomlRouting,
+  readLocalGetTokenSwitchEndpoints,
+} from "./GetTokenDeduplication.ts";
 
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
@@ -66,48 +74,7 @@ function unquoteTomlString(raw: string): string | undefined {
 }
 
 function parseCodexConfigBaseUrl(tomlText: string): string | undefined {
-  let currentSection = "";
-  let selectedProvider: string | undefined;
-  let topLevelBaseUrl: string | undefined;
-  const providerBaseUrls = new Map<string, string>();
-
-  for (const rawLine of tomlText.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, "").trim();
-    if (!line || line.startsWith("#")) continue;
-
-    const sectionMatch = /^\[([^\]]+)\]$/.exec(line);
-    if (sectionMatch) {
-      currentSection = sectionMatch[1]!.trim();
-      continue;
-    }
-
-    const kvMatch = /^([a-zA-Z0-9_-]+)\s*=\s*(.+)$/.exec(line);
-    if (!kvMatch) continue;
-    const key = kvMatch[1]!;
-    const value = unquoteTomlString(kvMatch[2]!);
-    if (!value) continue;
-
-    if (currentSection === "") {
-      if (key === "model_provider") {
-        selectedProvider = value;
-      } else if (key === "openai_base_url" || key === "base_url") {
-        topLevelBaseUrl = value;
-      }
-    } else if (currentSection.startsWith("model_providers.") && key === "base_url") {
-      const providerKey = currentSection
-        .slice("model_providers.".length)
-        .trim()
-        .replace(/^["']|["']$/g, "");
-      if (providerKey) {
-        providerBaseUrls.set(providerKey, value);
-      }
-    }
-  }
-
-  if (selectedProvider && providerBaseUrls.has(selectedProvider)) {
-    return providerBaseUrls.get(selectedProvider);
-  }
-  return topLevelBaseUrl;
+  return parseCodexTomlRouting(tomlText).baseUrl;
 }
 
 function parseCodexCredentialsStore(tomlText: string): string | undefined {
@@ -233,12 +200,6 @@ const readJsonRecord = Effect.fn("LocalProviderAccountDiscovery.readJsonRecord")
   return isRecord(parsed) ? parsed : undefined;
 });
 
-function normalizeEndpointKey(rawUrl: string | undefined): string | undefined {
-  const value = nonEmptyString(rawUrl);
-  if (!value) return undefined;
-  return value.replace(/\/+$/, "").toLowerCase();
-}
-
 function collectConfiguredEndpoints(
   existingInstances: ProviderInstanceConfigMap | undefined,
 ): ReadonlyMap<string, ProviderInstanceId> {
@@ -257,6 +218,7 @@ function collectConfiguredEndpoints(
   };
 
   for (const [rawId, entry] of Object.entries(existingInstances ?? {})) {
+    if (entry.removed) continue;
     const instanceId = ProviderInstanceId.make(rawId);
     const config = isRecord(entry.config) ? entry.config : undefined;
     if (entry.driver === CODEX_DRIVER) {
@@ -315,22 +277,41 @@ function collectConfiguredHomes(
   }
 
   for (const [rawId, entry] of entries) {
+    if (entry.removed) continue;
     const instanceId = ProviderInstanceId.make(rawId);
     const config = isRecord(entry.config) ? entry.config : undefined;
 
     if (entry.driver === CODEX_DRIVER) {
       const homePath = nonEmptyString(config?.homePath);
       const shadowHomePath = nonEmptyString(config?.shadowHomePath);
+      const envHome = entry.environment?.find(
+        (variable) => variable.name === "CODEX_HOME" && typeof variable.value === "string",
+      );
+      const explicitEnvHome =
+        envHome && typeof envHome.value === "string" ? nonEmptyString(envHome.value) : undefined;
       if (shadowHomePath) {
         register(CODEX_DRIVER, shadowHomePath, instanceId);
       } else if (homePath) {
         register(CODEX_DRIVER, homePath, instanceId);
-      } else {
+      } else if (explicitEnvHome) {
+        register(CODEX_DRIVER, explicitEnvHome, instanceId);
+      } else if (rawId === "codex" || !nonEmptyString(config?.apiBaseUrl)) {
         register(CODEX_DRIVER, path.join(homeDirectory, ".codex"), instanceId);
       }
     } else if (entry.driver === CLAUDE_DRIVER) {
       const homePath = nonEmptyString(config?.homePath);
-      register(CLAUDE_DRIVER, homePath ?? path.join(homeDirectory, ".claude"), instanceId);
+      const envHome = entry.environment?.find(
+        (variable) => variable.name === "CLAUDE_CONFIG_DIR" && typeof variable.value === "string",
+      );
+      const explicitEnvHome =
+        envHome && typeof envHome.value === "string" ? nonEmptyString(envHome.value) : undefined;
+      if (homePath) {
+        register(CLAUDE_DRIVER, homePath, instanceId);
+      } else if (explicitEnvHome) {
+        register(CLAUDE_DRIVER, explicitEnvHome, instanceId);
+      } else if (rawId === "claudeAgent" || !nonEmptyString(config?.apiBaseUrl)) {
+        register(CLAUDE_DRIVER, path.join(homeDirectory, ".claude"), instanceId);
+      }
     } else if (entry.driver === ANTIGRAVITY_DRIVER) {
       const homePath = nonEmptyString(config?.homePath);
       if (homePath) {
@@ -356,7 +337,10 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
     const configTomlPath = path.join(fullPath, "config.toml");
     const auth = yield* readJsonRecord(authPath);
     const configToml = yield* readTextFile(configTomlPath);
-    const apiBaseUrl = configToml ? parseCodexConfigBaseUrl(configToml) : undefined;
+    const codexRouting = configToml ? parseCodexTomlRouting(configToml) : undefined;
+    const apiBaseUrl = codexRouting?.baseUrl;
+    const isGetTokenProvider =
+      isGetTokenCodexModelProvider(codexRouting?.modelProvider) && apiBaseUrl !== undefined;
 
     const tokens = auth && isRecord(auth.tokens) ? auth.tokens : undefined;
     const idToken = nonEmptyString(tokens?.id_token);
@@ -377,6 +361,7 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
         driver: CODEX_DRIVER,
         suggestedLabel,
         ...(apiBaseUrl ? { apiBaseUrl } : {}),
+        ...(isGetTokenProvider ? { isGetTokenProvider: true } : {}),
         authKind: "keyring",
         isDefaultHome: dirName === ".codex",
         freshnessMs,
@@ -420,6 +405,7 @@ const inspectCodexDirectory = Effect.fn("LocalProviderAccountDiscovery.inspectCo
       suggestedLabel,
       ...(accountEmail ? { accountEmail } : {}),
       ...(apiBaseUrl ? { apiBaseUrl } : {}),
+      ...(isGetTokenProvider ? { isGetTokenProvider: true } : {}),
       ...(maskedCredential ? { maskedCredential } : {}),
       authKind,
       ...(plan ? { plan } : {}),
@@ -686,6 +672,7 @@ interface InspectedAccount {
   readonly suggestedLabel: string;
   readonly accountEmail?: string;
   readonly apiBaseUrl?: string;
+  readonly isGetTokenProvider?: boolean;
   readonly maskedCredential?: string;
   readonly authKind?: string;
   readonly plan?: string;
@@ -1132,6 +1119,11 @@ export const discoverLocalProviderAccounts = Effect.fn("LocalProviderAccountDisc
 
     const sortedEntries = yield* readDirectoryEntries(homeDirectory);
     const driverFilter = input.driver;
+    const activeGetTokenDrivers = getActiveGetTokenPlatformDrivers(existingInstances);
+    const localSwitchEndpoints =
+      activeGetTokenDrivers.size > 0
+        ? yield* readLocalGetTokenSwitchEndpoints(homeDirectory)
+        : undefined;
     const configuredHomes = collectConfiguredHomes(path, homeDirectory, existingInstances);
     const configuredEndpoints = collectConfiguredEndpoints(existingInstances);
     const usedIds = new Set<string>([
@@ -1149,6 +1141,15 @@ export const discoverLocalProviderAccounts = Effect.fn("LocalProviderAccountDisc
     }> = [];
 
     const collectCandidate = (fullPath: string, idSeed: string, match: InspectedAccount) => {
+      if (
+        activeGetTokenDrivers.has(match.driver) &&
+        (match.source === "GetTokenSwitch" ||
+          match.isGetTokenProvider === true ||
+          (localSwitchEndpoints !== undefined &&
+            matchesGetTokenOrSwitchEndpoint(match.apiBaseUrl, localSwitchEndpoints)))
+      ) {
+        return;
+      }
       const pathKey = `${match.driver}\0${fullPath}`;
       if (seenPathKeys.has(pathKey)) return;
       seenPathKeys.add(pathKey);
