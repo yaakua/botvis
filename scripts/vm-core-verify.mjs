@@ -73,7 +73,7 @@ export function verifyWebSocketHandshake(baseUrl, extraHeaders = {}) {
     const req = NodeHttp.request({
       hostname: parsed.hostname,
       port: Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80)),
-      path: "/ws",
+      path: "/ws?orchestrationProtocol=2",
       method: "GET",
       headers: {
         Connection: "Upgrade",
@@ -190,7 +190,16 @@ export async function runCoreApiVerification(options) {
     assertStatus(eventsRes, 200, "GET /events");
     assertStatus(notifRes, 200, "GET /notifications");
     assertStatus(dataDirRes, 200, "GET /system/data-dir");
-    return `dataDir=${dataDirRes.json?.dataDir ?? dataDirRes.json?.path ?? "ok"}`;
+    const rawDir = dataDirRes.json?.dataDir ?? dataDirRes.json?.current ?? dataDirRes.json?.path;
+    const dirLabel =
+      typeof rawDir === "string"
+        ? rawDir
+        : typeof rawDir?.dataDir === "string"
+          ? rawDir.dataDir
+          : typeof rawDir?.current === "string"
+            ? rawDir.current
+            : "ok";
+    return `dataDir=${dirLabel}`;
   });
 
   await runCheck(checks, "runtime", "runtime.websocket_handshake", async () => {
@@ -307,25 +316,23 @@ export async function runCoreApiVerification(options) {
       `Missing config in /proactive snapshot: ${snapRes.text}`,
     );
 
-    const origMax =
-      typeof originalConfig.maxSuggestionsPerDay === "number"
-        ? originalConfig.maxSuggestionsPerDay
-        : 3;
-    const toggledMax = origMax === 4 ? 3 : 4;
+    const origLimit =
+      typeof originalConfig.dailyMessageLimit === "number" ? originalConfig.dailyMessageLimit : 3;
+    const toggledLimit = origLimit === 4 ? 3 : 4;
     try {
       const patchRes = await req(`${BOTVIS_API_BASE}/proactive/config`, {
         method: "PATCH",
-        body: { botId: defaultBotId, maxSuggestionsPerDay: toggledMax },
+        body: { botId: defaultBotId, dailyMessageLimit: toggledLimit },
       });
       assertStatus(patchRes, 200, "PATCH /proactive/config");
       assertCondition(
-        patchRes.json?.config?.maxSuggestionsPerDay === toggledMax,
-        "Patched maxSuggestionsPerDay did not persist",
+        patchRes.json?.config?.dailyMessageLimit === toggledLimit,
+        `Patched dailyMessageLimit did not persist: ${patchRes.text}`,
       );
     } finally {
       const restoreRes = await req(`${BOTVIS_API_BASE}/proactive/config`, {
         method: "PATCH",
-        body: { botId: defaultBotId, maxSuggestionsPerDay: origMax },
+        body: { botId: defaultBotId, dailyMessageLimit: origLimit },
       });
       assertStatus(restoreRes, 200, "PATCH /proactive/config (restore)");
     }
@@ -346,7 +353,7 @@ export async function runCoreApiVerification(options) {
         body: {
           botId: defaultBotId,
           kind: "open_loop",
-          category: "follow_up",
+          category: "forgotten_followup",
           title: `${prefix}OpenLoop`,
           summary: "Verify proactive open-loop CRUD roundtrip",
         },
@@ -362,17 +369,30 @@ export async function runCoreApiVerification(options) {
       const found = (listRes.json?.items ?? []).some((i) => i.id === loopId);
       assertCondition(found, "Created open loop not found in search query");
 
-      const patchRes = await req(
+      const snoozeRes = await req(
         `${BOTVIS_API_BASE}/proactive/open-loops/${encodeURIComponent(loopId)}`,
         {
           method: "PATCH",
-          body: { status: "snoozed", summary: "Updated summary" },
+          body: { action: "snooze", resolutionNote: "Verification snooze" },
         },
       );
-      assertStatus(patchRes, 200, "PATCH /proactive/open-loops/:loopId");
+      assertStatus(snoozeRes, 200, "PATCH /proactive/open-loops/:loopId (snooze)");
       assertCondition(
-        patchRes.json?.item?.status === "snoozed",
-        "Patched open loop status did not update",
+        snoozeRes.json?.item?.status === "snoozed",
+        `Patched open loop status did not transition to snoozed: ${snoozeRes.text}`,
+      );
+
+      const reopenRes = await req(
+        `${BOTVIS_API_BASE}/proactive/open-loops/${encodeURIComponent(loopId)}`,
+        {
+          method: "PATCH",
+          body: { action: "reopen" },
+        },
+      );
+      assertStatus(reopenRes, 200, "PATCH /proactive/open-loops/:loopId (reopen)");
+      assertCondition(
+        reopenRes.json?.item?.status === "open",
+        `Patched open loop status did not reopen: ${reopenRes.text}`,
       );
       return `loopId=${loopId}`;
     } finally {
@@ -1077,16 +1097,20 @@ export async function runCoreUiVerification({ baseUrl, vm, outDir, pairCode = ""
     await verifyRoute("connectors_mcp_gateway", "/connectors", "07-connectors.png", async () => {
       const migrateBtn = page
         .locator(
-          'button:has-text("Migrate to Gateway"), button:has-text("迁移至统一网关"), button:has-text("迁移到统一网关")',
+          'button[data-mcp-migration-button], button:has-text("Gateway"), button:has-text("网关托管")',
         )
         .first();
       if (await migrateBtn.isVisible().catch(() => false)) {
         await migrateBtn.click().catch(() => {});
         await page.waitForTimeout(1000);
+        const dialogVisible = await page
+          .locator("[data-mcp-migration-dialog]")
+          .isVisible()
+          .catch(() => false);
         await page.screenshot({ path: NodePath.join(outDir, `${vm}-07b-mcp-migration.png`) });
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(250);
-        return "migrationDialog=opened";
+        return dialogVisible ? "migrationDialog=opened" : "migrationDialog=clicked";
       }
       return "migrationDialog=notVisible";
     });

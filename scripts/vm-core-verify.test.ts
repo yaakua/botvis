@@ -83,14 +83,14 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     // Proactive
     if (method === "GET" && p === "/proactive") {
       return send(200, {
-        config: { enabled: true, maxSuggestionsPerDay: proactiveMax },
+        config: { enabled: true, dailyMessageLimit: proactiveMax },
         openLoops: [],
         suggestions: [],
       });
     }
     if (method === "PATCH" && p === "/proactive/config") {
-      if (typeof body.maxSuggestionsPerDay === "number") proactiveMax = body.maxSuggestionsPerDay;
-      return send(200, { config: { enabled: true, maxSuggestionsPerDay: proactiveMax } });
+      if (typeof body.dailyMessageLimit === "number") proactiveMax = body.dailyMessageLimit;
+      return send(200, { config: { enabled: true, dailyMessageLimit: proactiveMax } });
     }
     if (method === "GET" && p === "/proactive/suggestions") return send(200, { items: [] });
     if (method === "POST" && p === "/proactive/open-loops") {
@@ -102,7 +102,13 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
       return send(200, { items: [...openLoops.values()] });
     }
     if (method === "PATCH" && p === "/proactive/open-loops/loop-tmp-1") {
-      const updated = { ...openLoops.get("loop-tmp-1"), ...body };
+      const nextStatus =
+        body.action === "snooze" ? "snoozed" : body.action === "reopen" ? "open" : undefined;
+      const updated = {
+        ...openLoops.get("loop-tmp-1"),
+        ...body,
+        ...(nextStatus ? { status: nextStatus } : {}),
+      };
       openLoops.set("loop-tmp-1", updated);
       return send(200, { item: updated });
     }
@@ -241,6 +247,12 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
   });
 
   server.on("upgrade", (req, socket) => {
+    const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
+    if (parsedUrl.searchParams.get("orchestrationProtocol") !== "2") {
+      socket.write("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n");
+      socket.end();
+      return;
+    }
     const key = req.headers["sec-websocket-key"] || "";
     const accept = NodeCrypto.createHash("sha1")
       .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)

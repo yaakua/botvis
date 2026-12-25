@@ -349,25 +349,28 @@ export function AddEnvironmentDialog({
         lastCheckedAt = new Date().toISOString();
       }
 
-      const response = await fetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
+      const response = await fetch(
+        resolveRelayApiUrl(httpBaseUrl, "/api/extensions/botvis.core/ssh-hosts"),
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({
+            label: target.alias,
+            alias: target.alias,
+            hostname: target.hostname,
+            username: target.username,
+            port: target.port,
+            os,
+            arch,
+            hasBotvisServer,
+            lastCheckedAt,
+          }),
         },
-        body: JSON.stringify({
-          label: target.alias,
-          alias: target.alias,
-          hostname: target.hostname,
-          username: target.username,
-          port: target.port,
-          os,
-          arch,
-          hasBotvisServer,
-          lastCheckedAt,
-        }),
-      });
+      );
       if (session !== savedBackendSessionRef.current) return;
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;

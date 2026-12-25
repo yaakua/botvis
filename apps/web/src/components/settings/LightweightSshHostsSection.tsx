@@ -83,11 +83,14 @@ export function LightweightSshHostsSection({
 
   const fetchHosts = async () => {
     const envFetch = createEnvironmentFetch(targetEnvironmentId);
-    const response = await envFetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
-      method: "GET",
-      credentials: "include",
-      headers: { Accept: "application/json" },
-    });
+    const response = await envFetch(
+      resolveRelayApiUrl(httpBaseUrl, "/api/extensions/botvis.core/ssh-hosts"),
+      {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      },
+    );
     if (!response.ok) return null;
     const payload = (await response.json()) as { hosts?: LightweightSshHost[] };
     return Array.isArray(payload.hosts) ? payload.hosts : null;
@@ -109,7 +112,7 @@ export function LightweightSshHostsSection({
   useEffect(() => {
     let cancelled = false;
     const envFetch = createEnvironmentFetch(targetEnvironmentId);
-    void envFetch(resolveRelayApiUrl(httpBaseUrl, "/api/botvis/v1/ssh-hosts"), {
+    void envFetch(resolveRelayApiUrl(httpBaseUrl, "/api/extensions/botvis.core/ssh-hosts"), {
       method: "GET",
       credentials: "include",
       headers: { Accept: "application/json" },
@@ -187,7 +190,10 @@ export function LightweightSshHostsSection({
     try {
       const envFetch = createEnvironmentFetch(targetEnvironmentId);
       const response = await envFetch(
-        resolveRelayApiUrl(httpBaseUrl, `/api/botvis/v1/ssh-hosts/${encodeURIComponent(host.id)}`),
+        resolveRelayApiUrl(
+          httpBaseUrl,
+          `/api/extensions/botvis.core/ssh-hosts/${encodeURIComponent(host.id)}`,
+        ),
         {
           method: "DELETE",
           credentials: "include",
