@@ -567,6 +567,28 @@ export function resolvePromptInjectedEffort(
   return null;
 }
 
+const NON_CHAT_MODEL_TOKEN_PATTERN =
+  /(?:^|[-_./])(?:gpt-image|dall-e|imagen|nano-banana|flux|seedream|cogview|wanx|midjourney|mj|stable-diffusion|sdxl|ideogram|recraft|kolors|sora|kling|veo|cogvideo|seedance|runway|pika|luma|tts|whisper|transcribe|speech|seed-audio|audio-tts|text-embedding|embeddings?|rerank|bge|moderation|omni-moderation|babbage|davinci|curie|text-ada|code-search|text-search|text-similarity)(?:$|[-_./0-9])/i;
+
+const MEDIA_SUFFIX_MODEL_PATTERN =
+  /(?:^|[-_./])image(?:$|[-_.](?:gen|generation|edit|preview|flash|pro|mini|ultra|v\d|\d))|(?:^|[-_./])video(?:$|[-_.](?:gen|generation|edit|preview|flash|pro|mini|ultra|v\d|\d))|[-_.]image$/i;
+
+/**
+ * Returns false for wildcard routing rules (e.g. `glm-*`) and non-chat media/embedding/audio
+ * models that should never appear in coding/chat model pickers.
+ */
+export function isSelectableChatModelSlug(slug: string): boolean {
+  const trimmed = slug.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.includes("*")) return false;
+  const slashIndex = trimmed.lastIndexOf("/");
+  const baseSlug = slashIndex >= 0 ? trimmed.slice(slashIndex + 1).trim() : trimmed;
+  if (baseSlug.length === 0) return false;
+  if (NON_CHAT_MODEL_TOKEN_PATTERN.test(baseSlug)) return false;
+  if (MEDIA_SUFFIX_MODEL_PATTERN.test(baseSlug)) return false;
+  return true;
+}
+
 export function applyClaudePromptEffortPrefix(
   text: string,
   effort: string | null | undefined,

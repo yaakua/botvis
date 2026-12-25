@@ -172,4 +172,18 @@ describe("syncBotvisAccountBalance", () => {
     const afterPublish = await syncBotvisAccountBalance(envId, baseUrl, { force: true });
     expect(afterPublish?.wallet?.balanceCredits).toBe(1420);
   });
+
+  it("marks snapshot loaded when initial account state fetch fails so UI can show unavailable state", async () => {
+    const failedEnvId = EnvironmentId.make("env-botvis-balance-fail");
+    mockFetch.mockResolvedValue(new Response("unauthorized", { status: 401 }));
+
+    const result = await syncBotvisAccountBalance(failedEnvId, baseUrl);
+    expect(result).toBeNull();
+    // Subsequent forced retry should re-attempt GET /account/state instead of short-circuiting.
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ account: makeAccount({ wallet: { balanceCredits: 777 } }) }),
+    );
+    const retried = await syncBotvisAccountBalance(failedEnvId, baseUrl, { force: true });
+    expect(retried?.wallet?.balanceCredits).toBe(777);
+  });
 });

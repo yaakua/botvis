@@ -979,6 +979,25 @@ func TestListConversationsMarksSilentScheduleConversations(t *testing.T) {
 			t.Fatalf("expected silent conversation to be excluded when ExcludeSilent=true: %+v", c)
 		}
 	}
+
+	// Regression: Limit > 0 with ExcludeSilent=false exits rows.Next() via break before EOF.
+	// With MaxOpenConns=1, loadSilentScheduleConversationIDs deadlocks unless rows is closed first.
+	limitedCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	limited, err := svc.ListConversations(limitedCtx, domain.ConversationFilter{
+		BotID:                botID,
+		OmitCompactedSummary: true,
+		Limit:                2,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations with Limit>0 and ExcludeSilent=false failed: %v", err)
+	}
+	if limitedCtx.Err() != nil {
+		t.Fatalf("ListConversations deadlocked until context expired: %v", limitedCtx.Err())
+	}
+	if len(limited) != 2 {
+		t.Fatalf("expected 2 conversations with Limit=2, got %d: %+v", len(limited), limited)
+	}
 }
 
 func strPtr(s string) *string { return &s }

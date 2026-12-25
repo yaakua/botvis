@@ -334,6 +334,16 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
               rateDescription: "0.2×",
               aliases: ["deepseek-v4.1-flash-1214", "deepseek/deepseek-flash"],
             },
+            {
+              modelCode: "disabled-model",
+              vendor: "openai",
+              enabled: false,
+            },
+            {
+              modelCode: "per-image-model",
+              vendor: "openai",
+              billingMode: "per_image",
+            },
           ],
         };
         const metadata = parseModelPricingTableMetadata(pricingPayload);
@@ -382,7 +392,14 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
                 request,
                 Response.json({
                   object: "list",
-                  data: [{ id: "deepseek-v4.1-flash-1214" }],
+                  data: [
+                    { id: "deepseek-v4.1-flash-1214", owned_by: "deepseek", rate_multiplier: 0.2 },
+                    { id: "glm-*" },
+                    { id: "gpt-image-2.6-flare" },
+                    { id: "phantom-unpriced-model" },
+                    { id: "disabled-model" },
+                    { id: "per-image-model" },
+                  ],
                 }),
               );
             }
@@ -408,9 +425,13 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
           builtInModels: [],
         }).pipe(Effect.provideService(HttpClient.HttpClient, http));
 
+        assert.strictEqual(codexModels?.length, 1);
+        assert.strictEqual(codexModels?.[0]?.slug, "deepseek-v4.1-flash-1214");
         assert.strictEqual(codexModels?.[0]?.rateMultiplier, 0.2);
         assert.strictEqual(codexModels?.[0]?.rateDescription, "0.2×");
         assert.strictEqual(codexModels?.[0]?.vendor, "deepseek");
+        assert.strictEqual(claudeModels?.length, 1);
+        assert.strictEqual(claudeModels?.[0]?.slug, "deepseek-v4.1-flash-1214");
         assert.strictEqual(claudeModels?.[0]?.rateMultiplier, 0.2);
         assert.strictEqual(claudeModels?.[0]?.rateDescription, "0.2×");
         const crossOriginPricingReq = requested.find(

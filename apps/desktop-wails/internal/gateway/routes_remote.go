@@ -398,6 +398,9 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFallback(w http.ResponseWriter, r *http.Request) {
 	if s.upstream != nil && s.upstream.IsReady() {
+		if strings.HasPrefix(r.URL.Path, botvisBasePath+"/") && s.proxyToUpstreamWithAuth(w, r) {
+			return
+		}
 		s.upstream.ReverseProxy().ServeHTTP(w, r)
 		return
 	}

@@ -183,10 +183,16 @@ export async function syncBotvisAccountBalance(
               account: parsed,
               loaded: true,
             });
+          } else {
+            updateRecordSnapshot(environmentId, { loaded: true });
           }
+        } else {
+          updateRecordSnapshot(environmentId, { loaded: true });
         }
       } catch {
-        // Ignore transient errors and keep existing cached snapshot.
+        // Ignore transient errors and keep existing cached snapshot, but mark initial load finished
+        // so UI surfaces can show an unavailable/retry state instead of hiding silently.
+        updateRecordSnapshot(environmentId, { loaded: true });
       }
     }
 

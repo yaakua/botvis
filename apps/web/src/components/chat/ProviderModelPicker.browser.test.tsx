@@ -801,6 +801,102 @@ it("displays and refreshes user credits on the Botvis default agent header", asy
   await expect.element(page.getByText("1,140")).toBeVisible();
 });
 
+it("keeps credits bar visible with retry when Botvis account state fails and hides wildcard or image models", async () => {
+  __resetBotvisAccountBalanceStoreForTests();
+  const envId = EnvironmentId.make("env-botvis-credits-fail");
+  let stateCalls = 0;
+  using _fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith(BOTVIS_ACCOUNT_STATE_PATH)) {
+      stateCalls += 1;
+      if (stateCalls === 1) {
+        return new Response("unauthorized", { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({
+          account: {
+            connected: true,
+            authType: "desktop_oauth",
+            user: { id: "usr_1", name: "YangKui", email: "yk@botvis.dev", avatarUrl: null },
+            wallet: { balanceCredits: 880, frozenCredits: 0, spentTodayCredits: 0 },
+            rechargeUrl: "https://botvis.dev/credits",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const botvisCodexId = ProviderInstanceId.make("codex_botvis_official");
+  const botvisClaudeId = ProviderInstanceId.make("claudeAgent_botvis_official");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: botvisCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: "gpt-6.3-astra", name: "GPT-6.3 Astra", isCustom: false, capabilities: {} },
+        { slug: "gpt-image-2.6-flare", name: "GPT Image 2.6", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: botvisClaudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude Code - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: "claude-opus-5-5", name: "Claude Opus 5.5", isCustom: false, capabilities: {} },
+        { slug: "glm-*", name: "glm-*", isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={envId}
+      activeInstanceId={botvisCodexId}
+      model="gpt-6.3-astra"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>("[data-chat-provider-model-picker]")!,
+  );
+
+  await expect.element(page.getByText("Available credits")).toBeVisible();
+  await expect.element(page.getByText("Unavailable")).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /glm-\*/ })).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("option", { name: /GPT Image 2\.6/ }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /GLM/ })).not.toBeInTheDocument();
+
+  await userEvent.click(page.getByRole("button", { name: "Refresh credits" }));
+  await expect.element(page.getByText("880")).toBeVisible();
+});
+
 it("filters each relay independently and jumps within the deduplicated family", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await page.viewport(1024, 720);

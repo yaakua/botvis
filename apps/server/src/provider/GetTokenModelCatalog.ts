@@ -1,5 +1,9 @@
 import type { CustomEndpointModelFilter, GetTokenModelPreviewItem } from "@t3tools/contracts";
-import { formatCodexModelName, formatModelSlugName } from "@t3tools/shared/model";
+import {
+  formatCodexModelName,
+  formatModelSlugName,
+  isSelectableChatModelSlug,
+} from "@t3tools/shared/model";
 
 export interface ParsedGetTokenChannelModel {
   readonly slug: string;
@@ -268,8 +272,11 @@ export function parseModelPricingTableMetadata(
   const aliasEntries: Array<readonly [string, ModelPlazaMetadataEntry]> = [];
   for (const item of rawModels) {
     if (!isRecord(item)) continue;
+    if (item.enabled === false) continue;
+    const billingMode = nonEmptyString(item.billingMode ?? item.billing_mode)?.toLowerCase();
+    if (billingMode !== undefined && billingMode !== "token") continue;
     const code = nonEmptyString(item.modelCode) ?? nonEmptyString(item.model_code);
-    if (!code) continue;
+    if (!code || !isSelectableChatModelSlug(code)) continue;
     const vendor = nonEmptyString(item.vendor)?.toLowerCase();
     const rateMultiplier =
       nonNegativeFiniteNumber(item.consumptionSpeed) ??
@@ -395,6 +402,19 @@ export function extractCustomModelPricingMetadata(item: Record<string, unknown>)
     ...(rateDescription ? { rateDescription } : {}),
     ...(channelLabel ? { channelLabel } : {}),
   };
+}
+
+export function filterModelsByPricingCatalog<T extends { readonly slug: string }>(
+  models: ReadonlyArray<T>,
+  metadata: ReadonlyMap<string, ModelPlazaMetadataEntry>,
+): Array<T> {
+  if (metadata.size === 0) return [...models];
+  const matched = models.filter((model) => {
+    const slugKey = model.slug.toLowerCase();
+    const baseKey = stripModelChannelPrefix(model.slug).toLowerCase();
+    return metadata.has(slugKey) || metadata.has(baseKey);
+  });
+  return matched.length > 0 ? matched : [...models];
 }
 
 export function applyModelPlazaMetadata<

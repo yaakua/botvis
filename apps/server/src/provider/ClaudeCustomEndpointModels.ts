@@ -4,7 +4,11 @@ import {
   type ModelCapabilities,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { createModelCapabilities, formatModelSlugName } from "@t3tools/shared/model";
+import {
+  createModelCapabilities,
+  formatModelSlugName,
+  isSelectableChatModelSlug,
+} from "@t3tools/shared/model";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +18,7 @@ import { customClaudeApiEndpointHost } from "./Drivers/ClaudeSkills.ts";
 import {
   applyModelPlazaMetadata,
   extractCustomModelPricingMetadata,
+  filterModelsByPricingCatalog,
   isBotvisOfficialEndpointUrl,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
@@ -133,7 +138,7 @@ export function parseClaudeCustomEndpointModelsResponse(
   for (const item of rawItems) {
     if (!isRecord(item)) continue;
     const slug = nonEmptyString(item.id) ?? nonEmptyString(item.slug);
-    if (!slug || seen.has(slug)) continue;
+    if (!slug || seen.has(slug) || !isSelectableChatModelSlug(slug)) continue;
 
     const visibility = nonEmptyString(item.visibility);
     if (visibility !== undefined && visibility !== "list") continue;
@@ -307,13 +312,7 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
           const isBotvisRelay =
             input.relayProvider?.trim().toLowerCase() === "botvis" ||
             isBotvisOfficialEndpointUrl(effectiveBaseUrl);
-          const needsMeta =
-            isBotvisRelay &&
-            models.some(
-              (model) =>
-                (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
-            );
-          if (!needsMeta) {
+          if (!isBotvisRelay) {
             return models;
           }
           const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
@@ -338,13 +337,21 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
               Effect.catch(() => Effect.undefined),
             );
           };
-          const pricingMeta =
-            (yield* fetchMeta(
-              resolveModelPricingUrl(effectiveBaseUrl),
-              parseModelPricingTableMetadata,
-            )) ??
-            (yield* fetchMeta(resolveModelPlazaUrl(effectiveBaseUrl), parseModelPlazaMetadata));
-          return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
+          const pricingTableMeta = yield* fetchMeta(
+            resolveModelPricingUrl(effectiveBaseUrl),
+            parseModelPricingTableMetadata,
+          );
+          if (pricingTableMeta) {
+            return applyModelPlazaMetadata(
+              filterModelsByPricingCatalog(models, pricingTableMeta),
+              pricingTableMeta,
+            );
+          }
+          const plazaMeta = yield* fetchMeta(
+            resolveModelPlazaUrl(effectiveBaseUrl),
+            parseModelPlazaMetadata,
+          );
+          return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
         }
       }
       return undefined;

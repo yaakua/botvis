@@ -4,7 +4,11 @@ import {
   type ModelCapabilities,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { formatCodexModelName, formatModelSlugName } from "@t3tools/shared/model";
+import {
+  formatCodexModelName,
+  formatModelSlugName,
+  isSelectableChatModelSlug,
+} from "@t3tools/shared/model";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -17,6 +21,7 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import {
   applyModelPlazaMetadata,
   extractCustomModelPricingMetadata,
+  filterModelsByPricingCatalog,
   isBotvisOfficialEndpointUrl,
   matchesCustomEndpointModelFilter,
   parseGetTokenModelChannelsPayload,
@@ -190,7 +195,7 @@ function parseCodexCatalogModelArray(
   for (const item of items) {
     if (!isRecord(item)) continue;
     const slug = nonEmptyString(item.slug);
-    if (!slug || seen.has(slug)) continue;
+    if (!slug || seen.has(slug) || !isSelectableChatModelSlug(slug)) continue;
 
     const visibility = nonEmptyString(item.visibility);
     if (visibility !== undefined && visibility !== "list") continue;
@@ -282,7 +287,7 @@ function parseOpenAiModelListArray(
   for (const item of items) {
     if (!isRecord(item)) continue;
     const slug = nonEmptyString(item.id);
-    if (!slug || seen.has(slug)) continue;
+    if (!slug || seen.has(slug) || !isSelectableChatModelSlug(slug)) continue;
 
     seen.add(slug);
     const native = nativeBySlug.get(slug);
@@ -559,13 +564,7 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
           const isBotvisRelay =
             input.relayProvider?.trim().toLowerCase() === "botvis" ||
             isBotvisOfficialEndpointUrl(effectiveBaseUrl);
-          const needsMeta =
-            isBotvisRelay &&
-            models.some(
-              (model) =>
-                (model.rateMultiplier === undefined && !model.rateDescription) || !model.vendor,
-            );
-          if (!needsMeta) {
+          if (!isBotvisRelay) {
             return models;
           }
           const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
@@ -590,13 +589,21 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
               Effect.catch(() => Effect.undefined),
             );
           };
-          const pricingMeta =
-            (yield* fetchMeta(
-              resolveModelPricingUrl(effectiveBaseUrl),
-              parseModelPricingTableMetadata,
-            )) ??
-            (yield* fetchMeta(resolveModelPlazaUrl(effectiveBaseUrl), parseModelPlazaMetadata));
-          return pricingMeta ? applyModelPlazaMetadata(models, pricingMeta) : models;
+          const pricingTableMeta = yield* fetchMeta(
+            resolveModelPricingUrl(effectiveBaseUrl),
+            parseModelPricingTableMetadata,
+          );
+          if (pricingTableMeta) {
+            return applyModelPlazaMetadata(
+              filterModelsByPricingCatalog(models, pricingTableMeta),
+              pricingTableMeta,
+            );
+          }
+          const plazaMeta = yield* fetchMeta(
+            resolveModelPlazaUrl(effectiveBaseUrl),
+            parseModelPlazaMetadata,
+          );
+          return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
         }
       }
       return undefined;

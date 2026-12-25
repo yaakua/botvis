@@ -289,8 +289,12 @@ func (s *Service) ListConversations(ctx context.Context, filter domain.Conversat
 			break
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	rowsErr := rows.Err()
+	// Close before running any follow-up query: SQLite runs with MaxOpenConns=1,
+	// so exiting the loop early via break leaves the only connection pinned.
+	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
 	}
 	if hasSchedConv && !filter.ExcludeSilent {
 		if silentSet == nil {

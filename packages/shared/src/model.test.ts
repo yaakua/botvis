@@ -9,6 +9,7 @@ import {
   createModelSelection,
   getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
+  isSelectableChatModelSlug,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
@@ -269,5 +270,32 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("isSelectableChatModelSlug", () => {
+  it("keeps real chat/coding models and rejects wildcards and non-chat media models", () => {
+    expect(isSelectableChatModelSlug("gpt-6.3-astra")).toBe(true);
+    expect(isSelectableChatModelSlug("claude-opus-5-5")).toBe(true);
+    expect(isSelectableChatModelSlug("deepseek-v4.1-flash")).toBe(true);
+    expect(isSelectableChatModelSlug("china/glm-5.4")).toBe(true);
+    expect(isSelectableChatModelSlug("MiniMax-M4")).toBe(true);
+    expect(isSelectableChatModelSlug("qwen-vl-max")).toBe(true);
+
+    expect(isSelectableChatModelSlug("")).toBe(false);
+    expect(isSelectableChatModelSlug("glm-*")).toBe(false);
+    expect(isSelectableChatModelSlug("gpt-*")).toBe(false);
+    expect(isSelectableChatModelSlug("gpt-image-2.6-flare")).toBe(false);
+    expect(isSelectableChatModelSlug("nano-banana-2-ext")).toBe(false);
+    expect(isSelectableChatModelSlug("dall-e-3")).toBe(false);
+    expect(isSelectableChatModelSlug("flux-pro-1.1")).toBe(false);
+    expect(isSelectableChatModelSlug("seedream-3.0")).toBe(false);
+    expect(isSelectableChatModelSlug("gemini-2.5-flash-image")).toBe(false);
+    expect(isSelectableChatModelSlug("kling-2.0")).toBe(false);
+    expect(isSelectableChatModelSlug("veo-3-fast")).toBe(false);
+    expect(isSelectableChatModelSlug("speech-02-hd")).toBe(false);
+    expect(isSelectableChatModelSlug("whisper-1")).toBe(false);
+    expect(isSelectableChatModelSlug("text-embedding-3-large")).toBe(false);
+    expect(isSelectableChatModelSlug("omni-moderation-latest")).toBe(false);
   });
 });

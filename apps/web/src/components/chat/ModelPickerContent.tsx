@@ -10,7 +10,7 @@ import {
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
-import { resolveSelectableModel } from "@t3tools/shared/model";
+import { isSelectableChatModelSlug, resolveSelectableModel } from "@t3tools/shared/model";
 import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
@@ -39,6 +39,7 @@ import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
   useBotvisAccountBalance,
 } from "../../state/botvisAccountBalance";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { GetTokenMonitorBadges, useGetTokenChannelStats } from "./GetTokenMonitor";
 import { findGetTokenChannelStatsItem, sortGetTokenModelsByHealth } from "./getTokenMonitor.logic";
 import { GetTokenGatewayBar, resolveGetTokenGatewayAccount } from "./GetTokenPickerControls";
@@ -178,6 +179,9 @@ function shouldIncludeModelPickerOption(input: {
   readonly activeModel: string;
 }): boolean {
   if (input.entry.driverKind === "antigravity" && input.option.slug === ANTIGRAVITY_DEFAULT_MODEL) {
+    return false;
+  }
+  if (!isSelectableChatModelSlug(input.option.slug)) {
     return false;
   }
   if (isProviderInstancePickerReady(input.entry)) return true;
@@ -391,20 +395,68 @@ function BotvisRelayCreditsBar({
   environmentId,
   onOpenAccount,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | null;
   readonly onOpenAccount: () => void;
 }) {
   const gt = useGT();
-  const { account, loaded, refreshing, refresh } = useBotvisAccountBalance(environmentId, {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const effectiveEnvironmentId = environmentId ?? primaryEnvironmentId;
+  const { account, loaded, refreshing, refresh } = useBotvisAccountBalance(effectiveEnvironmentId, {
     pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
   });
 
-  if (!loaded && account === null) {
-    return null;
-  }
-
   if (!account) {
-    return null;
+    const isSyncing = effectiveEnvironmentId !== null && !loaded;
+    return (
+      <div
+        data-model-picker-botvis-credits={isSyncing ? "loading" : "unavailable"}
+        onMouseDown={(event) => event.stopPropagation()}
+        className="flex items-center justify-between gap-1.5 rounded-md border border-border/60 bg-background/70 px-2 py-1"
+      >
+        <button
+          type="button"
+          data-model-picker-botvis-credits-link=""
+          onClick={onOpenAccount}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <CoinsIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate text-2xs text-muted-foreground">
+            <T>Available credits</T>
+          </span>
+          <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
+            {isSyncing ? <T>Syncing…</T> : gt("Unavailable")}
+          </span>
+        </button>
+        {effectiveEnvironmentId !== null ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-model-picker-botvis-credits-refresh=""
+                  disabled={refreshing || isSyncing}
+                  aria-busy={refreshing || isSyncing}
+                  aria-label={gt("Refresh credits")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void refresh();
+                  }}
+                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+                >
+                  <RefreshCwIcon
+                    aria-hidden
+                    className={cn("size-2.5", (refreshing || isSyncing) && "animate-spin")}
+                  />
+                </button>
+              }
+            />
+            <TooltipPopup side="top" align="end">
+              {gt("Refresh credits")}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </div>
+    );
   }
 
   if (!account.connected) {
@@ -1724,7 +1776,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     activeInstanceId={props.activeInstanceId}
                   />
                 ) : null}
-                {selectedGroup.relayKind === "botvis" && props.environmentId !== null ? (
+                {selectedGroup.relayKind === "botvis" ? (
                   <BotvisRelayCreditsBar
                     environmentId={props.environmentId}
                     onOpenAccount={() => {
