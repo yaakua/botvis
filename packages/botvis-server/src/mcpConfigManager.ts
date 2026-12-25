@@ -107,7 +107,7 @@ export function readStashedMcpEntries(dataDir: string): StashedMcpEntry[] {
   }
 }
 
-function writeStashedMcpEntries(dataDir: string, entries: StashedMcpEntry[]): void {
+export function writeStashedMcpEntries(dataDir: string, entries: StashedMcpEntry[]): void {
   const filePath = stashFilePath(dataDir);
   NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
   const payload: StashedMcpFile = { version: 1, entries };
@@ -125,7 +125,11 @@ function stashEntryKey(target: {
   return `${target.client}::${NodePath.resolve(target.configPath)}::${target.projectPath ?? ""}::${target.serverName}`;
 }
 
-function backupConfigFile(dataDir: string, filePath: string, backedUp: Set<string>): string | null {
+export function backupConfigFile(
+  dataDir: string,
+  filePath: string,
+  backedUp: Set<string>,
+): string | null {
   const resolved = NodePath.resolve(filePath);
   if (backedUp.has(resolved) || !NodeFS.existsSync(resolved)) return null;
   const dir = NodePath.join(dataDir, BACKUP_DIR);
@@ -152,7 +156,7 @@ function backupConfigFile(dataDir: string, filePath: string, backedUp: Set<strin
   return backupPath;
 }
 
-function atomicWriteFile(filePath: string, content: string): void {
+export function atomicWriteFile(filePath: string, content: string): void {
   const resolved = NodePath.resolve(filePath);
   let mode = 0o600;
   try {
@@ -204,7 +208,10 @@ export function collectAllowedMcpConfigPaths(options: McpConfigScopeOptions): Se
   return allowed;
 }
 
-function assertAllowedConfigPath(configPath: string, allowedPaths: ReadonlySet<string>): string {
+export function assertAllowedConfigPath(
+  configPath: string,
+  allowedPaths: ReadonlySet<string>,
+): string {
   const resolved = NodePath.resolve(configPath);
   if (!allowedPaths.has(resolved)) {
     throw new ValidationError(`Refusing to modify unrecognized MCP config path: ${configPath}`);
@@ -283,8 +290,8 @@ function parseTableHeader(line: string): string[] | null {
   return parseTomlKeySegments(stripped.slice(1, -1).trim());
 }
 
-function findTomlServerHeaderRanges(
-  lines: string[],
+export function findTomlServerHeaderRanges(
+  lines: ReadonlyArray<string>,
   serverName: string,
 ): Array<{ start: number; end: number; isRoot: boolean }> {
   const ranges: Array<{ start: number; end: number; isRoot: boolean }> = [];
@@ -436,7 +443,7 @@ export function setCodexTomlServerUrl(
   return { content, changed: content !== raw };
 }
 
-function readJsonDoc(filePath: string): Record<string, unknown> {
+export function readJsonDoc(filePath: string): Record<string, unknown> {
   const raw = NodeFS.readFileSync(filePath, "utf8");
   const parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(raw)) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -445,7 +452,7 @@ function readJsonDoc(filePath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function getJsonServersMap(
+export function getJsonServersMap(
   doc: Record<string, unknown>,
   client: McpConnectorSourceClient,
   projectPath: string | null,

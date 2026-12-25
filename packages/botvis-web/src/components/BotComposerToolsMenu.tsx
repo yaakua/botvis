@@ -12,6 +12,7 @@ import {
   PlugIcon,
   ServerIcon,
   Settings2Icon,
+  SparklesIcon,
   TerminalIcon,
 } from "lucide-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -45,6 +46,7 @@ import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { resolveBotvisDocsUrl } from "../docsLinks.ts";
+import { openBotvisBotSettings } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { sortHostScheduledTasks, type HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 import { EMPTY_BOT_CONNECTOR_RAIL_STATUS } from "./botConnectorReadiness.logic.ts";
@@ -423,6 +425,16 @@ export function BotComposerToolsMenu(props: BotComposerToolsMenuProps) {
       active: systemsActive,
       onSelect: () => handleRailAction("systems"),
       dataAttributes: { "data-botvis-rail-item": "systems" },
+    });
+  }
+
+  if (effectiveBotId === "bot-default") {
+    botItems.push({
+      id: "proactive",
+      label: t("Proactive Assistant", "主动助手"),
+      icon: SparklesIcon,
+      onSelect: () => openBotvisBotSettings("bot-default", "proactive"),
+      dataAttributes: { "data-botvis-rail-item": "proactive" },
     });
   }
 

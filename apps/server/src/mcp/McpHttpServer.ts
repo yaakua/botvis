@@ -51,6 +51,7 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+import * as ToolResultStore from "./ToolResultStore.ts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -81,7 +82,7 @@ import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
-import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { ToolGatewayResultToolkit, ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -1555,8 +1556,10 @@ const layerDeferredListing = McpServer.visibility(
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const threadId = Option.getOrUndefined(scope)?.thread?.threadId;
       const mode = headers[MCP_TOOL_EXPOSURE_HEADER];
-      if ((mode !== "deferred" && mode !== "core") || threadId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH;
+      const validMode =
+        mode === "deferred" || mode === "core" || mode === "gateway" || mode === "gateway-aliased";
+      if (!validMode || threadId === undefined) {
+        return !McpToolExposure.GATEWAY_TOOL_NAMES.has(target);
       }
       return exposure.isListed(threadId, target, mode);
     });
@@ -1567,8 +1570,9 @@ const layerDeferredListing = McpServer.visibility(
 /** Outside layerTools: the clients its budget measures never list `tool_search`. */
 export const layerToolSearch = Layer.mergeAll(
   toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
+  resultToolkitRegistration(ToolGatewayResultToolkit, ToolSearchHandlers.gatewayResultLayer),
   layerDeferredListing,
-).pipe(Layer.provide(layerToolExposure));
+).pipe(Layer.provideMerge(Layer.merge(layerToolExposure, ToolResultStore.layer)));
 
 // Product tools register after core's, so a product tool replaces a core tool of the same name.
 export const layer = layerMcpTransport(

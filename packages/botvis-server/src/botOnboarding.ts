@@ -42,9 +42,13 @@ export function buildBotOnboardingAiPrompt(
       "请你作为这个 Bot 主动向用户发出第一条开场消息，并提出 **1 组核心选择题**，帮助用户快速确定你的核心职责或工作方向。",
       "",
       "要求：",
-      "1. 用自然、简洁的中文打招呼（1-2 句话），贴合「" + trimmedName + "」的真实业务语境，不要套用固定模板或生硬人设。",
+      "1. 用自然、简洁的中文打招呼（1-2 句话），贴合「" +
+        trimmedName +
+        "」的真实业务语境，不要套用固定模板或生硬人设。",
       "2. 不要在正文里用 1. 2. 3. 重复列出选项，选项会由下方的结构化选择框直接渲染。",
-      "3. 根据「" + trimmedName + "」这个名字的真实含义，推断 4 个左右具体、贴切且互不重复的选项，每项包含简短标题（4-12 字）和一句具体说明（12-28 字）。",
+      "3. 根据「" +
+        trimmedName +
+        "」这个名字的真实含义，推断 4 个左右具体、贴切且互不重复的选项，每项包含简短标题（4-12 字）和一句具体说明（12-28 字）。",
       '4. 根据问题本身决定 "selectionMode"：适合组合多项职责时用 "multiple"，互斥二选一/多选一时用 "single"。',
       "5. 在开场白后紧跟且仅输出一个 ```botvis-choice 代码块，严格使用如下 JSON 格式：",
       "",
@@ -264,7 +268,10 @@ export function buildBotOnboardingPrompt(
   };
 }
 
-export function buildOnboardingConfirmedReply(bot: BotProfile, instructionsSummary: string): string {
+export function buildOnboardingConfirmedReply(
+  bot: BotProfile,
+  instructionsSummary: string,
+): string {
   const isZh = CJK_RE.test(bot.name) || CJK_RE.test(instructionsSummary);
   if (isZh) {
     return `已记住我的核心职责并写入「${bot.name}」的设定中：\n\n> ${instructionsSummary}\n\n现在你可以直接派发任务或继续补充规则，随时都可以在右上角「设置」里微调。`;

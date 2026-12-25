@@ -918,4 +918,145 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
         }
       }),
   );
+
+  effectIt.effect(
+    "T04: keeps stable prompt invariant across 0/10/100/1000 managed connectors and affinity updates; emits bounded dynamic hint only on unique explicit mention",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupHarness();
+        try {
+          const bot = cp.createBot({
+            name: "Catalog Bot",
+            instructions: "General ops assistant.",
+            autoOnboard: false,
+          });
+          const conv = cp.store.inbox.createConversation({
+            botId: bot.id,
+            title: "Catalog invariance",
+          });
+          const threadId = ThreadId.make(`botvis:conv:${conv.id}`);
+
+          const seedConnectors = (targetCount: number) => {
+            const existing = cp.store.toolGateway.listManagedConnectors().length;
+            for (let i = existing; i < targetCount; i += 1) {
+              const name = `synconn-${String(i).padStart(4, "0")}`;
+              const conn = cp.store.toolGateway.upsertManagedConnector({
+                name,
+                displayName: `Synthetic Connector ${i}`,
+                transport: "stdio",
+                command: "fake",
+                args: [],
+                enabled: true,
+                trusted: true,
+              });
+              const scopeKey = `local::default::workspace`;
+              cp.store.toolGateway.commitConnectorIndexGeneration({
+                scopeKey,
+                connectorId: conn.id,
+                expectedConfigRevision: conn.configRevision,
+                expectedScopeRevision: conn.scopeRevision,
+                refreshedAt: "2026-12-25T00:00:00.000Z",
+                expiresAt: "2026-12-26T00:00:00.000Z",
+                tools: Array.from({ length: 10 }, (_, t) => ({
+                  upstreamName: `op_${t}`,
+                  schemaVersion: "v1_syn",
+                  descriptor: {
+                    toolId: "",
+                    name: `op_${t}`,
+                    description: `Synthetic tool ${t} for ${name}`,
+                    source: name,
+                    domain: "other",
+                    signature: "(id)",
+                    schemaVersion: "v1_syn",
+                  },
+                  inputSchema: { type: "object", properties: { id: { type: "string" } } },
+                })),
+              });
+            }
+          };
+
+          const first0 = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: ProjectId.make(alpha.id),
+              messageId: MessageId.make("t04-m0"),
+              text: "What is our product positioning?",
+            }),
+          );
+          const baselineBytes = Buffer.byteLength(first0.text, "utf8");
+          const baselineMarker = first0.marker;
+
+          for (const scale of [10, 100, 1000] as const) {
+            seedConnectors(scale);
+            const res = yield* resolveBotvisTurnContext(
+              cp,
+              makeTurnInput({
+                threadId,
+                projectId: ProjectId.make(alpha.id),
+                messageId: MessageId.make(`t04-m-${scale}`),
+                text: "What is our product positioning?",
+                deliveredMarker: baselineMarker,
+              }),
+            );
+            // No change -> empty delta and invariant marker.
+            expect(res.marker).toBe(baselineMarker);
+            expect(res.update).toBe("");
+          }
+
+          // Recording affinity must NOT change stable marker or re-inject full context.
+          cp.store.toolGateway.recordToolSuccess({
+            scopeKey: "local::default::workspace",
+            threadId: String(threadId),
+            botId: bot.id,
+            toolId: "ext_syn_0",
+            schemaVersion: "v1_syn",
+            callId: "t04-call-1",
+          });
+          const afterAffinity = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: ProjectId.make(alpha.id),
+              messageId: MessageId.make("t04-m-aff"),
+              text: "What is our product positioning?",
+              deliveredMarker: baselineMarker,
+            }),
+          );
+          expect(afterAffinity.marker).toBe(baselineMarker);
+          expect(afterAffinity.update).toBe("");
+
+          // Fresh turn with no explicit mention has exact same byte length as 0-connector baseline.
+          const freshAt1000 = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${conv.id}`),
+              projectId: ProjectId.make(alpha.id),
+              messageId: MessageId.make("t04-m-fresh"),
+              text: "What is our product positioning?",
+            }),
+          );
+          expect(Buffer.byteLength(freshAt1000.text, "utf8")).toBe(baselineBytes);
+
+          // Unique explicit mention emits compact dynamic hint without changing stable section.
+          const mentioned = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: ProjectId.make(alpha.id),
+              messageId: MessageId.make("t04-m-mention"),
+              text: "Please check data via synconn-0042",
+              deliveredMarker: baselineMarker,
+            }),
+          );
+          expect(mentioned.update).toContain("Explicit Connector Target");
+          expect(mentioned.update).toContain("synconn-0042");
+          expect(mentioned.update).not.toContain("synconn-0043");
+          expect(mentioned.update).not.toContain("[Progressive Tool Discovery]");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

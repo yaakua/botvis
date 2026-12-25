@@ -138,6 +138,7 @@ import { ChatGptDotService } from "./chatgptDotService.ts";
 import { CodexAudioGenService, type CodexAudioGenServiceDeps } from "./codexAudioGen.ts";
 import { ManagedSystemService } from "./managedSystems.ts";
 import { checkManagedSystemCommandGuard } from "./managedSystemGuard.ts";
+import { BotvisExternalMcpGateway } from "./mcpGateway/gatewayService.ts";
 import { UiBundleManager } from "./uiBundleManager.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
@@ -200,6 +201,7 @@ export class BotvisControlPlane {
   readonly chatGptDot: ChatGptDotService;
   readonly codexAudioGen: CodexAudioGenService;
   readonly managedSystems: ManagedSystemService;
+  readonly mcpGateway: BotvisExternalMcpGateway;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
   readonly healthMonitor: ProjectHealthMonitor;
@@ -324,6 +326,9 @@ export class BotvisControlPlane {
       onEvent: (eventType, systemId, payload) => {
         this.publishDomainEvent("managed_system", systemId, eventType, payload);
       },
+    });
+    this.mcpGateway = new BotvisExternalMcpGateway(this, {
+      now: options.now,
     });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
     this.artifacts = new ArtifactStore({ baseDir: artifactsDir, db: this.store.database });
@@ -2492,6 +2497,7 @@ export class BotvisControlPlane {
 
   close(): void {
     this.chatGptDot.dispose();
+    void this.mcpGateway.dispose().catch(() => undefined);
     this.managedSystems.dispose();
     this.businessDb.stopAutoBackupScheduler();
     this.uiBundles.dispose();

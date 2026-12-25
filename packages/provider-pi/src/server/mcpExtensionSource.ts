@@ -192,6 +192,7 @@ function createMcpClient(endpoint: string, token: string) {
       accept: "application/json, text/event-stream",
       authorization: token.startsWith("Bearer ") ? token : \`Bearer \${token}\`,
       "content-type": "application/json",
+      "t3-tool-exposure": "gateway-aliased",
       // Effect's HTTP MCP rejects post-initialize requests without this
       // (400). The worktree client in McpHttpServer tests sends the same
       // header; initialize itself does not require it.

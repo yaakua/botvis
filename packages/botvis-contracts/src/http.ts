@@ -89,6 +89,11 @@ export const BOTVIS_HTTP_ROUTES = {
   mcpConnectorSourcesDelete: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/sources/delete`,
   mcpConnectorsOrganizePlan: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/plan`,
   mcpConnectorsOrganizeApply: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/apply`,
+  mcpConnectorsMigratePreview: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/migrate/preview`,
+  mcpConnectorsMigrateApply: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/migrate/apply`,
+  mcpConnectorRefresh: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId/refresh`,
+  mcpConnectorAction: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId/action`,
+  botToolAffinityClear: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/tool-affinity/clear`,
   codexAudioGenStatus: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/status`,
   codexAudioGenSettings: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/settings`,
 
@@ -118,6 +123,16 @@ export const BOTVIS_HTTP_ROUTES = {
   botContextPreview: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/context/preview`,
   botConflictsResolve: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/conflicts/resolve`,
   botSchedules: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/schedules`,
+
+  // Proactive Assistant (Default Bot)
+  proactiveSnapshot: `${BOTVIS_HTTP_BASE_PATH}/proactive`,
+  proactiveConfig: `${BOTVIS_HTTP_BASE_PATH}/proactive/config`,
+  proactiveOpenLoops: `${BOTVIS_HTTP_BASE_PATH}/proactive/open-loops`,
+  proactiveOpenLoopById: `${BOTVIS_HTTP_BASE_PATH}/proactive/open-loops/:loopId`,
+  proactiveSuggestions: `${BOTVIS_HTTP_BASE_PATH}/proactive/suggestions`,
+  proactiveSuggestionResolve: `${BOTVIS_HTTP_BASE_PATH}/proactive/suggestions/:suggestionId/resolve`,
+  proactiveAnalyze: `${BOTVIS_HTTP_BASE_PATH}/proactive/analyze`,
+  proactiveClear: `${BOTVIS_HTTP_BASE_PATH}/proactive/clear`,
 
   // Schedules (Section 9.5)
   schedules: `${BOTVIS_HTTP_BASE_PATH}/schedules`,

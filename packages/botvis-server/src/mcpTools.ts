@@ -35,6 +35,12 @@ import {
   type InboxProposalKind,
   type InboxProposalPayload,
   type InboxTaskPriority,
+  type ProactiveCategory,
+  type ProactiveFeedbackAction,
+  type ProactiveOpenLoopKind,
+  type ProactiveOpenLoopStatus,
+  type ProactiveSuggestionStatus,
+  type ProactiveTriggerType,
   type ProjectInstance,
   type QuickCommandCategory,
   type QuickCommandProposalItem,
@@ -51,11 +57,13 @@ import {
   type ThreadTurnEnrichmentPayload,
 } from "@botvis/contracts";
 import {
+  DEFAULT_PROACTIVE_BOT_ID,
   SecretAccessDeniedError,
   getSecretExpirationInfo,
   inferSecretKind,
   normalizeWorkspacePath,
   resolveSafeCommandCwd,
+  sha256Hex,
   type EphemeralSecretFileResult,
   type MaterializeSecretEntryInput,
   type MemoryLookup,
@@ -90,8 +98,10 @@ import {
   McpInvocationContext,
   McpToolAccess,
   ProjectStoreV2,
+  ServerEnvironment,
   ServerSettingsService,
   ThreadManagementService,
+  ToolResultStore,
   hiddenFromOutsideClients,
   resultToolkitRegistration,
 } from "../../../apps/server/src/extensionApi.ts";
@@ -111,6 +121,7 @@ import {
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
+import { resolveProactiveSuggestion } from "./proactiveAssistant.ts";
 import {
   assertBotFileAccessAllowed,
   isProtectedPackContainerPath,
@@ -3416,6 +3427,113 @@ const BotvisSubmitInboxItemTool = Tool.dynamic("botvis_submit_inbox_item", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisProactiveListTool = Tool.dynamic("botvis_proactive_list", {
+  description:
+    "List Proactive Assistant open loops, long-term goals, and pending proactive briefing suggestions for the Default Bot.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      botId: { type: "string", description: "Target Bot ID (defaults to bot-default)." },
+      includeOpenLoops: { type: "boolean" },
+      includeSuggestions: { type: "boolean" },
+      status: {
+        type: "string",
+        description: "Optional status filter (e.g. pending, open, snoozed).",
+      },
+      limit: { type: "number" },
+    },
+  } satisfies JsonSchema.JsonSchema,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisProactiveUpsertLoopTool = Tool.dynamic("botvis_proactive_upsert_loop", {
+  description:
+    "Create or update a Proactive Assistant open loop or long-term goal when the user mentions a deferred follow-up, conditional reminder, or ongoing goal.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["title"],
+    properties: {
+      botId: { type: "string" },
+      kind: { type: "string", enum: ["open_loop", "long_term_goal"] },
+      category: {
+        type: "string",
+        enum: [
+          "forgotten_followup",
+          "progress_followup",
+          "risk_warning",
+          "behavior_efficiency",
+          "cross_project_opportunity",
+          "personal_care",
+        ],
+      },
+      title: { type: "string" },
+      summary: { type: "string" },
+      userIntent: { type: "string" },
+      triggerType: {
+        type: "string",
+        enum: [
+          "time_due",
+          "condition_met",
+          "stalled_progress",
+          "pattern_threshold",
+          "opportunity",
+          "risk",
+        ],
+      },
+      triggerDescription: { type: "string" },
+      dueAt: { type: "string" },
+      relatedProjectIds: { type: "array", items: { type: "string" } },
+      importance: { type: "string", enum: ["urgent", "high", "normal", "low"] },
+      dedupeKey: { type: "string" },
+    },
+  } satisfies JsonSchema.JsonSchema,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisProactiveResolveTool = Tool.dynamic("botvis_proactive_resolve", {
+  description:
+    "Resolve a pending Proactive Assistant briefing suggestion (accept, snooze, unsnooze, complete, pause, dismiss, mute_category, unmute_category, reopen) when the user responds naturally in chat.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["suggestionId", "action"],
+    properties: {
+      suggestionId: { type: "string" },
+      action: {
+        type: "string",
+        enum: [
+          "accept",
+          "snooze",
+          "unsnooze",
+          "complete",
+          "pause",
+          "dismiss",
+          "mute_category",
+          "unmute_category",
+          "reopen",
+        ],
+      },
+      snoozedUntil: { type: "string" },
+      note: { type: "string" },
+    },
+  } satisfies JsonSchema.JsonSchema,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const BotvisProposeQuickCommandsTool = Tool.dynamic("botvis_propose_quick_commands", {
   description:
     "Propose one or more reusable Quick Commands (dev, test, build, lint, deploy, ops) for the user to review, optionally edit, and confirm into the Quick Commands panel.",
@@ -5842,6 +5960,9 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisListQuickCommandsTool,
   BotvisProposeQuickCommandsTool,
   BotvisSubmitInboxItemTool,
+  BotvisProactiveListTool,
+  BotvisProactiveUpsertLoopTool,
+  BotvisProactiveResolveTool,
   BotvisManageWebhookTool,
   BotvisListSchedulesTool,
   BotvisCreateScheduleTool,
@@ -5929,6 +6050,38 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
     const hooks = yield* Effect.serviceOption(ScheduledTaskService);
     const threads = yield* Effect.serviceOption(ThreadManagementService);
     const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const resultStoreOpt = yield* Effect.serviceOption(ToolResultStore);
+    const envOpt = yield* Effect.serviceOption(ServerEnvironment);
+    const resolvedEnvId =
+      envOpt._tag === "Some"
+        ? String(yield* envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => "local")))
+        : cp.mcpGateway.getEnvironmentId();
+    const activeResultStore =
+      resultStoreOpt._tag === "Some" ? resultStoreOpt.value : cp.mcpGateway.getResultStore();
+    const budgetLargeReadResult = (
+      toolId: string,
+      invocation: Context.Service.Shape<typeof McpInvocationContext>,
+      caller: BotvisCallerContext,
+      result: McpSchema.CallToolResult,
+      authorize?: () => Effect.Effect<boolean>,
+    ) =>
+      result.isError
+        ? Effect.succeed(result)
+        : activeResultStore.budgetResult({
+            result,
+            scope: {
+              environmentId: invocation.environmentId
+                ? String(invocation.environmentId)
+                : resolvedEnvId,
+              threadId: invocation.thread?.threadId
+                ? String(invocation.thread.threadId)
+                : caller.threadId || "unknown",
+              botId: caller.botId,
+              projectId: caller.projectId,
+              toolId,
+            },
+            ...(authorize ? { authorize } : {}),
+          });
     const dataHandler = (action: keyof typeof dataToolSpecs) => {
       const handle = Effect.fn("DataHub.handle")(function* (raw: unknown) {
         const invocation = yield* McpInvocationContext;
@@ -5942,18 +6095,202 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           }
           return cp.assetHub.executeData(action, raw ?? {}, caller.botId ?? null);
         });
-        return new McpSchema.CallToolResult({
+        const callResult = new McpSchema.CallToolResult({
           isError: !result.ok,
           content: [
             { type: "text", text: result.ok ? JSON.stringify(result.value) : result.error.message },
           ],
         });
+        if (result.ok && (action === "query" || action === "cross_query")) {
+          return yield* budgetLargeReadResult(
+            `builtin:botvis_data_${action}`,
+            invocation,
+            caller,
+            callResult,
+            () => Effect.sync(() => cp.assetHub.isEnabled()),
+          );
+        }
+        return callResult;
       });
       return readDataActions.has(action)
         ? McpToolAccess.reads(handle)
         : McpToolAccess.writes(handle);
     };
     return {
+      botvis_proactive_list: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const botId =
+            typeof raw.botId === "string" && raw.botId.trim()
+              ? raw.botId.trim()
+              : DEFAULT_PROACTIVE_BOT_ID;
+          const limit =
+            typeof raw.limit === "number" && Number.isFinite(raw.limit)
+              ? Math.max(1, Math.min(100, Math.floor(raw.limit)))
+              : 30;
+          const statusFilter =
+            typeof raw.status === "string" && raw.status.trim() ? raw.status.trim() : undefined;
+          const openLoops =
+            raw.includeOpenLoops === false
+              ? []
+              : cp.store.proactive.listOpenLoops({
+                  botId,
+                  ...(statusFilter ? { status: statusFilter as ProactiveOpenLoopStatus } : {}),
+                  limit,
+                });
+          const suggestions =
+            raw.includeSuggestions === false
+              ? []
+              : cp.store.proactive.listSuggestions({
+                  botId,
+                  ...(statusFilter ? { status: statusFilter as ProactiveSuggestionStatus } : {}),
+                  limit,
+                });
+          const config = cp.store.proactive.getConfig(botId);
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  { botId, enabled: config.enabled, openLoops, suggestions },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_proactive_upsert_loop: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const { thread } = yield* McpInvocationContext;
+          if (thread && Option.isSome(threads)) {
+            const shell = yield* threads.value
+              .getThreadShell(thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (shell?.interactionMode === "plan") {
+              return new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: "Proactive writes are unavailable in plan mode." }],
+              });
+            }
+          }
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const title = typeof raw.title === "string" ? raw.title.trim() : "";
+          if (!title) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'title' is required." }],
+            });
+          }
+          const botId =
+            typeof raw.botId === "string" && raw.botId.trim()
+              ? raw.botId.trim()
+              : DEFAULT_PROACTIVE_BOT_ID;
+          const kind = raw.kind === "long_term_goal" ? "long_term_goal" : "open_loop";
+          const dedupeKey =
+            typeof raw.dedupeKey === "string" && raw.dedupeKey.trim()
+              ? raw.dedupeKey.trim()
+              : `mcp:${sha256Hex(`${kind}|${title.toLowerCase()}`).slice(0, 18)}`;
+          const saved = cp.store.proactive.upsertOpenLoop({
+            botId,
+            kind: kind as ProactiveOpenLoopKind,
+            category:
+              typeof raw.category === "string"
+                ? (raw.category as ProactiveCategory)
+                : "forgotten_followup",
+            title,
+            summary: typeof raw.summary === "string" ? raw.summary : title,
+            userIntent: typeof raw.userIntent === "string" ? raw.userIntent : title,
+            triggerType:
+              typeof raw.triggerType === "string"
+                ? (raw.triggerType as ProactiveTriggerType)
+                : "time_due",
+            triggerCondition:
+              typeof raw.triggerDescription === "string" && raw.triggerDescription.trim()
+                ? { description: raw.triggerDescription.trim() }
+                : null,
+            dueAt: typeof raw.dueAt === "string" ? raw.dueAt : null,
+            relatedProjectIds: Array.isArray(raw.relatedProjectIds)
+              ? raw.relatedProjectIds.filter((v): v is string => typeof v === "string")
+              : [],
+            importance:
+              typeof raw.importance === "string" ? (raw.importance as InboxTaskPriority) : "normal",
+            dedupeKey,
+          });
+          cp.publishDomainEvent("proactive", saved.id, "proactive.loop_updated", {
+            botId,
+            loopId: saved.id,
+            status: saved.status,
+          });
+          return new McpSchema.CallToolResult({
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify({ openLoop: saved }, null, 2) }],
+          });
+        }),
+      ),
+      botvis_proactive_resolve: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const { thread } = yield* McpInvocationContext;
+          if (thread && Option.isSome(threads)) {
+            const shell = yield* threads.value
+              .getThreadShell(thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (shell?.interactionMode === "plan") {
+              return new McpSchema.CallToolResult({
+                isError: true,
+                content: [{ type: "text", text: "Proactive writes are unavailable in plan mode." }],
+              });
+            }
+          }
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const suggestionId = typeof raw.suggestionId === "string" ? raw.suggestionId.trim() : "";
+          const action =
+            typeof raw.action === "string" ? (raw.action as ProactiveFeedbackAction) : undefined;
+          if (!suggestionId || !action) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Fields 'suggestionId' and 'action' are required." }],
+            });
+          }
+          return yield* Effect.try({
+            try: () =>
+              resolveProactiveSuggestion(cp, suggestionId, {
+                action,
+                snoozedUntil: typeof raw.snoozedUntil === "string" ? raw.snoozedUntil : null,
+                note: typeof raw.note === "string" ? raw.note : null,
+              }),
+            catch: (err) => err,
+          }).pipe(
+            Effect.match({
+              onSuccess: (res) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [
+                    { type: "text", text: JSON.stringify({ suggestion: res.suggestion }, null, 2) },
+                  ],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [
+                    { type: "text", text: err instanceof Error ? err.message : String(err) },
+                  ],
+                }),
+            }),
+          );
+        }),
+      ),
       botvis_submit_inbox_item: McpToolAccess.writes((rawArgs: unknown) =>
         Effect.gen(function* () {
           const invocation = yield* McpInvocationContext;
@@ -8929,17 +9266,32 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               message: err instanceof Error ? err.message : String(err),
             }),
           }).pipe(
-            Effect.match({
+            Effect.matchEffect({
               onSuccess: (payload) =>
-                new McpSchema.CallToolResult({
-                  isError: false,
-                  content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-                }),
+                budgetLargeReadResult(
+                  "builtin:botvis_app_list_tools",
+                  invocation,
+                  caller,
+                  new McpSchema.CallToolResult({
+                    isError: false,
+                    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+                  }),
+                  () =>
+                    Effect.sync(() => {
+                      if (!appSlug) return true;
+                      const sys = cp.managedSystems.getSystem(appSlug);
+                      return (
+                        sys !== null && cp.managedSystems.canBotAccessSystem(sys, caller.botId)
+                      );
+                    }),
+                ),
               onFailure: (err) =>
-                new McpSchema.CallToolResult({
-                  isError: true,
-                  content: [{ type: "text", text: err.message }],
-                }),
+                Effect.succeed(
+                  new McpSchema.CallToolResult({
+                    isError: true,
+                    content: [{ type: "text", text: err.message }],
+                  }),
+                ),
             }),
           );
         }),
@@ -8978,22 +9330,36 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               message: err instanceof Error ? err.message : String(err),
             }),
           }).pipe(
-            Effect.match({
+            Effect.matchEffect({
               onSuccess: (result) =>
-                new McpSchema.CallToolResult({
-                  isError: result.isError,
-                  content: [
-                    {
-                      type: "text",
-                      text: JSON.stringify(result, null, 2),
-                    },
-                  ],
-                }),
+                budgetLargeReadResult(
+                  `app:${result.appSlug}:${result.toolName}`,
+                  invocation,
+                  caller,
+                  new McpSchema.CallToolResult({
+                    isError: result.isError,
+                    content: [
+                      {
+                        type: "text",
+                        text: JSON.stringify(result, null, 2),
+                      },
+                    ],
+                  }),
+                  () =>
+                    Effect.sync(() => {
+                      const sys = cp.managedSystems.getSystem(result.appSlug);
+                      return (
+                        sys !== null && cp.managedSystems.canBotAccessSystem(sys, caller.botId)
+                      );
+                    }),
+                ),
               onFailure: (err) =>
-                new McpSchema.CallToolResult({
-                  isError: true,
-                  content: [{ type: "text", text: err.message }],
-                }),
+                Effect.succeed(
+                  new McpSchema.CallToolResult({
+                    isError: true,
+                    content: [{ type: "text", text: err.message }],
+                  }),
+                ),
             }),
           );
         }),

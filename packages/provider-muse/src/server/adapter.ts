@@ -1948,7 +1948,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     transport: "streamableHttp",
                     mode: "optional",
                     url: mcpSession.endpoint,
-                    headers: { Authorization: mcpSession.authorizationHeader },
+                    headers: {
+                      Authorization: mcpSession.authorizationHeader,
+                      [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "gateway",
+                    },
                   },
                 },
               }

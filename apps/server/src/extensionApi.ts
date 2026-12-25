@@ -12,7 +12,23 @@ export type { AnyProviderDriver, ProviderDriver } from "@t3tools/provider-core/s
 export type { BuiltInDriversEnv } from "./provider/builtInDrivers.ts";
 export { McpInvocationContext, hiddenFromOutsideClients } from "./mcp/McpInvocationContext.ts";
 export * as McpToolAccess from "./mcp/McpToolAccess.ts";
-export { registerToolSearchFilter } from "./mcp/McpToolExposure.ts";
+export {
+  McpToolExposure,
+  registerToolSearchFilter,
+  tokenizeSearchQuery,
+  type ExternalSearchCandidate,
+  type ExternalToolDescribeResult,
+  type ExternalToolGateway,
+} from "./mcp/McpToolExposure.ts";
+export {
+  ToolResultStore,
+  make as makeToolResultStore,
+  MAX_PREVIEW_ENVELOPE_BYTES,
+  MAX_CACHED_RESULT_BYTES,
+  MAX_ENV_CACHE_BYTES,
+  RESULT_TTL_MS,
+  type CallerResultScope,
+} from "./mcp/ToolResultStore.ts";
 export { resultToolkitRegistration } from "./mcp/McpHttpServer.ts";
 export { PreviewAutomationBroker } from "./mcp/PreviewAutomationBroker.ts";
 export { ServerEnvironment } from "./environment/ServerEnvironment.ts";

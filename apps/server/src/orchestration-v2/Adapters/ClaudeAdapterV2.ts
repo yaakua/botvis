@@ -2681,6 +2681,7 @@ export function claudeMcpQueryOverrides(input: {
         url: session.endpoint,
         headers: {
           Authorization: session.authorizationHeader,
+          [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "gateway",
         },
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },

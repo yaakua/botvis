@@ -1015,6 +1015,10 @@ function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          {
+            name: "T3_ACP_MCP_EXPOSURE",
+            value: deferMcpTools === true ? "deferred" : "gateway",
+          },
         ],
       },
     ],
@@ -1028,9 +1032,10 @@ function acpMcpContext(
               url: session.endpoint,
               headers: [
                 { name: "Authorization", value: session.authorizationHeader },
-                ...(deferMcpTools === true
-                  ? [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }]
-                  : []),
+                {
+                  name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER,
+                  value: deferMcpTools === true ? "deferred" : "gateway",
+                },
               ],
             },
           ]

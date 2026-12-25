@@ -139,6 +139,7 @@ export type PermissionMode = "read_only" | "workspace_write" | "approval_require
 export type ConversationScope = "bot" | "global" | "portfolio" | "project";
 
 import type { BotFormCard, BotSystemReleaseCard, BotUiSurfaceConfig } from "./os-platform.ts";
+import type { ProactiveBriefingCard, ProactiveSuggestion } from "./proactive.ts";
 
 export type BotProjectScopeMode = "all" | "filter" | "explicit";
 
@@ -2025,6 +2026,7 @@ export interface ThreadTurnEnrichmentPayload {
   choiceCard?: BotChoiceCard | null | undefined;
   formCard?: BotFormCard | null | undefined;
   systemReleaseCard?: BotSystemReleaseCard | null | undefined;
+  proactiveCard?: ProactiveBriefingCard | null | undefined;
   projectAction?: BotProjectActionProposal | null | undefined;
   quickCommandProposal?: QuickCommandProposal | null | undefined;
   quickCommandProposalIds?: string[] | undefined;
@@ -2056,6 +2058,7 @@ export interface ThreadBotvisContextResponse {
   approvals: ApprovalRequest[];
   memoryProposals: MemoryProposal[];
   quickCommandProposals: QuickCommandProposal[];
+  proactiveSuggestions?: ProactiveSuggestion[] | undefined;
   turnEnrichments: ThreadTurnEnrichment[];
   legacyMessages: ConversationMessage[];
 }
@@ -3066,6 +3069,89 @@ export type McpConnectorTransport = "builtin" | "stdio" | "http" | "sse" | "stre
 
 export type McpConnectorStatus = "ready" | "requires_auth" | "needs_config" | "disabled";
 
+export type ManagedConnectorLifecycleState =
+  | "discovered"
+  | "managed_enabled"
+  | "index_ready"
+  | "offline_or_stale"
+  | "requires_auth"
+  | "disabled";
+
+export interface ManagedMcpConnectorSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly displayName: string | null;
+  readonly transport: "stdio" | "http" | "sse" | "streamable_http";
+  readonly lifecycleState: ManagedConnectorLifecycleState;
+  readonly enabled: boolean;
+  readonly trusted: boolean;
+  readonly configRevision: number;
+  readonly scopeRevision: number;
+  readonly activeGeneration: number;
+  readonly indexedToolCount: number;
+  readonly lastRefreshedAt: string | null;
+  readonly expiresAt: string | null;
+  readonly lastError: string | null;
+  readonly accessPolicy: "workspace" | "allowlist" | "owner_only";
+  readonly allowedBotIds: ReadonlyArray<string>;
+  readonly ownerBotId: string | null;
+  readonly sourceRef: string | null;
+  readonly canRestoreDirect: boolean;
+}
+
+export interface McpMigrationPreviewItem {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly configPath: string;
+  readonly projectPath: string | null;
+  readonly transport: McpConnectorTransport;
+  readonly endpointOrCommand: string | null;
+  readonly sourceRevision: string;
+  readonly eligible: boolean;
+  readonly reason: string | null;
+  readonly proposedSecretKeys: ReadonlyArray<string>;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export interface McpMigrationPreviewResponse {
+  readonly items: ReadonlyArray<McpMigrationPreviewItem>;
+}
+
+export interface McpMigrationApplyItemInput {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly configPath: string;
+  readonly projectPath: string | null;
+  readonly expectedSourceRevision: string;
+  readonly stashOriginal?: boolean | undefined;
+  readonly accessPolicy?: "workspace" | "allowlist" | "owner_only" | undefined;
+  readonly allowedBotIds?: ReadonlyArray<string> | undefined;
+}
+
+export interface McpMigrationApplyItemResult {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly ok: boolean;
+  readonly connectorId?: string | undefined;
+  readonly indexedToolCount?: number | undefined;
+  readonly stashedOriginal?: boolean | undefined;
+  readonly secretRefs?: ReadonlyArray<string> | undefined;
+  readonly code?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface McpMigrationApplyResponse {
+  readonly ok: boolean;
+  readonly results: ReadonlyArray<McpMigrationApplyItemResult>;
+}
+
+export type ManagedConnectorAction =
+  | "enable_managed"
+  | "disable_managed"
+  | "unmanage"
+  | "restore_direct"
+  | "clear_cache";
+
 export interface McpConnectorSourceRef {
   client: McpConnectorSourceClient;
   clientLabel: string;
@@ -3145,6 +3231,13 @@ export interface McpConnectorItem {
   referencedByBots: McpConnectorBotReference[];
   editable: boolean;
   detectedAt: string;
+  managedLifecycleState?: ManagedConnectorLifecycleState | undefined;
+  managedConnector?: ManagedMcpConnectorSummary | undefined;
+  managedConnectorId?: string | undefined;
+  indexedToolCount?: number | undefined;
+  lastRefreshedAt?: string | null | undefined;
+  lastError?: string | null | undefined;
+  canRestoreDirect?: boolean | undefined;
 }
 
 export interface McpConnectorsSummary {

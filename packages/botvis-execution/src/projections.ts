@@ -9,6 +9,8 @@ import { InboxStore } from "./inbox-store.ts";
 import { assertValidCredentialRef } from "./keychain.ts";
 import { OntologyStore } from "./ontology-store.ts";
 import { OsPlatformStore } from "./os-platform-store.ts";
+import { ProactiveStore } from "./proactive-store.ts";
+import { ToolGatewayStore } from "./tool-gateway-store.ts";
 import {
   BotvisDatabase,
   EventLogStore,
@@ -61,6 +63,8 @@ export * from "./ontology-store.ts";
 export * from "./quick-command-store.ts";
 export * from "./asset-store.ts";
 export * from "./os-platform-store.ts";
+export * from "./proactive-store.ts";
+export * from "./tool-gateway-store.ts";
 
 export interface BotvisProjectionsStoreOptions extends BotvisDatabaseOptions {
   dbPath?: string | undefined;
@@ -321,6 +325,8 @@ export class BotvisProjectionsStore {
   readonly quickCommands: QuickCommandStore;
   readonly assets: BotAssetStore;
   readonly osPlatform: OsPlatformStore;
+  readonly proactive: ProactiveStore;
+  readonly toolGateway: ToolGatewayStore;
   private readonly now: () => Date;
 
   constructor(options: BotvisProjectionsStoreOptions = {}) {
@@ -337,6 +343,8 @@ export class BotvisProjectionsStore {
     this.quickCommands = new QuickCommandStore(this.database, this.now);
     this.assets = new BotAssetStore(this.database, this.now);
     this.osPlatform = new OsPlatformStore(this.database, this.now);
+    this.proactive = new ProactiveStore(this.database, this.events, this.now);
+    this.toolGateway = new ToolGatewayStore(this.database, this.now);
   }
 
   onMemoriesChanged(listener: (entries: readonly BotMemoryEntry[]) => void): () => void {

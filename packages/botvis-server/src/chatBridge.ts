@@ -114,7 +114,7 @@ const tryReadBotvisChatProject = (
     Effect.orElseSucceed(() => Option.none()),
   );
 
-const ensureBotvisChatHostProject = Effect.fn("ensureBotvisChatHostProject")(function* (
+export const ensureBotvisChatHostProject = Effect.fn("ensureBotvisChatHostProject")(function* (
   projects: ProjectService["Service"],
   workspaceRoot: string,
 ) {
@@ -474,7 +474,7 @@ const readServerSettings = Effect.gen(function* () {
   return yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
 });
 
-const readSystemDefaultModelSelection = Effect.gen(function* () {
+export const readSystemDefaultModelSelection = Effect.gen(function* () {
   const settings = yield* readServerSettings;
   return settings?.defaultModelSelection ?? null;
 });

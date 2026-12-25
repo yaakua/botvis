@@ -25,6 +25,8 @@ import {
 
 import { ValidationError } from "./errors.ts";
 import { getFeishuConnectorConfig } from "./feishuSync.ts";
+import { computeConnectorScopeKey } from "./mcpGateway/gatewayService.ts";
+import { toManagedConnectorSummary } from "./mcpGateway/migration.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 const CUSTOM_MCP_CONNECTORS_FILE = "mcp-connectors.json";
@@ -2180,8 +2182,116 @@ export function buildMcpConnectorsInventory(
   ];
 
   // 8. Reverse-lookup which Bots currently reference each connector
-  const refsByConnectorId = computeConnectorBotReferences(cp, rawConnectors);
-  const connectors: McpConnectorItem[] = rawConnectors.map((item) => ({
+  // Also join Managed MCP Gateway lifecycle state & indexed tools onto matching items.
+  const managedConnectors = cp.store.toolGateway.listManagedConnectors();
+  const managedByName = new Map(managedConnectors.map((m) => [m.name.toLowerCase(), m] as const));
+  const matchedManagedIds = new Set<string>();
+  const envId = cp.mcpGateway.getEnvironmentId();
+
+  const enrichWithManaged = (item: McpConnectorItem): McpConnectorItem => {
+    const managed =
+      managedByName.get(item.name.toLowerCase()) ??
+      managedConnectors.find(
+        (m) => m.id === item.id || m.sourceRef === `${item.sources[0]?.client}:${item.name}`,
+      );
+    if (!managed) return item;
+    matchedManagedIds.add(managed.id);
+    const scopeKey = computeConnectorScopeKey({ environmentId: envId, connector: managed });
+    const indexedTools = cp.store.toolGateway
+      .listActiveIndexedTools(scopeKey, managed.id)
+      .map((t) => t.upstreamName);
+    return {
+      ...item,
+      managedLifecycleState: managed.lifecycleState,
+      managedConnector: toManagedConnectorSummary(managed),
+      managedConnectorId: managed.id,
+      indexedToolCount: managed.indexedToolCount,
+      lastRefreshedAt: managed.lastRefreshedAt,
+      lastError: managed.lastError,
+      canRestoreDirect: Boolean(
+        managed.stashedDirect && managed.sourceClient && managed.sourceConfigPath,
+      ),
+      ...(indexedTools.length > 0 && item.toolNames.length === 0
+        ? { toolNames: indexedTools }
+        : {}),
+    };
+  };
+
+  const enrichedRaw: McpConnectorItem[] = rawConnectors.map(enrichWithManaged);
+  for (const managed of managedConnectors) {
+    if (matchedManagedIds.has(managed.id)) continue;
+    const scopeKey = computeConnectorScopeKey({ environmentId: envId, connector: managed });
+    const indexedTools = cp.store.toolGateway
+      .listActiveIndexedTools(scopeKey, managed.id)
+      .map((t) => t.upstreamName);
+    const classified = classifyMcpConnectorDomain({
+      name: managed.name,
+      endpointOrCommand: managed.url ?? managed.command ?? "",
+      toolNames: indexedTools,
+    });
+    enrichedRaw.push({
+      id: managed.id,
+      name: managed.name,
+      titleEn: managed.displayName || managed.name,
+      titleZh: managed.displayName || managed.name,
+      descriptionEn: "Managed MCP connector served on demand via the Botvis gateway.",
+      descriptionZh: "通过 Botvis 统一网关按需懒加载的托管 MCP 连接器。",
+      category: "external_mcp",
+      domain: classified.domain,
+      domains: classified.domains,
+      providerKind: "user",
+      providerLabel: "Botvis Gateway",
+      transport: managed.transport,
+      status:
+        managed.lifecycleState === "disabled"
+          ? "disabled"
+          : managed.lifecycleState === "requires_auth"
+            ? "requires_auth"
+            : managed.lifecycleState === "index_ready"
+              ? "ready"
+              : "needs_config",
+      statusReason: managed.lastError,
+      endpointOrCommand: managed.url ?? managed.command,
+      toolNames: indexedTools,
+      envKeys: Object.keys(managed.env),
+      headerKeys: Object.keys(managed.headers),
+      capabilityCode: null,
+      channelMode: null,
+      modelSummary: null,
+      sources: [
+        {
+          client: "botvis_custom",
+          clientLabel: CLIENT_LABELS.botvis_custom,
+          scope: "user",
+          configPath: managed.sourceConfigPath,
+          projectPath: managed.sourceProjectPath,
+          enabled: managed.enabled,
+        },
+      ],
+      upstreamServices: [],
+      customKeyPolicy: {
+        allowCustomKey: false,
+        protocol: "proprietary",
+        protocolLabelEn: "Managed by Gateway & Vault",
+        protocolLabelZh: "由网关与密钥库托管",
+      },
+      referencedByBots: [],
+      editable: false,
+      detectedAt: scannedAt,
+      managedLifecycleState: managed.lifecycleState,
+      managedConnector: toManagedConnectorSummary(managed),
+      managedConnectorId: managed.id,
+      indexedToolCount: managed.indexedToolCount,
+      lastRefreshedAt: managed.lastRefreshedAt,
+      lastError: managed.lastError,
+      canRestoreDirect: Boolean(
+        managed.stashedDirect && managed.sourceClient && managed.sourceConfigPath,
+      ),
+    });
+  }
+
+  const refsByConnectorId = computeConnectorBotReferences(cp, enrichedRaw);
+  const connectors: McpConnectorItem[] = enrichedRaw.map((item) => ({
     ...item,
     referencedByBots: refsByConnectorId.get(item.id) ?? [],
   }));

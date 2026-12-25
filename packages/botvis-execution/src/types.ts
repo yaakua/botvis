@@ -6,6 +6,7 @@ import type {
   BotFormCard,
   BotSystemReleaseCard,
   BotUiSurfaceConfig,
+  ProactiveBriefingCard,
 } from "@botvis/contracts";
 export type {
   BotCapabilityModelOverride,
@@ -3518,6 +3519,7 @@ export interface ThreadTurnEnrichmentPayload {
   choiceCard?: ThreadChoiceCard | null | undefined;
   formCard?: BotFormCard | null | undefined;
   systemReleaseCard?: BotSystemReleaseCard | null | undefined;
+  proactiveCard?: ProactiveBriefingCard | null | undefined;
   projectAction?: ThreadProjectActionProposal | null | undefined;
   quickCommandProposal?: QuickCommandProposal | null | undefined;
   quickCommandProposalIds?: string[] | undefined;

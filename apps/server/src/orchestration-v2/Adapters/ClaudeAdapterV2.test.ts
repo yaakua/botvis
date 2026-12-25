@@ -699,6 +699,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       url: "http://127.0.0.1:43123/mcp",
       headers: {
         Authorization: "Bearer secret-claude-token",
+        "t3-tool-exposure": "gateway",
       },
       timeout: ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
     },
@@ -833,6 +834,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
           url: "http://127.0.0.1:43123/mcp",
           headers: {
             Authorization: "Bearer secret-claude-token",
+            "t3-tool-exposure": "gateway",
           },
           timeout: ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
         },

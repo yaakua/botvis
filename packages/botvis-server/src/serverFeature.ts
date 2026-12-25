@@ -10,9 +10,12 @@ import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
   forkParked,
+  McpToolExposure,
   registerToolSearchFilter,
+  ServerEnvironment,
   ServerSettingsService,
   ThreadManagementService,
+  ToolResultStore,
 } from "../../../apps/server/src/extensionApi.ts";
 import { AgentAwarenessRelay } from "../../../apps/server/src/relay/AgentAwarenessRelay.ts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
@@ -23,6 +26,7 @@ import {
   watchCoreProjectMetadataUpdates,
 } from "./chatBridge.ts";
 import { watchBotvisConversationMaintenance } from "./conversationMaintenance.ts";
+import { watchProactiveAssistant } from "./proactiveAssistant.ts";
 import { watchSessionAnomalyDiagnostics } from "./sessionAnomalyDiagnostics.ts";
 import { BOTVIS_HTTP_ROUTE_CONTRIBUTIONS } from "./httpRoutes.ts";
 import * as OrchestratorMcpService from "../../../apps/server/src/mcp/OrchestratorMcpService.ts";
@@ -39,6 +43,20 @@ const BotvisTurnContextFeatureLive = BotvisTurnContextLive.pipe(
 const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
+    const envOpt = yield* Effect.serviceOption(ServerEnvironment);
+    const resultStoreOpt = yield* Effect.serviceOption(ToolResultStore);
+    const exposureOpt = yield* Effect.serviceOption(McpToolExposure);
+    const envId =
+      envOpt._tag === "Some"
+        ? String(yield* envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => "local")))
+        : "local";
+    cp.mcpGateway.bindRuntime({
+      environmentId: envId,
+      ...(resultStoreOpt._tag === "Some" ? { resultStore: resultStoreOpt.value } : {}),
+    });
+    if (exposureOpt._tag === "Some") {
+      yield* exposureOpt.value.registerExternalGateway(cp.mcpGateway.asExposureGateway());
+    }
     yield* registerToolSearchFilter((toolName) =>
       Effect.sync(() => {
         if (toolName.startsWith("botvis_asset_hub_")) {
@@ -176,6 +194,13 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
       ),
     );
     if (!isVitest) {
+      yield* forkParked(
+        watchProactiveAssistant(cp).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Botvis proactive assistant watcher failed", { cause }),
+          ),
+        ),
+      );
       const syncFeedbackOnce = Effect.tryPromise({
         try: () => cp.feedback.syncIfRelevant(),
         catch: (cause) => cause,

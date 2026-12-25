@@ -224,7 +224,10 @@ export interface WorkspaceProjectSyncInput {
   readonly defaultBranch?: string | null | undefined;
 }
 
-function isInternalBotvisChatSyncItem(item: WorkspaceProjectSyncInput, normalizedPath: string): boolean {
+function isInternalBotvisChatSyncItem(
+  item: WorkspaceProjectSyncInput,
+  normalizedPath: string,
+): boolean {
   const segments = normalizedPath.split(/[\\/]+/).filter(Boolean);
   const basename = segments.at(-1)?.toLowerCase();
   if (basename !== "botvis-chat") return false;

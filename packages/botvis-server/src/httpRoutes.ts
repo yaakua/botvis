@@ -11,6 +11,7 @@ import { BOTVIS_GETTOKEN_ROUTES } from "./routes-gettoken.ts";
 import { BOTVIS_GOVERNANCE_ROUTES } from "./routes-governance.ts";
 import { BOTVIS_ONTOLOGY_ROUTES } from "./routes-ontology.ts";
 import { BOTVIS_OS_PLATFORM_ROUTES } from "./routes-os-platform.ts";
+import { BOTVIS_PROACTIVE_ROUTES } from "./routes-proactive.ts";
 import { BOTVIS_QUICK_COMMAND_ROUTES } from "./routes-quick-commands.ts";
 import { BOTVIS_RUN_SCHEDULE_ROUTES } from "./routes-runs-schedules.ts";
 import { BOTVIS_SSH_HOST_ROUTES } from "./routes-ssh-hosts.ts";
@@ -26,6 +27,7 @@ export { BOTVIS_ASSET_HUB_ROUTES } from "./routes-asset-hub.ts";
 export { BOTVIS_GOVERNANCE_ROUTES } from "./routes-governance.ts";
 export { BOTVIS_ONTOLOGY_ROUTES } from "./routes-ontology.ts";
 export { BOTVIS_OS_PLATFORM_ROUTES } from "./routes-os-platform.ts";
+export { BOTVIS_PROACTIVE_ROUTES } from "./routes-proactive.ts";
 export { BOTVIS_QUICK_COMMAND_ROUTES } from "./routes-quick-commands.ts";
 export { BOTVIS_SSH_HOST_ROUTES } from "./routes-ssh-hosts.ts";
 export { BOTVIS_VAULT_ROUTES } from "./routes-vault.ts";
@@ -45,6 +47,7 @@ export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContributio
   ...BOTVIS_GOVERNANCE_ROUTES,
   ...BOTVIS_ONTOLOGY_ROUTES,
   ...BOTVIS_OS_PLATFORM_ROUTES,
+  ...BOTVIS_PROACTIVE_ROUTES,
   ...BOTVIS_QUICK_COMMAND_ROUTES,
   ...BOTVIS_SSH_HOST_ROUTES,
   ...BOTVIS_VAULT_ROUTES,

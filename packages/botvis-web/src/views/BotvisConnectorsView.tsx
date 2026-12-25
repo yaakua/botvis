@@ -24,6 +24,8 @@ import {
   MCP_CONNECTOR_DOMAINS,
   type BotvisCapabilityCatalog,
   type BotvisCapabilityConfigMap,
+  type ManagedConnectorAction,
+  type ManagedConnectorLifecycleState,
   type McpConnectorDomain,
   type McpConnectorItem,
   type McpConnectorSourceRef,
@@ -67,6 +69,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { resolveCapabilityDefaultDisplaySummary } from "../components/capabilityModelDisplay.logic.ts";
 import { McpConnectorCredentialDialog } from "../components/McpConnectorCredentialDialog.tsx";
+import { McpGatewayMigrationDialog } from "../components/McpGatewayMigrationDialog.tsx";
 import { McpOrganizeDialog } from "../components/McpOrganizeDialog.tsx";
 import { McpUpstreamServiceBadge } from "../components/McpUpstreamBrandIcon.tsx";
 import { useBotvisApi, useBotvisRefreshEffect } from "../context/BotvisContext.tsx";
@@ -120,6 +123,29 @@ function statusMeta(
       return { label: t("Needs setup", "待配置"), variant: "warning" };
     case "disabled":
       return { label: t("Disabled", "已禁用"), variant: "secondary" };
+  }
+}
+
+function managedLifecycleMeta(
+  state: ManagedConnectorLifecycleState,
+  t: (en: string, zh: string) => string,
+): {
+  readonly label: string;
+  readonly variant: "success" | "warning" | "secondary" | "info" | "outline";
+} {
+  switch (state) {
+    case "index_ready":
+      return { label: t("Gateway Ready", "网关已索引"), variant: "success" };
+    case "managed_enabled":
+      return { label: t("Pending Index", "待建索引"), variant: "info" };
+    case "offline_or_stale":
+      return { label: t("Stale / Offline", "索引过期/离线"), variant: "warning" };
+    case "requires_auth":
+      return { label: t("Auth Expired", "凭据过期"), variant: "warning" };
+    case "disabled":
+      return { label: t("Gateway Disabled", "网关已禁用"), variant: "secondary" };
+    case "discovered":
+      return { label: t("Discovered", "已发现"), variant: "outline" };
   }
 }
 
@@ -228,8 +254,9 @@ export function BotvisConnectorsContent({
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [copiedConfigPath, setCopiedConfigPath] = useState<string | null>(null);
 
-  // Organize & Delete confirmation dialogs
+  // Organize, Migration & Delete confirmation dialogs
   const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [migrationOpen, setMigrationOpen] = useState(false);
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
     readonly connector: McpConnectorItem;
     readonly sources: ReadonlyArray<McpConnectorSourceRef>;
@@ -634,6 +661,57 @@ export function BotvisConnectorsContent({
     }
   };
 
+  const handleManagedRefresh = async (connector: McpConnectorItem) => {
+    const managedId = connector.managedConnector?.id;
+    if (!managedId) return;
+    setBusyId(connector.id);
+    setNotice(null);
+    try {
+      const res = await api.refreshManagedMcpConnector(managedId);
+      setNotice({
+        kind: res.ok ? "ok" : "error",
+        text: res.ok
+          ? t(
+              `Indexed ${res.indexedToolCount} tool(s) for "${connector.name}".`,
+              `已为「${connector.name}」刷新索引，共 ${res.indexedToolCount} 个工具。`,
+            )
+          : res.error || t("Failed to refresh index.", "刷新索引失败。"),
+      });
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleManagedAction = async (
+    connector: McpConnectorItem,
+    action: ManagedConnectorAction,
+  ) => {
+    const managedId = connector.managedConnector?.id;
+    if (!managedId) return;
+    setBusyId(connector.id);
+    setNotice(null);
+    try {
+      const res = await api.runManagedMcpConnectorAction(managedId, action);
+      setNotice({
+        kind: res.ok ? "ok" : "error",
+        text: res.ok
+          ? t(`Action "${action}" completed.`, `操作「${action}」已完成。`)
+          : res.error || t("Gateway action failed.", "网关操作失败。"),
+      });
+      if (action === "unmanage" && res.ok) {
+        setSelectedConnector(null);
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleCopyConfigPath = async (configPath: string) => {
     try {
       await navigator.clipboard.writeText(configPath);
@@ -650,6 +728,16 @@ export function BotvisConnectorsContent({
 
   const headerActions = (
     <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        size="xs"
+        variant="outline"
+        data-mcp-migration-button=""
+        disabled={loading}
+        onClick={() => setMigrationOpen(true)}
+      >
+        <LayersIcon className="size-3.5 text-primary" />
+        <span>{t("Gateway", "网关托管")}</span>
+      </Button>
       <Button
         size="xs"
         variant="outline"
@@ -1106,6 +1194,15 @@ export function BotvisConnectorsContent({
                             <span className="rounded-full bg-muted/80 px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground">
                               {item.toolNames.length} {t("tools", "工具")}
                             </span>
+                          ) : null}
+                          {item.managedLifecycleState ? (
+                            <Badge
+                              variant={managedLifecycleMeta(item.managedLifecycleState, t).variant}
+                              size="sm"
+                              data-mcp-managed-state={item.managedLifecycleState}
+                            >
+                              {managedLifecycleMeta(item.managedLifecycleState, t).label}
+                            </Badge>
                           ) : null}
                           {(item.referencedByBots?.length ?? 0) > 0 ? (
                             <span
@@ -1739,6 +1836,111 @@ export function BotvisConnectorsContent({
                   </div>
                 ) : null}
 
+                {/* Managed Gateway Lifecycle Panel */}
+                {selectedConnector.managedConnector ? (
+                  <div
+                    data-mcp-managed-panel={selectedConnector.name}
+                    className="space-y-2.5 rounded-lg border border-primary/25 bg-primary/5 p-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
+                          <LayersIcon className="size-3.5 text-primary" />
+                          <span>{t("Managed Lazy-Loading Gateway", "统一懒加载网关托管")}</span>
+                          <Badge
+                            variant={
+                              managedLifecycleMeta(
+                                selectedConnector.managedConnector.lifecycleState,
+                                t,
+                              ).variant
+                            }
+                            size="sm"
+                          >
+                            {
+                              managedLifecycleMeta(
+                                selectedConnector.managedConnector.lifecycleState,
+                                t,
+                              ).label
+                            }
+                          </Badge>
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {t(
+                            `Indexed tools: ${selectedConnector.managedConnector.indexedToolCount} · Gen #${selectedConnector.managedConnector.activeGeneration}`,
+                            `已索引工具：${selectedConnector.managedConnector.indexedToolCount} · 代次 #${selectedConnector.managedConnector.activeGeneration}`,
+                          )}
+                          {selectedConnector.managedConnector.lastRefreshedAt
+                            ? ` · ${selectedConnector.managedConnector.lastRefreshedAt}`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+                    {selectedConnector.managedConnector.lastError ? (
+                      <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                        {selectedConnector.managedConnector.lastError}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busyId === selectedConnector.id}
+                        onClick={() => void handleManagedRefresh(selectedConnector)}
+                      >
+                        <RefreshCwIcon className="size-3" />
+                        <span>{t("Refresh Index", "刷新索引")}</span>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busyId === selectedConnector.id}
+                        onClick={() =>
+                          void handleManagedAction(
+                            selectedConnector,
+                            selectedConnector.managedConnector!.enabled
+                              ? "disable_managed"
+                              : "enable_managed",
+                          )
+                        }
+                      >
+                        <span>
+                          {selectedConnector.managedConnector.enabled
+                            ? t("Disable Managed", "停用托管")
+                            : t("Enable Managed", "启用托管")}
+                        </span>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busyId === selectedConnector.id}
+                        onClick={() => void handleManagedAction(selectedConnector, "clear_cache")}
+                      >
+                        <span>{t("Clear Cache", "清除缓存")}</span>
+                      </Button>
+                      {selectedConnector.managedConnector.canRestoreDirect ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busyId === selectedConnector.id}
+                          onClick={() =>
+                            void handleManagedAction(selectedConnector, "restore_direct")
+                          }
+                        >
+                          <span>{t("Restore Direct", "恢复直连")}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busyId === selectedConnector.id}
+                        onClick={() => void handleManagedAction(selectedConnector, "unmanage")}
+                      >
+                        <span className="text-destructive">{t("Unmanage", "解除托管")}</span>
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {/* Detected Config Sources */}
                 <div className="space-y-1.5">
                   <div className="text-xs font-medium text-foreground">
@@ -2189,6 +2391,15 @@ export function BotvisConnectorsContent({
       <McpOrganizeDialog
         open={organizeOpen}
         onOpenChange={setOrganizeOpen}
+        onApplied={(message) => {
+          setNotice({ kind: "ok", text: message });
+          void loadInventory({ silent: true });
+        }}
+      />
+
+      <McpGatewayMigrationDialog
+        open={migrationOpen}
+        onOpenChange={setMigrationOpen}
         onApplied={(message) => {
           setNotice({ kind: "ok", text: message });
           void loadInventory({ silent: true });

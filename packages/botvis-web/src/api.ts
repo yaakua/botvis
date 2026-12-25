@@ -150,12 +150,17 @@ import {
   DynamicExecutorSpec,
   ExternalDataDirStatus,
   LocalAssetHubStatus,
+  ManagedConnectorAction,
+  ManagedMcpConnectorSummary,
   McpConnectorItem,
   McpConnectorSourceActionResult,
   McpConnectorSourceTarget,
   McpConnectorsInventoryResponse,
   McpConnectorsOrganizeApplyResult,
   McpConnectorsOrganizePlan,
+  McpMigrationApplyItemInput,
+  McpMigrationApplyResponse,
+  McpMigrationPreviewResponse,
   McpOrganizeOperation,
   UpdateCodexAudioGenSettingsInput,
   UpdateCustomMcpConnectorInput,
@@ -183,6 +188,19 @@ import {
   OntologyRelation,
   OntologyRelationType,
   PermissionMode,
+  ProactiveAssistantConfigPatch,
+  ProactiveAssistantSnapshot,
+  ProactiveCategory,
+  ProactiveOpenLoop,
+  ProactiveOpenLoopCreateInput,
+  ProactiveOpenLoopKind,
+  ProactiveOpenLoopStatus,
+  ProactiveOpenLoopUpdatePatch,
+  ProactiveSuggestion,
+  ProactiveSuggestionStatus,
+  ResolveProactiveSuggestionInput,
+  RunProactiveAnalysisInput,
+  RunProactiveAnalysisResult,
   ProjectCandidate,
   ProjectHealthObservation,
   ProjectInstance,
@@ -4692,6 +4710,53 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       );
     },
 
+    async previewMcpConnectorsMigration(): Promise<McpMigrationPreviewResponse> {
+      return request<McpMigrationPreviewResponse>(BOTVIS_HTTP_ROUTES.mcpConnectorsMigratePreview);
+    },
+
+    async applyMcpConnectorsMigration(
+      items: ReadonlyArray<McpMigrationApplyItemInput>,
+    ): Promise<McpMigrationApplyResponse> {
+      return request<McpMigrationApplyResponse>(BOTVIS_HTTP_ROUTES.mcpConnectorsMigrateApply, {
+        method: "POST",
+        body: { items },
+      });
+    },
+
+    async refreshManagedMcpConnector(connectorId: string): Promise<{
+      ok: boolean;
+      connectorId: string;
+      lifecycleState: string;
+      indexedToolCount: number;
+      code?: string;
+      error?: string;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.mcpConnectorRefresh, { connectorId }), {
+        method: "POST",
+      });
+    },
+
+    async runManagedMcpConnectorAction(
+      connectorId: string,
+      action: ManagedConnectorAction,
+    ): Promise<{
+      ok: boolean;
+      connector?: ManagedMcpConnectorSummary | null;
+      code?: string;
+      error?: string;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.mcpConnectorAction, { connectorId }), {
+        method: "POST",
+        body: { action },
+      });
+    },
+
+    async clearBotToolAffinity(botId: string): Promise<{ ok: boolean; cleared: number }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.botToolAffinityClear, { botId }), {
+        method: "POST",
+      });
+    },
+
     // Optional ChatGPT Dot web companion relay
     async getChatGptDotStatus(): Promise<ChatGptDotStatusResponse> {
       return request<ChatGptDotStatusResponse>(BOTVIS_HTTP_ROUTES.chatGptDotStatus);
@@ -5636,6 +5701,139 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return request<OsBotPackInstallResult>(BOTVIS_HTTP_ROUTES.osBotPackInstall, {
         method: "POST",
         body: input,
+      });
+    },
+
+    async getProactiveSnapshot(botId?: string): Promise<ProactiveAssistantSnapshot> {
+      const qs = botId ? `?${new URLSearchParams({ botId }).toString()}` : "";
+      return request<ProactiveAssistantSnapshot>(`${BOTVIS_HTTP_ROUTES.proactiveSnapshot}${qs}`);
+    },
+
+    async updateProactiveConfig(
+      input: ProactiveAssistantConfigPatch & {
+        readonly botId?: string;
+        readonly resetFeedbackCategory?: ProactiveCategory | "all";
+      },
+    ): Promise<{
+      readonly config: ProactiveAssistantSnapshot["config"];
+      readonly snapshot: ProactiveAssistantSnapshot;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.proactiveConfig, {
+        method: "PATCH",
+        body: input,
+      });
+    },
+
+    async listProactiveOpenLoops(filter?: {
+      readonly botId?: string;
+      readonly kind?: ProactiveOpenLoopKind;
+      readonly category?: ProactiveCategory;
+      readonly status?: ProactiveOpenLoopStatus | ReadonlyArray<ProactiveOpenLoopStatus>;
+      readonly projectId?: string;
+      readonly q?: string;
+      readonly limit?: number;
+    }): Promise<{ readonly items: ProactiveOpenLoop[] }> {
+      const params = new URLSearchParams();
+      if (filter?.botId) params.set("botId", filter.botId);
+      if (filter?.kind) params.set("kind", filter.kind);
+      if (filter?.category) params.set("category", filter.category);
+      if (filter?.status) {
+        params.set(
+          "status",
+          Array.isArray(filter.status) ? filter.status.join(",") : String(filter.status),
+        );
+      }
+      if (filter?.projectId) params.set("projectId", filter.projectId);
+      if (filter?.q) params.set("q", filter.q);
+      if (filter?.limit !== undefined) params.set("limit", String(filter.limit));
+      const qs = params.toString();
+      return request(`${BOTVIS_HTTP_ROUTES.proactiveOpenLoops}${qs ? `?${qs}` : ""}`);
+    },
+
+    async createProactiveOpenLoop(
+      input: ProactiveOpenLoopCreateInput,
+    ): Promise<{ readonly item: ProactiveOpenLoop }> {
+      return request(BOTVIS_HTTP_ROUTES.proactiveOpenLoops, {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async updateProactiveOpenLoop(
+      loopId: string,
+      patch: ProactiveOpenLoopUpdatePatch,
+    ): Promise<{ readonly item: ProactiveOpenLoop }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.proactiveOpenLoopById, { loopId }), {
+        method: "PATCH",
+        body: patch,
+      });
+    },
+
+    async deleteProactiveOpenLoop(
+      loopId: string,
+    ): Promise<{ readonly ok: true; readonly id: string }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.proactiveOpenLoopById, { loopId }), {
+        method: "DELETE",
+      });
+    },
+
+    async listProactiveSuggestions(filter?: {
+      readonly botId?: string;
+      readonly category?: ProactiveCategory;
+      readonly status?: ProactiveSuggestionStatus | ReadonlyArray<ProactiveSuggestionStatus>;
+      readonly conversationId?: string;
+      readonly limit?: number;
+    }): Promise<{ readonly items: ProactiveSuggestion[] }> {
+      const params = new URLSearchParams();
+      if (filter?.botId) params.set("botId", filter.botId);
+      if (filter?.category) params.set("category", filter.category);
+      if (filter?.status) {
+        params.set(
+          "status",
+          Array.isArray(filter.status) ? filter.status.join(",") : String(filter.status),
+        );
+      }
+      if (filter?.conversationId) params.set("conversationId", filter.conversationId);
+      if (filter?.limit !== undefined) params.set("limit", String(filter.limit));
+      const qs = params.toString();
+      return request(`${BOTVIS_HTTP_ROUTES.proactiveSuggestions}${qs ? `?${qs}` : ""}`);
+    },
+
+    async resolveProactiveSuggestion(
+      suggestionId: string,
+      input: ResolveProactiveSuggestionInput,
+    ): Promise<{
+      readonly suggestion: ProactiveSuggestion;
+      readonly snapshot: ProactiveAssistantSnapshot;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.proactiveSuggestionResolve, { suggestionId }), {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async runProactiveAnalysis(
+      input?: RunProactiveAnalysisInput,
+    ): Promise<RunProactiveAnalysisResult> {
+      return request(BOTVIS_HTTP_ROUTES.proactiveAnalyze, {
+        method: "POST",
+        body: input ?? {},
+      });
+    },
+
+    async clearProactiveHistory(input?: {
+      readonly botId?: string;
+      readonly keepConfig?: boolean;
+      readonly keepLongTermGoals?: boolean;
+    }): Promise<{
+      readonly deletedOpenLoops: number;
+      readonly deletedSuggestions: number;
+      readonly deletedRuns: number;
+      readonly snapshot: ProactiveAssistantSnapshot;
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.proactiveClear, {
+        method: "POST",
+        body: input ?? {},
       });
     },
 

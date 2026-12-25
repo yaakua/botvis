@@ -45,6 +45,7 @@ export type BotvisBotSettingsSection =
   | "memories"
   | "skills"
   | "schedules"
+  | "proactive"
   | "defaults";
 
 export interface BotvisAssetLocateTarget {
@@ -273,6 +274,7 @@ const BADGE_SYNC_REFRESH_FILTER: BotvisRefreshFilter = {
     "candidate",
     "feedback",
     "memory_proposal",
+    "proactive",
     "pack",
   ],
 };

@@ -64,6 +64,7 @@ import { BotAvatarCustomControls } from "./BotAvatarCustomControls.tsx";
 import { BotGroupPicker, useBotGroupSelection } from "./BotGroupPicker.tsx";
 import {
   bumpBotvisEventVersion,
+  setBotvisSettingsSection,
   useBotvisApi,
   useBotvisEnvironmentId,
 } from "../context/BotvisContext.tsx";
@@ -1140,6 +1141,31 @@ export function BotEditorForm({
           </div>
         </div>
       </div>
+
+      {isDefaultBot ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background p-3 text-xs">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-semibold text-foreground">
+              <SparklesIcon className="size-3.5 text-primary" />
+              <span>{t("Proactive Assistant", "主动助手")}</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t(
+                "Configure open loops, long-term goals, quiet hours, daily reminder caps, and privacy scopes.",
+                "管理待跟进事项、长期目标、免打扰时段、每日提醒上限和隐私范围。",
+              )}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => setBotvisSettingsSection("proactive")}
+          >
+            {t("Open Proactive Settings", "配置主动助手")}
+          </Button>
+        </div>
+      ) : null}
     </>
   );
 

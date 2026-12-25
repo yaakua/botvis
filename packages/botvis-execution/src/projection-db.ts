@@ -18,7 +18,7 @@ export interface BotvisDatabaseOptions {
   backupsDir?: string | undefined;
 }
 
-export const PROJECTION_SCHEMA_VERSION = 11;
+export const PROJECTION_SCHEMA_VERSION = 13;
 
 const RECALL_MODE_COLUMN =
   "TEXT NOT NULL DEFAULT 'auto' CHECK (recall_mode IN ('auto', 'always', 'on_demand'))";
@@ -741,6 +741,92 @@ CREATE TABLE IF NOT EXISTS run_stream_events (
 );
 CREATE INDEX IF NOT EXISTS idx_run_stream_events_run_seq ON run_stream_events(run_id, event_seq ASC);
 CREATE INDEX IF NOT EXISTS idx_run_stream_events_occurred ON run_stream_events(occurred_at);
+
+CREATE TABLE IF NOT EXISTS proactive_open_loops (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'open_loop' CHECK (kind IN ('open_loop', 'long_term_goal')),
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  user_intent TEXT NOT NULL DEFAULT '',
+  trigger_type TEXT NOT NULL,
+  trigger_condition_json TEXT,
+  due_at TEXT,
+  related_project_ids_json TEXT NOT NULL DEFAULT '[]',
+  related_task_ids_json TEXT NOT NULL DEFAULT '[]',
+  source_refs_json TEXT NOT NULL DEFAULT '[]',
+  confidence REAL NOT NULL DEFAULT 0.72,
+  importance TEXT NOT NULL DEFAULT 'normal',
+  status TEXT NOT NULL DEFAULT 'open',
+  snoozed_until TEXT,
+  remind_count INTEGER NOT NULL DEFAULT 0,
+  last_reminded_at TEXT,
+  last_evaluated_at TEXT,
+  resolution_note TEXT,
+  dedupe_key TEXT NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  closed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_status_updated ON proactive_open_loops(bot_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_dedupe ON proactive_open_loops(bot_id, dedupe_key);
+CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_kind_status ON proactive_open_loops(bot_id, kind, status);
+
+CREATE TABLE IF NOT EXISTS proactive_suggestions (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  open_loop_id TEXT,
+  category TEXT NOT NULL,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  delivery_channel TEXT NOT NULL,
+  title TEXT NOT NULL,
+  what_found TEXT NOT NULL DEFAULT '',
+  why_now TEXT NOT NULL DEFAULT '',
+  what_can_do TEXT NOT NULL DEFAULT '',
+  primary_action_label TEXT NOT NULL DEFAULT '',
+  action_kind TEXT NOT NULL DEFAULT 'chat_prompt',
+  action_prompt TEXT NOT NULL DEFAULT '',
+  action_payload_json TEXT NOT NULL DEFAULT '{}',
+  target_project_ids_json TEXT NOT NULL DEFAULT '[]',
+  evidence_json TEXT NOT NULL DEFAULT '[]',
+  analysis_meta_json TEXT NOT NULL DEFAULT '{}',
+  conversation_id TEXT,
+  message_id TEXT,
+  inbox_task_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  feedback_action TEXT,
+  feedback_note TEXT,
+  snoozed_until TEXT,
+  dedupe_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_status_created ON proactive_suggestions(bot_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_conv_created ON proactive_suggestions(bot_id, conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_dedupe ON proactive_suggestions(bot_id, dedupe_key);
+CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_inbox_task ON proactive_suggestions(inbox_task_id);
+
+CREATE TABLE IF NOT EXISTS proactive_analysis_runs (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  pass_kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  model_label TEXT,
+  data_scopes_json TEXT NOT NULL DEFAULT '[]',
+  scanned_messages INTEGER NOT NULL DEFAULT 0,
+  extracted_loops INTEGER NOT NULL DEFAULT 0,
+  closed_loops INTEGER NOT NULL DEFAULT 0,
+  generated_suggestions INTEGER NOT NULL DEFAULT 0,
+  delivered_count INTEGER NOT NULL DEFAULT 0,
+  estimated_tokens INTEGER NOT NULL DEFAULT 0,
+  skip_reason TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_runs_bot_started ON proactive_analysis_runs(bot_id, started_at DESC);
 `;
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
@@ -1151,6 +1237,178 @@ export class BotvisDatabase {
       CREATE INDEX IF NOT EXISTS idx_bot_assets_kind_status ON bot_assets(kind, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_bot_assets_parent ON bot_assets(parent_asset_id);
       CREATE INDEX IF NOT EXISTS idx_bot_assets_lifecycle_expires ON bot_assets(lifecycle, expires_at);
+
+      CREATE TABLE IF NOT EXISTS proactive_open_loops (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'open_loop' CHECK (kind IN ('open_loop', 'long_term_goal')),
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        user_intent TEXT NOT NULL DEFAULT '',
+        trigger_type TEXT NOT NULL,
+        trigger_condition_json TEXT,
+        due_at TEXT,
+        related_project_ids_json TEXT NOT NULL DEFAULT '[]',
+        related_task_ids_json TEXT NOT NULL DEFAULT '[]',
+        source_refs_json TEXT NOT NULL DEFAULT '[]',
+        confidence REAL NOT NULL DEFAULT 0.72,
+        importance TEXT NOT NULL DEFAULT 'normal',
+        status TEXT NOT NULL DEFAULT 'open',
+        snoozed_until TEXT,
+        remind_count INTEGER NOT NULL DEFAULT 0,
+        last_reminded_at TEXT,
+        last_evaluated_at TEXT,
+        resolution_note TEXT,
+        dedupe_key TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        closed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_status_updated ON proactive_open_loops(bot_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_dedupe ON proactive_open_loops(bot_id, dedupe_key);
+      CREATE INDEX IF NOT EXISTS idx_proactive_loops_bot_kind_status ON proactive_open_loops(bot_id, kind, status);
+
+      CREATE TABLE IF NOT EXISTS proactive_suggestions (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        open_loop_id TEXT,
+        category TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        delivery_channel TEXT NOT NULL,
+        title TEXT NOT NULL,
+        what_found TEXT NOT NULL DEFAULT '',
+        why_now TEXT NOT NULL DEFAULT '',
+        what_can_do TEXT NOT NULL DEFAULT '',
+        primary_action_label TEXT NOT NULL DEFAULT '',
+        action_kind TEXT NOT NULL DEFAULT 'chat_prompt',
+        action_prompt TEXT NOT NULL DEFAULT '',
+        action_payload_json TEXT NOT NULL DEFAULT '{}',
+        target_project_ids_json TEXT NOT NULL DEFAULT '[]',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        analysis_meta_json TEXT NOT NULL DEFAULT '{}',
+        conversation_id TEXT,
+        message_id TEXT,
+        inbox_task_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        feedback_action TEXT,
+        feedback_note TEXT,
+        snoozed_until TEXT,
+        dedupe_key TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_status_created ON proactive_suggestions(bot_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_conv_created ON proactive_suggestions(bot_id, conversation_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_bot_dedupe ON proactive_suggestions(bot_id, dedupe_key);
+      CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_inbox_task ON proactive_suggestions(inbox_task_id);
+
+      CREATE TABLE IF NOT EXISTS proactive_analysis_runs (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        pass_kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        model_label TEXT,
+        data_scopes_json TEXT NOT NULL DEFAULT '[]',
+        scanned_messages INTEGER NOT NULL DEFAULT 0,
+        extracted_loops INTEGER NOT NULL DEFAULT 0,
+        closed_loops INTEGER NOT NULL DEFAULT 0,
+        generated_suggestions INTEGER NOT NULL DEFAULT 0,
+        delivered_count INTEGER NOT NULL DEFAULT 0,
+        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+        skip_reason TEXT,
+        started_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_proactive_runs_bot_started ON proactive_analysis_runs(bot_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS managed_mcp_connectors (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        display_name TEXT,
+        transport TEXT NOT NULL CHECK (transport IN ('stdio', 'http', 'sse', 'streamable_http')),
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        url TEXT,
+        env_json TEXT NOT NULL DEFAULT '{}',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        secret_bindings_json TEXT NOT NULL DEFAULT '{}',
+        account_binding_id TEXT,
+        owner_bot_id TEXT,
+        access_policy TEXT NOT NULL DEFAULT 'workspace' CHECK (access_policy IN ('workspace', 'allowlist', 'owner_only')),
+        allowed_bot_ids_json TEXT NOT NULL DEFAULT '[]',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trusted INTEGER NOT NULL DEFAULT 1,
+        lifecycle_state TEXT NOT NULL DEFAULT 'managed_enabled',
+        config_revision INTEGER NOT NULL DEFAULT 1,
+        scope_revision INTEGER NOT NULL DEFAULT 1,
+        active_generation INTEGER NOT NULL DEFAULT 0,
+        indexed_tool_count INTEGER NOT NULL DEFAULT 0,
+        last_refreshed_at TEXT,
+        expires_at TEXT,
+        last_error TEXT,
+        source_ref TEXT,
+        source_client TEXT,
+        source_config_path TEXT,
+        source_project_path TEXT,
+        source_revision TEXT,
+        stashed_direct INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS mcp_tool_index (
+        scope_key TEXT NOT NULL,
+        connector_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        upstream_name TEXT NOT NULL,
+        tool_id TEXT NOT NULL UNIQUE,
+        config_revision INTEGER NOT NULL,
+        scope_revision INTEGER NOT NULL,
+        schema_version TEXT NOT NULL,
+        sanitized_descriptor_json TEXT NOT NULL,
+        schema_json TEXT NOT NULL,
+        refreshed_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, connector_id, generation, upstream_name),
+        FOREIGN KEY (connector_id) REFERENCES managed_mcp_connectors(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_mcp_tool_index_connector_gen ON mcp_tool_index(connector_id, generation);
+
+      CREATE TABLE IF NOT EXISTS thread_tool_use (
+        scope_key TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        tool_id TEXT NOT NULL,
+        schema_version TEXT NOT NULL,
+        last_selected_at TEXT NOT NULL,
+        last_success_at TEXT,
+        bounded_success_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (scope_key, thread_id, tool_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_thread_tool_use_recent ON thread_tool_use(scope_key, thread_id, last_selected_at DESC);
+
+      CREATE TABLE IF NOT EXISTS bot_tool_affinity (
+        scope_key TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        tool_id TEXT NOT NULL,
+        decayed_score REAL NOT NULL DEFAULT 0,
+        last_success_at TEXT NOT NULL,
+        success_count INTEGER NOT NULL DEFAULT 0,
+        distinct_thread_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (scope_key, bot_id, tool_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_bot_tool_affinity_bot ON bot_tool_affinity(scope_key, bot_id, decayed_score DESC);
+
+      CREATE TABLE IF NOT EXISTS tool_usage_dedup (
+        scope_key TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        tool_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        PRIMARY KEY (scope_key, thread_id, tool_id, call_id)
+      );
     `);
 
     for (let v = 1; v <= PROJECTION_SCHEMA_VERSION; v += 1) {

@@ -180,6 +180,13 @@ import {
 } from "./MemoryProposalDialog.logic.ts";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
 import { extractMessageQuickCommandProposal } from "./quickCommands.logic.ts";
+import { ProactiveBriefingCardView } from "./ProactiveBriefingCard.tsx";
+import {
+  extractProactiveBriefingCard,
+  mergeProactiveBriefingCardWithLiveSuggestions,
+  resolveProactiveEvidenceTarget,
+} from "./ProactiveBriefingCard.logic.ts";
+import { openBotvisBotSettings } from "../context/BotvisContext.tsx";
 import {
   extractProviderSessionBackgroundTasks,
   mergeSessionBackgroundTasks,
@@ -2202,6 +2209,7 @@ function useFooterDetails(props: ThreadFooterProps) {
       choiceCard: extractMessageChoiceCard(meta),
       formCard: extractMessageFormCard(meta),
       systemReleaseCard: extractMessageSystemReleaseCard(meta),
+      proactiveCard: extractProactiveBriefingCard(meta),
       projectAction: extractMessageProjectAction(meta),
       quickCommandProposal: extractMessageQuickCommandProposal(meta),
     };
@@ -2225,6 +2233,17 @@ function useFooterDetails(props: ThreadFooterProps) {
   const formCard = enrichment?.formCard ?? legacyFallback?.formCard ?? null;
   const systemReleaseCard =
     enrichment?.systemReleaseCard ?? legacyFallback?.systemReleaseCard ?? null;
+  const rawProactiveCard = enrichment?.proactiveCard ?? legacyFallback?.proactiveCard ?? null;
+  const proactiveCard = useMemo(
+    () =>
+      rawProactiveCard
+        ? mergeProactiveBriefingCardWithLiveSuggestions(
+            rawProactiveCard,
+            context.proactiveSuggestions,
+          )
+        : null,
+    [context.proactiveSuggestions, rawProactiveCard],
+  );
   const useBotAction =
     legacyFallback?.projectAction &&
     (!enrichment?.projectAction || enrichment.projectAction.status === "pending");
@@ -2261,6 +2280,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     choiceCard !== null ||
     formCard !== null ||
     systemReleaseCard !== null ||
+    proactiveCard !== null ||
     quickCommandProposal !== null ||
     projectAction !== null ||
     messageMemoryProposals.length > 0;
@@ -2272,6 +2292,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     choiceCard,
     formCard,
     systemReleaseCard,
+    proactiveCard,
     quickCommandProposal,
     projectAction,
     messageMemoryProposals,
@@ -2297,6 +2318,7 @@ function ThreadMessageFooterView(
     choiceCard,
     formCard,
     systemReleaseCard,
+    proactiveCard,
     quickCommandProposal,
     projectAction,
     messageMemoryProposals,
@@ -2663,6 +2685,70 @@ function ThreadMessageFooterView(
 
       {systemReleaseCard ? (
         <BotSystemReleaseCardView card={systemReleaseCard} onChanged={() => void refresh()} />
+      ) : null}
+
+      {proactiveCard ? (
+        <ProactiveBriefingCardView
+          card={proactiveCard}
+          busySuggestionId={busyAction ? "busy" : null}
+          onResolve={async (suggestion, action, options) => {
+            setBusyAction(true);
+            try {
+              await api.resolveProactiveSuggestion(suggestion.id, {
+                action,
+                snoozedUntil: options?.snoozedUntil ?? null,
+              });
+              bumpBotvisEventVersion();
+              await refresh();
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+          onExecuteAccepted={(suggestion) => {
+            if (suggestion.actionPrompt.trim()) {
+              props.onSendPrompt(suggestion.actionPrompt);
+            }
+          }}
+          onOpenEvidence={(ref) => {
+            const target = resolveProactiveEvidenceTarget(ref);
+            if (target.kind === "conversation") {
+              selectBotvisBot(context?.bot?.id ?? "bot-default");
+              setBotvisDraftConversation(context?.bot?.id ?? "bot-default", false);
+              selectBotvisConversation(context?.bot?.id ?? "bot-default", target.conversationId);
+              setBotvisWorkspaceMode("bot");
+              void navigate({ to: "/$", params: { _splat: "botvis" } });
+              return;
+            }
+            if (target.kind === "thread") {
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: {
+                  environmentId: props.environmentId,
+                  threadId: ThreadId.make(target.threadId),
+                },
+              });
+              return;
+            }
+            if (target.kind === "task") {
+              openBotvisTaskDrawer(target.taskId);
+              return;
+            }
+            if (target.kind === "memories") {
+              openBotvisBotSettings(context?.bot?.id ?? "bot-default", "memories");
+              return;
+            }
+            if (target.kind === "vault") {
+              void navigate({ to: "/$", params: { _splat: "vault" } });
+              return;
+            }
+            if (target.kind === "schedules") {
+              void navigate({ to: "/$", params: { _splat: "schedules" } });
+            }
+          }}
+          onOpenSettings={() =>
+            openBotvisBotSettings(context?.bot?.id ?? "bot-default", "proactive")
+          }
+        />
       ) : null}
 
       {quickCommandProposal ? (

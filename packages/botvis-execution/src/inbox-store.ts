@@ -1993,6 +1993,7 @@ export class InboxStore {
         choiceCard,
         formCard,
         systemReleaseCard,
+        proactiveCard,
         projectAction,
         quickCommandProposal,
         kind,
@@ -2005,6 +2006,7 @@ export class InboxStore {
         !choiceCard &&
         !formCard &&
         !systemReleaseCard &&
+        !proactiveCard &&
         !projectAction &&
         !quickCommandProposal &&
         kind !== "bot_onboarding"
@@ -2018,9 +2020,12 @@ export class InboxStore {
           choiceCard,
           formCard,
           systemReleaseCard,
+          proactiveCard,
           projectAction,
           quickCommandProposal,
-          ...(kind === "bot_onboarding" ? { kind, suggestedDirections, locale } : {}),
+          ...(kind === "bot_onboarding" || kind === "proactive_briefing"
+            ? { kind, suggestedDirections, locale }
+            : {}),
         },
       });
     }

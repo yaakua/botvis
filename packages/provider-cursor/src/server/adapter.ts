@@ -223,6 +223,7 @@ export function cursorMcpServers(
       url: session.endpoint,
       headers: {
         Authorization: session.authorizationHeader,
+        [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "gateway",
       },
     },
   };

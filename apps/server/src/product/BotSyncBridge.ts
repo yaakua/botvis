@@ -15,9 +15,7 @@ export interface ExternalBotSnapshotEntry {
   readonly allowedProjectIds: ReadonlyArray<string>;
 }
 
-export type ExternalBotSyncListener = (
-  bots: ReadonlyArray<ExternalBotSnapshotEntry>,
-) => void;
+export type ExternalBotSyncListener = (bots: ReadonlyArray<ExternalBotSnapshotEntry>) => void;
 
 let latestExternalBotsSnapshot: ReadonlyArray<ExternalBotSnapshotEntry> | null = null;
 const externalBotSyncListeners = new Set<ExternalBotSyncListener>();
@@ -27,9 +25,7 @@ const externalBotSyncListeners = new Set<ExternalBotSyncListener>();
  * (such as Botvis control plane). Safe to call in any startup order; listeners
  * that register later immediately receive the latest snapshot.
  */
-export function publishExternalBotsSnapshot(
-  bots: ReadonlyArray<ExternalBotSnapshotEntry>,
-): void {
+export function publishExternalBotsSnapshot(bots: ReadonlyArray<ExternalBotSnapshotEntry>): void {
   latestExternalBotsSnapshot = bots;
   for (const listener of externalBotSyncListeners) {
     try {

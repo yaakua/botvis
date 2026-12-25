@@ -10,11 +10,7 @@ import {
 } from "../docsLinks.ts";
 import { useBotvisLocale } from "../i18n.ts";
 
-export function BotvisDocsHelpLink({
-  topic,
-}: {
-  readonly topic: BotvisDocsTopic;
-}) {
+export function BotvisDocsHelpLink({ topic }: { readonly topic: BotvisDocsTopic }) {
   const locale = useBotvisLocale();
   const href = resolveBotvisDocsUrl(topic, locale);
   const label = resolveBotvisDocsLabel(topic, locale);

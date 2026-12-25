@@ -689,7 +689,7 @@ export const openCodeT3McpHeaders = (authorizationHeader: string) => ({
 });
 
 export const OPENCODE_T3_TOOL_SEARCH_INSTRUCTIONS =
-  "Botvis's MCP server leaves a few tool groups out of your tool list. Call `tool_search` to load them, then call them by name: search `computer` for the `computer_*` tools that see and control apps on this computer (computer use), `preview` for the `preview_*` browser you share with the user, or `issue`, `pull_request`, `ci`, `device`, `environment`, `theme`, `attachment`, `worktree` or `scheduled` for those tools. Every other Botvis tool, such as `task_create` or `t3_thread_launch`, is already listed: call it directly. After Botvis restarts, tools you loaded earlier are not listed until you search for them again: when a tool you used before is missing, search for its exact name instead of calling another tool.";
+  'Botvis keeps core tools listed and places computer use, browser, external connectors, and low-frequency groups behind `tool_search`. Call `tool_search` with English or Chinese keywords or exact tool names: e.g. `computer`, `preview`, `issue`, `pull_request`, `ci`, `device`, `environment`, `theme`, `attachment`, `worktree`, `scheduled`, `store`, `app`, `data`, `media`, `ssh`, or `automation`. Built-in tools load on demand when searched by name; managed external MCP and app tools return a `toolId` with `invokeVia: "tool_call"` (inspect schema via `tool_describe`, execute via `tool_call`). For truncated large results, paginate via `tool_result_read`. If a tool you used earlier is missing after a restart, search for its exact name.';
 
 function openCodeRequiresApproval(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,

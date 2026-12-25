@@ -17,6 +17,7 @@ import {
   PlugIcon,
   PlusIcon,
   ShieldCheckIcon,
+  SparklesIcon,
   StoreIcon,
 } from "lucide-react";
 
@@ -38,6 +39,7 @@ import {
   getBotvisStoreSnapshot,
   markBotvisBotReadOptimistic,
   openBotvisAllSessionsDialog,
+  openBotvisBotSettings,
   openBotvisCreateDialog,
   openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
@@ -697,6 +699,51 @@ export function buildBotvisCommandPaletteItems(
       icon: <CoinsIcon className={ICON_CLASS} />,
       run: async () => {
         openBotvisCreditTopupModal();
+      },
+    },
+    {
+      id: "botvis:page:proactive-assistant",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Proactive Assistant Settings", "主动助手设置"),
+      description: t(
+        "Manage open loops, long-term goals, quiet hours, and privacy rules",
+        "管理待跟进事项、长期目标、免打扰时间与隐私范围",
+      ),
+      searchTerms: [
+        "proactive",
+        "reminder",
+        "open loop",
+        "assistant",
+        "主动助手",
+        "主动提醒",
+        "主动通知",
+        "待跟进",
+      ],
+      icon: <SparklesIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        openBotvisBotSettings(DEFAULT_BOT_ID, "proactive");
+        await navigate({ to: "/$", params: { _splat: "botvis" } });
+      },
+    },
+    {
+      id: "botvis:action:proactive-analyze",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Run Proactive Analysis Now", "立即执行主动助手分析"),
+      searchTerms: ["proactive", "analyze", "主动分析", "立即分析", "检查遗漏"],
+      icon: <SparklesIcon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        const api = createBotvisApiClient({ baseUrl });
+        await api.runProactiveAnalysis({
+          botId: DEFAULT_BOT_ID,
+          passKind: "manual",
+          forceDeliver: true,
+          locale,
+        });
+        selectBotvisBot(DEFAULT_BOT_ID);
+        setBotvisWorkspaceMode("bot");
+        await navigate({ to: "/$", params: { _splat: "botvis" } });
       },
     },
   );

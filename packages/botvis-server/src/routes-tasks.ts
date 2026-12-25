@@ -80,6 +80,7 @@ import { dispatchBotvisBotTask, dispatchBotvisProjectTask } from "./mcpTools.ts"
 import { BotvisControlPlaneService } from "./runtime.ts";
 import { resolveBotvisThreadTarget } from "./turnContext.ts";
 import { sanitizeBotForClient } from "./botPackProtection.ts";
+import { resolveProactiveSuggestion } from "./proactiveAssistant.ts";
 
 const VALID_BATCH_ACTIONS = new Set<string>([
   "mark_read",
@@ -1481,6 +1482,22 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             reason: note ?? "Reopened inbox proposal",
           });
           cp.store.inbox.upsertTaskRow({ ...reopened, metadata: updatedMeta });
+          const proactiveSugId =
+            typeof existing.metadata?.proactiveSuggestionId === "string"
+              ? existing.metadata.proactiveSuggestionId
+              : null;
+          if (proactiveSugId) {
+            yield* Effect.try({
+              try: () =>
+                resolveProactiveSuggestion(
+                  cp,
+                  proactiveSugId,
+                  { action: "reopen", note },
+                  { skipInboxSync: true },
+                ),
+              catch: (err) => err,
+            }).pipe(Effect.ignore);
+          }
           const detail = cp.getTaskDetail(taskId).task;
           cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
           return jsonResponse({ task: detail, decision });
@@ -1502,6 +1519,22 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           });
           cp.store.inbox.upsertTaskRow({ ...transitioned, metadata: updatedMeta });
           cp.store.inbox.markRead([taskId]);
+          const proactiveSugId =
+            typeof existing.metadata?.proactiveSuggestionId === "string"
+              ? existing.metadata.proactiveSuggestionId
+              : null;
+          if (proactiveSugId) {
+            yield* Effect.try({
+              try: () =>
+                resolveProactiveSuggestion(
+                  cp,
+                  proactiveSugId,
+                  { action: decision === "acknowledge" ? "complete" : "dismiss", note },
+                  { skipInboxSync: true },
+                ),
+              catch: (err) => err,
+            }).pipe(Effect.ignore);
+          }
           const detail = cp.getTaskDetail(taskId).task;
           cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
           return jsonResponse({ task: detail, decision });
@@ -1611,6 +1644,22 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         });
         cp.store.inbox.upsertTaskRow({ ...transitioned, metadata: updatedMeta });
         cp.store.inbox.markRead([taskId]);
+        const proactiveSugId =
+          typeof existing.metadata?.proactiveSuggestionId === "string"
+            ? existing.metadata.proactiveSuggestionId
+            : null;
+        if (proactiveSugId) {
+          yield* Effect.try({
+            try: () =>
+              resolveProactiveSuggestion(
+                cp,
+                proactiveSugId,
+                { action: "accept", note },
+                { skipInboxSync: true },
+              ),
+            catch: (err) => err,
+          }).pipe(Effect.ignore);
+        }
         const detail = cp.getTaskDetail(taskId).task;
         cp.publishDomainEvent("task", taskId, "task.updated", { task: detail });
         return jsonResponse({
@@ -1981,6 +2030,15 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           b.createdAt.localeCompare(a.createdAt),
         );
 
+        const proactiveSuggestions =
+          mode === "bot" && conversationId
+            ? cp.store.proactive.listSuggestions({
+                botId: bot?.id ?? "bot-default",
+                conversationId,
+                limit: 50,
+              })
+            : [];
+
         const context = {
           mode,
           bot: bot ? sanitizeBotForClient(cp, bot) : null,
@@ -1990,6 +2048,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           approvals,
           memoryProposals,
           quickCommandProposals,
+          proactiveSuggestions,
         } satisfies Omit<ThreadBotvisContextResponse, "turnEnrichments" | "legacyMessages">;
         if (query.get("view") === "cards") {
           const cards: ThreadBotvisCardContextResponse = {
@@ -2004,6 +2063,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               choiceCard: entry.choiceCard,
               formCard: entry.formCard,
               systemReleaseCard: entry.systemReleaseCard,
+              proactiveCard: entry.proactiveCard,
               projectAction: entry.projectAction,
               quickCommandProposal: entry.quickCommandProposal,
               quickCommandProposalIds: entry.quickCommandProposalIds,

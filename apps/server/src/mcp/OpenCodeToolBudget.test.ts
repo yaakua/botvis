@@ -205,7 +205,7 @@ describe("OpenCode session tools", () => {
     Effect.gen(function* () {
       const exposure = exposureFor();
       const searchable = upComputerT3Tools.filter(
-        (tool) => tool.name !== McpToolExposure.TOOL_SEARCH,
+        (tool) => !McpToolExposure.GATEWAY_TOOL_NAMES.has(tool.name),
       );
       for (const tool of searchable) yield* exposure.search(SESSION, tool.name);
 

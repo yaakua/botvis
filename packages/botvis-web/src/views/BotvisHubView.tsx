@@ -28,6 +28,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SlidersHorizontalIcon,
+  SparklesIcon,
   WrenchIcon,
 } from "lucide-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -91,6 +92,11 @@ const BotProjectsTab = lazy(() =>
 const BotSchedulesTab = lazy(() =>
   import("../components/BotSchedulesTab.tsx").then((module) => ({
     default: module.BotSchedulesTab,
+  })),
+);
+const BotProactiveTab = lazy(() =>
+  import("../components/BotProactiveTab.tsx").then((module) => ({
+    default: module.BotProactiveTab,
   })),
 );
 const BotSkillsTab = lazy(() =>
@@ -1528,6 +1534,16 @@ function BotvisHubViewContent() {
                     icon: CalendarClockIcon,
                     count: 0,
                   },
+                  ...(activeBot.id === "bot-default"
+                    ? [
+                        {
+                          id: "proactive" as const,
+                          label: ["Proactive", "主动助手"] as const,
+                          icon: SparklesIcon,
+                          count: 0,
+                        },
+                      ]
+                    : []),
                   {
                     id: "defaults",
                     label: ["Default Settings", "默认设置"] as const,
@@ -1633,6 +1649,10 @@ function BotvisHubViewContent() {
                       projects={projects}
                       defaultConversationId={selectedConversationId}
                     />
+                  ) : null}
+
+                  {settingsSection === "proactive" && activeBot.id === "bot-default" ? (
+                    <BotProactiveTab botId={activeBot.id} />
                   ) : null}
 
                   {settingsSection === "defaults" ? (
