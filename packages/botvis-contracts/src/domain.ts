@@ -2063,6 +2063,7 @@ export const BOTVIS_CAPABILITY_CODES = [
   "audio.tts",
   "audio.voice_clone",
   "audio.asr",
+  "audio.sfx",
   "model.standard",
   "ecommerce.white_background",
   "ecommerce.pose_change",
@@ -3036,6 +3037,33 @@ export interface McpConnectorSourceRef {
   enabled: boolean;
 }
 
+export interface CodexAudioGenAccountSummary {
+  readonly instanceId: string;
+  readonly displayName: string;
+  readonly homeLabel: string;
+  readonly pluginVersions: string[];
+  readonly cooldownUntil: string | null;
+}
+
+export interface CodexAudioGenStatus {
+  /** User preference toggle (defaults to true for zero-config activation). */
+  readonly enabled: boolean;
+  /** True only when user toggle is enabled and >= 1 eligible official non-relay Codex account is ready. */
+  readonly active: boolean;
+  readonly codexAvailable: boolean;
+  readonly ffmpegAvailable: boolean;
+  readonly readyAccountCount: number;
+  readonly totalCodexInstances: number;
+  readonly accounts: CodexAudioGenAccountSummary[];
+  readonly reason: string | null;
+  readonly updatedAt: string | null;
+  readonly checkedAt: string;
+}
+
+export interface UpdateCodexAudioGenSettingsInput {
+  readonly enabled: boolean;
+}
+
 export interface McpConnectorItem {
   id: string;
   name: string;
@@ -3064,6 +3092,7 @@ export interface McpConnectorItem {
   pricingNotice?: string | null | undefined;
   defaultResolution?: string | null | undefined;
   defaultDuration?: number | null | undefined;
+  codexAudioGen?: CodexAudioGenStatus | null | undefined;
   sources: McpConnectorSourceRef[];
   upstreamServices: McpConnectorUpstreamService[];
   customKeyPolicy: McpConnectorCustomKeyPolicy;

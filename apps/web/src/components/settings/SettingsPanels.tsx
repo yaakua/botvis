@@ -43,6 +43,7 @@ import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
+  formatDesktopUpdateDownloadDetail,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
@@ -317,10 +318,12 @@ function AboutVersionSection() {
     ? gt("Updating…")
     : (actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates"));
   const description =
-    action === "download" || action === "install"
-      ? gt("Update available.")
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt("Current version of the application."));
+    updateState?.status === "downloading"
+      ? formatDesktopUpdateDownloadDetail(updateState, messages)
+      : action === "download" || action === "install"
+        ? gt("Update available.")
+        : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
+          gt("Current version of the application."));
 
   return (
     <>

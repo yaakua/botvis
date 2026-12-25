@@ -35,6 +35,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ProviderPlanBadge } from "../settings/ProviderPlanBadge";
 import {
   findDuplicateCodexHomes,
   formatDuplicateCodexHomeConflictTooltip,
@@ -555,11 +556,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
               </TooltipPopup>
             </Tooltip>
           ) : null}
-          {selectedPlanBadge ? (
-            <Badge variant="secondary" size="sm">
-              {selectedPlanBadge}
-            </Badge>
-          ) : null}
+          <ProviderPlanBadge planBadge={selectedPlanBadge} liveProvider={selectedEntry.snapshot} />
           {selectedPools.length === 0 ? (
             <AccountQuotaWindows
               windows={selectedQuotaWindows}
@@ -854,11 +851,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
                               </T>
                             </Badge>
                           ) : null}
-                          {planBadge ? (
-                            <Badge variant="secondary" size="sm">
-                              {planBadge}
-                            </Badge>
-                          ) : null}
+                          <ProviderPlanBadge planBadge={planBadge} liveProvider={entry.snapshot} />
                           {subscriptionExpiry ? (
                             <Tooltip>
                               <TooltipTrigger

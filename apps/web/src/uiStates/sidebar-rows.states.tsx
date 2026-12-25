@@ -282,6 +282,15 @@ const THREAD_STATES: ReadonlyArray<UiState> = [
     ),
   },
   {
+    name: "active (waiting)",
+    render: threadRow(
+      threadRowProps(
+        threadShell("thread-active-waiting", "Refactor the sidebar list", STATUS_WIRE.Waiting),
+        { isActive: true },
+      ),
+    ),
+  },
+  {
     name: "multi-selected",
     setup: () =>
       patchStore(useThreadSelectionStore, {

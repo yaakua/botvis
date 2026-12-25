@@ -493,6 +493,13 @@ export interface ChatViewBotModeConfig {
     | ((conversationId: string, threadId: ThreadId) => void)
     | undefined;
   readonly onOpenChangedFiles?: (() => void) | undefined;
+  readonly hideModelPicker?: boolean | undefined;
+  readonly onCustomSend?:
+    | ((input: {
+        readonly text: string;
+        readonly images: ReadonlyArray<ComposerImageAttachment>;
+      }) => Promise<void>)
+    | undefined;
 }
 
 export type ChatViewProps =
@@ -3446,6 +3453,7 @@ export default function ChatView(props: ChatViewProps) {
     ...(botMode?.onFirstSendCompleted
       ? { onFirstSendCompleted: botMode.onFirstSendCompleted }
       : {}),
+    ...(botMode?.onCustomSend ? { onCustomSend: botMode.onCustomSend } : {}),
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -4274,6 +4282,7 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 isBotMode={botMode !== undefined}
+                                hideModelPicker={botMode?.hideModelPicker === true}
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={

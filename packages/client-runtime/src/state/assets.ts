@@ -64,7 +64,7 @@ function parseAssetCollectionKey(
 
 export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): string | null {
   try {
-    if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(relativeUrl)) {
+    if (/^(?:[a-zA-Z][a-zA-Z\d+.-]*:\/\/|(?:data|blob):)/i.test(relativeUrl)) {
       return new URL(relativeUrl).toString();
     }
     return resolveEnvironmentPathUrl(httpBaseUrl, relativeUrl);

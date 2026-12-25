@@ -26,6 +26,8 @@ import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
   BotUiSurfaceMode,
+  ChatGptDotBindingWithRuntime,
+  ChatGptDotMessage,
   Conversation,
   ManagedSystem,
   ManagedSystemRepoDiff,
@@ -74,6 +76,7 @@ import {
   buildDefaultBotGuidedEntries,
   isDefaultBotUsingBuiltInCopy,
   resolveDefaultBotWelcomeIntro,
+  shouldShowManagedSystemQuickEntry,
   type DefaultBotGuidedEntry,
   type DefaultBotGuidedEntryId,
 } from "./defaultBotEmptyState.logic.ts";
@@ -88,6 +91,12 @@ import {
   buildOneOffScriptOnboardingPrompt,
 } from "./BotSystemOnboardingCard.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
+import { ChatGptDotConversationBar } from "./ChatGptDotSettings.tsx";
+import {
+  convertChatGptDotMessagesToTimelineEntries,
+  extractChatGptDotBindingId,
+  isChatGptDotCompanionBot,
+} from "./ChatGptDotSettings.logic.ts";
 import { resolveBotUiSurface } from "./botvisBridge.logic.ts";
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
@@ -132,6 +141,7 @@ export interface BotvisBotChatViewProps {
 
 export function BotvisBotChatView({
   activeBot,
+  bots,
   projects,
   conversations,
   selectedConversationId,
@@ -299,6 +309,10 @@ export function BotvisBotChatView({
   ]);
 
   const isBuiltInDefaultBot = useMemo(() => isDefaultBotUsingBuiltInCopy(activeBot), [activeBot]);
+  const showManagedSystemQuickEntry = useMemo(
+    () => shouldShowManagedSystemQuickEntry(activeBot, bots),
+    [activeBot, bots],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures platform sign-in state is known when rendering default Bot guided entries
   useEffect(() => {
@@ -612,7 +626,78 @@ export function BotvisBotChatView({
     [threadContext, serverProjection?.messages],
   );
 
+  const isDotCompanion = isChatGptDotCompanionBot(activeBot);
+  const dotBindingId = isDotCompanion ? extractChatGptDotBindingId(activeBot) : null;
+  const [dotBinding, setDotBinding] = useState<ChatGptDotBindingWithRuntime | null>(null);
+  const [dotMessages, setDotMessages] = useState<ChatGptDotMessage[]>([]);
+
+  const loadDotMessages = useCallback(async () => {
+    if (!dotBindingId) {
+      setDotBinding(null);
+      setDotMessages([]);
+      return;
+    }
+    try {
+      const res = await api.listChatGptDotMessages(dotBindingId);
+      setDotBinding(res.binding);
+      setDotMessages(res.messages);
+    } catch {
+      // Keep previous view if temporarily unreachable.
+    }
+  }, [api, dotBindingId]);
+
+  useBotvisRefreshEffect(loadDotMessages, undefined, {
+    aggregateTypes: ["chatgpt_dot"],
+  });
+
+  const handleDotCustomSend = useCallback(
+    async (input: {
+      readonly text: string;
+      readonly images: ReadonlyArray<{
+        readonly file?: File;
+        readonly previewUrl: string;
+        readonly mimeType: string;
+        readonly name: string;
+      }>;
+    }) => {
+      if (!dotBindingId) {
+        throw new Error(t("ChatGPT Dot binding is unavailable.", "ChatGPT Dot 绑定不可用。"));
+      }
+      const encodedImages = await Promise.all(
+        input.images.map(async (img) => {
+          const blob: Blob = img.file
+            ? img.file
+            : await fetch(img.previewUrl).then((r) => r.blob());
+          const dataBase64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result ?? ""));
+            reader.onerror = () => reject(reader.error ?? new Error("Failed to read image"));
+            reader.readAsDataURL(blob);
+          });
+          return {
+            dataBase64,
+            mimeType: img.mimeType || blob.type || "image/png",
+            name: img.name,
+          };
+        }),
+      );
+      await api.sendChatGptDotMessage(dotBindingId, {
+        text: input.text,
+        ...(encodedImages.length > 0 ? { images: encodedImages } : {}),
+      });
+      await loadDotMessages();
+    },
+    [api, dotBindingId, loadDotMessages, t],
+  );
+
   const leadingEntries = useMemo(() => {
+    if (isDotCompanion && dotBindingId) {
+      return convertChatGptDotMessagesToTimelineEntries(dotMessages, {
+        bindingId: dotBindingId,
+        getImageUrl: (bindingId, imageName) => api.getChatGptDotImageUrl(bindingId, imageName),
+        locale,
+      });
+    }
     if (isDraft) return null;
     const unmigrated = filterUnmigratedLegacyMessages({
       legacyMessages: threadContext?.legacyMessages ?? [],
@@ -621,7 +706,17 @@ export function BotvisBotChatView({
     });
     if (unmigrated.length === 0) return null;
     return convertLegacyMessagesToTimelineEntries(unmigrated);
-  }, [isDraft, serverProjection?.messages, serverProjection?.runs, threadContext?.legacyMessages]);
+  }, [
+    api,
+    dotBindingId,
+    dotMessages,
+    isDotCompanion,
+    isDraft,
+    locale,
+    serverProjection?.messages,
+    serverProjection?.runs,
+    threadContext?.legacyMessages,
+  ]);
 
   const changedFiles = useMemo(
     () =>
@@ -817,55 +912,59 @@ export function BotvisBotChatView({
             </p>
           </div>
         </div>
-        <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2.5 pt-2 pb-3">
-          {systemOnboardingOpen ? (
-            <BotSystemOnboardingCard
-              submitMode="prefill"
-              onClose={() => setSystemOnboardingOpenKey(null)}
-              onSelectManagedSystem={() => {
-                setSystemOnboardingOpenKey(null);
-                applyStarterPrompt(buildManagedSystemOnboardingPrompt(t));
-              }}
-              onSelectOneOffScript={() => {
-                setSystemOnboardingOpenKey(null);
-                applyStarterPrompt(buildOneOffScriptOnboardingPrompt(t));
-              }}
-            />
-          ) : null}
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {effectiveStarterPrompts.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => applyStarterPrompt(item.prompt)}
-                className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-left text-[13px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-primary/5 pointer-coarse:min-h-11"
-              >
-                <SparklesIcon className="size-3.5 shrink-0 text-primary" />
-                <span className="min-w-0 break-words">{item.label}</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-expanded={systemOnboardingOpen}
-              data-botvis-quick-entry="build-managed-system"
-              onClick={() =>
-                setSystemOnboardingOpenKey((current) =>
-                  current === systemOnboardingScopeKey ? null : systemOnboardingScopeKey,
-                )
-              }
-              className={`inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-left text-[13px] font-medium shadow-2xs transition-colors pointer-coarse:min-h-11 ${
-                systemOnboardingOpen
-                  ? "border-primary/50 bg-primary/8 text-foreground"
-                  : "border-border bg-card text-foreground hover:border-primary/40 hover:bg-primary/5"
-              }`}
-            >
-              <ServerIcon className="size-3.5 shrink-0 text-primary" />
-              <span className="min-w-0 break-words">
-                {t("Build Managed System", "搭建托管业务系统")}
-              </span>
-            </button>
+        {showManagedSystemQuickEntry || effectiveStarterPrompts.length > 0 ? (
+          <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2.5 pt-2 pb-3">
+            {showManagedSystemQuickEntry && systemOnboardingOpen ? (
+              <BotSystemOnboardingCard
+                submitMode="prefill"
+                onClose={() => setSystemOnboardingOpenKey(null)}
+                onSelectManagedSystem={() => {
+                  setSystemOnboardingOpenKey(null);
+                  applyStarterPrompt(buildManagedSystemOnboardingPrompt(t));
+                }}
+                onSelectOneOffScript={() => {
+                  setSystemOnboardingOpenKey(null);
+                  applyStarterPrompt(buildOneOffScriptOnboardingPrompt(t));
+                }}
+              />
+            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {effectiveStarterPrompts.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => applyStarterPrompt(item.prompt)}
+                  className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-left text-[13px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-primary/5 pointer-coarse:min-h-11"
+                >
+                  <SparklesIcon className="size-3.5 shrink-0 text-primary" />
+                  <span className="min-w-0 break-words">{item.label}</span>
+                </button>
+              ))}
+              {showManagedSystemQuickEntry ? (
+                <button
+                  type="button"
+                  aria-expanded={systemOnboardingOpen}
+                  data-botvis-quick-entry="build-managed-system"
+                  onClick={() =>
+                    setSystemOnboardingOpenKey((current) =>
+                      current === systemOnboardingScopeKey ? null : systemOnboardingScopeKey,
+                    )
+                  }
+                  className={`inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border px-3.5 py-2 text-left text-[13px] font-medium shadow-2xs transition-colors pointer-coarse:min-h-11 ${
+                    systemOnboardingOpen
+                      ? "border-primary/50 bg-primary/8 text-foreground"
+                      : "border-border bg-card text-foreground hover:border-primary/40 hover:bg-primary/5"
+                  }`}
+                >
+                  <ServerIcon className="size-3.5 shrink-0 text-primary" />
+                  <span className="min-w-0 break-words">
+                    {t("Build Managed System", "搭建托管业务系统")}
+                  </span>
+                </button>
+              ) : null}
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
     );
   }, [
@@ -881,6 +980,7 @@ export function BotvisBotChatView({
     handleDefaultBotGuidedEntryClick,
     isBuiltInDefaultBot,
     locale,
+    showManagedSystemQuickEntry,
     systemOnboardingOpen,
     systemOnboardingScopeKey,
     t,
@@ -944,6 +1044,12 @@ export function BotvisBotChatView({
         return true;
       },
       onOpenChangedFiles: () => onChangedFilesOpenChange(true),
+      ...(isDotCompanion && dotBindingId
+        ? {
+            hideModelPicker: true,
+            onCustomSend: handleDotCustomSend,
+          }
+        : {}),
     }),
     [
       activeBot.id,
@@ -951,9 +1057,12 @@ export function BotvisBotChatView({
       botDefaultModelSelection,
       botDefaultRuntimeMode,
       customEmptyState,
+      dotBindingId,
       effectiveConversationId,
+      handleDotCustomSend,
       handleEnsureBotThreadForFirstSend,
       handleFirstSendCompleted,
+      isDotCompanion,
       api,
       onConversationCreated,
       leadingEntries,
@@ -1094,6 +1203,26 @@ export function BotvisBotChatView({
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <RunStreamResumeStrip progress={resumedRunProgress} />
+        {isDotCompanion && dotBinding ? (
+          <>
+            <ChatGptDotConversationBar
+              binding={dotBinding}
+              onBindingChange={(next) => {
+                setDotBinding(next);
+                void loadDotMessages();
+              }}
+              onSynced={loadDotMessages}
+            />
+            {!dotBinding.enabled ? (
+              <div className="border-b border-amber-500/30 bg-amber-500/8 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+                {t(
+                  "This ChatGPT Dot is paused. Drafts remain editable; click Resume above to reconnect.",
+                  "此 ChatGPT Dot 已暂停。草稿仍可编辑，点击上方“恢复”重新连接后发送。",
+                )}
+              </div>
+            ) : null}
+          </>
+        ) : null}
         <BotConnectorGapBanner
           bot={activeBot}
           onOpenConnectorsPanel={() => {

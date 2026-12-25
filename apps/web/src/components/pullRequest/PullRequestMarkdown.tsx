@@ -8,7 +8,7 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import type { PluggableList } from "unified";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
@@ -16,6 +16,8 @@ import { cn } from "~/lib/utils";
 import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
 import ChatMarkdown from "../ChatMarkdown";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import { splitPullRequestBody, type PullRequestBodySegment } from "./pullRequestMarkdown.logic";
 
@@ -34,12 +36,14 @@ function PullRequestHostVideo({
   url,
   fetchUrl,
   repository,
+  onExpand,
 }: {
   environmentId: EnvironmentId;
   cwd: string;
   url: string;
   fetchUrl: string;
   repository: string | undefined;
+  onExpand: (preview: ExpandedImagePreview) => void;
 }) {
   const gt = useGT();
   const resource: AssetResource = {
@@ -50,15 +54,39 @@ function PullRequestHostVideo({
   };
   const assetUrl = useAssetUrlState(environmentId, resource);
   const refreshAssetUrl = useAssetUrlRefresh(environmentId, resource);
+  const srcFragment = markdownImageSourceFragment(url);
   const src =
     assetUrl._tag === "Success" ? assetUrl.url : assetUrl._tag === "Failure" ? fetchUrl : null;
+  const label = gt("Pull request video");
   return (
     <MediaVideoPlayer
-      src={src === null ? null : src + markdownImageSourceFragment(url)}
+      src={src === null ? null : src + srcFragment}
       originalUrl={url}
-      label={gt("Pull request video")}
+      label={label}
       className="w-full"
       videoClassName="rounded-lg border border-border/60"
+      onExpand={({ currentTime }) =>
+        onExpand({
+          images: [
+            {
+              src: src === null ? null : src + srcFragment,
+              name: label,
+              type: "video",
+              autoPlay: true,
+              originalUrl: url,
+              ...(srcFragment ? { srcFragment } : {}),
+              ...(currentTime > 0 ? { initialTime: currentTime } : {}),
+              actionsSource: {
+                kind: "video",
+                name: label,
+                src: src === null ? null : src + srcFragment,
+                ...(assetUrl._tag !== "Failure" ? { asset: { environmentId, resource } } : {}),
+              },
+            },
+          ],
+          index: 0,
+        })
+      }
       onRetry={refreshAssetUrl}
     />
   );
@@ -71,6 +99,7 @@ function PullRequestBodySegmentView({
   threadRef,
   lineBreaks,
   onTaskListChange,
+  onExpandVideo,
 }: {
   segment: PullRequestBodySegment;
   cwd: string;
@@ -78,6 +107,7 @@ function PullRequestBodySegmentView({
   threadRef: ScopedThreadRef | undefined;
   lineBreaks: boolean;
   onTaskListChange: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
+  onExpandVideo: (preview: ExpandedImagePreview) => void;
 }) {
   const gt = useGT();
   const context = useContext(PullRequestMarkdownContext);
@@ -107,6 +137,7 @@ function PullRequestBodySegmentView({
                     threadRef={threadRef}
                     lineBreaks={lineBreaks}
                     onTaskListChange={onTaskListChange}
+                    onExpandVideo={onExpandVideo}
                   />
                 ))}
               </div>
@@ -150,18 +181,35 @@ function PullRequestBodySegmentView({
         url={segment.url}
         fetchUrl={hostMedia.fetchUrl}
         repository={repository}
+        onExpand={onExpandVideo}
       />
     );
   }
   if (segment.media === "video") {
+    const label = gt("Pull request video");
     return (
       <MediaVideoPlayer
         key={`${segment.id}:${segment.url}`}
         src={segment.url}
         originalUrl={segment.url}
-        label={gt("Pull request video")}
+        label={label}
         className="w-full"
         videoClassName="rounded-lg border border-border/60"
+        onExpand={({ currentTime }) =>
+          onExpandVideo({
+            images: [
+              {
+                src: segment.url,
+                name: label,
+                type: "video",
+                autoPlay: true,
+                originalUrl: segment.url,
+                ...(currentTime > 0 ? { initialTime: currentTime } : {}),
+              },
+            ],
+            index: 0,
+          })
+        }
       />
     );
   }
@@ -206,6 +254,7 @@ export function PullRequestMarkdown({
   const segments = splitPullRequestBody(text);
   const context = useContext(PullRequestMarkdownContext);
   const resolvedThreadRef = threadRef ?? context?.threadRef ?? undefined;
+  const [expandedVideo, setExpandedVideo] = useState<ExpandedImagePreview | null>(null);
   return (
     <div
       className={cn(
@@ -223,8 +272,12 @@ export function PullRequestMarkdown({
           threadRef={resolvedThreadRef}
           lineBreaks={lineBreaks ?? context?.lineBreaks ?? false}
           onTaskListChange={onTaskListChange}
+          onExpandVideo={setExpandedVideo}
         />
       ))}
+      {expandedVideo ? (
+        <ExpandedImageDialog preview={expandedVideo} onClose={() => setExpandedVideo(null)} />
+      ) : null}
     </div>
   );
 }

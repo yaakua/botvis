@@ -319,6 +319,20 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
     },
   },
   {
+    pattern: /\bbotvis_generate_sound\b|audio\.sfx/iu,
+    slot: {
+      slotKey: "audio.sfx",
+      label: "Sound Effects & Ambience (Codex AudioGen)",
+      category: "audio",
+      expectedDomain: "audio_speech",
+      recommendedMcpName: "botvis-codex-audiogen",
+      required: false,
+      description: "立体声音效、环境音与纯器乐配乐生成/续写（基于本机官方 Codex 账号，0 积分）",
+      preferredCapabilityCode: "audio.sfx",
+      toolNames: ["botvis_generate_sound"],
+    },
+  },
+  {
     pattern: /飞书|feishu|bitable/iu,
     slot: {
       slotKey: "docs.feishu",

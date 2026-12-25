@@ -442,6 +442,97 @@ it.layer(NodeServices.layer)("GetToken custom endpoint model discovery", (it) =>
         assert.isDefined(crossOriginPricingReq);
       }),
   );
+
+  it.effect(
+    "falls back to public Botvis /v1/model-pricing when /v1/models fails with 403 insufficient balance",
+    () =>
+      Effect.gen(function* () {
+        const pricingPayload = {
+          models: [
+            {
+              modelCode: "gpt-6.3-astra",
+              vendor: "openai",
+              channelSource: "apimart",
+              billingMode: "token",
+              consumptionSpeed: 1,
+              rateDescription: "1×",
+              enabled: true,
+            },
+            {
+              modelCode: "claude-opus-5-6",
+              vendor: "anthropic",
+              channelSource: "apimart",
+              billingMode: "token",
+              consumptionSpeed: 0.6,
+              rateDescription: "0.6×",
+              enabled: true,
+            },
+            {
+              modelCode: "gpt-5.2",
+              vendor: "openai",
+              channelSource: "apimart",
+              billingMode: "token",
+              consumptionSpeed: 0.2,
+              enabled: false,
+            },
+            {
+              modelCode: "gpt-image-2.6-flare",
+              vendor: "openai",
+              channelSource: "apimart",
+              billingMode: "per_call",
+              enabled: true,
+            },
+          ],
+        };
+
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.url.endsWith("/models")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  { code: "INSUFFICIENT_BALANCE", message: "Insufficient account balance" },
+                  { status: 403 },
+                ),
+              );
+            }
+            if (request.url === "https://tokenapi.youidian.com/v1/model-pricing") {
+              return HttpClientResponse.fromWeb(request, Response.json(pricingPayload));
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 }));
+          }),
+        );
+
+        const codexModels = yield* discoverCodexCustomEndpointModels({
+          config: {},
+          environment: { OPENAI_API_KEY: "sk-botvis-zero-balance" },
+          fallbackBaseUrl: "https://tokenapi.youidian.com/v1",
+          relayProvider: "botvis",
+          modelFilter: "all",
+          nativeModels: [],
+          mapCapabilities: () => createModelCapabilities({ optionDescriptors: [] }),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+        const claudeModels = yield* discoverClaudeCustomEndpointModels({
+          baseUrl: "https://tokenapi.youidian.com",
+          authToken: "sk-botvis-zero-balance",
+          relayProvider: "botvis",
+          modelFilter: "all",
+          builtInModels: [],
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+        assert.deepStrictEqual(
+          codexModels?.map((m) => m.slug),
+          ["gpt-6.3-astra", "claude-opus-5-6"],
+        );
+        assert.strictEqual(codexModels?.[0]?.rateDescription, "1×");
+        assert.deepStrictEqual(
+          claudeModels?.map((m) => m.slug),
+          ["gpt-6.3-astra", "claude-opus-5-6"],
+        );
+        assert.strictEqual(claudeModels?.[1]?.rateDescription, "0.6×");
+      }),
+  );
 });
 
 const testSecureRandom = SecureRandom.make((size) => {

@@ -5,6 +5,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
@@ -38,9 +39,18 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
     yield* registerToolSearchFilter((toolName) =>
-      Effect.sync(() =>
-        toolName.startsWith("botvis_asset_hub_") ? cp.assetHub.isEnabled() : true,
-      ),
+      Effect.sync(() => {
+        if (toolName.startsWith("botvis_asset_hub_")) {
+          return cp.assetHub.isEnabled();
+        }
+        if (toolName.startsWith("botvis_chatgpt_dot_")) {
+          return cp.chatGptDot.listBindings().some((b) => b.enabled && Boolean(b.dotUrl));
+        }
+        if (toolName === "botvis_generate_sound") {
+          return cp.codexAudioGen.isToolAvailable();
+        }
+        return true;
+      }),
     );
     const schedules = yield* Effect.serviceOption(ScheduledTaskService);
     if (schedules._tag === "Some" && schedules.value.registerBotWebhooks) {
@@ -53,6 +63,29 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
     }
     const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
     if (serverSettings._tag === "Some") {
+      const initialSettings = yield* serverSettings.value.getSettings.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (initialSettings?.providerInstances) {
+        cp.codexAudioGen.updateProviderInstances(initialSettings.providerInstances);
+      }
+      yield* forkParked(
+        Effect.tryPromise({
+          try: () => cp.codexAudioGen.refreshStatus(initialSettings?.providerInstances),
+          catch: (cause) => cause,
+        }).pipe(Effect.ignore),
+      );
+      yield* forkParked(
+        serverSettings.value.streamChanges.pipe(
+          Stream.runForEach((nextSettings) =>
+            Effect.tryPromise({
+              try: () => cp.codexAudioGen.refreshStatus(nextSettings.providerInstances),
+              catch: (cause) => cause,
+            }).pipe(Effect.ignore),
+          ),
+          Effect.ignoreCause,
+        ),
+      );
       yield* migrateAllChatsToGlobalMemory(cp, serverSettings.value).pipe(
         Effect.tap((result) =>
           !result.skipped && result.migratedIds.length > 0

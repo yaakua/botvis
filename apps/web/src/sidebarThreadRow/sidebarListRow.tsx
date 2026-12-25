@@ -24,6 +24,12 @@ export const SIDEBAR_LIST_ROW = cn(
 export const SIDEBAR_LIST_ROW_ACTIVE =
   "bg-primary/10 text-sidebar-foreground ring-1 ring-inset ring-primary/25 before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-0.5 before:rounded-full before:bg-primary dark:bg-primary/15 dark:ring-primary/35";
 export const SIDEBAR_LIST_ROW_REST = "text-sidebar-foreground hover:bg-sidebar-row-hover";
+export const SIDEBAR_LIST_ROW_WAITING_ACTIVE =
+  "bg-warning/12 text-sidebar-foreground ring-1 ring-inset ring-warning/30 before:pointer-events-none before:absolute before:inset-y-1.5 before:left-0.5 before:w-0.5 before:rounded-full before:bg-warning dark:bg-warning/16 dark:ring-warning/35";
+export const SIDEBAR_LIST_ROW_WAITING_HOVER =
+  "bg-warning/10 text-sidebar-foreground ring-1 ring-inset ring-warning/30 dark:bg-warning/14 dark:ring-warning/35";
+export const SIDEBAR_LIST_ROW_WAITING_REST =
+  "bg-warning/[0.06] text-sidebar-foreground ring-1 ring-inset ring-warning/20 hover:bg-warning/10 hover:ring-warning/30 dark:bg-warning/[0.08] dark:ring-warning/25 dark:hover:bg-warning/14 dark:hover:ring-warning/35";
 
 /** The title: one tone for every row, as V1; statuses show only through the status label. */
 export function sidebarListRowTitleClassName(isActive: boolean) {

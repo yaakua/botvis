@@ -32,10 +32,10 @@ export const THREAD_STATUS_LABELS: {
   done: { label: msg("Completed"), className: "text-success-foreground" },
   failed: { label: msg("Failed"), className: "text-error-foreground" },
   limited: { label: msg("Limited"), className: "text-warning-foreground" },
-  waiting: { label: msg("Waiting"), className: "text-muted-foreground" },
+  waiting: { label: msg("Waiting"), className: "text-warning-foreground" },
 };
 
-/** A draft's label: as quiet as Waiting. */
+/** A draft's label: stays quiet in muted gray. */
 export const DRAFT_STATUS_LABEL: ThreadStatusLabelEntry = {
   kind: "draft",
   label: msg("Draft"),

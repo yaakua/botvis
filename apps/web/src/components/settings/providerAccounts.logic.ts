@@ -414,10 +414,28 @@ export function formatProviderSubscriptionExpiryTitle(
     : resolve(msg("Expires {date}", { date: expiry.date }));
 }
 
+export function isAntigravityFreeTierProvider(liveProvider: ServerProvider | undefined): boolean {
+  if (!liveProvider || liveProvider.driver !== "antigravity") return false;
+  if (liveProvider.auth.status !== "authenticated") return false;
+  if (liveProvider.auth.type !== undefined && liveProvider.auth.type !== "oauth-personal") {
+    return false;
+  }
+  const limits = liveProvider.usageLimits;
+  if (!limits || limits.unavailable !== undefined || limits.windows.length === 0) {
+    return false;
+  }
+  return limits.windows.every(
+    (window) => window.kind === "weekly" && window.id.startsWith("gemini-"),
+  );
+}
+
 export function resolveProviderPlanBadge(
   liveProvider: ServerProvider | undefined,
   instance?: Pick<ProviderInstanceConfig, "subscriptionPlan"> | undefined,
 ): string | null {
+  if (isAntigravityFreeTierProvider(liveProvider)) {
+    return PROVIDER_SUBSCRIPTION_PLAN_OPTIONS[0];
+  }
   const manualPlan = instance?.subscriptionPlan?.trim();
   if (manualPlan) {
     for (const [pattern, badge] of PLAN_TIER_PATTERNS) {

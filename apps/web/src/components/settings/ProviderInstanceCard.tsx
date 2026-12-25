@@ -78,6 +78,9 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
+import { ProviderPlanBadge } from "./ProviderPlanBadge";
+import { hasBotvisFeature } from "../../product/ProductSlots";
+import { CodexCompanionDotRow } from "@botvis/web";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
@@ -1200,11 +1203,7 @@ export function ProviderInstanceCard({
             </Var>
           </T>
         </span>
-        {planBadge ? (
-          <Badge variant="secondary" size="sm">
-            {planBadge}
-          </Badge>
-        ) : null}
+        <ProviderPlanBadge planBadge={planBadge} liveProvider={liveProvider} />
         {subscriptionExpiryBadge}
         {authLabel && authLabel !== planBadge ? <span>· {authLabel}</span> : null}
         {inlineStatusDetail ? (
@@ -1365,11 +1364,7 @@ export function ProviderInstanceCard({
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
-                {planBadge ? (
-                  <Badge variant="secondary" size="sm">
-                    {planBadge}
-                  </Badge>
-                ) : null}
+                <ProviderPlanBadge planBadge={planBadge} liveProvider={liveProvider} />
                 {subscriptionExpiryBadge}
                 {codexHomeConflictBadge}
                 {versionLabel ? (
@@ -1519,6 +1514,8 @@ export function ProviderInstanceCard({
               rateLimitedUntil={liveProvider?.rateLimitedUntil}
               now={effectiveQuotaNow}
               accountEmail={liveProvider?.auth.email}
+              instanceId={String(instanceId)}
+              displayName={displayName}
               isRefreshing={isRefreshing}
               verificationOutcome={verificationOutcome}
               onRecheckVerification={onRefresh && enabled ? onRefresh : undefined}
@@ -1919,6 +1916,8 @@ export function ProviderInstanceCard({
                 now={effectiveQuotaNow}
                 showUnsupportedNotice={isAuthenticated}
                 accountEmail={liveProvider?.auth.email}
+                instanceId={String(instanceId)}
+                displayName={displayName}
                 isRefreshing={isRefreshing}
                 verificationOutcome={verificationOutcome}
                 onRecheckVerification={onRefresh && enabled ? onRefresh : undefined}
@@ -1926,6 +1925,18 @@ export function ProviderInstanceCard({
               />
             </div>
           </SettingsRow>
+        ) : null}
+        {hasBotvisFeature && instance.driver === "codex" && !readOnly ? (
+          <CodexCompanionDotRow
+            instanceId={String(instanceId)}
+            driver={String(instance.driver)}
+            enabled={enabled}
+            config={instance.config}
+            displayName={displayName}
+            authType={liveProvider?.auth.type}
+            authLabel={liveProvider?.auth.label}
+            authEmail={liveProvider?.auth.email}
+          />
         ) : null}
       </SettingsSection>
 

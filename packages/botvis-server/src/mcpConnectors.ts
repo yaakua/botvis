@@ -268,6 +268,18 @@ const OFFICIAL_CAPABILITY_DESCRIPTORS: ReadonlyArray<OfficialCapabilityDescripto
 export function getOfficialCapabilityCustomKeyPolicy(
   capability: BotvisCapabilityCode,
 ): McpConnectorCustomKeyPolicy {
+  if (capability === "audio.sfx") {
+    return {
+      allowCustomKey: false,
+      protocol: "proprietary",
+      protocolLabelEn: "Local Official ChatGPT Codex CLI (Zero-Config)",
+      protocolLabelZh: "本机官方 ChatGPT Codex 账号（零配置 · 0 积分）",
+      reasonEn:
+        "Runs via your local official non-relay ChatGPT Codex accounts with zero API key or credit cost.",
+      reasonZh:
+        "自动复用本机已登录的官方非中转 ChatGPT Codex 账号，无需配置 API Key 且不消耗官方积分。",
+    };
+  }
   const desc = OFFICIAL_CAPABILITY_DESCRIPTORS.find((d) => d.code === capability);
   if (desc) return desc.customKeyPolicy;
   return {
@@ -403,9 +415,9 @@ const DOMAIN_CLASSIFICATION_RULES: ReadonlyArray<{
   {
     domain: "audio_speech",
     namePattern:
-      /(?:^|[-_.])(tts|asr|stt|voice|speech|audio|vocal|whisper|elevenlabs|kokoro|fish[-_]?audio|minimax)(?:$|[-_.])|声音|语音|配音|人声/i,
+      /(?:^|[-_.])(tts|asr|stt|sfx|sound|audiogen|ambience|soundtrack|voice|speech|audio|vocal|whisper|elevenlabs|kokoro|fish[-_]?audio|minimax)(?:$|[-_.])|声音|语音|配音|人声|音效|环境音|配乐/i,
     contentPattern:
-      /\b(text_to_speech|speech_to_text|voice_clone|vocal_separate|tts|whisper|elevenlabs|transcribe|audio_generation)\b/i,
+      /\b(text_to_speech|speech_to_text|voice_clone|vocal_separate|generate_sound|audiogen|sfx|tts|whisper|elevenlabs|transcribe|audio_generation)\b/i,
   },
   {
     domain: "image_design",
@@ -475,6 +487,9 @@ export function classifyMcpConnectorDomain(input: {
   }
 
   if (input.capabilityCode) {
+    if (input.capabilityCode === "audio.sfx") {
+      return { domain: "audio_speech", domains: ["audio_speech"] };
+    }
     const official = OFFICIAL_CAPABILITY_DESCRIPTORS.find((d) => d.code === input.capabilityCode);
     if (official) {
       return { domain: official.domain, domains: [...official.domains] };
@@ -532,7 +547,9 @@ export function inferSlotExpectedDomain(
   }
   const key =
     `${slot.preferredCapabilityCode ?? ""} ${slot.slotKey} ${slot.category}`.toLowerCase();
-  if (/\b(audio|tts|asr|stt|voice|vocal|speech)\b/.test(key)) return "audio_speech";
+  if (/\b(audio|tts|asr|stt|sfx|sound|audiogen|voice|vocal|speech)\b/.test(key)) {
+    return "audio_speech";
+  }
   if (/\b(image|img|white_background|pose_change|design|poster|photo)\b/.test(key)) {
     return "image_design";
   }
@@ -1680,6 +1697,7 @@ export function buildMcpConnectorsInventory(
     readonly homeDir?: string | undefined;
     readonly extraClaudeConfigDirs?: ReadonlyArray<string> | undefined;
     readonly extraCodexHomes?: ReadonlyArray<string> | undefined;
+    readonly providerInstances?: Record<string, unknown> | null | undefined;
   },
 ): McpConnectorsInventoryResponse {
   const scannedAt = new Date().toISOString();
@@ -1840,6 +1858,69 @@ export function buildMcpConnectorsInventory(
       detectedAt: scannedAt,
     });
   }
+
+  // 2b. Official Built-in Zero-Config Codex AudioGen SFX Connector (Stereo SFX / Ambience / Instrumental Soundtrack)
+  const codexAudioGenStatus = cp.codexAudioGen.getStatus(options?.providerInstances);
+  const codexAudioGenConnectorStatus: McpConnectorStatus = !codexAudioGenStatus.enabled
+    ? "disabled"
+    : codexAudioGenStatus.active
+      ? "ready"
+      : "needs_config";
+  const codexAudioGenModelSummary = !codexAudioGenStatus.enabled
+    ? `已手动关闭（本机检测到 ${codexAudioGenStatus.readyAccountCount} 个官方 Codex 账号）`
+    : codexAudioGenStatus.active
+      ? `Codex AudioGen · 48kHz 立体声（${codexAudioGenStatus.readyAccountCount} 个官方账号可用 · 0 积分）`
+      : "需 ≥1 个官方非中转 ChatGPT Codex 账号（已启用 audiogen 插件）";
+
+  officialConnectors.push({
+    id: "official:audio.sfx",
+    name: "botvis-codex-audiogen",
+    titleEn: "Sound Effects & Soundtrack (Codex AudioGen)",
+    titleZh: "立体声音效 / 环境音 / 配乐（Codex AudioGen）",
+    descriptionEn:
+      "Generate 48kHz stereo sound effects, ambience, and pure instrumental soundtracks (plus .dat continuation and optional MP3 export) using your local official non-relay ChatGPT Codex accounts at zero extra credit cost. Does not replace TTS voiceovers.",
+    descriptionZh:
+      "基于本机官方非中转 ChatGPT Codex 账号零配置生成 48kHz 立体声音效、环境音与纯器乐配乐（支持 .dat 续写与可选 MP3 导出，0 积分消耗，不影响现有 AI 配音与声音克隆）。",
+    category: "capability",
+    domain: "audio_speech",
+    domains: ["audio_speech"],
+    providerKind: "official",
+    providerLabel: "Botvis Official",
+    transport: "builtin",
+    status: codexAudioGenConnectorStatus,
+    statusReason: codexAudioGenStatus.reason,
+    endpointOrCommand: "builtin://botvis/capability/audio.sfx",
+    toolNames: ["botvis_generate_sound"],
+    envKeys: [],
+    headerKeys: [],
+    capabilityCode: "audio.sfx",
+    channelMode: null,
+    modelSummary: codexAudioGenModelSummary,
+    modelDisplayName: "Codex AudioGen (48kHz Stereo SFX)",
+    estimatedCredits: 0,
+    billingUnit: "per_call",
+    pricingNotice: null,
+    defaultResolution: null,
+    defaultDuration: 3,
+    codexAudioGen: codexAudioGenStatus,
+    sources: [
+      {
+        client: "botvis_official",
+        clientLabel: CLIENT_LABELS.botvis_official,
+        scope: "builtin",
+        configPath: null,
+        projectPath: null,
+        enabled: codexAudioGenStatus.active,
+      },
+    ],
+    upstreamServices: [
+      { brand: "openai", name: "Codex AudioGen", nameZh: "OpenAI Codex AudioGen" },
+    ],
+    customKeyPolicy: getOfficialCapabilityCustomKeyPolicy("audio.sfx"),
+    referencedByBots: [],
+    editable: false,
+    detectedAt: scannedAt,
+  });
 
   // 3. Official Built-in Local Data Hub MCP
   officialConnectors.push({

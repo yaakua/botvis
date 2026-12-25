@@ -1032,36 +1032,52 @@ export function probeLocalCapabilitySlots(
     const prefCap = (slot.preferredCapabilityCode ?? slot.slotKey) as keyof typeof capConfig.slots;
     const capSlot = capConfig.slots[prefCap];
 
-    // 1. Check local BYOK slot configuration
-    if (capSlot?.mode === "byok" && capSlot.byok.hasApiKey && capSlot.byok.baseUrl.trim()) {
-      candidates.push({
-        source: "byok",
-        id: `byok:${prefCap}`,
-        label: `本机 BYOK (${capSlot.byok.model || capSlot.byok.baseUrl})`,
-        detail: `已配置自定义 BYOK 端点 ${capSlot.byok.baseUrl}`,
-        domain: expectedDomain,
-        domains: [expectedDomain],
-        compatibility: "exact",
-      });
-    }
+    // 0. Check local zero-config Codex AudioGen SFX connector
+    if (prefCap === "audio.sfx" || keyLower === "audio.sfx") {
+      const sfxStatus = cp.codexAudioGen.getStatus();
+      if (sfxStatus.active) {
+        candidates.push({
+          source: "connector",
+          id: "connector:codex-audiogen",
+          label: `本机官方 Codex AudioGen（${sfxStatus.readyAccountCount} 个账号 · 0 积分）`,
+          detail: "自动复用本机官方非中转 ChatGPT Codex 账号生成 48kHz 立体声音效/配乐",
+          domain: "audio_speech",
+          domains: ["audio_speech"],
+          compatibility: "exact",
+        });
+      }
+    } else {
+      // 1. Check local BYOK slot configuration
+      if (capSlot?.mode === "byok" && capSlot.byok.hasApiKey && capSlot.byok.baseUrl.trim()) {
+        candidates.push({
+          source: "byok",
+          id: `byok:${prefCap}`,
+          label: `本机 BYOK (${capSlot.byok.model || capSlot.byok.baseUrl})`,
+          detail: `已配置自定义 BYOK 端点 ${capSlot.byok.baseUrl}`,
+          domain: expectedDomain,
+          domains: [expectedDomain],
+          compatibility: "exact",
+        });
+      }
 
-    // 2. Check Official Botvis Gateway readiness
-    if (capSlot && (account.connected || prefCap === "model.standard")) {
-      candidates.push({
-        source: "gateway",
-        id: `gateway:${prefCap}`,
-        label:
-          prefCap === "model.standard"
-            ? "本机默认智能体模型"
-            : `Botvis 官方连接器 (${account.user?.name ?? "已登录"})`,
-        detail:
-          prefCap === "model.standard"
-            ? "使用当前 Botvis 已配置的默认模型"
-            : `官方积分余额 ${account.wallet?.balanceCredits ?? 0}`,
-        domain: expectedDomain,
-        domains: [expectedDomain],
-        compatibility: "exact",
-      });
+      // 2. Check Official Botvis Gateway readiness
+      if (capSlot && (account.connected || prefCap === "model.standard")) {
+        candidates.push({
+          source: "gateway",
+          id: `gateway:${prefCap}`,
+          label:
+            prefCap === "model.standard"
+              ? "本机默认智能体模型"
+              : `Botvis 官方连接器 (${account.user?.name ?? "已登录"})`,
+          detail:
+            prefCap === "model.standard"
+              ? "使用当前 Botvis 已配置的默认模型"
+              : `官方积分余额 ${account.wallet?.balanceCredits ?? 0}`,
+          domain: expectedDomain,
+          domains: [expectedDomain],
+          compatibility: "exact",
+        });
+      }
     }
 
     // 3. Check Feishu connector reuse

@@ -1,27 +1,24 @@
 import { useGT } from "gt-react";
 import { BotIcon, CalendarClockIcon, FolderIcon } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { useSidebarCompact, useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
+import { useClientSettings } from "../hooks/useSettings";
 import { SidebarMenuItem } from "../components/ui/sidebar";
 import { SlidingTabIndicator } from "../components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { observeResize } from "../lib/observeResize";
 import { cn } from "../lib/utils";
 import {
   getSidebarViewMode,
-  resolveSidebarCategoryBadgeDisplay,
   setSidebarViewMode,
-  type SidebarViewBadgeTone,
   type SidebarViewCategoryBadgeCounts,
   type SidebarViewMode,
   useSidebarViewMode,
   useSidebarViewUnreadCounts,
 } from "./sidebarViewMode";
-
-const BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
-  pending_approval: "bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
-  running: "bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
-  unread: "bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
-};
+import { SidebarViewStatusBadge } from "./SidebarViewStatusBadge";
+import { resolveSidebarViewModePlacement } from "./sidebarViewVisibility";
 
 function formatStatusSummary(
   gt: ReturnType<typeof useGT>,
@@ -55,83 +52,65 @@ function formatStatusSummary(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-function TabStatusBadge({
-  category,
-  counts,
-}: {
-  readonly category: SidebarViewMode;
-  readonly counts: SidebarViewCategoryBadgeCounts;
-}) {
-  const display = resolveSidebarCategoryBadgeDisplay(counts);
-  if (!display) return null;
-  return (
-    <span
-      data-testid={`sidebar-view-mode-${category}-badge`}
-      data-unread-category={category}
-      data-badge-tone={display.tone}
-      data-badge-progress={display.isProgress ? "true" : undefined}
-      data-pending-approval={display.pendingApproval}
-      data-running={display.running}
-      data-unread={display.completed}
-      className={cn(
-        "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-full font-mono text-3xs leading-none font-semibold tabular-nums",
-        display.isProgress ? "px-1.5" : "px-1",
-        BADGE_TONE_CLASS[display.tone],
-      )}
-    >
-      {display.isProgress ? (
-        <>
-          <span
-            data-badge-ready=""
-            className={cn(
-              display.tone === "running" && display.completed > 0
-                ? "text-success-foreground"
-                : display.tone === "running"
-                  ? "opacity-55"
-                  : undefined,
-            )}
-          >
-            {display.readyText}
-          </span>
-          <span aria-hidden className="mx-px opacity-40">
-            /
-          </span>
-          <span className={display.tone === "pending_approval" ? "opacity-75" : undefined}>
-            {display.totalText}
-          </span>
-        </>
-      ) : (
-        display.text
-      )}
-    </span>
-  );
+function createSwipeBinder(visibleModes: readonly SidebarViewMode[]) {
+  return function bindSwipe(node: HTMLDivElement | null) {
+    if (!node) return;
+    let last = -Infinity;
+    let distance = 0;
+    let switched = false;
+    function onWheel(event: WheelEvent) {
+      if (event.ctrlKey || event.metaKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY))
+        return;
+      event.preventDefault();
+      // Trackpad inertia belongs to the same gesture.
+      if (event.timeStamp - last > 160) {
+        distance = 0;
+        switched = false;
+      }
+      last = event.timeStamp;
+      if (switched) return;
+      distance += event.deltaX * (event.deltaMode === 0 ? 1 : 16);
+      if (Math.abs(distance) < 32) return;
+      switched = true;
+      const currentIndex = visibleModes.indexOf(getSidebarViewMode());
+      if (currentIndex === -1) {
+        const fallback = distance > 0 ? visibleModes[0] : visibleModes[visibleModes.length - 1];
+        if (fallback) setSidebarViewMode(fallback);
+        return;
+      }
+      const next = visibleModes[currentIndex + Math.sign(distance)];
+      if (next) setSidebarViewMode(next);
+    }
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  };
 }
 
-const modes = ["bots", "projects", "tasks"] as const;
-
-function bindSwipe(node: HTMLDivElement | null) {
-  if (!node) return;
-  let last = -Infinity;
-  let distance = 0;
-  let switched = false;
-  function onWheel(event: WheelEvent) {
-    if (event.ctrlKey || event.metaKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
-    event.preventDefault();
-    // Trackpad inertia belongs to the same gesture.
-    if (event.timeStamp - last > 160) {
-      distance = 0;
-      switched = false;
-    }
-    last = event.timeStamp;
-    if (switched) return;
-    distance += event.deltaX * (event.deltaMode === 0 ? 1 : 16);
-    if (Math.abs(distance) < 32) return;
-    switched = true;
-    const next = modes[modes.indexOf(getSidebarViewMode()) + Math.sign(distance)];
-    if (next) setSidebarViewMode(next);
+function measureTabsNeedCornerBadges(tablist: HTMLDivElement): boolean {
+  if (tablist.closest('[data-sidebar-compact="true"]') !== null) {
+    return false;
   }
-  node.addEventListener("wheel", onWheel, { passive: false });
-  return () => node.removeEventListener("wheel", onWheel);
+  const tabs = tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  for (const tab of tabs) {
+    const badge = tab.querySelector<HTMLElement>("[data-badge-tone]");
+    if (!badge) continue;
+    const label = tab.querySelector<HTMLElement>("[data-tab-label]");
+    const icon = tab.querySelector<SVGElement>("svg");
+    if (!label || !icon) continue;
+    const tabWidth = tab.clientWidth;
+    if (tabWidth <= 0) continue;
+    const style = getComputedStyle(tab);
+    const paddingX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const gap = parseFloat(style.columnGap) || 4;
+    const iconWidth = icon.getBoundingClientRect().width || 14;
+    const badgeWidth = Math.max(badge.scrollWidth, badge.getBoundingClientRect().width);
+    // Include a small buffer so switching between inline (10px) and corner (9px) never oscillates.
+    const requiredInlineWidth = iconWidth + label.scrollWidth + badgeWidth + paddingX + gap * 2 + 4;
+    if (requiredInlineWidth > tabWidth) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function SidebarViewModeToggle() {
@@ -140,23 +119,67 @@ export function SidebarViewModeToggle() {
   const counts = useSidebarViewUnreadCounts();
   const compact = useSidebarCompact();
   const tooltipSide = useSidebarFooterTooltipSide();
+  const viewSwitcherEnabled = useClientSettings((settings) => settings.sidebarViewSwitcherEnabled);
+  const hiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
+  const { bottomModes, showBottomBar } = resolveSidebarViewModePlacement({
+    viewSwitcherEnabled,
+    hiddenViewModes,
+  });
+  const bindSwipe = createSwipeBinder(bottomModes);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const [useCornerBadges, setUseCornerBadges] = useState(false);
+
   const labels = {
     bots: gt("Bot", { $context: "sidebar view mode toggle" }),
     projects: gt("Projects"),
     tasks: gt("Tasks", { $context: "sidebar view mode toggle" }),
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures tab label overflow via ResizeObserver/MutationObserver to switch inline vs corner badges
+  useLayoutEffect(() => {
+    const tablist = tablistRef.current;
+    if (!tablist || compact || !showBottomBar) {
+      setUseCornerBadges(false);
+      return;
+    }
+    const sync = () => {
+      const next = measureTabsNeedCornerBadges(tablist);
+      setUseCornerBadges((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const stopResize = observeResize(tablist, sync);
+    const observer = new MutationObserver(sync);
+    observer.observe(tablist, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => {
+      stopResize();
+      observer.disconnect();
+    };
+  }, [compact, showBottomBar]);
+
+  if (!showBottomBar) return null;
+
   const icons = { bots: BotIcon, projects: FolderIcon, tasks: CalendarClockIcon };
+  const hasSelectedVisibleTab = bottomModes.includes(mode);
+  const badgeLayout = !compact && useCornerBadges ? "corner" : "inline";
   return (
     <SidebarMenuItem data-sidebar-view-switcher="" className="min-w-0 w-full">
       <div
-        ref={compact ? undefined : bindSwipe}
+        ref={(node) => {
+          tablistRef.current = node;
+          if (!compact) return bindSwipe(node);
+          return undefined;
+        }}
         role="tablist"
         aria-label={gt("Sidebar view")}
         aria-orientation={compact ? "vertical" : "horizontal"}
-        className="relative isolate flex h-10 w-full items-center gap-0.5 rounded-xl border border-sidebar-border/80 bg-sidebar-row-hover/40 p-0.5 pointer-coarse:h-12"
+        className="relative isolate flex h-9 w-full items-center gap-0.5 rounded-lg bg-sidebar-control-surface/80 p-0.5 pointer-coarse:h-11"
       >
-        <SlidingTabIndicator variant="compact" />
-        {modes.map((category, index) => {
+        <SlidingTabIndicator variant="segmented" />
+        {bottomModes.map((category, index) => {
           const Icon = icons[category];
           const selected = mode === category;
           const categoryCounts = counts[category];
@@ -181,7 +204,7 @@ export function SidebarViewModeToggle() {
                     role="tab"
                     aria-selected={selected}
                     aria-label={accessibleLabel}
-                    tabIndex={selected ? 0 : -1}
+                    tabIndex={selected || (!hasSelectedVisibleTab && index === 0) ? 0 : -1}
                     data-testid={`sidebar-view-mode-${category}`}
                     data-track={`sidebar.view_mode.${category}`}
                     onClick={() => setMode(category)}
@@ -191,13 +214,13 @@ export function SidebarViewModeToggle() {
                         event.key === "Home"
                           ? 0
                           : event.key === "End"
-                            ? modes.length - 1
+                            ? bottomModes.length - 1
                             : event.key === (compact ? "ArrowDown" : "ArrowRight")
-                              ? (index + 1) % modes.length
+                              ? (index + 1) % bottomModes.length
                               : event.key === (compact ? "ArrowUp" : "ArrowLeft")
-                                ? (index + modes.length - 1) % modes.length
+                                ? (index + bottomModes.length - 1) % bottomModes.length
                                 : -1;
-                      const next = modes[target];
+                      const next = bottomModes[target];
                       if (!next) return;
                       event.preventDefault();
                       const tabs =
@@ -211,18 +234,30 @@ export function SidebarViewModeToggle() {
                       "relative z-1 inline-flex min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       "h-full flex-1 px-1",
                       selected
-                        ? "bg-background font-semibold text-sidebar-foreground shadow-2xs in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
-                        : "text-sidebar-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-row-hover",
+                        ? "bg-background font-semibold text-sidebar-foreground shadow-2xs dark:bg-input/72 in-[[data-sliding-indicator-ready]]:bg-transparent in-[[data-sliding-indicator-ready]]:shadow-none"
+                        : "font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover/60 hover:text-sidebar-foreground",
                     )}
                   >
                     <Icon
                       aria-hidden
-                      className={cn("size-3.5 shrink-0", selected && "text-primary")}
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        selected
+                          ? "text-sidebar-foreground/85"
+                          : "text-sidebar-muted-foreground/75",
+                      )}
                     />
-                    <span className="truncate in-[[data-sidebar-compact=true]]:sr-only">
+                    <span
+                      data-tab-label=""
+                      className="truncate in-[[data-sidebar-compact=true]]:sr-only"
+                    >
                       {labels[category]}
                     </span>
-                    <TabStatusBadge category={category} counts={categoryCounts} />
+                    <SidebarViewStatusBadge
+                      category={category}
+                      counts={categoryCounts}
+                      layout={badgeLayout}
+                    />
                   </button>
                 }
               />

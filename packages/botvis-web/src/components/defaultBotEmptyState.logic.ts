@@ -50,6 +50,22 @@ export function isDefaultBotUsingBuiltInCopy(
   return isBuiltInDefaultBotText(bot.description) && isBuiltInDefaultBotText(bot.instructions);
 }
 
+/**
+ * Returns true only for the primary default Bot (`bot-default`, or the first
+ * available Bot if `bot-default` is absent from the roster) so the empty-state
+ * "Build Managed System" quick entry is not repeated on every specialist Bot.
+ */
+export function shouldShowManagedSystemQuickEntry(
+  activeBot: Pick<BotProfile, "id">,
+  bots?: ReadonlyArray<Pick<BotProfile, "id">> | undefined,
+): boolean {
+  if (activeBot.id === DEFAULT_BOT_ID) return true;
+  if (bots && bots.length > 0 && !bots.some((bot) => bot.id === DEFAULT_BOT_ID)) {
+    return bots[0]?.id === activeBot.id;
+  }
+  return false;
+}
+
 export function resolveDefaultBotWelcomeIntro(locale: BotvisLocale): string {
   if (locale === "zh") {
     return "你好，我是你的个人总控助手 Botvis。直接告诉我你想做什么，无论是配置专属智能体、搭建业务系统或智能客服，还是自动处理日常工作，我都能一步步帮你落地。";

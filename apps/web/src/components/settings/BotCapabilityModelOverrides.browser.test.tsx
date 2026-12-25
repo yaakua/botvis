@@ -203,6 +203,7 @@ const mockConfig: BotvisCapabilityConfigMap = {
     "audio.tts": makeEmptySlot("audio.tts"),
     "audio.voice_clone": makeEmptySlot("audio.voice_clone"),
     "audio.asr": makeEmptySlot("audio.asr"),
+    "audio.sfx": makeEmptySlot("audio.sfx"),
     "model.standard": makeEmptySlot("model.standard"),
     "ecommerce.white_background": makeEmptySlot("ecommerce.white_background"),
     "ecommerce.pose_change": makeEmptySlot("ecommerce.pose_change"),

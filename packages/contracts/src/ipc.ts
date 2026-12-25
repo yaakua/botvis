@@ -272,6 +272,13 @@ export interface DesktopRuntimeInfo {
   runningUnderArm64Translation: boolean;
 }
 
+export const DesktopUpdateDownloadPhaseSchema = Schema.Literals([
+  "downloading",
+  "retrying",
+  "fallback_direct",
+]);
+export type DesktopUpdateDownloadPhase = typeof DesktopUpdateDownloadPhaseSchema.Type;
+
 export interface DesktopUpdateState {
   enabled: boolean;
   status: DesktopUpdateStatus;
@@ -285,6 +292,10 @@ export interface DesktopUpdateState {
   releaseNotes: ReadonlyArray<DesktopUpdateReleaseNote>;
   omittedReleaseCount: number;
   downloadPercent: number | null;
+  downloadedBytes?: number | null;
+  downloadTotalBytes?: number | null;
+  downloadBytesPerSecond?: number | null;
+  downloadPhase?: DesktopUpdateDownloadPhase | null;
   checkedAt: string | null;
   message: string | null;
   errorContext: "check" | "download" | "install" | null;
@@ -340,6 +351,10 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   releaseNotes: Schema.Array(DesktopUpdateReleaseNoteSchema),
   omittedReleaseCount: Schema.Number,
   downloadPercent: Schema.NullOr(Schema.Number),
+  downloadedBytes: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  downloadTotalBytes: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  downloadBytesPerSecond: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  downloadPhase: Schema.optionalKey(Schema.NullOr(DesktopUpdateDownloadPhaseSchema)),
   checkedAt: Schema.NullOr(Schema.String),
   message: Schema.NullOr(Schema.String),
   errorContext: Schema.NullOr(Schema.Literals(["check", "download", "install"])),

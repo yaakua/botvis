@@ -12,6 +12,7 @@ import {
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
+  isSelectableChatModelSlug,
   readCustomModelEntries,
 } from "@t3tools/shared/model";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -191,7 +192,7 @@ export function claudeReportedModels(
   for (const info of reported) {
     const slug = info.value.trim();
     // `default` is Claude Code's pointer at its own default model, not a model.
-    if (!slug || slug === "default") continue;
+    if (!slug || slug === "default" || !isSelectableChatModelSlug(slug)) continue;
     const ids = [slug, info.resolvedModel ?? ""]
       .map((id) => stripClaudeContextWindowSuffix(id).toLowerCase())
       .filter((id) => id.length > 0);

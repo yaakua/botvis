@@ -72,6 +72,13 @@ const COMMON_SLOT_PRESETS: ReadonlyArray<CommonCapabilitySlotPreset> = [
     expectedDomain: "audio_speech",
   },
   {
+    slotKey: "audio.sfx",
+    labelEn: "Sound Effects & Ambience (Codex AudioGen)",
+    labelZh: "立体声音效 / 配乐（Codex AudioGen）",
+    category: "audio",
+    expectedDomain: "audio_speech",
+  },
+  {
     slotKey: "image.generate",
     labelEn: "Image Generation",
     labelZh: "图片生成",

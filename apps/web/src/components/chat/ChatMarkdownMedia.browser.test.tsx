@@ -3,8 +3,9 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { render, stubGlobal } from "../../../test/render";
 import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
 
 const IMAGE_URL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -155,6 +156,51 @@ describe("ChatMarkdownAssetImage", () => {
       expect(screen.getByRole("status", { name: "Loading image" })).toBeTruthy();
     }
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("opens an inline markdown video in the expanded viewer with playback handoff", async () => {
+    class HiddenIntersectionObserver {
+      observe() {}
+      disconnect() {}
+    }
+    using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+    setup(["/asset/demo.mp4"]);
+    const onImageExpand = vi.fn();
+    await using screen = await render(
+      <ChatMarkdownAssetImage
+        environmentId={EnvironmentId.make("environment-1")}
+        resource={{
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "/Users/me/videos/demo.mp4",
+        }}
+        kind="video"
+        alt="demo.mp4"
+        onImageExpand={onImageExpand}
+      />,
+    );
+
+    const video = screen.getByLabelText("demo.mp4").element() as HTMLVideoElement;
+    Object.defineProperty(video, "currentTime", {
+      value: 9.25,
+      writable: true,
+      configurable: true,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Expand demo.mp4" }));
+
+    expect(onImageExpand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        index: 0,
+        images: [
+          expect.objectContaining({
+            name: "demo.mp4",
+            type: "video",
+            autoPlay: true,
+            initialTime: 9.25,
+          }),
+        ],
+      }),
+    );
   });
 });
 

@@ -14,6 +14,7 @@ import {
 import {
   ChevronRightIcon,
   DownloadIcon,
+  Maximize2Icon,
   Trash2Icon,
   WrapTextIcon,
   XIcon,
@@ -29,6 +30,9 @@ import { m, type MessageResolver } from "~/i18n/messages";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import ChatMarkdown from "~/components/ChatMarkdown";
+import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
+import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import { Button } from "~/components/ui/button";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { toastManager } from "~/components/ui/toast";
@@ -166,6 +170,8 @@ export function AttachmentFilePreview(props: {
   const [content, setContent] = useState<{ text: string; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [contentError, setContentError] = useState<string | null>(null);
+  const [expandedVideo, setExpandedVideo] = useState<ExpandedImagePreview | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const copyContents = useRef<(() => Promise<string>) | null>(null);
   const authorizedAt = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- creates an object URL for the local file and revokes it on cleanup
@@ -366,8 +372,9 @@ export function AttachmentFilePreview(props: {
       onError={() => setError(gt("Unable to load audio."))}
     />
   ) : kind === "video" ? (
-    <div className="flex min-h-0 flex-1 items-center justify-center bg-black">
+    <div className="group/video relative flex min-h-0 flex-1 items-center justify-center bg-black">
       <video
+        ref={videoRef}
         controls
         playsInline
         src={url}
@@ -375,6 +382,40 @@ export function AttachmentFilePreview(props: {
         className="max-h-full max-w-full"
         onError={() => setError(gt("Unable to load video."))}
       />
+      <span className="absolute end-3 top-3 z-10 flex opacity-85 transition-opacity duration-150 group-hover/video:opacity-100 group-focus-within/video:opacity-100 pointer-coarse:opacity-100">
+        <Button
+          type="button"
+          size="xs"
+          variant="media-close"
+          aria-label={props.name ? gt("Expand {name}", { name: props.name }) : gt("Expand video")}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const video = videoRef.current;
+            const currentTime = video?.currentTime ?? 0;
+            video?.pause();
+            setExpandedVideo({
+              images: [
+                {
+                  src: url,
+                  name: props.name,
+                  mimeType: props.mimeType,
+                  type: "video",
+                  autoPlay: true,
+                  ...(currentTime > 0 ? { initialTime: currentTime } : {}),
+                },
+              ],
+              index: 0,
+            });
+          }}
+        >
+          <Maximize2Icon aria-hidden="true" className="size-3" />
+          <T context="button on an inline video player to open it in a large modal">Expand</T>
+        </Button>
+      </span>
+      {expandedVideo ? (
+        <ExpandedImageDialog preview={expandedVideo} onClose={() => setExpandedVideo(null)} />
+      ) : null}
     </div>
   ) : kind === "image" ? (
     <PreviewImage

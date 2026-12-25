@@ -26,5 +26,6 @@ export * from "./botStorePublisher.ts";
 export * from "./botPackEngine.ts";
 export * from "./botToolPruning.ts";
 export * from "./feishuSync.ts";
+export * from "./codexAudioGen.ts";
 export * from "./officialCodexSetup.ts";
 export * from "./officialClaudeSetup.ts";

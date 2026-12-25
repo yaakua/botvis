@@ -12,6 +12,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 const state = vi.hoisted(() => ({
   auth: null as Record<string, unknown> | null,
   openExternal: vi.fn(async (_url: string) => undefined),
+  commands: [] as Array<{ readonly command: string; readonly input: unknown }>,
+  logoutShouldFail: false,
 }));
 
 vi.mock("../../state/query", () => ({
@@ -29,7 +31,13 @@ vi.mock("../../state/server", async (importOriginal) => ({
   },
 }));
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => async () => ({ _tag: "Success", value: {} }),
+  useAtomCommand: (command: string) => async (input: unknown) => {
+    state.commands.push({ command, input });
+    if (command === "logout" && state.logoutShouldFail) {
+      throw new Error("logout unsupported");
+    }
+    return { _tag: "Success", value: {} };
+  },
 }));
 vi.mock("../../localApi", () => ({
   ensureLocalApi: () => ({ shell: { openExternal: state.openExternal } }),
@@ -59,6 +67,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   state.auth = { phase: "idle" };
   state.openExternal.mockClear();
+  state.commands.length = 0;
+  state.logoutShouldFail = false;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -69,14 +79,14 @@ afterEach(() => {
   container.remove();
 });
 
-function render(openBrowserOnStart?: boolean) {
+function render(openBrowserOnStart?: boolean, providerOverride: ServerProvider = provider) {
   act(() => {
     root.render(
       <ProviderAuthenticationSection
         environmentId={EnvironmentId.make("env")}
         environmentLabel="This computer"
-        instanceId={ProviderInstanceId.make("cursor")}
-        provider={provider}
+        instanceId={providerOverride.instanceId}
+        provider={providerOverride}
         readOnly={false}
         {...(openBrowserOnStart === undefined ? {} : { openBrowserOnStart })}
       />,
@@ -145,4 +155,38 @@ it("opens the sign-in page automatically by default on both initial sign-in and 
 it("does not auto-open the sign-in page when openBrowserOnStart is explicitly false", async () => {
   await signIn(false);
   expect(state.openExternal).not.toHaveBeenCalled();
+});
+
+it("offers Re-sign in for signed-in accounts, clearing session before starting sign-in", async () => {
+  const signedInProvider: ServerProvider = {
+    ...provider,
+    instanceId: ProviderInstanceId.make("antigravity"),
+    driver: ProviderDriverKind.make("antigravity"),
+    status: "ready",
+    auth: {
+      status: "authenticated",
+      type: "oauth-personal",
+      email: "billobong0666@gmail.com",
+      label: "Google account",
+    },
+  };
+  render(true, signedInProvider);
+
+  const buttons = [...container.querySelectorAll("button")].map((element) => element.textContent);
+  expect(buttons).toContain("Re-sign in");
+  expect(buttons).toContain("Change account");
+  expect(buttons).toContain("Sign out");
+  expect(container.textContent).toContain("billobong0666@gmail.com");
+
+  const reSignInButton = [...container.querySelectorAll("button")].find(
+    (element) => element.textContent === "Re-sign in",
+  );
+  await act(async () => reSignInButton?.click());
+  expect(state.commands.map((entry) => entry.command)).toEqual(["logout", "start"]);
+
+  // Still proceeds to start sign-in if logout fails.
+  state.commands.length = 0;
+  state.logoutShouldFail = true;
+  await act(async () => reSignInButton?.click());
+  expect(state.commands.map((entry) => entry.command)).toEqual(["logout", "start"]);
 });

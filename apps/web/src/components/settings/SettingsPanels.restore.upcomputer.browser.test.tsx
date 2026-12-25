@@ -107,4 +107,34 @@ describe("restoring V2 settings", () => {
 
     expect(state.update.mock.calls[0]?.[0].threadDetailsEnabled).toBe(true);
   });
+
+  it("restores customized sidebar layout settings to their defaults", async () => {
+    setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      sidebarBotLayout: "list",
+      sidebarRecentSessionsEnabled: false,
+      sidebarHostSwitcherEnabled: true,
+      sidebarViewSwitcherEnabled: false,
+      sidebarHiddenViewModes: ["projects", "tasks"],
+    };
+    await using screen = await renderRestore();
+    const { restore } = screen;
+
+    expect(restore.changedSettingLabels).toEqual([
+      "Bot list layout",
+      "Recent sessions",
+      "Host switcher",
+      "Bottom view tabs",
+    ]);
+    await act(() => restore.restoreDefaults());
+
+    expect(state.update.mock.calls[0]?.[0]).toMatchObject({
+      sidebarBotLayout: "hybrid",
+      sidebarRecentSessionsEnabled: true,
+      sidebarHostSwitcherEnabled: false,
+      sidebarViewSwitcherEnabled: true,
+      sidebarHiddenViewModes: [],
+    });
+  });
 });

@@ -45,6 +45,9 @@ import {
   SIDEBAR_LIST_ROW,
   SIDEBAR_LIST_ROW_ACTIVE,
   SIDEBAR_LIST_ROW_REST,
+  SIDEBAR_LIST_ROW_WAITING_ACTIVE,
+  SIDEBAR_LIST_ROW_WAITING_HOVER,
+  SIDEBAR_LIST_ROW_WAITING_REST,
   SidebarListRowEnd,
   sidebarListRowActionClassName,
   sidebarListRowExtraActionClassName,
@@ -74,6 +77,7 @@ function resolveStatusDotClass(statusKind: ThreadStatusLabelEntry["kind"]): stri
     case "done":
       return "bg-success";
     case "waiting":
+      return "bg-warning";
     case "draft":
       return "bg-muted-foreground/60";
   }
@@ -217,13 +221,7 @@ function CompactSidebarProviderStack(props: {
   );
 }
 
-/**
- * A one-line sidebar thread row: project icons, status, title, and the time,
- * which hover or keyboard focus swaps for a "…" button that opens upstream's
- * thread actions. The thread row accessory (task runs) keeps its place next
- * to the time. Selection, rename, drag and drop and jump hints work as on
- * upstream's row.
- */
+/** One-line sidebar thread row: project icon, status, title, and time (or "…" actions on hover/focus). */
 export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   props: SidebarCompactThreadRowProps,
 ) {
@@ -275,6 +273,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   // so the row stays highlighted until the next pointer press or a key that
   // closes a menu. Arrow keys move through the web fallback menu and keep it.
   const [menuOpen, setMenuOpen] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps menuOpen in sync with window pointerdown/keydown dismissal for the native/DOM fallback menu.
   useEffect(() => {
     if (!menuOpen) return;
     const close = () => setMenuOpen(false);
@@ -307,9 +306,9 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   };
 
   const renameCommittedRef = useRef(false);
-  useEffect(() => {
-    if (isRenaming) renameCommittedRef.current = false;
-  }, [isRenaming]);
+  const renameInputRef = (el: HTMLInputElement | null) => {
+    if (el) renameCommittedRef.current = false;
+  };
   const handleRenameKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -332,6 +331,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         addFolders: () => {},
       })
     : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears drag-over state when window dragend fires outside the row.
   useEffect(() => {
     if (!isFileDragOver) return;
     const clearFileDrag = () => setIsFileDragOver(false);
@@ -359,6 +359,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
       }
     : {};
   const isSnoozedRow = props.variantAction === "unsnooze" && props.snoozeWakeLabelText !== null;
+  const isWaiting = threadStatus === "waiting";
   const inFolder = props.variant === "folder" || props.variant === "folder-multiline";
   const showProjectBadge =
     props.showProjectBadge === true && !inFolder && Boolean(props.projectDisplayName);
@@ -384,6 +385,7 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
       <ThreadStatusLabel status={statusLabel} className="hidden @[230px]:inline" />
       {isRenaming ? (
         <input
+          ref={renameInputRef}
           autoFocus
           value={renamingTitle}
           aria-label={gt("Thread title")}
@@ -513,12 +515,18 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
           inFolder && "h-7.5 ps-6 pe-2 text-xs",
           showProjectBadge && "h-auto items-start py-1.5",
           props.isActive
-            ? SIDEBAR_LIST_ROW_ACTIVE
+            ? isWaiting
+              ? SIDEBAR_LIST_ROW_WAITING_ACTIVE
+              : SIDEBAR_LIST_ROW_ACTIVE
             : isSelected || props.sweepAction !== null
               ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/80"
               : menuOpen || isFileDragOver
-                ? "bg-sidebar-row-hover text-sidebar-foreground"
-                : SIDEBAR_LIST_ROW_REST,
+                ? isWaiting
+                  ? SIDEBAR_LIST_ROW_WAITING_HOVER
+                  : "bg-sidebar-row-hover text-sidebar-foreground"
+                : isWaiting
+                  ? SIDEBAR_LIST_ROW_WAITING_REST
+                  : SIDEBAR_LIST_ROW_REST,
           isFileDragOver && "ring-1 ring-inset ring-primary/70",
           sortable?.isDragging &&
             "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active opacity-100 shadow-lg",

@@ -260,6 +260,51 @@ export function resolveModelPricingUrl(baseUrl: string | undefined): string | un
   return url.toString();
 }
 
+export interface ParsedModelPricingTableModel extends ModelPlazaMetadataEntry {
+  readonly slug: string;
+}
+
+export function parseModelPricingTableModels(
+  payload: unknown,
+): ReadonlyArray<ParsedModelPricingTableModel> | undefined {
+  if (!isRecord(payload)) return undefined;
+  const root = isRecord(payload.data) ? payload.data : payload;
+  const rawModels = Array.isArray(root.models) ? root.models : undefined;
+  if (!rawModels) return undefined;
+
+  const models: ParsedModelPricingTableModel[] = [];
+  const seen = new Set<string>();
+  for (const item of rawModels) {
+    if (!isRecord(item)) continue;
+    if (item.enabled === false) continue;
+    const billingMode = nonEmptyString(item.billingMode ?? item.billing_mode)?.toLowerCase();
+    if (billingMode !== undefined && billingMode !== "token") continue;
+    const code = nonEmptyString(item.modelCode) ?? nonEmptyString(item.model_code);
+    if (!code || !isSelectableChatModelSlug(code)) continue;
+    const key = code.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const vendor = nonEmptyString(item.vendor)?.toLowerCase();
+    const rateMultiplier =
+      nonNegativeFiniteNumber(item.consumptionSpeed) ??
+      nonNegativeFiniteNumber(item.consumption_speed);
+    const rateDescription =
+      nonEmptyString(item.rateDescription) ??
+      nonEmptyString(item.rate_description) ??
+      nonEmptyString(item.rate_multiplier_description);
+    const channelLabel = nonEmptyString(item.channelSource) ?? nonEmptyString(item.channel_source);
+    models.push({
+      slug: code,
+      ...(vendor ? { vendor } : {}),
+      ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+      ...(rateDescription ? { rateDescription } : {}),
+      ...(channelLabel ? { channelLabel } : {}),
+    });
+  }
+  return models.length > 0 ? models : undefined;
+}
+
 export function parseModelPricingTableMetadata(
   payload: unknown,
 ): ReadonlyMap<string, ModelPlazaMetadataEntry> | undefined {

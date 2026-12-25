@@ -306,12 +306,14 @@ export function ChatMarkdownVideo(props: {
   readonly alt: string;
   readonly copyMarkdown: string | undefined;
   readonly originalUrl?: string | undefined;
+  readonly srcFragment?: string | undefined;
   readonly sourceFailed?: boolean | undefined;
   readonly unavailableDetail?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly mediaIdentity?: string | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
   readonly onRetry?: ((signal?: AbortSignal) => Promise<unknown>) | undefined;
+  readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }) {
   return (
     <MediaVideoPlayer
@@ -332,6 +334,27 @@ export function ChatMarkdownVideo(props: {
         CHAT_MARKDOWN_MEDIA_BOUNDS_CLASS_NAME,
         CHAT_MARKDOWN_MEDIA_FRAME_CLASS_NAME,
       )}
+      onExpand={
+        props.onImageExpand
+          ? ({ currentTime }) => {
+              props.onImageExpand?.({
+                images: [
+                  {
+                    src: props.src,
+                    name: props.alt.trim() || props.actionsSource?.name || "video",
+                    type: "video",
+                    autoPlay: true,
+                    ...(currentTime > 0 ? { initialTime: currentTime } : {}),
+                    ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+                    ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
+                    ...(props.actionsSource ? { actionsSource: props.actionsSource } : {}),
+                  },
+                ],
+                index: 0,
+              });
+            }
+          : undefined
+      }
       onRetry={props.onRetry}
       actionsSource={props.actionsSource}
     />
@@ -474,11 +497,13 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         alt={props.alt}
         copyMarkdown={props.copyMarkdown}
         originalUrl={props.originalUrl}
+        srcFragment={props.srcFragment}
         style={props.style}
         mediaIdentity={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
         // Re-signing cannot grant the file access this connection lacks.
         onRetry={missingFileAccess ? undefined : refreshAssetUrl}
         actionsSource={actionsSource}
+        onImageExpand={props.onImageExpand}
       />
     );
   }

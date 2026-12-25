@@ -424,6 +424,30 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["sidebar threads compact detailed rows cards density"],
   },
   {
+    id: "sidebar-bot-layout",
+    title: msg("Bot list layout"),
+    to: "/settings/appearance",
+    searchTerms: [msg("sidebar bots layout cards list hybrid pinned grid view")],
+  },
+  {
+    id: "sidebar-recent-sessions",
+    title: msg("Recent sessions"),
+    to: "/settings/appearance",
+    searchTerms: [msg("sidebar recent sessions history show hide panel")],
+  },
+  {
+    id: "sidebar-host-switcher",
+    title: msg("Host switcher"),
+    to: "/settings/appearance",
+    searchTerms: [msg("sidebar host environment switcher local machine footer show hide")],
+  },
+  {
+    id: "sidebar-view-tabs",
+    title: msg("Bottom view tabs"),
+    to: "/settings/appearance",
+    searchTerms: [msg("sidebar bottom tabs bot projects tasks switcher footer more actions hide")],
+  },
+  {
     id: "panel-menu-tasks",
     title: msg("Tasks in the panel menu"),
     to: "/settings/appearance",

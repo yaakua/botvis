@@ -18,7 +18,6 @@ import {
   ChevronRightIcon,
   FolderIcon,
   FolderOpenIcon,
-  GiftIcon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
@@ -55,9 +54,11 @@ import {
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { useSidebar } from "~/components/ui/sidebar";
+import { BotvisMoreActionsButton } from "~/components/sidebar/BotvisMoreActionsButton";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
@@ -107,7 +108,6 @@ import {
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
   openBotvisCreateDialog,
-  openBotvisWelcomeOnboarding,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
@@ -226,7 +226,6 @@ function BotvisBotsSidebarSection() {
   const compact = useSidebarCompact();
   const { isMobile, setOpenMobile } = useSidebar();
   const {
-    accountSummary,
     botSettingsOpen,
     localBotReadState,
     selectedBotId,
@@ -234,8 +233,12 @@ function BotvisBotsSidebarSection() {
     workspaceMode,
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
+  const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
+  const sidebarRecentSessionsEnabled = useClientSettings(
+    (settings) => settings.sidebarRecentSessionsEnabled,
+  );
   const { model, pinnedStatus, markAllRead, selectSession } = useAllUnifiedSessions("sidebar");
-  const recentSessions = (
+  const recentSessions = sidebarRecentSessionsEnabled ? (
     <RecentSessions
       compact={compact}
       model={model}
@@ -243,7 +246,7 @@ function BotvisBotsSidebarSection() {
       onSelect={(item) => void selectSession(item)}
       onMarkAllRead={() => void markAllRead()}
     />
-  );
+  ) : null;
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
@@ -1052,23 +1055,6 @@ function BotvisBotsSidebarSection() {
             </SidebarCompactTooltip>
             {recentSessions}
             <SidebarInboxButton variant="compact-tile" />
-            {accountSummary && !accountSummary.connected ? (
-              <SidebarCompactTooltip
-                label={t("Sign in · Get 500 free credits (¥5)", "登录领 500 积分（¥5）")}
-              >
-                <button
-                  type="button"
-                  aria-label={t("Sign in · Get 500 free credits (¥5)", "登录领 500 积分（¥5）")}
-                  data-testid="botvis-sidebar-claim-credits-compact"
-                  data-track="sidebar.botvis.claim_500_credits"
-                  onClick={() => openBotvisWelcomeOnboarding()}
-                  className="col-span-2 inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
-                >
-                  <GiftIcon className="size-3.5 shrink-0" />
-                  <span className="font-mono text-[10px] font-semibold">500</span>
-                </button>
-              </SidebarCompactTooltip>
-            ) : null}
           </div>
         </div>
 
@@ -1120,7 +1106,13 @@ function BotvisBotsSidebarSection() {
 
   const allBotIds = bots.map((entry) => entry.id);
 
-  const renderBotRow = (bot: BotRosterItem, groupId: string | null) => {
+  const renderBotRow = (
+    bot: BotRosterItem,
+    groupId: string | null,
+    options?: { readonly isPinned?: boolean },
+  ) => {
+    const isPinned = options?.isPinned === true;
+    const isDefaultBot = bot.id === DEFAULT_BOT_ID;
     const active = isOnBotWorkspace && selectedBotId === bot.id;
     const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
     const status = resolveBotSidebarStatus(bot, t, { isUnread });
@@ -1131,21 +1123,23 @@ function BotvisBotsSidebarSection() {
           resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."), locale))
         : resolveBotSidebarPreview(bot, t("Ready to chat...", "已就绪，点击开始对话..."), locale);
     const accessibleLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
-    const isDragging = dragPayload?.kind === "bot" && dragPayload.botId === bot.id;
+    const dragKind = isPinned ? "pinned-bot" : "bot";
+    const isDragging = dragPayload?.kind === dragKind && dragPayload.botId === bot.id;
     const dropPosition =
-      dropIndicator?.kind === "bot" && dropIndicator.botId === bot.id
+      dropIndicator?.kind === dragKind && dropIndicator.botId === bot.id
         ? dropIndicator.position
         : null;
 
     const handleDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (isPinned && isDefaultBot) return;
       event.stopPropagation();
       event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData("text/plain", `bot:${bot.id}`);
-      setDragPayload({ kind: "bot", botId: bot.id });
+      event.dataTransfer.setData("text/plain", `${isPinned ? "pinned" : "bot"}:${bot.id}`);
+      setDragPayload({ kind: dragKind, botId: bot.id });
     };
 
     const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-      if (dragPayload?.kind !== "bot" || dragPayload.botId === bot.id) return;
+      if (dragPayload?.kind !== dragKind || dragPayload.botId === bot.id) return;
       event.preventDefault();
       event.stopPropagation();
       event.dataTransfer.dropEffect = "move";
@@ -1153,35 +1147,49 @@ function BotvisBotsSidebarSection() {
       const position: "before" | "after" =
         event.clientY < rect.top + rect.height / 2 ? "before" : "after";
       setDropIndicator((prev) =>
-        prev?.kind === "bot" && prev.botId === bot.id && prev.position === position
+        prev?.kind === dragKind && prev.botId === bot.id && prev.position === position
           ? prev
-          : { kind: "bot", botId: bot.id, position },
+          : { kind: dragKind, botId: bot.id, position },
       );
     };
 
     const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-      if (dragPayload?.kind !== "bot" || dragPayload.botId === bot.id) return;
+      if (dragPayload?.kind !== dragKind || dragPayload.botId === bot.id) return;
       event.preventDefault();
       event.stopPropagation();
       const rect = event.currentTarget.getBoundingClientRect();
       const position: "before" | "after" =
         event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-      updateLayout((prev) =>
-        reorderBotInLayout(prev, {
-          allBotIds,
-          draggedBotId: dragPayload.botId,
-          targetBotId: bot.id,
-          position,
-          targetGroupId: groupId,
-        }),
-      );
+      if (isPinned) {
+        setPinnedIds((prev) => {
+          const next = reorderPinnedBotIds(prev, {
+            defaultBotId: DEFAULT_BOT_ID,
+            draggedBotId: dragPayload.botId,
+            targetBotId: bot.id,
+            position,
+          });
+          writeStoredPinnedBotIds(next);
+          void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
+          return next;
+        });
+      } else {
+        updateLayout((prev) =>
+          reorderBotInLayout(prev, {
+            allBotIds,
+            draggedBotId: dragPayload.botId,
+            targetBotId: bot.id,
+            position,
+            targetGroupId: groupId,
+          }),
+        );
+      }
       clearDragState();
     };
 
     return (
       <div
         key={bot.id}
-        draggable
+        draggable={!isPinned || !isDefaultBot}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
@@ -1206,6 +1214,7 @@ function BotvisBotsSidebarSection() {
           aria-label={accessibleLabel}
           data-track={`nav.bot.${bot.id}`}
           data-bot-status={status.kind}
+          data-bot-pinned={isPinned ? "true" : undefined}
           data-bot-interactive=""
           data-active={active ? "true" : undefined}
           onClick={() => openBot(bot.id)}
@@ -1250,12 +1259,21 @@ function BotvisBotsSidebarSection() {
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-1.5">
-              <span
-                className={`truncate text-[14px] leading-snug text-sidebar-foreground ${
-                  active || status.kind === "unread" ? "font-semibold" : "font-medium"
-                }`}
-              >
-                {bot.name}
+              <span className="flex min-w-0 items-center gap-1">
+                {isPinned ? (
+                  <PinIcon
+                    aria-hidden="true"
+                    data-botvis-pinned-row-icon=""
+                    className="size-3 shrink-0 text-sidebar-muted-foreground/80"
+                  />
+                ) : null}
+                <span
+                  className={`truncate text-[14px] leading-snug text-sidebar-foreground ${
+                    active || status.kind === "unread" ? "font-semibold" : "font-medium"
+                  }`}
+                >
+                  {bot.name}
+                </span>
               </span>
               {status.kind === "running" || status.kind === "waiting" ? (
                 <span
@@ -1297,45 +1315,258 @@ function BotvisBotsSidebarSection() {
           </div>
         </button>
 
-        <div className="pointer-events-none absolute top-2 right-2 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/bot-row:pointer-events-auto group-hover/bot-row:flex">
-          {status.kind === "attention" ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={status.fullLabel ?? status.compactLabel ?? undefined}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openBotAttention(bot);
-                    }}
-                    className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/15 px-1.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-colors hover:bg-[var(--botvis-signal,#e54826)]/25"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                    />
-                    <span className="tabular-nums">{status.compactLabel}</span>
-                  </button>
-                }
-              />
-              <TooltipPopup side="right">
-                {status.fullLabel} · {t("Click to resolve", "点击处理")}
-              </TooltipPopup>
-            </Tooltip>
+        {status.kind === "attention" || !isPinned || !isDefaultBot ? (
+          <div className="pointer-events-none absolute top-2 right-2 hidden items-center gap-0.5 rounded-md bg-sidebar/95 p-0.5 shadow-2xs group-hover/bot-row:pointer-events-auto group-hover/bot-row:flex">
+            {status.kind === "attention" ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={status.fullLabel ?? status.compactLabel ?? undefined}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openBotAttention(bot);
+                      }}
+                      className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-full bg-[var(--botvis-signal,#e54826)]/15 px-1.5 text-[10px] leading-none font-medium text-[var(--botvis-signal,#e54826)] transition-colors hover:bg-[var(--botvis-signal,#e54826)]/25"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+                      />
+                      <span className="tabular-nums">{status.compactLabel}</span>
+                    </button>
+                  }
+                />
+                <TooltipPopup side="right">
+                  {status.fullLabel} · {t("Click to resolve", "点击处理")}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+            {!isPinned || !isDefaultBot ? (
+              <button
+                type="button"
+                aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePin(bot.id);
+                }}
+                className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                {isPinned ? <PinOffIcon className="size-3" /> : <PinIcon className="size-3" />}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderBotCard = (
+    bot: BotRosterItem,
+    options: {
+      readonly isPinned: boolean;
+      readonly groupId: string | null;
+      readonly showPinBadge?: boolean;
+    },
+  ) => {
+    const { isPinned, groupId, showPinBadge = false } = options;
+    const active = isOnBotWorkspace && selectedBotId === bot.id;
+    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const isDefaultBot = bot.id === DEFAULT_BOT_ID;
+    const accessibleLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
+    const dragKind = isPinned ? "pinned-bot" : "bot";
+    const isDraggingCard = dragPayload?.kind === dragKind && dragPayload.botId === bot.id;
+    const cardDropPos =
+      dropIndicator?.kind === dragKind && dropIndicator.botId === bot.id
+        ? dropIndicator.position
+        : null;
+
+    return (
+      <div
+        key={bot.id}
+        draggable={!isPinned || !isDefaultBot}
+        onDragStart={(event) => {
+          if (isPinned && isDefaultBot) return;
+          event.stopPropagation();
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", `${isPinned ? "pinned" : "bot"}:${bot.id}`);
+          setDragPayload({ kind: dragKind, botId: bot.id });
+        }}
+        onDragOver={(event) => {
+          if (dragPayload?.kind !== dragKind || dragPayload.botId === bot.id) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = "move";
+          const rect = event.currentTarget.getBoundingClientRect();
+          const position: "before" | "after" =
+            event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+          setDropIndicator((prev) =>
+            prev?.kind === dragKind && prev.botId === bot.id && prev.position === position
+              ? prev
+              : { kind: dragKind, botId: bot.id, position },
+          );
+        }}
+        onDrop={(event) => {
+          if (dragPayload?.kind !== dragKind || dragPayload.botId === bot.id) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const rect = event.currentTarget.getBoundingClientRect();
+          const position: "before" | "after" =
+            event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+          if (isPinned) {
+            setPinnedIds((prev) => {
+              const next = reorderPinnedBotIds(prev, {
+                defaultBotId: DEFAULT_BOT_ID,
+                draggedBotId: dragPayload.botId,
+                targetBotId: bot.id,
+                position,
+              });
+              writeStoredPinnedBotIds(next);
+              void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
+              return next;
+            });
+          } else {
+            updateLayout((prev) =>
+              reorderBotInLayout(prev, {
+                allBotIds,
+                draggedBotId: dragPayload.botId,
+                targetBotId: bot.id,
+                position,
+                targetGroupId: groupId,
+              }),
+            );
+          }
+          clearDragState();
+        }}
+        onDragEnd={clearDragState}
+        className={`group/pinned-bot relative min-w-0 ${isDraggingCard ? "opacity-45" : ""}`}
+        onContextMenu={(event) => void handleBotContextMenu(event, bot)}
+      >
+        {cardDropPos === "before" ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 left-0 z-10 w-0.5 rounded-full bg-primary"
+          />
+        ) : null}
+        {cardDropPos === "after" ? (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 right-0 bottom-1 z-10 w-0.5 rounded-full bg-primary"
+          />
+        ) : null}
+        <button
+          type="button"
+          aria-label={accessibleLabel}
+          data-track={`nav.bot.${bot.id}`}
+          data-bot-status={status.kind}
+          data-bot-pinned={isPinned ? "true" : undefined}
+          data-bot-interactive=""
+          data-active={active ? "true" : undefined}
+          onClick={() => openBot(bot.id)}
+          className={`relative flex h-full w-full cursor-pointer select-none flex-col items-center gap-1 rounded-2xl px-1 py-2 text-center transition-[background-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
+            active
+              ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
+              : "bg-card/55 text-sidebar-foreground/85 ring-1 ring-inset ring-sidebar-border/60 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+          }`}
+        >
+          {showPinBadge && isPinned ? (
+            <PinIcon
+              aria-hidden="true"
+              data-botvis-pinned-card-icon=""
+              className="pointer-events-none absolute top-1.5 left-1.5 size-2.5 text-sidebar-muted-foreground/75"
+            />
           ) : null}
+          <div className="relative flex size-[44px] items-center justify-center">
+            <BotvisBotAvatar
+              avatar={bot.avatar}
+              botId={bot.id}
+              state={resolveBotCharacterState(bot)}
+              active={active}
+              size={42}
+              decorative
+            />
+            {status.kind === "running" ? (
+              <BotActivityDot
+                kind="running"
+                label={status.fullLabel}
+                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+              />
+            ) : status.kind === "waiting" ? (
+              <BotActivityDot
+                kind="waiting"
+                label={status.fullLabel}
+                className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
+              />
+            ) : status.kind === "attention" ? (
+              <span
+                aria-label={status.fullLabel ?? undefined}
+                className="absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar"
+              >
+                {status.count}
+              </span>
+            ) : status.kind === "unread" ? (
+              <span
+                aria-label={status.fullLabel ?? undefined}
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
+              />
+            ) : null}
+          </div>
+          <span
+            className={`w-full truncate text-[11.5px] leading-tight ${
+              active || status.kind === "unread"
+                ? "font-semibold text-sidebar-foreground"
+                : "font-medium"
+            }`}
+          >
+            {bot.name}
+          </span>
+          {status.kind === "running" || status.kind === "waiting" ? (
+            <span
+              className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
+                status.kind === "running"
+                  ? "text-sky-700 dark:text-sky-400"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-1.5 shrink-0 rounded-full ${
+                  status.kind === "running" ? "bg-sky-500" : "bg-amber-500"
+                }`}
+              />
+              <span className="truncate">{status.compactLabel}</span>
+            </span>
+          ) : status.kind === "attention" ? (
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]">
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
+              />
+              <span className="truncate">{status.compactLabel}</span>
+            </span>
+          ) : status.kind === "unread" ? (
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-400">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+              <span className="truncate">{status.compactLabel}</span>
+            </span>
+          ) : null}
+        </button>
+
+        {!isPinned || !isDefaultBot ? (
           <button
             type="button"
-            aria-label={t("Pin Bot", "置顶 Bot")}
+            aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
             onClick={(e) => {
               e.stopPropagation();
               togglePin(bot.id);
             }}
-            className="inline-flex size-5 cursor-pointer items-center justify-center rounded text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            className="pointer-events-none absolute top-1 right-1 inline-flex size-5 scale-90 cursor-pointer items-center justify-center rounded-full bg-sidebar/90 text-sidebar-muted-foreground opacity-0 transition-[opacity,transform,background-color,color] duration-150 group-hover/pinned-bot:pointer-events-auto group-hover/pinned-bot:scale-100 group-hover/pinned-bot:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           >
-            <PinIcon className="size-3" />
+            {isPinned ? <PinOffIcon className="size-2.5" /> : <PinIcon className="size-2.5" />}
           </button>
-        </div>
+        ) : null}
       </div>
     );
   };
@@ -1507,7 +1738,18 @@ function BotvisBotsSidebarSection() {
                 : "ml-2 border-l border-sidebar-border/40 pl-1.5"
             }`}
           >
-            {directBots.map((bot) => renderBotRow(bot, group.id))}
+            {sidebarBotLayout === "cards" && directBots.length > 0 ? (
+              <div
+                className="grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1.5 py-1"
+                data-botvis-group-card-grid=""
+              >
+                {directBots.map((bot) =>
+                  renderBotCard(bot, { isPinned: false, groupId: group.id }),
+                )}
+              </div>
+            ) : (
+              directBots.map((bot) => renderBotRow(bot, group.id))
+            )}
             {childGroups.map((child) => renderGroupNode(child, 2))}
             {directBots.length === 0 && childGroups.length === 0 ? (
               <div
@@ -1532,6 +1774,7 @@ function BotvisBotsSidebarSection() {
     <div
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
       data-botvis-sidebar-bots=""
+      data-botvis-bot-layout={sidebarBotLayout}
       onContextMenu={(event) => void handleSidebarPanelContextMenu(event)}
     >
       {/* Fixed header: titlebar action row (aligned after macOS traffic lights when present) + pinned bots grid */}
@@ -1571,13 +1814,13 @@ function BotvisBotsSidebarSection() {
           <div
             data-botvis-sidebar-actions=""
             className={cn(
-              "flex shrink-0 flex-wrap items-center gap-1.5 px-3 pb-2 [-webkit-app-region:no-drag]",
+              "flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2 [-webkit-app-region:no-drag]",
               hasMacTrafficLights
                 ? "@[320px]/sidebar-header:flex-nowrap @[320px]/sidebar-header:px-0 @[320px]/sidebar-header:pb-0"
                 : "@[248px]/sidebar-header:flex-nowrap @[248px]/sidebar-header:px-0 @[248px]/sidebar-header:pb-0",
             )}
           >
-            <SidebarInboxButton size="md" />
+            <SidebarInboxButton size="sm" />
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -1587,9 +1830,9 @@ function BotvisBotsSidebarSection() {
                     data-testid="botvis-sidebar-search"
                     data-track="sidebar.botvis.search"
                     onClick={() => openCommandPalette()}
-                    className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
                   >
-                    <SearchIcon className="size-4" />
+                    <SearchIcon className="size-3.5" />
                   </button>
                 }
               />
@@ -1604,231 +1847,24 @@ function BotvisBotsSidebarSection() {
               data-testid="botvis-sidebar-new-bot"
               data-track="sidebar.botvis.new_bot"
               onClick={createBot}
-              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
             >
-              <PlusIcon className="size-4" />
+              <PlusIcon className="size-3.5" />
             </button>
+
+            <BotvisMoreActionsButton placement="header" size="sm" />
           </div>
         </div>
 
-        {accountSummary && !accountSummary.connected ? (
-          <div className="px-2.5 pb-1.5">
-            <button
-              type="button"
-              data-testid="botvis-sidebar-claim-credits-badge"
-              data-track="sidebar.botvis.claim_500_credits"
-              onClick={() => openBotvisWelcomeOnboarding()}
-              className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-gradient-to-r from-amber-500/12 via-amber-500/8 to-emerald-500/10 px-2.5 py-1.5 text-left transition-colors hover:border-amber-500/55 hover:from-amber-500/18 hover:to-emerald-500/15"
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <GiftIcon className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="truncate text-[11.5px] font-medium text-sidebar-foreground">
-                  {t("Sign in · Get 500 credits (¥5)", "登录领 500 积分（¥5）")}
-                </span>
-              </span>
-              <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                {t("FREE", "免费")}
-              </span>
-            </button>
-          </div>
-        ) : null}
-
         {recentSessions}
 
-        {/* Adaptive Pinned Bots Grid (auto-fills columns by sidebar width, fixed above the scrollable bot list) */}
-        {pinnedBots.length > 0 ? (
+        {/* Adaptive Pinned Bots Grid (hybrid layout: fixed above the scrollable bot list) */}
+        {sidebarBotLayout === "hybrid" && pinnedBots.length > 0 ? (
           <div
             className="grid max-h-[30dvh] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] overflow-y-auto gap-1.5 px-2.5 pt-1 pb-2"
             data-botvis-pinned-grid=""
           >
-            {pinnedBots.map((bot) => {
-              const active = isOnBotWorkspace && selectedBotId === bot.id;
-              const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-              const status = resolveBotSidebarStatus(bot, t, { isUnread });
-              const isDefaultBot = bot.id === DEFAULT_BOT_ID;
-              const accessibleLabel = status.fullLabel
-                ? `${bot.name} · ${status.fullLabel}`
-                : bot.name;
-
-              const isDraggingPinned =
-                dragPayload?.kind === "pinned-bot" && dragPayload.botId === bot.id;
-              const pinnedDropPos =
-                dropIndicator?.kind === "pinned-bot" && dropIndicator.botId === bot.id
-                  ? dropIndicator.position
-                  : null;
-
-              return (
-                <div
-                  key={bot.id}
-                  draggable={!isDefaultBot}
-                  onDragStart={(event) => {
-                    if (isDefaultBot) return;
-                    event.stopPropagation();
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", `pinned:${bot.id}`);
-                    setDragPayload({ kind: "pinned-bot", botId: bot.id });
-                  }}
-                  onDragOver={(event) => {
-                    if (dragPayload?.kind !== "pinned-bot" || dragPayload.botId === bot.id) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.dataTransfer.dropEffect = "move";
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const position: "before" | "after" =
-                      event.clientX < rect.left + rect.width / 2 ? "before" : "after";
-                    setDropIndicator((prev) =>
-                      prev?.kind === "pinned-bot" &&
-                      prev.botId === bot.id &&
-                      prev.position === position
-                        ? prev
-                        : { kind: "pinned-bot", botId: bot.id, position },
-                    );
-                  }}
-                  onDrop={(event) => {
-                    if (dragPayload?.kind !== "pinned-bot" || dragPayload.botId === bot.id) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const position: "before" | "after" =
-                      event.clientX < rect.left + rect.width / 2 ? "before" : "after";
-                    setPinnedIds((prev) => {
-                      const next = reorderPinnedBotIds(prev, {
-                        defaultBotId: DEFAULT_BOT_ID,
-                        draggedBotId: dragPayload.botId,
-                        targetBotId: bot.id,
-                        position,
-                      });
-                      writeStoredPinnedBotIds(next);
-                      void api.updateBotSidebarPreferences({ pinnedBotIds: next }).catch(() => {});
-                      return next;
-                    });
-                    clearDragState();
-                  }}
-                  onDragEnd={clearDragState}
-                  className={`group/pinned-bot relative min-w-0 ${isDraggingPinned ? "opacity-45" : ""}`}
-                  onContextMenu={(event) => void handleBotContextMenu(event, bot)}
-                >
-                  {pinnedDropPos === "before" ? (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1 bottom-1 left-0 z-10 w-0.5 rounded-full bg-primary"
-                    />
-                  ) : null}
-                  {pinnedDropPos === "after" ? (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1 right-0 bottom-1 z-10 w-0.5 rounded-full bg-primary"
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label={accessibleLabel}
-                    data-track={`nav.bot.${bot.id}`}
-                    data-bot-status={status.kind}
-                    data-bot-interactive=""
-                    data-active={active ? "true" : undefined}
-                    onClick={() => openBot(bot.id)}
-                    className={`relative flex h-full w-full cursor-pointer select-none flex-col items-center gap-1 rounded-2xl px-1 py-2 text-center transition-[background-color,color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
-                      active
-                        ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
-                        : "bg-card/55 text-sidebar-foreground/85 ring-1 ring-inset ring-sidebar-border/60 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    }`}
-                  >
-                    <div className="relative flex size-[44px] items-center justify-center">
-                      <BotvisBotAvatar
-                        avatar={bot.avatar}
-                        botId={bot.id}
-                        state={resolveBotCharacterState(bot)}
-                        active={active}
-                        size={42}
-                        decorative
-                      />
-                      {status.kind === "running" ? (
-                        <BotActivityDot
-                          kind="running"
-                          label={status.fullLabel}
-                          className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
-                        />
-                      ) : status.kind === "waiting" ? (
-                        <BotActivityDot
-                          kind="waiting"
-                          label={status.fullLabel}
-                          className="absolute -top-0.5 -right-0.5 rounded-full ring-2 ring-sidebar"
-                        />
-                      ) : status.kind === "attention" ? (
-                        <span
-                          aria-label={status.fullLabel ?? undefined}
-                          className="absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar"
-                        >
-                          {status.count}
-                        </span>
-                      ) : status.kind === "unread" ? (
-                        <span
-                          aria-label={status.fullLabel ?? undefined}
-                          className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
-                        />
-                      ) : null}
-                    </div>
-                    <span
-                      className={`w-full truncate text-[11.5px] leading-tight ${
-                        active || status.kind === "unread"
-                          ? "font-semibold text-sidebar-foreground"
-                          : "font-medium"
-                      }`}
-                    >
-                      {bot.name}
-                    </span>
-                    {status.kind === "running" || status.kind === "waiting" ? (
-                      <span
-                        className={`inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium ${
-                          status.kind === "running"
-                            ? "text-sky-700 dark:text-sky-400"
-                            : "text-amber-600 dark:text-amber-400"
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`size-1.5 shrink-0 rounded-full ${
-                            status.kind === "running" ? "bg-sky-500" : "bg-amber-500"
-                          }`}
-                        />
-                        <span className="truncate">{status.compactLabel}</span>
-                      </span>
-                    ) : status.kind === "attention" ? (
-                      <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-[var(--botvis-signal,#e54826)]">
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-[var(--botvis-signal,#e54826)]"
-                        />
-                        <span className="truncate">{status.compactLabel}</span>
-                      </span>
-                    ) : status.kind === "unread" ? (
-                      <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-400">
-                        <span
-                          aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                        />
-                        <span className="truncate">{status.compactLabel}</span>
-                      </span>
-                    ) : null}
-                  </button>
-
-                  {!isDefaultBot ? (
-                    <button
-                      type="button"
-                      aria-label={t("Unpin Bot", "取消置顶")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        togglePin(bot.id);
-                      }}
-                      className="pointer-events-none absolute top-1 right-1 inline-flex size-5 scale-90 cursor-pointer items-center justify-center rounded-full bg-sidebar/90 text-sidebar-muted-foreground opacity-0 transition-[opacity,transform,background-color,color] duration-150 group-hover/pinned-bot:pointer-events-auto group-hover/pinned-bot:scale-100 group-hover/pinned-bot:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    >
-                      <PinOffIcon className="size-2.5" />
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })}
+            {pinnedBots.map((bot) => renderBotCard(bot, { isPinned: true, groupId: null }))}
           </div>
         ) : null}
       </div>
@@ -1859,6 +1895,36 @@ function BotvisBotsSidebarSection() {
             clearDragState();
           }}
         >
+          {/* List layout: pinned Bots render at the top of the list with a pin icon */}
+          {sidebarBotLayout === "list" && pinnedBots.length > 0 ? (
+            <div
+              className={cn(
+                "flex flex-col gap-1",
+                (level1Groups.length > 0 || ungroupedBots.length > 0) &&
+                  "mb-1.5 border-b border-sidebar-border/50 pb-1.5",
+              )}
+              data-botvis-pinned-list=""
+            >
+              {pinnedBots.map((bot) => renderBotRow(bot, null, { isPinned: true }))}
+            </div>
+          ) : null}
+
+          {/* Cards layout: pinned Bots render as the top card grid inside the unified scroll area */}
+          {sidebarBotLayout === "cards" && pinnedBots.length > 0 ? (
+            <div
+              className={cn(
+                "grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1.5 px-0.5 pt-0.5",
+                (level1Groups.length > 0 || ungroupedBots.length > 0) &&
+                  "mb-1.5 border-b border-sidebar-border/50 pb-2",
+              )}
+              data-botvis-pinned-grid=""
+            >
+              {pinnedBots.map((bot) =>
+                renderBotCard(bot, { isPinned: true, groupId: null, showPinBadge: true }),
+              )}
+            </div>
+          ) : null}
+
           {/* Groups (up to 2 levels; empty by default) */}
           {level1Groups.length > 0 ? (
             <div className="mb-1.5 flex flex-col gap-1" data-botvis-bot-groups="">
@@ -1866,20 +1932,35 @@ function BotvisBotsSidebarSection() {
             </div>
           ) : null}
 
-          {/* Remaining Ungrouped Bots List (avatar + name + latest message snippet) */}
+          {/* Remaining Ungrouped Bots */}
           {ungroupedBots.length > 0 ? (
-            <div
-              className={`flex flex-col gap-1 ${
-                level1Groups.length > 0 ? "border-t border-sidebar-border/50 pt-1.5" : ""
-              } ${
-                dropIndicator?.kind === "root-ungrouped"
-                  ? "rounded-xl bg-primary/6 ring-1 ring-primary/40"
-                  : ""
-              }`}
-              data-botvis-bot-list=""
-            >
-              {ungroupedBots.map((bot) => renderBotRow(bot, null))}
-            </div>
+            sidebarBotLayout === "cards" ? (
+              <div
+                className={cn(
+                  "grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1.5 px-0.5",
+                  level1Groups.length > 0 && "border-t border-sidebar-border/50 pt-2",
+                  dropIndicator?.kind === "root-ungrouped" &&
+                    "rounded-xl bg-primary/6 ring-1 ring-primary/40",
+                )}
+                data-botvis-bot-list=""
+                data-botvis-bot-card-grid=""
+              >
+                {ungroupedBots.map((bot) => renderBotCard(bot, { isPinned: false, groupId: null }))}
+              </div>
+            ) : (
+              <div
+                className={`flex flex-col gap-1 ${
+                  level1Groups.length > 0 ? "border-t border-sidebar-border/50 pt-1.5" : ""
+                } ${
+                  dropIndicator?.kind === "root-ungrouped"
+                    ? "rounded-xl bg-primary/6 ring-1 ring-primary/40"
+                    : ""
+                }`}
+                data-botvis-bot-list=""
+              >
+                {ungroupedBots.map((bot) => renderBotRow(bot, null))}
+              </div>
+            )
           ) : level1Groups.length > 0 &&
             dragPayload?.kind === "bot" &&
             layout.botGroupById[dragPayload.botId] ? (

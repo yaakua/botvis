@@ -6,6 +6,7 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 import { useBotvisText } from "../i18n.ts";
 import {
+  createFieldId,
   isBlank,
   localDateTime,
   needsConfirmation,
@@ -41,6 +42,8 @@ const types = {
   relation: ["Relation", "关联记录"],
 } as const satisfies Record<DataField["type"], readonly [string, string]>;
 
+export const FIELD_TYPE_KEYS = Object.keys(types) as Array<DataField["type"]>;
+
 export function typeLabel(type: DataField["type"], t: ReturnType<typeof useBotvisText>) {
   const [en, zh] = types[type];
   return t(en, zh);
@@ -48,11 +51,7 @@ export function typeLabel(type: DataField["type"], t: ReturnType<typeof useBotvi
 
 function newField(name: string): DataField {
   return {
-    id:
-      "f_" +
-      Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) =>
-        n.toString(16).padStart(2, "0"),
-      ).join(""),
+    id: createFieldId(),
     name,
     type: "text",
   };
@@ -423,17 +422,21 @@ export function RecordEditor({
   spaceId,
   table,
   row,
+  initialValues,
   preview,
   close,
   saved,
 }: Common & {
   table: DataTable;
   row: DataRow | undefined;
+  initialValues?: Record<string, unknown> | undefined;
   preview: Preview;
   saved: () => void;
 }) {
   const t = useBotvisText();
-  const [edits, setEdits] = useState<Record<string, unknown>>({});
+  const [edits, setEdits] = useState<Record<string, unknown>>(() =>
+    !row && initialValues ? { ...initialValues } : {},
+  );
   function current(field: DataField) {
     if (Object.hasOwn(edits, field.id)) return edits[field.id];
     const value = row?.values[field.id];

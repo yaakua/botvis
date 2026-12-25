@@ -235,4 +235,40 @@ describe("ExpandedImageDialog", () => {
     expect(pointerFraction().x).toBeCloseTo(anchor.x, 2);
     expect(pointerFraction().y).toBeCloseTo(anchor.y, 2);
   });
+
+  const TINY_WEBM_480X270 =
+    "data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAMtEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggMX7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDJEiYhAn0AAAAAAABZUrmvZrgEAAAAAAABQ14EBc8WI5rh9xGPpM92cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4Q7msoA4JKwggHguoIBDpqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNn+nNzn2PAgGfImUWjh0VOQ09ERVJEh4xMYXZmNjMuMS4xMDJzc9VjwItjxYjmuH3EY+kz3WfIoEWjh0VOQ09ERVJEh5NMYXZjNjMuMS4xMDIgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMi4wMDAwMDAwMDAAH0O2dUFe54EAo0EFgQAAgJAdAJ0BKuABDgELxwiFhYiZhIg/ggJ08jo61GHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHsnOHkAP6uFwJK1ZudpEEAo9GBA+gAsQcALxGoABgAGG/0DBf6BgYAAxSpVSqlVKqVUqpVSqlVKqVUqpVSqlVKqVUqpVSqlVKqVUqpVSqlVKqVUqpVQP7Lt+R2EN2HLGE0kdgcU7trkbuPs4EAt4r3gQHxggGz8IED";
+
+  it("fits an expanded video proportionally to the viewer and resumes at initialTime", async () => {
+    await using screen = await render(
+      <ExpandedImageDialog
+        preview={{
+          images: [
+            {
+              src: TINY_WEBM_480X270,
+              name: "demo.webm",
+              type: "video",
+              autoPlay: false,
+              initialTime: 1,
+            },
+          ],
+          index: 0,
+        }}
+        onClose={vi.fn()}
+      />,
+      // The dialog renders no links and reads no route.
+      { router: false },
+    );
+
+    const video = screen.getByLabelText("demo.webm").element() as HTMLVideoElement;
+    const availableWidth = window.innerWidth * 0.92 - (window.innerWidth >= 640 ? 96 : 0);
+    const availableHeight = Math.min(window.innerHeight * 0.86, window.innerHeight - 160);
+    const expectedWidth = Math.min(availableWidth, availableHeight * (16 / 9));
+    await vi.waitFor(() => {
+      const rect = video.getBoundingClientRect();
+      expect(rect.width).toBeCloseTo(expectedWidth, 0);
+      expect(rect.width / rect.height).toBeCloseTo(16 / 9, 1);
+      expect(video.currentTime).toBeCloseTo(1, 1);
+    });
+  });
 });

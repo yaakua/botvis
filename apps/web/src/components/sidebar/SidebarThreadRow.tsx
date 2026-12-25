@@ -85,7 +85,11 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { formatRelativeTime, parseTimestampDate } from "../../timestampFormat";
 import { ProductThreadRowAccessory } from "../../product/ProductSlots";
 import { SidebarCompactThreadRow } from "../../sidebarThreadRow/SidebarCompactThreadRow";
-import { SIDEBAR_LIST_ROW_ACTIVE } from "../../sidebarThreadRow/sidebarListRow";
+import {
+  SIDEBAR_LIST_ROW_ACTIVE,
+  SIDEBAR_LIST_ROW_WAITING_ACTIVE,
+  SIDEBAR_LIST_ROW_WAITING_REST,
+} from "../../sidebarThreadRow/sidebarListRow";
 import {
   isThreadListSettingShown,
   useSidebarThreadRowSurface,
@@ -814,7 +818,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ? {
             label: gt("Waiting", { $context: "thread status" }),
             icon: "waiting" as const,
-            className: "text-muted-foreground",
+            className: "text-warning-foreground",
           }
         : status === "approval"
           ? {
@@ -1031,14 +1035,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*:not(.live-activity-focus_*)]:text-secondary-label",
     props.isActive
-      ? SIDEBAR_LIST_ROW_ACTIVE
+      ? status === "waiting"
+        ? SIDEBAR_LIST_ROW_WAITING_ACTIVE
+        : SIDEBAR_LIST_ROW_ACTIVE
       : isSelected || props.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
-          : shouldRecede
-            ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
+          : status === "waiting"
+            ? SIDEBAR_LIST_ROW_WAITING_REST
+            : shouldRecede
+              ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&

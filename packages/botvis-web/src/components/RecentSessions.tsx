@@ -11,6 +11,7 @@ import {
   ArrowUpRightIcon,
   CheckCheckIcon,
   ChevronDownIcon,
+  HistoryIcon,
   MessagesSquareIcon,
 } from "lucide-react";
 
@@ -21,6 +22,7 @@ import { cn } from "~/lib/utils";
 import { openBotvisAllSessionsDialog } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import {
+  resolveAllSessionsPinnedStatus,
   resolveRecentSessionRows,
   type AllBotSessionItem,
   type AllBotSessionsModel,
@@ -81,6 +83,10 @@ export function RecentSessions({
   const description = pinnedStatus.fullLabel ? `${label} · ${pinnedStatus.fullLabel}` : label;
   const showMarkAllRead = !compact && model.unreadOnlyCount > 0 && Boolean(onMarkAllRead);
   const unreadBadgeText = model.unreadOnlyCount > 99 ? "99+" : String(model.unreadOnlyCount);
+  const rightStatus =
+    showMarkAllRead && pinnedStatus.kind === "unread"
+      ? resolveAllSessionsPinnedStatus({ ...model, unreadOnlyCount: 0 }, t)
+      : pinnedStatus;
 
   if (compact) {
     return (
@@ -114,7 +120,7 @@ export function RecentSessions({
   }
 
   return (
-    <div className="px-2.5 pt-0.5 pb-1">
+    <div className="group/recent-sessions px-2.5 pt-0.5 pb-1">
       <div className="relative flex w-full items-center gap-1.5 rounded-xl border border-sidebar-border/60 bg-sidebar-row-hover/40 px-2.5 py-1.5 text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover has-[[data-botvis-all-sessions-trigger]:focus-visible]:ring-2 has-[[data-botvis-all-sessions-trigger]:focus-visible]:ring-ring">
         <Tooltip disabled={!pinnedStatus.fullLabel}>
           <TooltipTrigger
@@ -174,17 +180,42 @@ export function RecentSessions({
           </Tooltip>
         )}
 
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                data-bot-interactive=""
+                data-botvis-recent-sessions-view-history=""
+                aria-label={t("View session history", "查看会话历史")}
+                onClick={openBotvisAllSessionsDialog}
+                className={cn(
+                  "pointer-events-none relative z-10 -ml-1.5 inline-flex h-5 w-0 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md text-sidebar-muted-foreground opacity-0 transition-[width,margin,opacity,background-color,color] duration-150",
+                  "group-hover/recent-sessions:pointer-events-auto group-hover/recent-sessions:ml-0 group-hover/recent-sessions:w-5 group-hover/recent-sessions:overflow-visible group-hover/recent-sessions:opacity-100",
+                  "focus-visible:pointer-events-auto focus-visible:ml-0 focus-visible:w-5 focus-visible:overflow-visible focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring",
+                  "[@media(hover:none)]:pointer-events-auto [@media(hover:none)]:ml-0 [@media(hover:none)]:w-5 [@media(hover:none)]:overflow-visible [@media(hover:none)]:opacity-100",
+                  "hover:bg-foreground/10 hover:text-sidebar-foreground dark:hover:bg-white/15",
+                )}
+              >
+                <HistoryIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              </button>
+            }
+          />
+          <TooltipPopup side="top">{t("View session history", "查看会话历史")}</TooltipPopup>
+        </Tooltip>
+
         <div className="pointer-events-none ml-auto flex min-w-0 shrink-0 items-center gap-2">
-          {pinnedStatus.compactLabel && (
+          {rightStatus.compactLabel && (
             <span
               aria-hidden="true"
+              data-botvis-recent-sessions-status={rightStatus.kind}
               className={cn(
                 "flex min-w-0 items-center gap-1 text-[11px] font-medium tabular-nums",
-                sessionStatusColors[pinnedStatus.kind],
+                sessionStatusColors[rightStatus.kind],
               )}
             >
               <span className="size-1.5 shrink-0 rounded-full bg-current" />
-              <span className="truncate">{pinnedStatus.compactLabel}</span>
+              <span className="truncate">{rightStatus.compactLabel}</span>
             </span>
           )}
           <ChevronDownIcon
@@ -372,11 +403,17 @@ function RecentSessionsPanel({
       event.preventDefault();
       const freshMax = measureMaxHeight();
       setMaxListHeight(freshMax);
-      const base =
-        effectiveCustomHeight ??
+      const renderedHeight =
         listSlotRef.current?.getBoundingClientRect().height ??
+        effectiveCustomHeight ??
         MIN_RECENT_SESSIONS_HEIGHT;
       const delta = event.key === "ArrowDown" ? KEYBOARD_RESIZE_STEP_PX : -KEYBOARD_RESIZE_STEP_PX;
+      const base =
+        effectiveCustomHeight === null
+          ? renderedHeight
+          : delta < 0
+            ? Math.min(effectiveCustomHeight, renderedHeight)
+            : Math.max(effectiveCustomHeight, renderedHeight);
       const next = clampRecentSessionsHeight(base + delta, freshMax);
       setCustomHeight(next);
       writeStoredRecentSessionsHeight(next);
@@ -384,29 +421,25 @@ function RecentSessionsPanel({
     [effectiveCustomHeight, measureMaxHeight, resetHeight, rows.length],
   );
 
-  const viewHistoryButton = (
-    <button
-      type="button"
-      data-bot-interactive=""
-      data-botvis-recent-sessions-view-history=""
-      onClick={openBotvisAllSessionsDialog}
-      className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-    >
-      <span className="truncate">{t("View session history", "查看会话历史")}</span>
-      <ArrowUpRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
-    </button>
-  );
-
   return (
     <div id={panelId} ref={panelRef} className="mt-1">
       <div ref={listSlotRef}>
         {!rows.length ? (
-          <>
-            <p className="py-3 text-center text-xs text-sidebar-muted-foreground">
+          <div className="py-3 text-center">
+            <p className="text-xs text-sidebar-muted-foreground">
               {t("No active sessions", "暂无活跃会话")}
             </p>
-            {viewHistoryButton}
-          </>
+            <button
+              type="button"
+              data-bot-interactive=""
+              data-botvis-recent-sessions-empty-history=""
+              onClick={openBotvisAllSessionsDialog}
+              className="mt-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            >
+              <span className="truncate">{t("View session history", "查看会话历史")}</span>
+              <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
         ) : (
           <div
             data-botvis-recent-sessions-list=""
@@ -418,7 +451,7 @@ function RecentSessionsPanel({
             }}
             style={
               effectiveCustomHeight !== null
-                ? { height: `${effectiveCustomHeight}px` }
+                ? { maxHeight: `${effectiveCustomHeight}px` }
                 : { maxHeight: `min(32dvh, 18rem, ${maxListHeight}px)` }
             }
             className="overflow-y-auto overscroll-contain"
@@ -463,7 +496,6 @@ function RecentSessionsPanel({
                 </Tooltip>
               );
             })}
-            <div className="pt-0.5">{viewHistoryButton}</div>
           </div>
         )}
       </div>

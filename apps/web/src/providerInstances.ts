@@ -177,10 +177,10 @@ export function deriveProviderInstanceEntries(
     const isDefault = instanceId === defaultId;
     const relayProvider = detectRelayProvider({
       instanceId,
-      endpointUrl: snapshot.auth.endpoint,
+      endpointUrl: snapshot.auth?.endpoint,
     });
     const isCustomEndpoint =
-      relayProvider !== undefined || isCustomEndpointUrl(driverKind, snapshot.auth.endpoint);
+      relayProvider !== undefined || isCustomEndpointUrl(driverKind, snapshot.auth?.endpoint);
     return {
       instanceId,
       driverKind,
@@ -263,12 +263,12 @@ function applyProviderInstanceBranding(
   const relayProvider = detectRelayProvider({
     instanceId: entry.instanceId,
     configRelayProvider: config?.relayProvider,
-    endpointUrl: config?.apiBaseUrl ?? entry.snapshot.auth.endpoint,
+    endpointUrl: config?.apiBaseUrl ?? entry.snapshot.auth?.endpoint,
   });
   const isCustomEndpoint =
     relayProvider !== undefined ||
     entry.isCustomEndpoint === true ||
-    isCustomEndpointUrl(entry.driverKind, config?.apiBaseUrl ?? entry.snapshot.auth.endpoint);
+    isCustomEndpointUrl(entry.driverKind, config?.apiBaseUrl ?? entry.snapshot.auth?.endpoint);
 
   let next = entry;
   if (

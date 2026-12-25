@@ -322,4 +322,53 @@ describe("DataHubStore", () => {
     expect(run("query", { ...links, search: injection })).toMatchObject({ total: 1 });
     expect(run("query", { ...hub, tableId: "assets" })).toMatchObject({ total: 0 });
   });
+
+  it("persists table views across restarts and preserves them through backup and restore", () => {
+    using f = fixture();
+    const { run } = f;
+    run("create_space", { id: "work", name: "Work" });
+    run("create_table", {
+      ...work,
+      id: "items",
+      name: "Items",
+      fields: [
+        title,
+        { id: "status", name: "Status", type: "select", options: ["Todo", "Done"] },
+        { id: "amount", name: "Amount", type: "number" },
+      ],
+    });
+    const views = [
+      {
+        id: "v_grid",
+        name: "All Items",
+        type: "grid",
+        groupBy: "status",
+        density: "tall",
+        widths: { title: 260 },
+        summaries: { amount: "sum" },
+      },
+      {
+        id: "v_board",
+        name: "Board",
+        type: "kanban",
+        groupBy: "status",
+        filters: [{ fieldId: "status", op: "eq", value: "Todo" }],
+      },
+    ];
+    expect(run("save_views", { ...items, views })).toEqual({ views });
+    f.reopen();
+    expect(run("list_spaces")).toMatchObject({
+      spaces: [{ id: "hub" }, { id: "work", tables: [{ id: "items", views }] }],
+    });
+    const backup = run("backup", work) as { backupId: string };
+    run("save_views", { ...items, views: [] });
+    run("restore", { ...work, ...backup, confirm: true });
+    expect(run("list_spaces")).toMatchObject({
+      spaces: [{ id: "hub" }, { id: "work", tables: [{ id: "items", views }] }],
+    });
+    expect(() =>
+      run("save_views", { ...items, views: [{ id: "v1", name: "Bad", type: "sql" }] }),
+    ).toThrow();
+    expect(() => run("save_views", { ...hub, tableId: "assets", views })).toThrow(/read-only/i);
+  });
 });

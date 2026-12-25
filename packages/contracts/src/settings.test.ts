@@ -345,6 +345,38 @@ describe("ClientSettings notifications", () => {
       );
     });
   });
+
+  describe("ClientSettings sidebar layout customization", () => {
+    it("defaults Botvis sidebar layout options and decodes custom patches", () => {
+      const defaults = decodeClientSettings({});
+      expect(defaults.sidebarBotLayout).toBe("hybrid");
+      expect(defaults.sidebarRecentSessionsEnabled).toBe(true);
+      expect(defaults.sidebarHostSwitcherEnabled).toBe(false);
+      expect(defaults.sidebarViewSwitcherEnabled).toBe(true);
+      expect(defaults.sidebarHiddenViewModes).toEqual([]);
+
+      const custom = decodeClientSettings({
+        sidebarBotLayout: "list",
+        sidebarRecentSessionsEnabled: false,
+        sidebarHostSwitcherEnabled: true,
+        sidebarViewSwitcherEnabled: false,
+        sidebarHiddenViewModes: ["projects", "tasks"],
+      });
+      expect(custom.sidebarBotLayout).toBe("list");
+      expect(custom.sidebarRecentSessionsEnabled).toBe(false);
+      expect(custom.sidebarHostSwitcherEnabled).toBe(true);
+      expect(custom.sidebarViewSwitcherEnabled).toBe(false);
+      expect(custom.sidebarHiddenViewModes).toEqual(["projects", "tasks"]);
+
+      const patch = decodeClientSettingsPatch({
+        sidebarBotLayout: "cards",
+        sidebarHiddenViewModes: ["tasks"],
+      });
+      expect(patch.sidebarBotLayout).toBe("cards");
+      expect(patch.sidebarHiddenViewModes).toEqual(["tasks"]);
+      expect(patch).not.toHaveProperty("sidebarRecentSessionsEnabled");
+    });
+  });
 });
 
 describe("ClientSettings quit confirmation", () => {

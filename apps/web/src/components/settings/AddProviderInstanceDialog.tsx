@@ -13,7 +13,10 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { useBotvisText } from "@botvis/web";
+import { hasBotvisFeature } from "../../product/ProductSlots";
 import {
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -194,6 +197,7 @@ export function AddProviderInstanceDialog({
 }: AddProviderInstanceDialogProps) {
   const gt = useGT();
   const m = useMessages();
+  const t = useBotvisText();
   const settings = useEnvironmentSettings(environmentId);
   const secretSources = useSecretSources(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
@@ -1148,32 +1152,54 @@ export function AddProviderInstanceDialog({
                   ) : null}
 
                   {effectiveAddMode === "json" ? (
-                    <CodexJsonImportSection
-                      files={jsonFiles}
-                      pastedText={jsonPastedText}
-                      previewItems={jsonPreviewItems}
-                      selectedRowIds={jsonSelectedRowIds}
-                      isImporting={isImportingJsonAccounts}
-                      result={jsonImportResult}
-                      onAddFiles={(loaded) => {
-                        setJsonImportResult(null);
-                        setJsonSelectionOverrides({});
-                        setJsonFiles((previous) => [...previous, ...loaded]);
-                      }}
-                      onRemoveFile={(id) => {
-                        setJsonImportResult(null);
-                        setJsonSelectionOverrides({});
-                        setJsonFiles((previous) => previous.filter((file) => file.id !== id));
-                      }}
-                      onPastedTextChange={(value) => {
-                        setJsonImportResult(null);
-                        setJsonSelectionOverrides({});
-                        setJsonPastedText(value);
-                      }}
-                      onToggleRow={handleToggleJsonRow}
-                      onToggleSelectAll={handleToggleSelectAllJson}
-                      onClearAll={resetJsonImport}
-                    />
+                    <>
+                      <CodexJsonImportSection
+                        files={jsonFiles}
+                        pastedText={jsonPastedText}
+                        previewItems={jsonPreviewItems}
+                        selectedRowIds={jsonSelectedRowIds}
+                        isImporting={isImportingJsonAccounts}
+                        result={jsonImportResult}
+                        onAddFiles={(loaded) => {
+                          setJsonImportResult(null);
+                          setJsonSelectionOverrides({});
+                          setJsonFiles((previous) => [...previous, ...loaded]);
+                        }}
+                        onRemoveFile={(id) => {
+                          setJsonImportResult(null);
+                          setJsonSelectionOverrides({});
+                          setJsonFiles((previous) => previous.filter((file) => file.id !== id));
+                        }}
+                        onPastedTextChange={(value) => {
+                          setJsonImportResult(null);
+                          setJsonSelectionOverrides({});
+                          setJsonPastedText(value);
+                        }}
+                        onToggleRow={handleToggleJsonRow}
+                        onToggleSelectAll={handleToggleSelectAllJson}
+                        onClearAll={resetJsonImport}
+                      />
+                      {hasBotvisFeature &&
+                      jsonImportResult !== null &&
+                      (jsonImportResult.created > 0 || jsonImportResult.updated > 0) ? (
+                        <div className="mt-3 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground">
+                          <span>
+                            {t(
+                              "Optional: official ChatGPT Codex accounts can also pair a ChatGPT Dot web companion (independent quota) inside the account card or ",
+                              "可选：官方 ChatGPT Codex 账号可在账号卡片内按需开启 ChatGPT Dot 网页伴生助手（独立额度），或前往 ",
+                            )}
+                          </span>
+                          <Link
+                            to="/settings/providers"
+                            onClick={() => onOpenChange(false)}
+                            className="font-medium text-primary underline underline-offset-2"
+                          >
+                            {t("Settings -> Model Setup", "设置 -> 智能体提供方")}
+                          </Link>
+                          <span>{t(".", "。")}</span>
+                        </div>
+                      ) : null}
+                    </>
                   ) : null}
                   {effectiveAddMode === "custom" ? (
                     <CustomApiEndpointSection

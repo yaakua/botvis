@@ -72,6 +72,8 @@ import {
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
+import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
+import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { MediaActions, type MediaActionSource } from "~/components/media/MediaActions";
@@ -409,6 +411,14 @@ function WorkspaceVideoPreview(props: {
       ? ""
       : `${assetUrl._tag === "Success" && assetUrl.url.includes("?") ? "&" : "?"}${fileRevision !== undefined ? "file" : "workspace"}-revision=${encodeURIComponent(revision)}`;
   const latestUrl = assetUrl._tag === "Success" ? `${assetUrl.url}${revisionSuffix}` : null;
+  const [expandedVideo, setExpandedVideo] = useState<ExpandedImagePreview | null>(null);
+  const actionsSource: MediaActionSource = {
+    kind: "video",
+    name: props.name,
+    src: latestUrl,
+    reference: mediaFileReference(props.absolutePath, props.workspaceRoot),
+    asset: { environmentId: props.environmentId, resource },
+  };
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-4">
@@ -420,15 +430,27 @@ function WorkspaceVideoPreview(props: {
         preload="metadata"
         className="flex h-full min-h-0 w-full max-w-5xl items-center justify-center"
         videoClassName="aspect-auto max-h-full w-auto max-w-full"
+        onExpand={({ currentTime }) =>
+          setExpandedVideo({
+            images: [
+              {
+                src: latestUrl,
+                name: props.name,
+                type: "video",
+                autoPlay: true,
+                ...(currentTime > 0 ? { initialTime: currentTime } : {}),
+                actionsSource,
+              },
+            ],
+            index: 0,
+          })
+        }
         onRetry={refreshAssetUrl}
-        actionsSource={{
-          kind: "video",
-          name: props.name,
-          src: latestUrl,
-          reference: mediaFileReference(props.absolutePath, props.workspaceRoot),
-          asset: { environmentId: props.environmentId, resource },
-        }}
+        actionsSource={actionsSource}
       />
+      {expandedVideo ? (
+        <ExpandedImageDialog preview={expandedVideo} onClose={() => setExpandedVideo(null)} />
+      ) : null}
     </div>
   );
 }

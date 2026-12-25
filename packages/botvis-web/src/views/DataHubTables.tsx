@@ -1,16 +1,10 @@
 import { useState, type ReactNode } from "react";
-import {
-  DatabaseIcon,
-  PlusIcon,
-  Table2Icon,
-  Settings2Icon,
-  Trash2Icon,
-  LockKeyholeIcon,
-} from "lucide-react";
+import { DatabaseIcon, PlusIcon, Table2Icon, Settings2Icon, Trash2Icon } from "lucide-react";
 import type { DataCall, DataSpace } from "@botvis/contracts";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { useBotvisText } from "../i18n.ts";
+import { selectedTable, visibleTables } from "./DataHubTables.logic.ts";
 import { Choice, Editor, useDataRead, type Preview } from "./DataHubTablesControls.tsx";
 import { TableEditor } from "./DataHubTablesEditors.tsx";
 import { DataGrid } from "./DataHubTablesGrid.tsx";
@@ -89,10 +83,8 @@ export function DataHubTables({ call, renderTools, renderAssetPreview }: Props) 
     );
   if (!space) return <p role="status">{t("Loading…", "加载中…")}</p>;
   const spaceId = space.id;
-  const table =
-    space.tables.find((item) => item.id === selection.tableId) ??
-    space.tables.find((item) => !item.system) ??
-    space.tables[0];
+  const customTables = visibleTables(space.tables);
+  const table = selectedTable(space.tables, selection.tableId);
   const change = (spaceId: string, tableId = "") => select({ spaceId, tableId });
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-[14rem_minmax(0,1fr)]">
@@ -137,29 +129,29 @@ export function DataHubTables({ call, renderTools, renderAssetPreview }: Props) 
           {t("New table", "新建表")}
         </Button>
         <div className="flex max-h-[50vh] flex-wrap gap-1 overflow-auto lg:block">
-          {[false, true].map((system) => {
-            const tables = space.tables.filter((item) => !!item.system === system);
-            return tables.length ? (
-              <section key={String(system)} className="mb-2 flex min-w-0 flex-wrap gap-1 lg:grid">
-                <h4 className="w-full px-2 py-1.5 text-xs text-muted-foreground">
-                  {system ? t("Built-in", "内置表") : t("Custom", "业务表")} · {tables.length}
-                </h4>
-                {tables.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    onClick={() => change(spaceId, item.id)}
-                    aria-pressed={item.id === table?.id}
-                    className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:font-medium aria-pressed:text-primary"
-                  >
-                    <Table2Icon className="size-4 shrink-0" />
-                    <span className="truncate">{item.name}</span>
-                    {system && <LockKeyholeIcon className="ml-auto size-3 opacity-60" />}
-                  </button>
-                ))}
-              </section>
-            ) : null;
-          })}
+          {customTables.length ? (
+            <section className="mb-2 flex min-w-0 flex-wrap gap-1 lg:grid">
+              <h4 className="w-full px-2 py-1.5 text-xs text-muted-foreground">
+                {t("Tables", "业务表")} · {customTables.length}
+              </h4>
+              {customTables.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  onClick={() => change(spaceId, item.id)}
+                  aria-pressed={item.id === table?.id}
+                  className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-muted aria-pressed:bg-primary/10 aria-pressed:font-medium aria-pressed:text-primary"
+                >
+                  <Table2Icon className="size-4 shrink-0" />
+                  <span className="truncate">{item.name}</span>
+                </button>
+              ))}
+            </section>
+          ) : (
+            <p className="px-2 py-2 text-xs text-muted-foreground">
+              {t("No tables yet", "暂无业务表")}
+            </p>
+          )}
         </div>
       </aside>
       <div className="flex min-w-0 flex-col gap-4">
@@ -170,6 +162,7 @@ export function DataHubTables({ call, renderTools, renderAssetPreview }: Props) 
             call={call}
             table={table}
             spaceId={spaceId}
+            spaces={spaces}
             revision={revision}
             preview={renderAssetPreview}
             editTable={() => open("edit")}
@@ -249,8 +242,8 @@ export function DataHubTables({ call, renderTools, renderAssetPreview }: Props) 
         >
           {editor === "delete_space"
             ? t(
-                `Delete “${space.name}”, all ${space.tables.length} tables and their backups permanently?`,
-                `将永久删除「${space.name}」及其中的 ${space.tables.length} 张表和全部备份。`,
+                `Delete “${space.name}”, all ${customTables.length} tables and their backups permanently?`,
+                `将永久删除「${space.name}」及其中的 ${customTables.length} 张表和全部备份。`,
               )
             : t(
                 `Delete “${table?.name}” and all its records? The space will be backed up first.`,

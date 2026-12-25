@@ -43,6 +43,7 @@ import {
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
 import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
+import { ChatGptDotForwardSection } from "./ChatGptDotSettings.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
 import { CreditTopupModal } from "./CreditTopupModal.tsx";
@@ -780,6 +781,12 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           </Button>
         </div>
       </section>
+
+      <ChatGptDotForwardSection
+        sourceTitle={rawThreadId}
+        sourceSessionId={rawThreadId}
+        sourceWorkspaceRoot={context?.project?.workspaceRoot ?? null}
+      />
 
       <div className="space-y-1.5 border-t border-border/70 pt-2">
         <Button

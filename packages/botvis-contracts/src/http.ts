@@ -84,11 +84,26 @@ export const BOTVIS_HTTP_ROUTES = {
   // MCP Connectors Inventory & Custom Registry
   mcpConnectors: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp`,
   mcpConnectorById: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId`,
+  codexAudioGenStatus: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/status`,
+  codexAudioGenSettings: `${BOTVIS_HTTP_BASE_PATH}/connectors/codex-audiogen/settings`,
 
   // Feishu Connector (B6)
   feishuConnectorConfig: `${BOTVIS_HTTP_BASE_PATH}/connectors/feishu/config`,
   feishuConnectorOAuthStart: `${BOTVIS_HTTP_BASE_PATH}/connectors/feishu/oauth/start`,
   feishuConnectorOAuthComplete: `${BOTVIS_HTTP_BASE_PATH}/connectors/feishu/oauth/complete`,
+
+  // Optional ChatGPT Dot Web Companion Relay
+  chatGptDotStatus: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/status`,
+  chatGptDotBindings: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings`,
+  chatGptDotBindingById: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId`,
+  chatGptDotBindingPrepare: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/prepare`,
+  chatGptDotBindingVerify: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/verify`,
+  chatGptDotBindingToggle: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/toggle`,
+  chatGptDotBindingSync: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/sync`,
+  chatGptDotBindingMessages: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/messages`,
+  chatGptDotBindingClearLocal: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/clear-local`,
+  chatGptDotBindingForward: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/forward`,
+  chatGptDotBindingImage: `${BOTVIS_HTTP_BASE_PATH}/chatgpt-dot/bindings/:bindingId/images/:imageName`,
   botMemories: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/memories`,
   botMemoryById: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/memories/:memoryId`,
   botMemoryProposals: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/memory-proposals`,

@@ -304,6 +304,13 @@ interface ComposerSendInput {
   readonly onFirstSendCompleted?:
     | ((conversationId: string, threadId: ThreadId) => void)
     | undefined;
+  /** Botvis: overrides dispatch for companion sessions (for example ChatGPT Dot web relay). */
+  readonly onCustomSend?:
+    | ((input: {
+        readonly text: string;
+        readonly images: ReadonlyArray<ComposerImageAttachment>;
+      }) => Promise<void>)
+    | undefined;
 }
 
 /**
@@ -389,6 +396,7 @@ export function useComposerSend(input: ComposerSendInput) {
     newThreadTitle,
     onEnsureBotThreadForFirstSend,
     onFirstSendCompleted,
+    onCustomSend,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -437,6 +445,58 @@ export function useComposerSend(input: ComposerSendInput) {
     },
   ) => {
     e?.preventDefault();
+    if (onCustomSend !== undefined) {
+      const customCtx = composerRef.current?.getSendContext();
+      const customText = (customCtx?.prompt ?? promptRef.current).trim();
+      const customImages = customCtx?.images ?? composerImagesRef.current;
+      if (!customText && customImages.length === 0) {
+        return;
+      }
+      if (sendInFlightRef.current) return;
+      sendInFlightRef.current = true;
+      const customSnapshot = snapshotComposerSend({
+        prompt: customCtx?.prompt ?? promptRef.current,
+        images: [...customImages],
+        files: [],
+        terminalContexts: [],
+        sendableTerminalContexts: [],
+        previewAnnotations: [],
+        reviewComments: [],
+        threadContexts: [],
+        environmentContexts: [],
+        replyTo: null,
+      });
+      promptRef.current = "";
+      composerImagesRef.current = [];
+      clearComposerDraftContent(composerDraftTarget);
+      composerRef.current?.resetCursorState({ cursor: 0, prompt: "", detectTrigger: false });
+      try {
+        await onCustomSend({ text: customText, images: customImages });
+      } catch (err) {
+        const restoredImages = restoreComposerDraft(composerDraftTarget, customSnapshot);
+        if (currentRouteThreadKeyRef.current === routeThreadKey) {
+          promptRef.current = customSnapshot.draftText;
+          composerImagesRef.current = restoredImages;
+          composerRef.current?.resetCursorState({
+            cursor: collapseExpandedComposerCursor(
+              customSnapshot.draftText,
+              customSnapshot.draftText.length,
+            ),
+            prompt: customSnapshot.draftText,
+            detectTrigger: false,
+          });
+        }
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m(msg("Message not sent")),
+            description: err instanceof Error ? err.message : m(msg("Failed to send message.")),
+          }),
+        );
+      }
+      sendInFlightRef.current = false;
+      return;
+    }
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     const promptAtSend = promptRef.current;

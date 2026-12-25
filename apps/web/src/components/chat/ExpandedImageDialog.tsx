@@ -8,6 +8,7 @@ import {
   ImageIcon,
   TextIcon,
 } from "lucide-react";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -71,11 +72,24 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
   const asset = item.actionsSource?.asset;
   const assetUrl = useAssetUrlState(asset?.environmentId ?? null, asset?.resource ?? null);
   const refreshAssetUrl = useAssetUrlRefresh(asset?.environmentId ?? null, asset?.resource ?? null);
+  const [dimensions, setDimensions] = useState<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   const src = asset
     ? assetUrl._tag === "Success"
       ? assetUrl.url + (item.srcFragment ?? "")
-      : null
+      : assetUrl._tag === "Failure"
+        ? null
+        : item.src
     : item.src;
+  const sizedStyle =
+    dimensions !== null
+      ? {
+          aspectRatio: `${dimensions.width} / ${dimensions.height}`,
+          width: `min(var(--media-width), calc(var(--media-height) * ${dimensions.width / dimensions.height}))`,
+        }
+      : undefined;
   return (
     <MediaVideoPlayer
       src={src}
@@ -84,8 +98,14 @@ function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
       originalUrl={item.originalUrl}
       preload="metadata"
       autoPlay={item.autoPlay ?? true}
+      initialTime={item.initialTime}
+      onVideoDimensions={setDimensions}
+      style={sizedStyle}
       className="block max-h-[var(--media-height)] max-w-[var(--media-width)] text-center"
-      videoClassName="aspect-auto max-h-[var(--media-height)] w-auto max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl"
+      videoClassName={cn(
+        "aspect-auto max-h-[var(--media-height)] max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl",
+        sizedStyle ? "h-auto w-full" : "w-auto",
+      )}
       stateClassName={EXPANDED_MEDIA_STATE_CLASS_NAME}
       onRetry={asset ? refreshAssetUrl : undefined}
     />

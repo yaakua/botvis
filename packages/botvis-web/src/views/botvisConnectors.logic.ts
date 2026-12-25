@@ -23,8 +23,8 @@ export const MCP_DOMAIN_META: Readonly<Record<McpConnectorDomain, McpDomainMeta>
     domain: "audio_speech",
     labelEn: "Audio & Speech",
     labelZh: "音频与语音",
-    hintEn: "TTS, voice cloning, ASR, vocal separation",
-    hintZh: "文本转语音、声音克隆、语音转文字、人声分离",
+    hintEn: "SFX, ambience, soundtracks, TTS, voice cloning, ASR, vocal separation",
+    hintZh: "立体声音效与配乐、文本转语音、声音克隆、语音转文字、人声分离",
   },
   image_design: {
     domain: "image_design",
@@ -95,7 +95,9 @@ export function getMcpDomainLabel(
 
 export function inferClientSlotExpectedDomain(slotKey: string): McpConnectorDomain {
   const lower = slotKey.trim().toLowerCase();
-  if (/(audio|tts|asr|stt|voice|vocal|speech)/u.test(lower)) return "audio_speech";
+  if (/(audio|tts|asr|stt|sfx|sound|audiogen|voice|vocal|speech)/u.test(lower)) {
+    return "audio_speech";
+  }
   if (/(image|img|white_background|pose_change|design|poster|photo)/u.test(lower)) {
     return "image_design";
   }

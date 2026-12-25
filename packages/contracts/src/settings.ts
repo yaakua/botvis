@@ -92,6 +92,14 @@ const DEFAULT_SIDEBAR_THREAD_SORT_ORDER: SidebarThreadSortOrder = "updated_at";
 export const SidebarThreadList = Schema.Literals(["compact", "detailed"]);
 export type SidebarThreadList = typeof SidebarThreadList.Type;
 
+// How the Botvis Bots sidebar arranges pinned and regular Bots.
+export const SidebarBotLayout = Schema.Literals(["hybrid", "list", "cards"]);
+export type SidebarBotLayout = typeof SidebarBotLayout.Type;
+export const DEFAULT_SIDEBAR_BOT_LAYOUT: SidebarBotLayout = "hybrid";
+
+export const SidebarViewTab = Schema.Literals(["bots", "projects", "tasks"]);
+export type SidebarViewTab = typeof SidebarViewTab.Type;
+
 export const SidebarProjectGroupingMode = Schema.Literals([
   "repository",
   "repository_path",
@@ -581,6 +589,19 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sidebarThreadList: SidebarThreadList.pipe(
     Schema.withDecodingDefault(Effect.succeed("compact" as const)),
+  ),
+  sidebarBotLayout: SidebarBotLayout.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_BOT_LAYOUT)),
+  ),
+  sidebarRecentSessionsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
+  sidebarHostSwitcherEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  sidebarViewSwitcherEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarHiddenViewModes: Schema.Array(SidebarViewTab).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as ReadonlyArray<SidebarViewTab>)),
   ),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
@@ -2282,6 +2303,11 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadList: Schema.optionalKey(SidebarThreadList),
+  sidebarBotLayout: Schema.optionalKey(SidebarBotLayout),
+  sidebarRecentSessionsEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarHostSwitcherEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarViewSwitcherEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarHiddenViewModes: Schema.optionalKey(Schema.Array(SidebarViewTab)),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),

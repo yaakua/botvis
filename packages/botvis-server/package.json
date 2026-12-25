@@ -37,7 +37,8 @@
     "@botvis/discovery": "workspace:*",
     "@botvis/execution": "workspace:*",
     "@t3tools/contracts": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "playwright-core": "1.64.1"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

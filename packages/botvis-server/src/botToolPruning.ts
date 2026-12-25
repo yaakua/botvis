@@ -12,6 +12,7 @@ export const CONNECTOR_TOOL_TO_SLOT_KEY: Readonly<Record<string, string>> = {
   botvis_text_to_speech: "audio.tts",
   botvis_voice_clone: "audio.voice_clone",
   botvis_speech_to_text: "audio.asr",
+  botvis_generate_sound: "audio.sfx",
   botvis_asset_hub_list_projects: "local.asset_hub",
   botvis_asset_hub_upsert_project: "local.asset_hub",
   botvis_asset_hub_save_asset: "local.asset_hub",

@@ -19,6 +19,8 @@ import { useEffect, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { usePrimarySettings } from "../../hooks/useSettings";
+import { hasBotvisFeature } from "../../product/ProductSlots";
+import { ChatGptDotRateLimitNudge } from "@botvis/web";
 import { ensureLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
@@ -360,6 +362,8 @@ export function ProviderAccountQuotaPanel({
   now,
   showUnsupportedNotice = false,
   accountEmail,
+  instanceId,
+  displayName,
   isRefreshing = false,
   verificationOutcome = null,
   onRecheckVerification,
@@ -373,6 +377,8 @@ export function ProviderAccountQuotaPanel({
   readonly now: number;
   readonly showUnsupportedNotice?: boolean;
   readonly accountEmail?: string | undefined;
+  readonly instanceId?: string | undefined;
+  readonly displayName?: string | undefined;
   readonly isRefreshing?: boolean | undefined;
   readonly verificationOutcome?: VerificationRecheckOutcome | null | undefined;
   readonly onRecheckVerification?: (() => void) | undefined;
@@ -533,6 +539,15 @@ export function ProviderAccountQuotaPanel({
               </span>
             ) : null}
           </div>
+        ) : null}
+        {hasBotvisFeature &&
+        driver === "codex" &&
+        (hasActiveRateLimitCooldown || windows.some((window) => remainingPercent(window) <= 0)) ? (
+          <ChatGptDotRateLimitNudge
+            instanceId={instanceId}
+            displayName={displayName}
+            accountEmail={accountEmail}
+          />
         ) : null}
       </div>
     </div>

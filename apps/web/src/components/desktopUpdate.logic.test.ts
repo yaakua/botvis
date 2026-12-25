@@ -3,6 +3,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   canCheckForUpdate,
+  formatDesktopUpdateDownloadDetail,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
   getDesktopUpdateButtonTooltip,
@@ -192,5 +193,61 @@ describe("resolveDesktopInstallOutcome", () => {
         },
       }),
     ).toEqual({ kind: "remind-downloaded" });
+  });
+});
+
+describe("download progress telemetry formatting", () => {
+  it("formats active transfer bytes, speed, retrying, and direct fallback states", () => {
+    expect(
+      formatDesktopUpdateDownloadDetail({
+        downloadPercent: 40,
+        downloadedBytes: 85_563_801,
+        downloadTotalBytes: 214_021_057,
+        downloadBytesPerSecond: 4_823_449,
+        downloadPhase: "downloading",
+      }),
+    ).toBe("40% · 81.6 MB / 204 MB · 4.6 MB/s");
+
+    expect(
+      formatDesktopUpdateDownloadDetail({
+        downloadPercent: 5,
+        downloadedBytes: 8 * 1024 * 1024,
+        downloadTotalBytes: 200 * 1024 * 1024,
+        downloadBytesPerSecond: 0,
+        downloadPhase: "retrying",
+      }),
+    ).toBe("Retrying download… · 5% · 8.0 MB / 200 MB");
+
+    expect(
+      formatDesktopUpdateDownloadDetail({
+        downloadPercent: 12,
+        downloadedBytes: 24 * 1024 * 1024,
+        downloadTotalBytes: 200 * 1024 * 1024,
+        downloadBytesPerSecond: 0,
+        downloadPhase: "fallback_direct",
+      }),
+    ).toBe("Switching to direct connection… · 12% · 24.0 MB / 200 MB");
+
+    // Legacy state without telemetry preserves existing copy.
+    expect(formatDesktopUpdateDownloadDetail({ downloadPercent: 25 })).toBe("25% downloaded");
+    expect(formatDesktopUpdateDownloadDetail({ downloadPercent: null })).toBe(
+      "Starting the download",
+    );
+  });
+
+  it("includes live transfer telemetry in the update button tooltip", () => {
+    const downloading: DesktopUpdateState = {
+      ...baseState,
+      status: "downloading",
+      availableVersion: "2.0.6",
+      downloadPercent: 12,
+      downloadedBytes: 24 * 1024 * 1024,
+      downloadTotalBytes: 200 * 1024 * 1024,
+      downloadBytesPerSecond: 1_258_291,
+      downloadPhase: "downloading",
+    };
+    expect(getDesktopUpdateButtonTooltip(downloading)).toBe(
+      "Downloading update (12% · 24.0 MB / 200 MB · 1.2 MB/s)",
+    );
   });
 });

@@ -80,7 +80,10 @@ import {
   providerRowCanUpdateAll,
   withoutManagedOpenCodeNote,
 } from "./providerStatus";
+import { ChatGptDotIntegrationsSection } from "@botvis/web";
+import { hasBotvisFeature } from "../../product/ProductSlots";
 import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
+import { ProviderPlanBadge } from "./ProviderPlanBadge";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
@@ -224,6 +227,7 @@ import {
   type ProviderSettingsView,
   type VerificationRecheckOutcome,
   resolveProviderAccountDescriptor,
+  resolveProviderPlanBadge,
   summarizeProviderAccounts,
 } from "./providerAccounts.logic";
 
@@ -2373,6 +2377,9 @@ export function EnvironmentProviderSettings({
               ) : null}
             </SettingsGroup>
           </SettingsSection>
+          {hasBotvisFeature && !isProjectScoped && categoryDriver === "codex" ? (
+            <ChatGptDotIntegrationsSection environmentId={environmentId} readOnly={readOnly} />
+          ) : null}
         </>
       );
     }
@@ -3132,6 +3139,9 @@ export function EnvironmentProviderSettings({
                       liveProvider: singleLiveProvider,
                     })
                   : null;
+                const singlePlanBadge = singleItem
+                  ? resolveProviderPlanBadge(singleLiveProvider, singleInstance)
+                  : null;
                 const singleHasDetailedQuota =
                   singleEnabled &&
                   (isProviderRateLimited(singleLiveProvider, effectiveQuotaNow) ||
@@ -3269,6 +3279,13 @@ export function EnvironmentProviderSettings({
                               <Badge variant="info" size="sm" className="shrink-0">
                                 {gt("Default")}
                               </Badge>
+                            ) : null}
+                            {singleItem ? (
+                              <ProviderPlanBadge
+                                planBadge={singlePlanBadge}
+                                liveProvider={singleLiveProvider}
+                                className="shrink-0"
+                              />
                             ) : null}
                             {group.items.length > 1 ? (
                               <Badge variant="secondary" size="sm" className="shrink-0">
@@ -3454,6 +3471,8 @@ export function EnvironmentProviderSettings({
                           rateLimitedUntil={singleLiveProvider?.rateLimitedUntil}
                           now={effectiveQuotaNow}
                           accountEmail={singleLiveProvider?.auth.email}
+                          instanceId={singleItem.instanceId}
+                          displayName={singleItem.explicitInstance?.displayName ?? groupLabel}
                           isRefreshing={isRefreshingGroup}
                           verificationOutcome={
                             verificationOutcomeByInstanceId.get(singleItem.instanceId) ?? null
@@ -3514,6 +3533,10 @@ export function EnvironmentProviderSettings({
             </div>
           </SettingsGroup>
         </SettingsSection>
+
+        {hasBotvisFeature && !isProjectScoped ? (
+          <ChatGptDotIntegrationsSection environmentId={environmentId} readOnly={readOnly} />
+        ) : null}
 
         <Collapsible open={effectiveGlobalAdvancedOpen} onOpenChange={setGlobalAdvancedOpen}>
           <div className="overflow-hidden rounded-xl border border-border/70 bg-card">

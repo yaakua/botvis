@@ -58,6 +58,21 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarThreadList !== DEFAULT_UNIFIED_SETTINGS.sidebarThreadList
       ? [gt("Thread list")]
       : []),
+    ...(settings.sidebarBotLayout !== DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout
+      ? [gt("Bot list layout")]
+      : []),
+    ...(settings.sidebarRecentSessionsEnabled !==
+    DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled
+      ? [gt("Recent sessions")]
+      : []),
+    ...(settings.sidebarHostSwitcherEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled
+      ? [gt("Host switcher")]
+      : []),
+    ...(settings.sidebarViewSwitcherEnabled !==
+      DEFAULT_UNIFIED_SETTINGS.sidebarViewSwitcherEnabled ||
+    settings.sidebarHiddenViewModes.length > 0
+      ? [gt("Bottom view tabs")]
+      : []),
     ...(settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay
       ? [gt("Effort display")]
       : []),
@@ -270,6 +285,11 @@ export function useSettingsRestore(onRestored?: () => void) {
       diffColorScheme: DEFAULT_UNIFIED_SETTINGS.diffColorScheme,
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       sidebarThreadList: DEFAULT_UNIFIED_SETTINGS.sidebarThreadList,
+      sidebarBotLayout: DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout,
+      sidebarRecentSessionsEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled,
+      sidebarHostSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled,
+      sidebarViewSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarViewSwitcherEnabled,
+      sidebarHiddenViewModes: DEFAULT_UNIFIED_SETTINGS.sidebarHiddenViewModes,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       language: DEFAULT_UNIFIED_SETTINGS.language,

@@ -4,6 +4,7 @@ import {
   buildDefaultBotGuidedEntries,
   isDefaultBotUsingBuiltInCopy,
   resolveDefaultBotWelcomeIntro,
+  shouldShowManagedSystemQuickEntry,
 } from "./defaultBotEmptyState.logic.ts";
 
 describe("defaultBotEmptyState.logic", () => {
@@ -113,5 +114,21 @@ describe("defaultBotEmptyState.logic", () => {
       "build-support-bot",
       "automate-work",
     ]);
+  });
+
+  it("shows the managed system quick entry only for the first default Bot", () => {
+    const roster = [{ id: "bot-ops" }, { id: "bot-default" }, { id: "bot-support" }];
+
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-default" }, roster)).toBe(true);
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-ops" }, roster)).toBe(false);
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-support" }, roster)).toBe(false);
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-default" })).toBe(true);
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-ops" })).toBe(false);
+
+    const rosterWithoutDefault = [{ id: "bot-first" }, { id: "bot-second" }];
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-first" }, rosterWithoutDefault)).toBe(true);
+    expect(shouldShowManagedSystemQuickEntry({ id: "bot-second" }, rosterWithoutDefault)).toBe(
+      false,
+    );
   });
 });

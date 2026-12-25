@@ -58,6 +58,8 @@ const { useSidebarThreadRowSurface } = await import("./threadListSetting");
 
 const environmentId = "env-local";
 const HOUR = 60 * 60 * 1000;
+const FIXED_NOW_MS = Date.UTC(2026, 11, 1, 12, 0, 0);
+const FIXED_NOW_ISO = new Date(FIXED_NOW_MS).toISOString();
 
 function thread(id: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -65,14 +67,14 @@ function thread(id: string, overrides: Record<string, unknown> = {}) {
     environmentId,
     projectId: "project",
     title: `Thread ${id}`,
-    lastVisitedAt: new Date(Date.now() - HOUR).toISOString(),
+    lastVisitedAt: new Date(FIXED_NOW_MS - HOUR).toISOString(),
     latestRun: null,
     hasPendingApprovals: false,
     hasPendingUserInput: false,
     runtime: null,
     // The label counts from the start of the current minute.
-    latestUserMessageAt: new Date(Date.now() - 3 * HOUR - 60_000).toISOString(),
-    updatedAt: new Date(Date.now() - 3 * HOUR - 60_000).toISOString(),
+    latestUserMessageAt: new Date(FIXED_NOW_MS - 3 * HOUR - 60_000).toISOString(),
+    updatedAt: new Date(FIXED_NOW_MS - 3 * HOUR - 60_000).toISOString(),
     titleRegeneration: null,
     ...overrides,
   } as unknown as SidebarCompactThreadRowProps["thread"];
@@ -150,6 +152,7 @@ const compactRows = () => [
 ];
 
 beforeEach(() => {
+  vi.useFakeTimers({ now: FIXED_NOW_MS, toFake: ["Date"] });
   surface.sidebarThreadRow = "upcomputer";
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   for (const spy of Object.values(spies)) spy.mockReset();
@@ -161,6 +164,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
 });
 
 describe("Thread list setting", () => {
@@ -226,7 +230,7 @@ describe("SidebarCompactThreadRow", () => {
   });
 
   it("shows upstream's statuses as V1's text labels before the title, without an icon", async () => {
-    const completedAt = new Date().toISOString();
+    const completedAt = FIXED_NOW_ISO;
     await render([
       rowProps({ thread: thread("working", { runtime: { status: "running" } }) }),
       rowProps({ thread: thread("waiting", { runtime: { status: "idle" } }) }),
@@ -254,8 +258,8 @@ describe("SidebarCompactThreadRow", () => {
       "Completed",
       null,
     ]);
-    // Waiting stays visible in gray; Limited is amber.
-    expect(labels[1]?.classList.contains("text-muted-foreground")).toBe(true);
+    // Waiting uses amber warning token to match Bot's All Sessions; Limited uses warning token.
+    expect(labels[1]?.classList.contains("text-warning-foreground")).toBe(true);
     expect(labels[5]?.classList.contains("text-warning-foreground")).toBe(true);
     for (const [index, row] of compactRows().entries()) {
       // The only icon left is the actions button's.
@@ -316,7 +320,7 @@ describe("SidebarCompactThreadRow", () => {
       row.querySelector<HTMLElement>("[data-testid='sidebar-row-status-dot']"),
     );
     expect(dots[0]?.classList.contains("bg-info")).toBe(true);
-    expect(dots[1]?.classList.contains("bg-muted-foreground/60")).toBe(true);
+    expect(dots[1]?.classList.contains("bg-warning")).toBe(true);
     expect(dots[2]?.classList.contains("bg-indigo-500")).toBe(true);
     expect(dots[3]?.classList.contains("bg-warning")).toBe(true);
     expect(dots[4]?.classList.contains("bg-error")).toBe(true);
@@ -327,7 +331,7 @@ describe("SidebarCompactThreadRow", () => {
   });
 
   it("keeps running, unread, and active titles full-contrast while dimming read idle titles", async () => {
-    const completedAt = new Date().toISOString();
+    const completedAt = FIXED_NOW_ISO;
     await render([
       rowProps({ thread: thread("read") }),
       rowProps({ thread: thread("unread", { latestRun: { completedAt } }) }),
@@ -350,6 +354,30 @@ describe("SidebarCompactThreadRow", () => {
       expect(activeTitle).not.toContain("text-sidebar-muted-foreground");
       expect(activeTitle).not.toContain("opacity-55");
     }
+  });
+
+  it("uses dedicated amber row surfaces for waiting rows without altering normal active rows", async () => {
+    await render([
+      rowProps({
+        thread: thread("waiting-active", { runtime: { status: "idle" } }),
+        isActive: true,
+      }),
+      rowProps({
+        thread: thread("waiting-rest", { runtime: { status: "idle" } }),
+        isActive: false,
+      }),
+      rowProps({
+        thread: thread("normal-active"),
+        isActive: true,
+      }),
+    ]);
+    const [waitingActive, waitingRest, normalActive] = compactRows();
+    expect(waitingActive?.className).toContain("bg-warning/12");
+    expect(waitingActive?.className).toContain("ring-warning/30");
+    expect(waitingActive?.className).not.toContain("bg-primary/10");
+    expect(waitingRest?.className).toContain("bg-warning/[0.06]");
+    expect(waitingRest?.className).toContain("ring-warning/20");
+    expect(normalActive?.className).toContain("bg-primary/10");
   });
 
   it("renders the shelves' rows compactly: snoozed and working", async () => {

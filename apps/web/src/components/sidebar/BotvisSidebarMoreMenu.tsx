@@ -1,24 +1,34 @@
 import {
+  ArrowRightIcon,
   BotIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
+  CheckIcon,
   ChevronRightIcon,
   CoinsIcon,
+  FolderIcon,
   GiftIcon,
   ImagesIcon,
   KeyRoundIcon,
+  LaptopIcon,
   MessageSquareHeartIcon,
+  MessagesSquareIcon,
   PlugIcon,
   RefreshCwIcon,
   SettingsIcon,
   StoreIcon,
-  UserRoundIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { useSidebarFeedbackUnreadCount } from "~/sidebarViewMode/sidebarViewMode";
+import { SidebarViewStatusBadge } from "~/sidebarViewMode/SidebarViewStatusBadge";
+import {
+  type SidebarViewMode,
+  useSidebarFeedbackUnreadCount,
+  useSidebarViewMode,
+  useSidebarViewUnreadCounts,
+} from "~/sidebarViewMode/sidebarViewMode";
 import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
   useBotvisAccountBalance,
@@ -33,7 +43,16 @@ export interface BotvisSidebarMoreMenuProps {
   readonly pullRequestsSupported: boolean;
   readonly issuesSupported: boolean;
   readonly assetHubEnabled?: boolean;
+  /** Sidebar view tabs hidden from the footer switcher, surfaced here so they remain reachable. */
+  readonly moreMenuViewModes?: ReadonlyArray<SidebarViewMode>;
+  readonly showRecentSessionsEntry?: boolean;
+  readonly showHostSwitcherEntry?: boolean;
+  readonly hostSwitcherSection?: ReactNode;
+  readonly onSelectViewMode?: (mode: SidebarViewMode) => void;
+  readonly onOpenRecentSessions?: () => void;
+  readonly onNavigateEnvironments?: () => void;
   readonly onNavigateAccount: () => void;
+  readonly onSignIn?: () => void;
   readonly onNavigateSettings: () => void;
   readonly onNavigateAgentSettings: () => void;
   readonly onNavigateAssets: () => void;
@@ -53,7 +72,15 @@ export function BotvisSidebarMoreMenu({
   pullRequestsSupported,
   issuesSupported,
   assetHubEnabled: _assetHubEnabled = false,
+  moreMenuViewModes = [],
+  showRecentSessionsEntry = false,
+  showHostSwitcherEntry = false,
+  hostSwitcherSection,
+  onSelectViewMode,
+  onOpenRecentSessions,
+  onNavigateEnvironments,
   onNavigateAccount,
+  onSignIn,
   onNavigateSettings,
   onNavigateAgentSettings,
   onNavigateAssets,
@@ -70,11 +97,32 @@ export function BotvisSidebarMoreMenu({
   const gt = useGT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
+  const [currentViewMode, setViewMode] = useSidebarViewMode();
+  const viewUnreadCounts = useSidebarViewUnreadCounts();
   const { account, refreshing, refresh } = useBotvisAccountBalance(primaryEnvironmentId, {
     pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
   });
 
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+
+  const viewModeLabels: Record<SidebarViewMode, string> = {
+    bots: gt("Bot", { $context: "sidebar view mode toggle" }),
+    projects: gt("Projects"),
+    tasks: gt("Tasks", { $context: "sidebar view mode toggle" }),
+  };
+  const viewModeIcons: Record<SidebarViewMode, typeof BotIcon> = {
+    bots: BotIcon,
+    projects: FolderIcon,
+    tasks: CalendarClockIcon,
+  };
+  const handleSelectViewMode = (mode: SidebarViewMode) => {
+    close();
+    if (onSelectViewMode) {
+      onSelectViewMode(mode);
+    } else {
+      setViewMode(mode);
+    }
+  };
 
   const avatarUrl = account?.user?.avatarUrl?.trim() || null;
   const showAvatarImage = avatarUrl !== null && failedAvatarUrl !== avatarUrl;
@@ -83,10 +131,7 @@ export function BotvisSidebarMoreMenu({
   const isLowBalance = balanceCredits !== null && balanceCredits <= 0;
 
   return (
-    <div
-      data-botvis-sidebar-more-menu=""
-      className="mb-2 flex flex-col gap-2.5 border-b border-foreground/7 pb-2.5"
-    >
+    <div data-botvis-sidebar-more-menu="" className="flex flex-col gap-2.5 py-0.5">
       {/* 1. User Account & Credits Summary Card */}
       {account?.connected ? (
         <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/35 transition-colors hover:border-primary/35">
@@ -194,30 +239,142 @@ export function BotvisSidebarMoreMenu({
       ) : (
         <button
           type="button"
+          data-botvis-more-signin-card=""
           data-track="sidebar.more.account"
           onClick={() => {
             close();
-            onNavigateAccount();
+            if (onSignIn) {
+              onSignIn();
+            } else {
+              onNavigateAccount();
+            }
           }}
-          className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-muted/35 p-2.5 text-left transition-colors outline-none hover:border-primary/35 hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="group relative flex w-full cursor-pointer flex-col overflow-hidden rounded-xl border border-primary/30 bg-gradient-to-br from-primary/10 via-warning/10 to-background/95 p-2.5 text-left shadow-2xs transition-all outline-none hover:border-primary/50 hover:from-primary/15 hover:via-warning/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
-            <UserRoundIcon aria-hidden className="size-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-foreground">
-              {gt("Sign in to Botvis")}
-            </div>
-            <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-              {gt("Free 500 credits (¥5) · Ready out of the box")}
-            </p>
+          <span
+            aria-hidden
+            className="pointer-events-none absolute -top-6 -right-6 size-20 rounded-full bg-primary/12 blur-2xl transition-opacity group-hover:bg-primary/18"
+          />
+
+          <div className="relative flex w-full items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground/55" />
+              <T>Not signed in</T>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/35 bg-warning-surface px-2 py-0.5 text-3xs font-semibold text-warning-foreground">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+              <T>Unclaimed · ¥5 value</T>
+            </span>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/12 px-1.5 py-0.5 text-2xs font-medium text-primary">
-            <GiftIcon aria-hidden className="size-3" />
-            <T>Get 500 pts</T>
+
+          <div className="relative mt-2 flex items-center gap-2.5">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-warning text-primary-foreground shadow-xs">
+              <GiftIcon aria-hidden className="size-4.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm leading-tight font-semibold text-foreground">
+                <T>Get 500 free credits</T>
+              </div>
+              <p className="mt-0.5 text-2xs leading-snug text-muted-foreground">
+                <T>Built-in AI models, zero setup</T>
+              </p>
+            </div>
+          </div>
+
+          <span className="relative mt-2.5 flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-2xs transition-colors group-hover:bg-primary/90">
+            <T>Sign in &amp; claim</T>
+            <ArrowRightIcon
+              aria-hidden
+              className="size-3.5 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5"
+            />
           </span>
         </button>
       )}
+
+      {/* 1.5 Relocated Sidebar Views (when bottom view tabs are hidden) */}
+      {moreMenuViewModes.length > 0 ? (
+        <div
+          data-botvis-more-views=""
+          className="flex flex-col gap-1.5 rounded-lg border border-border/65 bg-muted/25 p-1.5"
+        >
+          <div className="px-1 text-3xs font-medium tracking-wide text-muted-foreground">
+            <T>Sidebar views</T>
+          </div>
+          {moreMenuViewModes.length > 1 ? (
+            <div className="grid grid-cols-3 gap-1">
+              {moreMenuViewModes.map((mode) => {
+                const Icon = viewModeIcons[mode];
+                const active = currentViewMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`sidebar-more-view-mode-${mode}`}
+                    data-track={`sidebar.more.view_mode.${mode}`}
+                    aria-pressed={active}
+                    onClick={() => handleSelectViewMode(mode)}
+                    className={cn(
+                      "flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      active
+                        ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
+                        : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                    )}
+                  >
+                    <Icon
+                      aria-hidden
+                      className={cn("size-3.5 shrink-0", active && "text-primary")}
+                    />
+                    <span className="truncate">{viewModeLabels[mode]}</span>
+                    <SidebarViewStatusBadge
+                      category={mode}
+                      counts={viewUnreadCounts[mode]}
+                      testIdPrefix="sidebar-more-view-mode"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            moreMenuViewModes.map((mode) => {
+              const Icon = viewModeIcons[mode];
+              const active = currentViewMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`sidebar-more-view-mode-${mode}`}
+                  data-track={`sidebar.more.view_mode.${mode}`}
+                  aria-pressed={active}
+                  onClick={() => handleSelectViewMode(mode)}
+                  className={cn(
+                    "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    active
+                      ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
+                      : "font-medium text-foreground hover:bg-muted/70",
+                  )}
+                >
+                  <Icon
+                    aria-hidden
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      active ? "text-primary" : "text-muted-foreground",
+                    )}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{viewModeLabels[mode]}</span>
+                  <SidebarViewStatusBadge
+                    category={mode}
+                    counts={viewUnreadCounts[mode]}
+                    testIdPrefix="sidebar-more-view-mode"
+                  />
+                  {active ? (
+                    <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+                  ) : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+      ) : null}
 
       {/* 2. Featured Primary Entry (Bot Store) */}
       <button
@@ -339,6 +496,43 @@ export function BotvisSidebarMoreMenu({
 
       {/* 4. Secondary Tools List */}
       <div className="flex flex-col gap-0.5">
+        {showRecentSessionsEntry && onOpenRecentSessions ? (
+          <button
+            type="button"
+            data-testid="sidebar-more-recent-sessions"
+            data-track="sidebar.more.recent_sessions"
+            onClick={() => {
+              close();
+              onOpenRecentSessions();
+            }}
+            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <MessagesSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">
+              <T>Recent sessions</T>
+            </span>
+          </button>
+        ) : null}
+        {showHostSwitcherEntry
+          ? (hostSwitcherSection ??
+            (onNavigateEnvironments ? (
+              <button
+                type="button"
+                data-testid="sidebar-more-environments"
+                data-track="sidebar.more.environments"
+                onClick={() => {
+                  close();
+                  onNavigateEnvironments();
+                }}
+                className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <LaptopIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">
+                  <T>Environments</T>
+                </span>
+              </button>
+            ) : null))
+          : null}
         <button
           type="button"
           data-track="sidebar.more.settings"

@@ -1,8 +1,8 @@
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
-import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
-import { useGT } from "gt-react";
-import { useState, type CSSProperties } from "react";
+import { Maximize2Icon, PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
+import { T, useGT } from "gt-react";
+import { useRef, useState, type CSSProperties } from "react";
 
 import { useUnmountSignal } from "../../assets/assetSrcRecovery";
 import { observeIntersection } from "../../lib/observeIntersection";
@@ -11,6 +11,11 @@ import { prepareVideoFirstFrame } from "../../lib/videoFirstFrame";
 import { Button } from "../ui/button";
 import { OpenMediaLink } from "./OpenMediaLink";
 import { MediaActions, type MediaActionSource } from "./MediaActions";
+
+export interface MediaVideoExpandHandoff {
+  readonly currentTime: number;
+  readonly wasPlaying: boolean;
+}
 
 interface MediaVideoPlayerProps {
   readonly src: string | null;
@@ -21,7 +26,12 @@ interface MediaVideoPlayerProps {
   readonly revision?: string | null | undefined;
   readonly preload?: "visible" | "metadata" | undefined;
   readonly autoPlay?: boolean | undefined;
+  readonly initialTime?: number | undefined;
   readonly onOpen?: (() => void) | undefined;
+  readonly onExpand?: ((handoff: MediaVideoExpandHandoff) => void) | undefined;
+  readonly onVideoDimensions?:
+    | ((dimensions: { readonly width: number; readonly height: number }) => void)
+    | undefined;
   readonly className?: string | undefined;
   readonly videoClassName?: string | undefined;
   readonly stateClassName?: string | undefined;
@@ -40,7 +50,10 @@ export function MediaVideoPlayer({
   revision = null,
   preload = "visible",
   autoPlay = false,
+  initialTime,
   onOpen,
+  onExpand,
+  onVideoDimensions,
   className,
   videoClassName,
   stateClassName,
@@ -50,6 +63,8 @@ export function MediaVideoPlayer({
   actionsSource,
 }: MediaVideoPlayerProps) {
   const gt = useGT();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const appliedInitialTimeForRef = useRef<string | null>(null);
   const [playbackSource, setPlaybackSource] = useState<{
     src: string;
     revision: string | null;
@@ -82,6 +97,7 @@ export function MediaVideoPlayer({
 
   // Retry and failure remount the element, so its listeners live and die with it.
   const attachVideo = (video: HTMLVideoElement) => {
+    videoRef.current = video;
     const pauseWhenHidden = () => {
       // Native fullscreen can hide the inline page while this video is still visible.
       const fullscreen =
@@ -93,6 +109,7 @@ export function MediaVideoPlayer({
     document.addEventListener("fullscreenchange", pauseWhenHidden);
     video.addEventListener("webkitendfullscreen", pauseWhenHidden);
     return () => {
+      videoRef.current = null;
       document.removeEventListener("visibilitychange", pauseWhenHidden);
       document.removeEventListener("fullscreenchange", pauseWhenHidden);
       video.removeEventListener("webkitendfullscreen", pauseWhenHidden);
@@ -133,7 +150,7 @@ export function MediaVideoPlayer({
   const player = (
     <span
       ref={observePreload}
-      className={cn("relative inline-block align-middle", className)}
+      className={cn("group/video relative inline-block align-middle", className)}
       style={style}
       data-markdown-copy={copyMarkdown}
     >
@@ -183,7 +200,31 @@ export function MediaVideoPlayer({
           )}
           style={style}
           onLoadedMetadata={(event) => {
-            prepareVideoFirstFrame(event.currentTarget);
+            const video = event.currentTarget;
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+              onVideoDimensions?.({ width: video.videoWidth, height: video.videoHeight });
+            }
+            const initialTimeKey = `${src}#${loadAttempt}`;
+            if (
+              initialTime !== undefined &&
+              Number.isFinite(initialTime) &&
+              initialTime > 0 &&
+              appliedInitialTimeForRef.current !== initialTimeKey
+            ) {
+              appliedInitialTimeForRef.current = initialTimeKey;
+              const duration = video.duration;
+              const targetTime =
+                Number.isFinite(duration) && duration > 0
+                  ? Math.min(initialTime, Math.max(0, duration - 0.05))
+                  : initialTime;
+              try {
+                video.currentTime = targetTime;
+              } catch {
+                // Ignore seek errors on streams that reject early seeks.
+              }
+            } else {
+              prepareVideoFirstFrame(video);
+            }
             if (sourceRevision !== null) setPlaybackSource({ src, revision: sourceRevision });
           }}
           onPlay={() => {
@@ -223,6 +264,34 @@ export function MediaVideoPlayer({
             <PlayIcon aria-hidden className="size-4 fill-current" />
           </span>
         </button>
+      ) : onExpand && src !== null && !failed ? (
+        <span
+          className={cn(
+            "absolute end-2 top-2 z-10 flex transition-opacity duration-150 pointer-coarse:opacity-100",
+            playing
+              ? "opacity-0 group-hover/video:opacity-100 group-focus-within/video:opacity-100"
+              : "opacity-85 group-hover/video:opacity-100 group-focus-within/video:opacity-100",
+          )}
+        >
+          <Button
+            type="button"
+            size="xs"
+            variant="media-close"
+            aria-label={label ? gt("Expand {name}", { name: label }) : gt("Expand video")}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const video = videoRef.current;
+              const currentTime = video?.currentTime ?? 0;
+              const wasPlaying = Boolean(video && !video.paused && !video.ended);
+              video?.pause();
+              onExpand({ currentTime, wasPlaying });
+            }}
+          >
+            <Maximize2Icon aria-hidden="true" className="size-3" />
+            <T context="button on an inline video player to open it in a large modal">Expand</T>
+          </Button>
+        </span>
       ) : null}
     </span>
   );

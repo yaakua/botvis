@@ -261,7 +261,7 @@ import { observeResize } from "~/lib/observeResize";
 
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
-import { BuildingIcon, PlayIcon, RefreshCwIcon, ReplyIcon } from "lucide-react";
+import { BuildingIcon, PaperclipIcon, PlayIcon, RefreshCwIcon, ReplyIcon } from "lucide-react";
 import { m as resolveMessage } from "../../i18n/messages";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
@@ -396,6 +396,7 @@ export interface ChatComposerHandle {
 
 export interface ChatComposerProps {
   isBotMode: boolean;
+  hideModelPicker?: boolean | undefined;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -966,7 +967,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : multipleModelSelections === null && isFirstRunAgentChecking(selectedProviderEntry)),
   );
   const firstRunAgentStatus = firstRunAgent.status;
-  const noProviderAvailable = noSelectableProvider || firstRunAgentStatus !== null;
+  const noProviderAvailable =
+    props.hideModelPicker === true ? false : noSelectableProvider || firstRunAgentStatus !== null;
   const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
   const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
   const providerSetupInstanceId = noProviderAvailable
@@ -2631,7 +2633,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       providerInputSubmissionError !== null,
   });
   // The collapsed mobile web composer keeps a second controls row inside the card.
-  const showInlineRestingControls = isComposerCollapsedMobile;
+  const showInlineRestingControls = isComposerCollapsedMobile && !props.hideModelPicker;
   const composerControlsHidden = showInlineRestingControls && !restingControlsVisible;
   if (composerControlsHidden && isComposerModelPickerOpen) {
     setIsComposerModelPickerOpen(false);
@@ -2709,7 +2711,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         </ComposerControl>
       </>
     ) : null;
-  const composerControls = (
+  const composerControls = props.hideModelPicker ? null : (
     <ComposerControlsBar
       environmentId={environmentId}
       firstRunAgentControls={firstRunAgentControls}
@@ -4172,8 +4174,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
 
             {isComposerCollapsedMobile &&
-            speechInput.state.phase === "idle" ? null : showsUpComputerComposerFooter() ? (
-              cloneElement(composerControls, {
+            speechInput.state.phase === "idle" ? null : props.hideModelPicker ? (
+              <div className="flex items-center justify-between gap-2 px-3 pb-2.5 sm:px-4">
+                <div className="flex items-center gap-1">
+                  {showComposerAttachAction ? (
+                    <button
+                      type="button"
+                      onClick={openComposerAttachmentInput}
+                      aria-label={gt("Add images")}
+                      className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    >
+                      <PaperclipIcon className="size-4" />
+                    </button>
+                  ) : null}
+                </div>
+                {composerPrimaryActions}
+              </div>
+            ) : showsUpComputerComposerFooter() ? (
+              cloneElement(composerControls!, {
                 upComputerFooter: {
                   attach: showComposerAttachAction
                     ? {

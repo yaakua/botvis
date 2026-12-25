@@ -595,17 +595,31 @@ export function buildConnectorBindingRoutingGuidance(
       slotCfg?.mode === "byok" && slotCfg.byok.hasApiKey && Boolean(slotCfg.byok.baseUrl.trim()),
     );
   };
+  const isLocalBuiltinReady = (slotKey: string) =>
+    slotKey === "audio.sfx" && cp.codexAudioGen.isToolAvailable();
 
   for (const [slotKey, binding] of merged.entries()) {
     if (binding.mode === "deferred_lazy") {
       deferredSlots.push(slotKey);
-      if (!account.connected && !isByokReady(slotKey)) {
+      if (slotKey === "audio.sfx") {
+        if (!isLocalBuiltinReady(slotKey)) {
+          runtimeGaps.push(
+            `"${slotKey}" (deferred lazy binding: requires >=1 official non-relay ChatGPT Codex account with audiogen plugin)`,
+          );
+        }
+      } else if (!account.connected && !isByokReady(slotKey)) {
         runtimeGaps.push(`"${slotKey}" (deferred lazy binding: not configured in Connectors yet)`);
       }
       continue;
     }
     if (binding.mode === "official_gateway") {
-      if (slotKey !== "model.standard" && !account.connected && !isByokReady(slotKey)) {
+      if (slotKey === "audio.sfx") {
+        if (!isLocalBuiltinReady(slotKey)) {
+          runtimeGaps.push(
+            `"${slotKey}" (built-in Codex AudioGen SFX requires >=1 official non-relay ChatGPT Codex account)`,
+          );
+        }
+      } else if (slotKey !== "model.standard" && !account.connected && !isByokReady(slotKey)) {
         runtimeGaps.push(
           `"${slotKey}" (bound to Botvis Official Connector, but connector is not signed in or configured)`,
         );
@@ -652,6 +666,14 @@ export function buildConnectorBindingRoutingGuidance(
 
   for (const slotKey of enabledSlots) {
     if (merged.has(slotKey) || slotKey === "model.standard") continue;
+    if (slotKey === "audio.sfx") {
+      if (!isLocalBuiltinReady(slotKey)) {
+        runtimeGaps.push(
+          `"${slotKey}" (built-in Codex AudioGen SFX requires >=1 official non-relay ChatGPT Codex account)`,
+        );
+      }
+      continue;
+    }
     const isGatewayCap = slotKey in capConfig.slots;
     if (isGatewayCap && !account.connected && !isByokReady(slotKey)) {
       runtimeGaps.push(`"${slotKey}" (enabled capability is not yet configured in Connectors)`);

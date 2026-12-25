@@ -195,6 +195,44 @@ export function ProviderAuthenticationSection({
     setDraft({ id: draftId, values: { ...values, [name]: value } });
   }
 
+  const selectedMethodId =
+    methodId && auth?.methods?.some((method) => method.id === methodId) ? methodId : undefined;
+
+  function startSignIn() {
+    openWhenStarted.current = openBrowserOnStart;
+    void run(() =>
+      start({
+        environmentId,
+        input: {
+          instanceId,
+          ...(selectedMethodId ? { methodId: selectedMethodId } : {}),
+        },
+      }),
+    ).then((started) => {
+      if (!started) openWhenStarted.current = false;
+    });
+  }
+
+  function reSignIn() {
+    openWhenStarted.current = openBrowserOnStart;
+    const canLogout = Boolean(provider.auth.canLogout ?? provider.setup?.canAuthenticate);
+    void run(async () => {
+      if (canLogout) {
+        // Clear any stale session first, but still launch sign-in if logout fails or is unsupported.
+        await logout(target).catch(() => undefined);
+      }
+      return start({
+        environmentId,
+        input: {
+          instanceId,
+          ...(selectedMethodId ? { methodId: selectedMethodId } : {}),
+        },
+      });
+    }).then((started) => {
+      if (!started) openWhenStarted.current = false;
+    });
+  }
+
   return (
     <SettingsRow
       title={gt("Account")}
@@ -328,38 +366,36 @@ export function ProviderAuthenticationSection({
                 <T>Cancel</T>
               </Button>
             ) : !active && !needsExternalSetup && provider.setup?.canAuthenticate !== false ? (
-              <Button
-                size="sm"
-                variant={signedIn ? "outline" : "default"}
-                data-track="settings.providers.sign_in"
-                disabled={disabled || !provider.enabled || !provider.installed || !auth}
-                onClick={() => {
-                  openWhenStarted.current = openBrowserOnStart;
-                  void run(() =>
-                    start({
-                      environmentId,
-                      input: {
-                        instanceId,
-                        ...(methodId && auth?.methods?.some((method) => method.id === methodId)
-                          ? { methodId }
-                          : {}),
-                      },
-                    }),
-                  ).then((started) => {
-                    if (!started) openWhenStarted.current = false;
-                  });
-                }}
-              >
-                {signedIn
-                  ? gt("Change account")
-                  : auth?.phase === "failed" || auth?.phase === "cancelled"
-                    ? usesCredentials
-                      ? gt("Retry connection")
-                      : gt("Retry sign-in")
-                    : usesCredentials
-                      ? gt("Connect")
-                      : gt("Sign in")}
-              </Button>
+              <>
+                {signedIn && !usesCredentials ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-track="settings.providers.re_sign_in"
+                    disabled={disabled || !provider.enabled || !provider.installed || !auth}
+                    onClick={reSignIn}
+                  >
+                    {gt("Re-sign in")}
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant={signedIn ? "outline" : "default"}
+                  data-track="settings.providers.sign_in"
+                  disabled={disabled || !provider.enabled || !provider.installed || !auth}
+                  onClick={startSignIn}
+                >
+                  {signedIn
+                    ? gt("Change account")
+                    : auth?.phase === "failed" || auth?.phase === "cancelled"
+                      ? usesCredentials
+                        ? gt("Retry connection")
+                        : gt("Retry sign-in")
+                      : usesCredentials
+                        ? gt("Connect")
+                        : gt("Sign in")}
+                </Button>
+              </>
             ) : null}
             {!active && signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) ? (
               <Button

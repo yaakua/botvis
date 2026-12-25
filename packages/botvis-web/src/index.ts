@@ -11,6 +11,7 @@ export { BotConversationTabBar } from "./components/BotConversationTabBar.tsx";
 export { BotvisHubView } from "./views/BotvisHubView.tsx";
 export { default as BotvisHubRoute } from "./views/BotvisHubRoute.tsx";
 export { BotvisOntologyView } from "./views/BotvisOntologyView.tsx";
+export { DataHubTables } from "./views/DataHubTables.tsx";
 export {
   QuickCommandProposalCard,
   type QuickCommandProposalCardProps,
@@ -43,9 +44,11 @@ export * from "./components/sessionBackgroundTasks.logic.ts";
 export {
   bumpBotvisEventVersion,
   closeBotvisQuickCommandLogDrawer,
+  openBotvisAllSessionsDialog,
   openBotvisCreditTopupModal,
   openBotvisQuickCommandLogDrawer,
   openBotvisSessionBackgroundLogDrawer,
+  openBotvisWelcomeOnboarding,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
@@ -60,6 +63,16 @@ export {
   UiBundleUpdateBanner,
   type UiBundleUpdateBannerProps,
 } from "./components/UiBundleUpdateBanner.tsx";
+export {
+  ChatGptDotBindingDialog,
+  ChatGptDotConversationBar,
+  ChatGptDotForwardSection,
+  ChatGptDotIntegrationsSection,
+  type ChatGptDotIntegrationsSectionProps,
+  ChatGptDotRateLimitNudge,
+  CodexCompanionDotRow,
+} from "./components/ChatGptDotSettings.tsx";
+export { isOfficialChatGptCodexInstance } from "./components/ChatGptDotSettings.logic.ts";
 export {
   FRONTEND_HOT_UPDATE_RELOAD_FLASH_MS,
   FRONTEND_HOT_UPDATE_STORAGE_KEY,

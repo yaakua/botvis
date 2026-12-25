@@ -157,10 +157,17 @@ export class DataHubAccess {
         };
       return this.grants(action, input);
     }
-    if (action === "import_rows") {
-      if (botId !== null) throw new ForbiddenError("Only the owner can import files");
+    if (action === "import_rows" || action === "save_views") {
+      if (botId !== null)
+        throw new ForbiddenError(
+          action === "save_views"
+            ? "Only the owner can save table views"
+            : "Only the owner can import files",
+        );
       const result = this.core(action, input);
-      this.log(null, action, required(input.spaceId), required(input.tableId));
+      if (action === "import_rows") {
+        this.log(null, action, required(input.spaceId), required(input.tableId));
+      }
       return result;
     }
     if (!reads.has(action) && !mutations.has(action))

@@ -13,8 +13,9 @@ import { AsyncResult } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 import { create } from "zustand";
 
+import { setSidebarCompact } from "../adaptiveSidebar/adaptiveSidebar";
 import { SIDEBAR_COMPACT_WIDTH } from "../adaptiveSidebar/sidebarWidthMode";
-import { SidebarChromeFooter } from "../components/sidebar/SidebarChrome";
+import { SidebarChromeFooter, SidebarChromeHeader } from "../components/sidebar/SidebarChrome";
 import type { UpdateEverythingRun } from "../components/sidebar/updateEverything.logic";
 import { setUpdateEverythingRun } from "../components/sidebar/updateEverythingRun";
 import { SidebarProvider } from "../components/ui/sidebar";
@@ -124,11 +125,12 @@ const RUN: UpdateEverythingRun = {
 };
 
 // A state can switch the sidebar between full and compact while it settles.
-const useFooterMode = create(() => ({ compact: false, page: false }));
+const useFooterMode = create(() => ({ compact: false, page: false, showHeader: false }));
 
 function Footer() {
   const compact = useFooterMode((mode) => mode.compact);
   const page = useFooterMode((mode) => mode.page);
+  const showHeader = useFooterMode((mode) => mode.showHeader);
   return (
     // The app's atom registry, as AppRoot provides it: the Update everything run lives there.
     <AppAtomRegistryProvider>
@@ -143,7 +145,8 @@ function Footer() {
           )}
           style={compact ? { width: SIDEBAR_COMPACT_WIDTH } : undefined}
         >
-          <SidebarChromeFooter />
+          {showHeader ? <SidebarChromeHeader isElectron={false} /> : null}
+          <SidebarChromeFooter compact={compact} />
         </div>
         {/* The page beside the sidebar, so a sheet shows where the column ends. */}
         {page ? (
@@ -324,7 +327,13 @@ export function footer(name: string, options: FooterOptions = {}): FooterState {
     options,
     render: () => <Footer />,
     setup: () => {
-      useFooterMode.setState({ compact: options.compact ?? false, page: options.page ?? false });
+      const nextCompact = options.compact ?? false;
+      setSidebarCompact(nextCompact);
+      useFooterMode.setState({
+        compact: nextCompact,
+        page: options.page ?? false,
+        showHeader: Boolean(open) && !nextCompact,
+      });
       source.update = options.update ?? IDLE;
       source.notices = options.notices ?? [];
       source.providers = options.providers ?? [];
@@ -333,7 +342,8 @@ export function footer(name: string, options: FooterOptions = {}): FooterState {
       if (options.run) setUpdateEverythingRun(() => options.run!);
       return () => {
         undoLatestThreadAction();
-        useFooterMode.setState({ compact: false, page: false });
+        setSidebarCompact(false);
+        useFooterMode.setState({ compact: false, page: false, showHeader: false });
         source.update = null;
         source.notices = [];
         source.providers = [];

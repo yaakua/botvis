@@ -80,6 +80,14 @@ export const BOT_CONNECTOR_SLOT_PRESETS: ReadonlyArray<BotConnectorSlotPresetMet
     capabilityCode: "audio.vocal_separate",
   },
   {
+    slotKey: "audio.sfx",
+    labelEn: "Sound Effects & Ambience (Codex AudioGen)",
+    labelZh: "立体声音效 / 配乐（Codex AudioGen）",
+    category: "audio",
+    expectedDomain: "audio_speech",
+    capabilityCode: "audio.sfx",
+  },
+  {
     slotKey: "video.parse",
     labelEn: "Video Parse",
     labelZh: "视频解析",
@@ -335,6 +343,40 @@ export function evaluateBotConnectorReadiness(params: {
   const refinedItems: BotStoreSlotReadinessItem[] = base.items.map((item) => {
     const binding = params.slotBindings[item.slotKey];
     const probe = probesByKey.get(item.slotKey);
+    if (
+      item.slotKey === "audio.sfx" &&
+      probe &&
+      (probe.status === "reusable" || probe.status === "ready") &&
+      !item.ready
+    ) {
+      changed = true;
+      return {
+        ...item,
+        ready: true,
+        reasonCode: "ready_local",
+        reasonText: isZh
+          ? "已自动激活本机官方 Codex AudioGen 音效能力（0 积分）"
+          : "Local official Codex AudioGen SFX is active (0 credits)",
+      };
+    }
+    if (
+      item.slotKey === "audio.sfx" &&
+      item.ready &&
+      binding?.mode === "official_gateway" &&
+      probe &&
+      probe.status !== "reusable" &&
+      probe.status !== "ready"
+    ) {
+      changed = true;
+      return {
+        ...item,
+        ready: false,
+        reasonCode: "missing_local",
+        reasonText: isZh
+          ? "需本机至少 1 个官方非中转 ChatGPT Codex 账号（已启用 audiogen 插件）"
+          : "Requires at least 1 official non-relay ChatGPT Codex account with audiogen plugin",
+      };
+    }
     if (
       item.slotKey === "docs.feishu" &&
       item.ready &&

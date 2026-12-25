@@ -111,6 +111,10 @@ export function useSidebarCompact(): boolean {
   return compact && isAdaptive();
 }
 
+export function setSidebarCompact(compact: boolean): void {
+  compactStore.set(compact);
+}
+
 function writeFullSidebarWidth(width: number) {
   try {
     setLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, width, Schema.Finite);

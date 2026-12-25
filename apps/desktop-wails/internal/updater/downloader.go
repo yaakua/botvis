@@ -17,15 +17,31 @@ import (
 )
 
 const (
-	defaultDownloadConcurrency = 4
-	defaultDownloadChunkSize   = 4 * 1024 * 1024 // 4 MiB
-	defaultDownloadIdleTimeout = 60 * time.Second
-	defaultHeadProbeTimeout    = 20 * time.Second
-	defaultChunkRetryDelay     = 250 * time.Millisecond
-	maxChunkDownloadAttempts   = 3
+	defaultDownloadConcurrency  = 4
+	defaultDownloadChunkSize    = 4 * 1024 * 1024 // 4 MiB
+	defaultDownloadIdleTimeout  = 60 * time.Second
+	defaultHeadProbeTimeout     = 20 * time.Second
+	defaultChunkRetryDelay      = 250 * time.Millisecond
+	defaultSlowFallbackGrace    = 10 * time.Second
+	defaultMinProxyBytesPerSec  = 128 * 1024 // 128 KiB/s
+	downloadProgressHeartbeat   = 500 * time.Millisecond
+	downloadSpeedWindow         = 3 * time.Second
+	maxChunkDownloadAttempts    = 3
+
+	downloadPhaseDownloading    = "downloading"
+	downloadPhaseRetrying       = "retrying"
+	downloadPhaseFallbackDirect = "fallback_direct"
 )
 
 var errRangeNotSupported = errors.New("server does not support HTTP range requests")
+
+type downloadProgressSnapshot struct {
+	percent        float64
+	downloaded     int64
+	total          int64
+	bytesPerSecond int64
+	phase          string
+}
 
 type downloadResumeState struct {
 	URL          string `json:"url"`
@@ -49,44 +65,149 @@ type downloadFailure struct {
 	message   string
 	canRetry  bool
 	cleanPart bool
+	proxySlow bool
 }
 
 func (e *downloadFailure) Error() string {
 	return e.message
 }
 
-type downloadProgressTracker struct {
-	mu          sync.Mutex
-	totalBytes  int64
-	lastPercent float64
-	lastNotify  time.Time
-	now         func() time.Time
-	onPercent   func(float64)
+type speedSample struct {
+	at    time.Time
+	bytes int64
 }
 
-func newDownloadProgressTracker(totalBytes int64, now func() time.Time, onPercent func(float64)) *downloadProgressTracker {
+type downloadProgressTracker struct {
+	mu              sync.Mutex
+	totalBytes      int64
+	currentBytes    int64
+	phaseStartBytes int64
+	lastPercent     float64
+	lastNotify      time.Time
+	lastWallNotify  time.Time
+	phase           string
+	samples         []speedSample
+	now             func() time.Time
+	onProgress      func(downloadProgressSnapshot)
+}
+
+func newDownloadProgressTracker(
+	totalBytes int64,
+	initialBytes int64,
+	now func() time.Time,
+	onProgress func(downloadProgressSnapshot),
+) *downloadProgressTracker {
+	if initialBytes < 0 {
+		initialBytes = 0
+	}
+	wallNow := time.Now()
 	return &downloadProgressTracker{
-		totalBytes: totalBytes,
-		lastNotify: now(),
-		now:        now,
-		onPercent:  onPercent,
+		totalBytes:      totalBytes,
+		currentBytes:    initialBytes,
+		phaseStartBytes: initialBytes,
+		lastNotify:      now(),
+		lastWallNotify:  wallNow,
+		phase:           downloadPhaseDownloading,
+		samples:         []speedSample{{at: wallNow, bytes: initialBytes}},
+		now:             now,
+		onProgress:      onProgress,
+	}
+}
+
+func (t *downloadProgressTracker) computeSpeedLocked(wallNow time.Time, currentBytes int64) int64 {
+	if len(t.samples) == 0 {
+		t.samples = append(t.samples, speedSample{at: wallNow, bytes: currentBytes})
+		return 0
+	}
+	last := &t.samples[len(t.samples)-1]
+	if wallNow.Sub(last.at) >= 50*time.Millisecond {
+		t.samples = append(t.samples, speedSample{at: wallNow, bytes: currentBytes})
+	} else {
+		last.bytes = currentBytes
+	}
+
+	cutoff := wallNow.Add(-downloadSpeedWindow)
+	trim := 0
+	for trim < len(t.samples)-1 && t.samples[trim+1].at.Before(cutoff) {
+		trim++
+	}
+	if trim > 0 {
+		t.samples = append([]speedSample(nil), t.samples[trim:]...)
+	}
+
+	if len(t.samples) < 2 {
+		return 0
+	}
+	oldest := t.samples[0]
+	dt := wallNow.Sub(oldest.at).Seconds()
+	if dt <= 0.05 {
+		return 0
+	}
+	delta := currentBytes - oldest.bytes
+	if delta <= 0 {
+		return 0
+	}
+	return int64(float64(delta) / dt)
+}
+
+func (t *downloadProgressTracker) setPhase(phase string, currentBytes int64) {
+	t.mu.Lock()
+	if currentBytes < 0 {
+		currentBytes = 0
+	}
+	if t.totalBytes > 0 && currentBytes > t.totalBytes {
+		currentBytes = t.totalBytes
+	}
+	wallNow := time.Now()
+	t.phase = phase
+	t.currentBytes = currentBytes
+	t.phaseStartBytes = currentBytes
+	t.samples = []speedSample{{at: wallNow, bytes: currentBytes}}
+	t.lastNotify = t.now()
+	t.lastWallNotify = wallNow
+	snap := downloadProgressSnapshot{
+		percent:        t.lastPercent,
+		downloaded:     currentBytes,
+		total:          t.totalBytes,
+		bytesPerSecond: 0,
+		phase:          t.phase,
+	}
+	onProgress := t.onProgress
+	t.mu.Unlock()
+	if onProgress != nil {
+		onProgress(snap)
 	}
 }
 
 func (t *downloadProgressTracker) report(currentBytes int64, force bool) {
 	t.mu.Lock()
-	if t.totalBytes <= 0 || currentBytes <= 0 {
-		t.mu.Unlock()
-		return
+	if currentBytes < 0 {
+		currentBytes = 0
 	}
-	nextPct := math.Min(99.0, math.Floor((float64(currentBytes)/float64(t.totalBytes))*100.0))
-	if nextPct < t.lastPercent {
-		t.mu.Unlock()
-		return
+	if t.totalBytes > 0 && currentBytes > t.totalBytes {
+		currentBytes = t.totalBytes
 	}
+
+	if t.phase != downloadPhaseDownloading && currentBytes > t.phaseStartBytes {
+		t.phase = downloadPhaseDownloading
+	}
+	t.currentBytes = currentBytes
+
+	nextPct := t.lastPercent
+	if t.totalBytes > 0 && currentBytes > 0 {
+		computed := math.Min(99.0, math.Floor((float64(currentBytes)/float64(t.totalBytes))*100.0))
+		if computed > nextPct {
+			nextPct = computed
+		}
+	}
+
 	now := t.now()
-	shouldNotify := force && nextPct > t.lastPercent
+	wallNow := time.Now()
+	shouldNotify := force
 	if !shouldNotify && nextPct >= t.lastPercent+downloadProgressMinStep && (now.Sub(t.lastNotify) >= downloadNotifyInterval || nextPct > t.lastPercent) {
+		shouldNotify = true
+	}
+	if !shouldNotify && wallNow.Sub(t.lastWallNotify) >= downloadProgressHeartbeat {
 		shouldNotify = true
 	}
 	if !shouldNotify {
@@ -95,10 +216,41 @@ func (t *downloadProgressTracker) report(currentBytes int64, force bool) {
 	}
 	t.lastPercent = nextPct
 	t.lastNotify = now
-	onPercent := t.onPercent
+	t.lastWallNotify = wallNow
+	bps := t.computeSpeedLocked(wallNow, currentBytes)
+	snap := downloadProgressSnapshot{
+		percent:        nextPct,
+		downloaded:     currentBytes,
+		total:          t.totalBytes,
+		bytesPerSecond: bps,
+		phase:          t.phase,
+	}
+	onProgress := t.onProgress
 	t.mu.Unlock()
-	if onPercent != nil {
-		onPercent(nextPct)
+	if onProgress != nil {
+		onProgress(snap)
+	}
+}
+
+func (t *downloadProgressTracker) startHeartbeat(ctx context.Context, getBytes func() int64) func() {
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				t.report(getBytes(), true)
+			}
+		}
+	}()
+	return func() {
+		stopOnce.Do(func() { close(stopCh) })
 	}
 }
 
@@ -140,6 +292,85 @@ func saveDownloadResumeState(statePath string, st *downloadResumeState) error {
 	return nil
 }
 
+func (m *Manager) shouldOfferDirectFallback(targetURL string) bool {
+	if m.directDownloadClient == nil {
+		return false
+	}
+	if m.explicitDirectClient {
+		return true
+	}
+	if m.proxyResolver == nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return false
+	}
+	proxyURL, err := m.proxyResolver(req)
+	return err == nil && proxyURL != nil
+}
+
+func (m *Manager) startSlowProxyMonitor(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	progressBytes func() int64,
+	slowTriggered *atomic.Bool,
+) func() {
+	grace := m.downloadSlowFallbackGrace
+	minBps := m.downloadMinProxyBytesPerSec
+	if grace <= 0 || minBps <= 0 {
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	go func() {
+		checkInterval := grace / 2
+		if checkInterval < 50*time.Millisecond {
+			checkInterval = 50 * time.Millisecond
+		}
+		if checkInterval > 2*time.Second {
+			checkInterval = 2 * time.Second
+		}
+		startedAt := time.Now()
+		windowStartAt := startedAt
+		windowStartBytes := progressBytes()
+
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case now := <-ticker.C:
+				if now.Sub(startedAt) < grace {
+					continue
+				}
+				windowDur := now.Sub(windowStartAt)
+				if windowDur < grace {
+					continue
+				}
+				curBytes := progressBytes()
+				deltaBytes := curBytes - windowStartBytes
+				if deltaBytes < 0 {
+					deltaBytes = 0
+				}
+				if float64(deltaBytes)/windowDur.Seconds() < float64(minBps) {
+					slowTriggered.Store(true)
+					cancel()
+					return
+				}
+				windowStartAt = now
+				windowStartBytes = curBytes
+			}
+		}
+	}()
+	return func() {
+		stopOnce.Do(func() { close(stopCh) })
+	}
+}
+
 func (m *Manager) downloadArtifactToPart(
 	ctx context.Context,
 	artifact *Artifact,
@@ -147,6 +378,44 @@ func (m *Manager) downloadArtifactToPart(
 	userAgent string,
 ) *downloadFailure {
 	targetURL := strings.TrimSpace(artifact.URL)
+	canFallbackDirect := m.shouldOfferDirectFallback(targetURL)
+
+	fail := m.downloadArtifactWithClient(ctx, m.downloadClient, artifact, targetURL, partPath, userAgent, canFallbackDirect)
+	if fail == nil || !canFallbackDirect || ctx.Err() != nil || !fail.canRetry {
+		return fail
+	}
+
+	if fail.cleanPart {
+		removeDownloadPartArtifacts(partPath)
+	}
+	m.publishDownloadPhase(downloadPhaseFallbackDirect)
+
+	directFail := m.downloadArtifactWithClient(ctx, m.directDownloadClient, artifact, targetURL, partPath, userAgent, false)
+	if directFail == nil {
+		return nil
+	}
+
+	// If the proxy was working (only aborted for low throughput) and direct is unreachable
+	// (e.g. corporate firewall), resume via proxy without the slow-speed cutoff.
+	if fail.proxySlow && ctx.Err() == nil {
+		if directFail.cleanPart {
+			removeDownloadPartArtifacts(partPath)
+		}
+		m.publishDownloadPhase(downloadPhaseRetrying)
+		return m.downloadArtifactWithClient(ctx, m.downloadClient, artifact, targetURL, partPath, userAgent, false)
+	}
+	return directFail
+}
+
+func (m *Manager) downloadArtifactWithClient(
+	ctx context.Context,
+	client *http.Client,
+	artifact *Artifact,
+	targetURL string,
+	partPath string,
+	userAgent string,
+	allowSlowCutoff bool,
+) *downloadFailure {
 	concurrency := m.downloadConcurrency
 	if concurrency <= 0 {
 		concurrency = defaultDownloadConcurrency
@@ -162,9 +431,16 @@ func (m *Manager) downloadArtifactToPart(
 	shouldProbe := concurrency > 1 && (artifact.Size <= 0 || artifact.Size >= minParallelBytes)
 	var probe headProbeInfo
 	if shouldProbe {
-		probe = m.probeArtifactHead(ctx, targetURL, userAgent)
+		var probeNetErr error
+		probe, probeNetErr = m.probeArtifactHead(ctx, client, targetURL, userAgent)
+		if probeNetErr != nil && allowSlowCutoff {
+			return &downloadFailure{
+				message:  fmt.Sprintf("Failed to probe update via proxy: %v", probeNetErr),
+				canRetry: true,
+			}
+		}
 		if probe.acceptRanges && probe.totalBytes >= minParallelBytes {
-			fail := m.downloadArtifactParallel(ctx, artifact, targetURL, partPath, userAgent, probe, concurrency, chunkSize)
+			fail := m.downloadArtifactParallel(ctx, client, artifact, targetURL, partPath, userAgent, probe, concurrency, chunkSize, allowSlowCutoff)
 			if fail == nil {
 				return nil
 			}
@@ -177,27 +453,27 @@ func (m *Manager) downloadArtifactToPart(
 		}
 	}
 
-	return m.downloadArtifactSingleStream(ctx, artifact, targetURL, partPath, userAgent, probe)
+	return m.downloadArtifactSingleStream(ctx, client, artifact, targetURL, partPath, userAgent, probe, allowSlowCutoff)
 }
 
-func (m *Manager) probeArtifactHead(ctx context.Context, targetURL string, userAgent string) headProbeInfo {
+func (m *Manager) probeArtifactHead(ctx context.Context, client *http.Client, targetURL string, userAgent string) (headProbeInfo, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, defaultHeadProbeTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, targetURL, nil)
 	if err != nil {
-		return headProbeInfo{}
+		return headProbeInfo{}, nil
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := m.downloadClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return headProbeInfo{}
+		return headProbeInfo{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK || resp.ContentLength <= 0 {
-		return headProbeInfo{}
+		return headProbeInfo{}, nil
 	}
 	acceptRanges := strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
 	return headProbeInfo{
@@ -205,11 +481,12 @@ func (m *Manager) probeArtifactHead(ctx context.Context, targetURL string, userA
 		totalBytes:   resp.ContentLength,
 		etag:         strings.TrimSpace(resp.Header.Get("ETag")),
 		lastModified: strings.TrimSpace(resp.Header.Get("Last-Modified")),
-	}
+	}, nil
 }
 
 func (m *Manager) downloadArtifactParallel(
 	ctx context.Context,
+	client *http.Client,
 	artifact *Artifact,
 	targetURL string,
 	partPath string,
@@ -217,6 +494,7 @@ func (m *Manager) downloadArtifactParallel(
 	probe headProbeInfo,
 	concurrency int,
 	chunkSize int64,
+	allowSlowCutoff bool,
 ) *downloadFailure {
 	totalBytes := probe.totalBytes
 	numChunks := int((totalBytes + chunkSize - 1) / chunkSize)
@@ -293,7 +571,7 @@ func (m *Manager) downloadArtifactParallel(
 		}
 	}
 
-	tracker := newDownloadProgressTracker(totalBytes, m.now, m.updateDownloadPercent)
+	tracker := newDownloadProgressTracker(totalBytes, alreadyBytes, m.now, m.updateDownloadProgress)
 	var downloadedBytes atomic.Int64
 	downloadedBytes.Store(alreadyBytes)
 	if alreadyBytes > 0 {
@@ -303,6 +581,26 @@ func (m *Manager) downloadArtifactParallel(
 	if len(pendingChunks) > 0 {
 		groupCtx, cancelGroup := context.WithCancel(ctx)
 		defer cancelGroup()
+
+		stopHeartbeat := tracker.startHeartbeat(groupCtx, downloadedBytes.Load)
+		defer stopHeartbeat()
+
+		var slowTriggered atomic.Bool
+		if allowSlowCutoff {
+			stopMonitor := m.startSlowProxyMonitor(
+				groupCtx,
+				cancelGroup,
+				func() int64 {
+					netBytes := downloadedBytes.Load() - alreadyBytes
+					if netBytes < 0 {
+						return 0
+					}
+					return netBytes
+				},
+				&slowTriggered,
+			)
+			defer stopMonitor()
+		}
 
 		jobs := make(chan int, len(pendingChunks))
 		for _, idx := range pendingChunks {
@@ -340,6 +638,7 @@ func (m *Manager) downloadArtifactParallel(
 					end := minInt64(start+chunkSize-1, totalBytes-1)
 					if f := m.downloadChunkWithRetry(
 						groupCtx,
+						client,
 						targetURL,
 						userAgent,
 						partFile,
@@ -359,6 +658,19 @@ func (m *Manager) downloadArtifactParallel(
 			}()
 		}
 		wg.Wait()
+
+		if slowTriggered.Load() {
+			_ = partFile.Sync()
+			_ = partFile.Close()
+			stateMu.Lock()
+			_ = saveDownloadResumeState(statePath, state)
+			stateMu.Unlock()
+			return &downloadFailure{
+				message:   "Proxied update download throughput dropped below minimum threshold.",
+				canRetry:  true,
+				proxySlow: true,
+			}
+		}
 
 		if firstFail != nil {
 			_ = partFile.Sync()
@@ -388,6 +700,7 @@ func (m *Manager) downloadArtifactParallel(
 
 func (m *Manager) downloadChunkWithRetry(
 	ctx context.Context,
+	client *http.Client,
 	targetURL string,
 	userAgent string,
 	partFile *os.File,
@@ -423,7 +736,7 @@ func (m *Manager) downloadChunkWithRetry(
 			}
 		}
 
-		written, f := m.downloadSingleChunk(ctx, targetURL, userAgent, partFile, start, end, expectedLen, downloadedBytes, tracker)
+		written, f := m.downloadSingleChunk(ctx, client, targetURL, userAgent, partFile, start, end, expectedLen, downloadedBytes, tracker)
 		if f == nil {
 			return nil
 		}
@@ -434,12 +747,16 @@ func (m *Manager) downloadChunkWithRetry(
 		if !f.canRetry || f.message == errRangeNotSupported.Error() || f.cleanPart {
 			return f
 		}
+		if attempt+1 < maxChunkDownloadAttempts && ctx.Err() == nil {
+			tracker.setPhase(downloadPhaseRetrying, downloadedBytes.Load())
+		}
 	}
 	return lastFail
 }
 
 func (m *Manager) downloadSingleChunk(
 	ctx context.Context,
+	client *http.Client,
 	targetURL string,
 	userAgent string,
 	partFile *os.File,
@@ -474,7 +791,7 @@ func (m *Manager) downloadSingleChunk(
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 
-	resp, err := m.downloadClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if timedOut.Load() {
 			return 0, &downloadFailure{
@@ -564,11 +881,13 @@ func (m *Manager) downloadSingleChunk(
 
 func (m *Manager) downloadArtifactSingleStream(
 	ctx context.Context,
+	client *http.Client,
 	artifact *Artifact,
 	targetURL string,
 	partPath string,
 	userAgent string,
 	probe headProbeInfo,
+	allowSlowCutoff bool,
 ) *downloadFailure {
 	statePath := downloadStatePath(partPath)
 	expectedSHA := strings.ToLower(strings.TrimSpace(artifact.SHA256))
@@ -589,6 +908,28 @@ func (m *Manager) downloadArtifactSingleStream(
 
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	defer cancelReq()
+
+	var writtenAtomic atomic.Int64
+	writtenAtomic.Store(resumeOffset)
+	var baseOffsetAtomic atomic.Int64
+	baseOffsetAtomic.Store(resumeOffset)
+
+	var slowTriggered atomic.Bool
+	if allowSlowCutoff {
+		stopMonitor := m.startSlowProxyMonitor(
+			reqCtx,
+			cancelReq,
+			func() int64 {
+				netBytes := writtenAtomic.Load() - baseOffsetAtomic.Load()
+				if netBytes < 0 {
+					return 0
+				}
+				return netBytes
+			},
+			&slowTriggered,
+		)
+		defer stopMonitor()
+	}
 
 	idleTimeout := m.downloadIdleTimeout
 	var timedOut atomic.Bool
@@ -614,8 +955,15 @@ func (m *Manager) downloadArtifactSingleStream(
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeOffset))
 	}
 
-	resp, err := m.downloadClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
+		if slowTriggered.Load() {
+			return &downloadFailure{
+				message:   "Proxied update download throughput dropped below minimum threshold.",
+				canRetry:  true,
+				proxySlow: true,
+			}
+		}
 		if timedOut.Load() {
 			return &downloadFailure{
 				message:  fmt.Sprintf("Update download stalled for %s without receiving data.", idleTimeout),
@@ -637,7 +985,7 @@ func (m *Manager) downloadArtifactSingleStream(
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && resumeOffset > 0 {
 		_ = resp.Body.Close()
 		removeDownloadPartArtifacts(partPath)
-		return m.downloadArtifactSingleStream(ctx, artifact, targetURL, partPath, userAgent, probe)
+		return m.downloadArtifactSingleStream(ctx, client, artifact, targetURL, partPath, userAgent, probe, allowSlowCutoff)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -663,6 +1011,8 @@ func (m *Manager) downloadArtifactSingleStream(
 	}
 	if !resuming {
 		resumeOffset = 0
+		baseOffsetAtomic.Store(0)
+		writtenAtomic.Store(0)
 		if resp.ContentLength > 0 {
 			totalBytes = resp.ContentLength
 		}
@@ -696,11 +1046,13 @@ func (m *Manager) downloadArtifactSingleStream(
 	}
 	_ = saveDownloadResumeState(statePath, singleState)
 
-	tracker := newDownloadProgressTracker(totalBytes, m.now, m.updateDownloadPercent)
+	tracker := newDownloadProgressTracker(totalBytes, resumeOffset, m.now, m.updateDownloadProgress)
 	written := resumeOffset
 	if written > 0 {
 		tracker.report(written, true)
 	}
+	stopHeartbeat := tracker.startHeartbeat(reqCtx, writtenAtomic.Load)
+	defer stopHeartbeat()
 
 	buf := make([]byte, 32*1024)
 	for {
@@ -717,6 +1069,7 @@ func (m *Manager) downloadArtifactSingleStream(
 				}
 			}
 			written += int64(n)
+			writtenAtomic.Store(written)
 			tracker.report(written, false)
 		}
 		if readErr != nil {
@@ -725,6 +1078,13 @@ func (m *Manager) downloadArtifactSingleStream(
 			}
 			_ = partFile.Sync()
 			_ = partFile.Close()
+			if slowTriggered.Load() {
+				return &downloadFailure{
+					message:   "Proxied update download throughput dropped below minimum threshold.",
+					canRetry:  true,
+					proxySlow: true,
+				}
+			}
 			if timedOut.Load() {
 				return &downloadFailure{
 					message:  fmt.Sprintf("Update download stalled for %s without receiving data.", idleTimeout),

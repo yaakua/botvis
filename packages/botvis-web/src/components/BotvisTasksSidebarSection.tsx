@@ -40,6 +40,7 @@ import {
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { BotvisMoreActionsButton } from "~/components/sidebar/BotvisMoreActionsButton";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -1149,7 +1150,7 @@ export function BotvisTasksSidebarSection() {
           <div
             data-botvis-tasks-sidebar-actions=""
             className={cn(
-              "flex shrink-0 flex-wrap items-center gap-1.5 px-3 pb-1.5 [-webkit-app-region:no-drag]",
+              "flex shrink-0 flex-wrap items-center gap-1 px-3 pb-1.5 [-webkit-app-region:no-drag]",
               hasMacTrafficLights
                 ? "@[348px]/sidebar-header:flex-nowrap @[348px]/sidebar-header:px-0 @[348px]/sidebar-header:pb-0"
                 : "@[272px]/sidebar-header:flex-nowrap @[272px]/sidebar-header:px-0 @[272px]/sidebar-header:pb-0",
@@ -1226,6 +1227,8 @@ export function BotvisTasksSidebarSection() {
                 {t("Open full Schedules manager", "打开全部定时任务管理页")}
               </TooltipPopup>
             </Tooltip>
+
+            <BotvisMoreActionsButton placement="header" size="sm" />
           </div>
         </div>
 

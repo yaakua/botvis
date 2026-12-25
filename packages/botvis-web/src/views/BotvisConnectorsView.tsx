@@ -147,6 +147,25 @@ function localizedStatusReason(
           "登录 Botvis 官方账号后自动启用（该能力为官方专属服务，暂不支持自定义密钥）。",
         );
   }
+  if (item.id === "official:audio.sfx") {
+    const ag = item.codexAudioGen;
+    if (item.status === "disabled") {
+      return t(
+        `Manually disabled (${ag?.readyAccountCount ?? 0} eligible official Codex account(s) detected).`,
+        `已手动关闭（本机检测到 ${ag?.readyAccountCount ?? 0} 个可用官方 Codex 账号）。`,
+      );
+    }
+    if (ag && !ag.codexAvailable) {
+      return t(
+        "Codex CLI binary not found in PATH. Install Codex CLI and sign in with an official ChatGPT account.",
+        "未在系统 PATH 中检测到 codex CLI，请安装并登录官方 ChatGPT Codex 账号。",
+      );
+    }
+    return t(
+      "Requires at least 1 enabled official non-relay ChatGPT Codex account (setupMode=existing, no custom relay base_url, Logged in using ChatGPT) with the audiogen@openai-curated-remote plugin ready.",
+      "需本机至少有 1 个已启用的官方非中转 ChatGPT Codex 账号（非中转 base_url、非纯 API Key、已就绪 audiogen@openai-curated-remote 插件），满足后自动默认启用且 0 积分消耗。",
+    );
+  }
   if (item.status === "needs_config") {
     if (item.id === "official:feishu-sync") {
       return t(
@@ -334,6 +353,46 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
       await loadInventory({ silent: true });
     } catch (err) {
       setAddError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleCodexAudioGen = async (item: McpConnectorItem, enabled: boolean) => {
+    setBusyId(item.id);
+    setNotice(null);
+    try {
+      const updated = await api.updateCodexAudioGenSettings({ enabled });
+      setNotice({
+        kind: "ok",
+        text: enabled
+          ? updated.active
+            ? t(
+                `Enabled Codex AudioGen SFX (${updated.readyAccountCount} official Codex account(s) ready).`,
+                `已启用 Codex AudioGen 音效生成（当前 ${updated.readyAccountCount} 个官方 Codex 账号可用，0 积分）。`,
+              )
+            : t(
+                "Enabled Codex AudioGen SFX. Waiting for an eligible official non-relay ChatGPT Codex account.",
+                "已开启 Codex AudioGen 音效开关；当前未检测到符合条件的官方非中转 ChatGPT Codex 账号。",
+              )
+          : t("Disabled Codex AudioGen SFX connector.", "已关闭内置 Codex AudioGen 音效连接器。"),
+      });
+      await loadInventory({ silent: true });
+      setSelectedConnector((prev) =>
+        prev?.id === "official:audio.sfx"
+          ? {
+              ...prev,
+              codexAudioGen: updated,
+              status: !updated.enabled ? "disabled" : updated.active ? "ready" : "needs_config",
+              statusReason: updated.reason,
+            }
+          : prev,
+      );
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setBusyId(null);
     }
@@ -731,17 +790,21 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                     ? keyPolicy.reasonZh || keyPolicy.reasonEn || ""
                     : keyPolicy.reasonEn || keyPolicy.reasonZh || ""
                   : "";
-                const catalogEntry = item.capabilityCode
-                  ? capCatalog?.capabilities.find((c) => c.code === item.capabilityCode)
-                  : undefined;
-                const capSummary = item.capabilityCode
-                  ? resolveCapabilityDefaultDisplaySummary({
-                      capability: item.capabilityCode,
-                      slot: capConfig?.slots?.[item.capabilityCode],
-                      catalogItem: catalogEntry,
-                      locale,
-                    })
-                  : null;
+                const isCodexAudioGen = item.id === "official:audio.sfx";
+                const codexAudioGen = item.codexAudioGen ?? null;
+                const catalogEntry =
+                  item.capabilityCode && !isCodexAudioGen
+                    ? capCatalog?.capabilities.find((c) => c.code === item.capabilityCode)
+                    : undefined;
+                const capSummary =
+                  item.capabilityCode && !isCodexAudioGen
+                    ? resolveCapabilityDefaultDisplaySummary({
+                        capability: item.capabilityCode,
+                        slot: capConfig?.slots?.[item.capabilityCode],
+                        catalogItem: catalogEntry,
+                        locale,
+                      })
+                    : null;
                 const displayDefaultLabel =
                   capSummary?.compactBadgeText ??
                   (item.modelSummary
@@ -785,7 +848,36 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                         {desc ? (
                           <p className="line-clamp-1 text-[11px] text-muted-foreground">{desc}</p>
                         ) : null}
-                        {item.capabilityCode && displayDefaultLabel ? (
+                        {isCodexAudioGen ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              data-codex-audiogen-status-pill=""
+                              className={`inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                codexAudioGen?.active
+                                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  : "border-border/75 bg-muted/50 text-muted-foreground"
+                              }`}
+                            >
+                              <SparklesIcon className="size-3 shrink-0" />
+                              <span className="truncate">
+                                {codexAudioGen?.active
+                                  ? t(
+                                      `Auto-active · ${codexAudioGen.readyAccountCount} official Codex account(s) · 0 credits`,
+                                      `自动启用 · ${codexAudioGen.readyAccountCount} 个官方 Codex 账号可用 · 0 积分`,
+                                    )
+                                  : codexAudioGen && !codexAudioGen.enabled
+                                    ? t(
+                                        `Disabled manually (${codexAudioGen.readyAccountCount} account(s) detected)`,
+                                        `已手动关闭（本机 ${codexAudioGen.readyAccountCount} 个账号可用）`,
+                                      )
+                                    : t(
+                                        "Inactive · Needs >=1 official non-relay Codex account",
+                                        "未激活 · 需 ≥1 个官方非中转 Codex 账号",
+                                      )}
+                              </span>
+                            </span>
+                          </div>
+                        ) : item.capabilityCode && displayDefaultLabel ? (
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             <Tooltip>
                               <TooltipTrigger
@@ -862,12 +954,17 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                                             `可自定义密钥 · ${policyProtocolLabel}`,
                                           )
                                         : t("Custom Key / Env", "支持自定义密钥")
-                                      : item.capabilityCode
-                                        ? t("Official Exclusive · Fixed", "官方专属 · 不可自定义")
-                                        : item.providerKind === "official"
-                                          ? t("Built-in · No Key", "本地内置 · 无需密钥")
-                                          : policyProtocolLabel ||
-                                            t("Managed in Client Config", "由外部客户端配置管理")}
+                                      : isCodexAudioGen
+                                        ? t(
+                                            "Zero-Config · Local Official Codex",
+                                            "零配置 · 本机官方 Codex（0 积分）",
+                                          )
+                                        : item.capabilityCode
+                                          ? t("Official Exclusive · Fixed", "官方专属 · 不可自定义")
+                                          : item.providerKind === "official"
+                                            ? t("Built-in · No Key", "本地内置 · 无需密钥")
+                                            : policyProtocolLabel ||
+                                              t("Managed in Client Config", "由外部客户端配置管理")}
                                   </span>
                                 </div>
                               }
@@ -966,7 +1063,20 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                     {/* Actions */}
                     <TableCell className="py-3 pr-4 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
-                        {item.editable ? (
+                        {isCodexAudioGen ? (
+                          <Switch
+                            checked={codexAudioGen?.enabled !== false}
+                            disabled={busyId === item.id}
+                            data-codex-audiogen-toggle=""
+                            aria-label={t(
+                              "Toggle Codex AudioGen SFX",
+                              "开启或关闭内置 Codex AudioGen 音效生成",
+                            )}
+                            onCheckedChange={(checked) =>
+                              void handleToggleCodexAudioGen(item, checked)
+                            }
+                          />
+                        ) : item.editable ? (
                           <>
                             <Switch
                               checked={item.status !== "disabled"}
@@ -1125,6 +1235,101 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                     </code>
                   </div>
                 </div>
+
+                {selectedConnector.id === "official:audio.sfx" &&
+                selectedConnector.codexAudioGen ? (
+                  <div className="space-y-3 rounded-lg border border-border/75 bg-muted/20 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-foreground">
+                          {t(
+                            "Zero-Config Official Codex Account Pool",
+                            "本机官方非中转 Codex 账号池（零配置）",
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {selectedConnector.codexAudioGen.active
+                            ? t(
+                                `Automatically active with ${selectedConnector.codexAudioGen.readyAccountCount} eligible official ChatGPT Codex account(s). Automatic rate-limit failover enabled; 0 credit cost.`,
+                                `已自动激活：检测到 ${selectedConnector.codexAudioGen.readyAccountCount} 个合格的官方非中转 ChatGPT Codex 账号，支持限流自动切换，不消耗积分。`,
+                              )
+                            : selectedConnector.codexAudioGen.enabled
+                              ? t(
+                                  "Auto-activates as soon as at least 1 official non-relay ChatGPT Codex account with the audiogen plugin is detected.",
+                                  "检测到 ≥1 个已登录且含 audiogen 插件的官方非中转 ChatGPT Codex 账号后自动激活。",
+                                )
+                              : t(
+                                  "Currently switched off manually. Toggle back on to re-enable botvis_generate_sound.",
+                                  "当前已手动关闭，重新开启后所有 Bot 即可调用 botvis_generate_sound。",
+                                )}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={selectedConnector.codexAudioGen.enabled}
+                        disabled={busyId === selectedConnector.id}
+                        aria-label={t(
+                          "Toggle Codex AudioGen SFX",
+                          "开启或关闭内置 Codex AudioGen 音效生成",
+                        )}
+                        onCheckedChange={(checked) =>
+                          void handleToggleCodexAudioGen(selectedConnector, checked)
+                        }
+                      />
+                    </div>
+
+                    {selectedConnector.codexAudioGen.accounts.length > 0 ? (
+                      <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {t("Eligible Official Codex Accounts", "已识别可用官方 Codex 账号")} (
+                          {selectedConnector.codexAudioGen.accounts.length})
+                        </div>
+                        <div className="space-y-1.5">
+                          {selectedConnector.codexAudioGen.accounts.map((acc) => (
+                            <div
+                              key={acc.instanceId}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/65 bg-background px-2.5 py-1.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-medium text-foreground">
+                                  {acc.displayName}
+                                </span>
+                                <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                  {acc.instanceId}
+                                </code>
+                                <span className="text-[11px] text-muted-foreground">
+                                  {acc.homeLabel}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {acc.pluginVersions.length > 0 ? (
+                                  <Badge variant="outline" size="sm" className="font-mono">
+                                    audiogen {acc.pluginVersions[acc.pluginVersions.length - 1]}
+                                  </Badge>
+                                ) : null}
+                                {acc.cooldownUntil ? (
+                                  <Badge variant="warning" size="sm">
+                                    {t("Cooldown", "限流冷却中")}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="success" size="sm">
+                                    {t("Ready", "可用")}
+                                  </Badge>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="border-t border-border/60 pt-2 text-[11px] text-muted-foreground">
+                      {t(
+                        "Scope: 48kHz stereo SFX, ambience, and pure instrumental soundtracks only (with .dat continuation & optional MP3 export via ffmpeg). Existing TTS voiceover and voice cloning remain unaffected.",
+                        "适用范围：仅用于 48kHz 立体声音效、环境音与纯器乐配乐生成/续写（支持 .dat 续写与 ffmpeg 导出 MP3），不影响现有 AI 配音与声音克隆。",
+                      )}
+                    </div>
+                  </div>
+                ) : null}
 
                 {/* Upstream Third-Party Services & Custom Key Policy */}
                 {(selectedConnector.upstreamServices?.length ?? 0) > 0 ||
@@ -1360,7 +1565,8 @@ function BotvisConnectorsContent({ embedded }: { readonly embedded: boolean }) {
                     <KeyRoundIcon className="size-3.5" />
                     <span>{t("Configure Model & Key", "配置默认模型与密钥")}</span>
                   </Button>
-                ) : selectedConnector.capabilityCode ? (
+                ) : selectedConnector.id ===
+                  "official:audio.sfx" ? null : selectedConnector.capabilityCode ? (
                   <Button
                     size="sm"
                     variant="outline"

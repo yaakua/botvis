@@ -7,6 +7,7 @@ import {
   formatProviderSubscriptionExpiryBadge,
   formatProviderSubscriptionExpiryTitle,
   groupProviderAccountEntries,
+  isAntigravityFreeTierProvider,
   normalizeCodexHomePath,
   normalizeProviderSubscriptionExpiresAt,
   orderProviderUsageWindows,
@@ -172,6 +173,80 @@ describe("resolveProviderPlanBadge", () => {
         { subscriptionPlan: "Ultra" },
       ),
     ).toBe("Ultra");
+  });
+
+  it("detects Free or downgraded Antigravity accounts from weekly-only Gemini quota", () => {
+    const downgraded = makeProvider({
+      driver: antigravity,
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-25T00:00:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            label: "Gemini · Weekly",
+            kind: "weekly",
+            usedPercent: 0,
+            windowDurationMins: 7 * 24 * 60,
+          },
+        ],
+      },
+    });
+    expect(isAntigravityFreeTierProvider(downgraded)).toBe(true);
+    expect(resolveProviderPlanBadge(downgraded)).toBe("Free");
+    expect(resolveProviderPlanBadge(downgraded, { subscriptionPlan: "Pro" })).toBe("Free");
+
+    const paid = makeProvider({
+      driver: antigravity,
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-25T00:00:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            label: "Gemini · Weekly",
+            kind: "weekly",
+            usedPercent: 4,
+            windowDurationMins: 7 * 24 * 60,
+          },
+          {
+            id: "gemini-5h",
+            label: "Gemini · 5-hour",
+            kind: "session",
+            usedPercent: 14,
+            windowDurationMins: 5 * 60,
+          },
+          {
+            id: "3p-weekly",
+            label: "Claude & GPT (shared) · Weekly",
+            kind: "weekly",
+            usedPercent: 0,
+            windowDurationMins: 7 * 24 * 60,
+          },
+        ],
+      },
+    });
+    expect(isAntigravityFreeTierProvider(paid)).toBe(false);
+    expect(resolveProviderPlanBadge(paid)).toBeNull();
+    expect(resolveProviderPlanBadge(paid, { subscriptionPlan: "Pro" })).toBe("Pro");
+
+    const business = makeProvider({
+      driver: antigravity,
+      auth: { status: "authenticated", type: "oauth-business", label: "Google Workspace" },
+      usageLimits: downgraded.usageLimits,
+    });
+    expect(isAntigravityFreeTierProvider(business)).toBe(false);
+
+    const probeFailed = makeProvider({
+      driver: antigravity,
+      auth: { status: "authenticated", type: "oauth-personal", label: "Google account" },
+      usageLimits: {
+        checkedAt: "2026-12-25T00:00:00.000Z",
+        windows: [],
+        unavailable: { reason: "probeFailed", message: "Could not read limits." },
+      },
+    });
+    expect(isAntigravityFreeTierProvider(probeFailed)).toBe(false);
   });
 });
 

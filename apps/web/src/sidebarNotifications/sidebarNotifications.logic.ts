@@ -5,6 +5,7 @@ import type { useGT } from "gt-react";
 import { APP_BASE_NAME } from "../branding";
 import type { UpdateEverythingRun } from "../components/sidebar/updateEverything.logic";
 import {
+  composeDesktopUpdateDownloadDetail,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   type DesktopUpdateButtonAction,
@@ -236,10 +237,12 @@ export function describeAppUpdateCard(
     return {
       kind: "downloading",
       title: gt("Downloading {appName} {version}", { appName: APP_BASE_NAME, version }),
-      detail:
-        state.downloadPercent === null
-          ? gt("Starting the download")
-          : gt("{percent}% downloaded", { percent: Math.floor(state.downloadPercent) }),
+      detail: composeDesktopUpdateDownloadDetail(state, {
+        starting: gt("Starting the download"),
+        percentOnly: (percent) => gt("{percent}% downloaded", { percent }),
+        retrying: gt("Retrying download…"),
+        fallbackDirect: gt("Switching to direct connection…"),
+      }),
       action: null,
     };
   }

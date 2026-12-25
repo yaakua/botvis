@@ -24,11 +24,38 @@ export interface DataField {
   targetTableId?: string;
   targetSpaceId?: string;
 }
+export const DATA_VIEW_TYPES = ["grid", "kanban", "gallery"] as const;
+export type DataViewType = (typeof DATA_VIEW_TYPES)[number];
+export type DataSummaryOp = "none" | "count" | "filled" | "empty" | "sum" | "avg" | "min" | "max";
+export interface DataViewFilter {
+  fieldId: string;
+  op: "eq" | "contains" | "gt" | "lt";
+  value: unknown;
+}
+export interface DataViewSort {
+  fieldId: string;
+  direction: "asc" | "desc";
+}
+export interface DataViewConfig {
+  id: string;
+  name: string;
+  type: DataViewType;
+  filters?: DataViewFilter[];
+  sort?: DataViewSort;
+  groupBy?: string;
+  density?: "compact" | "medium" | "tall";
+  widths?: Record<string, number>;
+  order?: string[];
+  hidden?: string[];
+  coverFieldId?: string;
+  summaries?: Record<string, DataSummaryOp>;
+}
 export interface DataTable {
   id: string;
   name: string;
   fields: DataField[];
   system?: boolean;
+  views?: DataViewConfig[];
 }
 export interface DataSpace {
   id: string;
@@ -88,6 +115,7 @@ export type DataAction =
   | (typeof DATA_READ_ACTIONS)[number]
   | (typeof DATA_WRITE_ACTIONS)[number]
   | "import_rows"
+  | "save_views"
   | "preview_models"
   | "list_grants"
   | "set_grant"

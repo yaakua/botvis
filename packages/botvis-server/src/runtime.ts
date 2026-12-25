@@ -133,6 +133,8 @@ import {
 } from "./runtime-routing.ts";
 import { LocalAssetHubManager } from "./assetHubServer.ts";
 import { BusinessDatabaseService } from "./businessDatabase.ts";
+import { ChatGptDotService } from "./chatgptDotService.ts";
+import { CodexAudioGenService, type CodexAudioGenServiceDeps } from "./codexAudioGen.ts";
 import { ManagedSystemService } from "./managedSystems.ts";
 import { checkManagedSystemCommandGuard } from "./managedSystemGuard.ts";
 import { UiBundleManager } from "./uiBundleManager.ts";
@@ -174,6 +176,7 @@ export interface BotvisControlPlaneOptions {
   readonly gatewayWebUrl?: string | undefined;
   readonly gatewayUrl?: string | undefined;
   readonly gatewayFetch?: typeof fetch | undefined;
+  readonly codexAudioGenDeps?: CodexAudioGenServiceDeps | undefined;
   readonly managedSystemsPortPoolMin?: number | undefined;
   readonly managedSystemsPortPoolMax?: number | undefined;
 }
@@ -193,6 +196,8 @@ export class BotvisControlPlane {
   readonly feedback: BotvisFeedbackService;
   readonly uiBundles: UiBundleManager;
   readonly businessDb: BusinessDatabaseService;
+  readonly chatGptDot: ChatGptDotService;
+  readonly codexAudioGen: CodexAudioGenService;
   readonly managedSystems: ManagedSystemService;
   readonly contextAssembler: BotContextAssembler;
   readonly artifacts: ArtifactStore;
@@ -291,6 +296,20 @@ export class BotvisControlPlane {
       backupsDir: this.dataDirLayout.businessDbBackupsDir,
       autoBackupEnabled: !process.env.VITEST,
       now: options.now,
+    });
+    this.chatGptDot = new ChatGptDotService({
+      dataDir: this.dataDirLayout.dataDir,
+      store: this.store,
+      now: options.now,
+      disableBackgroundPolling: Boolean(process.env.VITEST),
+      onEvent: (aggregateId, eventType, payload) => {
+        const aggregateType = eventType.startsWith("bot.") ? "bot" : "chatgpt_dot";
+        this.publishDomainEvent(aggregateType, aggregateId, eventType, payload);
+      },
+    });
+    this.codexAudioGen = new CodexAudioGenService(this, {
+      now: options.now,
+      ...options.codexAudioGenDeps,
     });
     this.managedSystems = new ManagedSystemService({
       store: this.store,
@@ -2469,6 +2488,7 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.chatGptDot.dispose();
     this.managedSystems.dispose();
     this.businessDb.stopAutoBackupScheduler();
     this.uiBundles.dispose();

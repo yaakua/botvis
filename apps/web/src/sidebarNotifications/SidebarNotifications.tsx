@@ -195,11 +195,21 @@ function useBackgroundNotices() {
 export const SidebarNotifications = memo(function SidebarNotifications(
   props: {
     readonly triggerKind?: "bell" | "more" | "more-actions";
+    readonly placement?: "footer" | "header";
+    readonly headerButtonSize?: "sm" | "md";
+    readonly iconOnly?: boolean;
+    readonly onBackdrop?: boolean;
     readonly moreMenuHeader?: (close: () => void) => ReactNode;
+    readonly extraDialogs?: ReactNode;
   } = {},
 ) {
   const triggerKind = props.triggerKind ?? "bell";
+  const placement = props.placement ?? "footer";
+  const headerButtonSize = props.headerButtonSize ?? "sm";
+  const iconOnly = props.iconOnly ?? false;
+  const onBackdrop = props.onBackdrop ?? false;
   const moreMenuHeader = props.moreMenuHeader;
+  const extraDialogs = props.extraDialogs;
   const gt = useGT();
   const compact = useSidebarCompact();
   const updates = useSidebarUpdates();
@@ -244,12 +254,15 @@ export const SidebarNotifications = memo(function SidebarNotifications(
     },
     gt,
   );
-  const tooltipSide = useSidebarFooterTooltipSide();
+  const footerTooltipSide = useSidebarFooterTooltipSide();
+  const isHeaderPlacement = placement === "header";
+  const tooltipSide = isHeaderPlacement ? "bottom" : footerTooltipSide;
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
+  const showNotifications = !moreMenuHeader;
   const feedbackBadgeCount = moreMenuHeader ? unreadFeedbackCount : 0;
   const formattedFeedbackBadge = feedbackBadgeCount > 99 ? "99+" : String(feedbackBadgeCount);
   const isMoreActions = triggerKind === "more-actions";
-  const showLabeledMoreActions = isMoreActions && !compact;
+  const showLabeledMoreActions = isMoreActions && !compact && !iconOnly && !isHeaderPlacement;
   const triggerIcon = isMoreActions
     ? LayoutGridIcon
     : triggerKind === "more"
@@ -263,109 +276,176 @@ export const SidebarNotifications = memo(function SidebarNotifications(
   const triggerLabel =
     feedbackBadgeCount > 0 ? `${baseTriggerLabel} (${feedbackBadgeCount})` : baseTriggerLabel;
 
-  return (
+  const popoverNode = (
     <>
-      <SidebarMenuItem className={showLabeledMoreActions ? "min-w-0 flex-1" : "shrink-0"}>
-        <Popover
-          open={open}
-          onOpenChange={(next) => {
-            setOpen(next);
-            if (next) userSurvey?.shown();
-          }}
-          // Closing keeps the draft, and the bell opens on the notifications again.
-          onOpenChangeComplete={(next) => {
-            if (!next) showList();
-          }}
-        >
-          {showLabeledMoreActions ? (
-            <PopoverTrigger
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (next && showNotifications) userSurvey?.shown();
+        }}
+        // Closing keeps the draft, and the bell opens on the notifications again.
+        onOpenChangeComplete={(next) => {
+          if (!next) showList();
+        }}
+      >
+        {isHeaderPlacement ? (
+          <Tooltip>
+            <TooltipTrigger
               render={
-                <SidebarMenuButton
-                  aria-label={triggerLabel}
-                  data-sidebar-more-actions=""
-                  data-track="sidebar.more"
-                  variant="outline"
-                  className="relative justify-between overflow-visible"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <BadgedIcon
-                      icon={triggerIcon}
-                      dotClassName={feedbackBadgeCount > 0 ? null : dot ? DOT_CLASS[dot] : null}
-                      className="size-3.5 shrink-0 text-sidebar-muted-foreground"
-                    />
-                    <span className="truncate">
-                      <T>More actions</T>
-                    </span>
-                  </span>
-                  <ChevronUpIcon
-                    aria-hidden
-                    className={cn(
-                      "size-3.5 shrink-0 text-sidebar-muted-foreground/80 transition-transform",
-                      open && "rotate-180",
-                    )}
-                  />
-                  {feedbackBadgeCount > 0 ? (
-                    <span
-                      data-testid="sidebar-more-actions-feedback-badge"
-                      className="pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success px-1 font-mono text-3xs leading-none font-semibold tabular-nums text-white shadow-xs ring-2 ring-sidebar"
+                <PopoverTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={triggerLabel}
+                      data-testid="sidebar-more-actions-button"
+                      data-sidebar-more-actions=""
+                      data-track="sidebar.more"
+                      className={cn(
+                        "relative inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full border transition-[background-color,border-color,color,transform] duration-150 outline-none [-webkit-app-region:no-drag] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95",
+                        headerButtonSize === "md" ? "size-8" : "size-7",
+                        open
+                          ? onBackdrop
+                            ? "border-white/35 bg-white/20 text-white"
+                            : "border-sidebar-border bg-background text-sidebar-foreground shadow-2xs"
+                          : onBackdrop
+                            ? "border-transparent text-white/75 hover:border-white/20 hover:bg-white/10 hover:text-white"
+                            : "border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                      )}
                     >
-                      {formattedFeedbackBadge}
-                    </span>
-                  ) : null}
-                  {updates.signal.kind === "downloading" ? (
-                    <DownloadRing percent={updates.signal.percent} />
-                  ) : updates.run !== null && !updateRunFailed(updates.run) ? (
-                    <DownloadRing percent={null} />
-                  ) : null}
-                </SidebarMenuButton>
+                      <BadgedIcon
+                        icon={triggerIcon}
+                        dotClassName={
+                          showNotifications && feedbackBadgeCount === 0 && dot
+                            ? DOT_CLASS[dot]
+                            : null
+                        }
+                        className={headerButtonSize === "md" ? "size-4" : "size-3.5"}
+                      />
+                      {feedbackBadgeCount > 0 ? (
+                        <span
+                          data-testid="sidebar-more-actions-feedback-badge"
+                          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
+                        >
+                          {formattedFeedbackBadge}
+                        </span>
+                      ) : null}
+                      {showNotifications && updates.signal.kind === "downloading" ? (
+                        <DownloadRing percent={updates.signal.percent} />
+                      ) : showNotifications &&
+                        updates.run !== null &&
+                        !updateRunFailed(updates.run) ? (
+                        <DownloadRing percent={null} />
+                      ) : null}
+                    </button>
+                  }
+                />
               }
             />
-          ) : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <PopoverTrigger
-                    render={
-                      <SidebarMenuButton
-                        aria-label={triggerLabel}
-                        className="relative overflow-visible"
-                        data-track={
-                          triggerKind === "more" || isMoreActions
-                            ? "sidebar.more"
-                            : "sidebar.notifications"
-                        }
-                        size="icon"
-                      >
-                        <BadgedIcon
-                          icon={triggerIcon}
-                          dotClassName={feedbackBadgeCount > 0 ? null : dot ? DOT_CLASS[dot] : null}
-                        />
-                        {feedbackBadgeCount > 0 ? (
-                          <span
-                            data-testid="sidebar-more-actions-feedback-badge"
-                            className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
-                          >
-                            {formattedFeedbackBadge}
-                          </span>
-                        ) : null}
-                        {updates.signal.kind === "downloading" ? (
-                          <DownloadRing percent={updates.signal.percent} />
-                        ) : updates.run !== null && !updateRunFailed(updates.run) ? (
-                          <DownloadRing percent={null} />
-                        ) : null}
-                      </SidebarMenuButton>
+            <TooltipPopup side="bottom">{triggerLabel}</TooltipPopup>
+          </Tooltip>
+        ) : showLabeledMoreActions ? (
+          <PopoverTrigger
+            render={
+              <SidebarMenuButton
+                aria-label={triggerLabel}
+                data-sidebar-more-actions=""
+                data-track="sidebar.more"
+                size="sm"
+                className="relative justify-between overflow-visible"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <BadgedIcon
+                    icon={triggerIcon}
+                    dotClassName={
+                      showNotifications && feedbackBadgeCount === 0 && dot ? DOT_CLASS[dot] : null
                     }
+                    className="size-3.5 shrink-0 text-sidebar-muted-foreground/80"
                   />
-                }
-              />
-              <TooltipPopup side={tooltipSide}>{triggerLabel}</TooltipPopup>
-            </Tooltip>
-          )}
-          <PopoverPopup
-            side={tooltipSide}
-            align={tooltipSide === "top" ? "start" : "end"}
-            padding="compact"
-            className="w-85 max-w-[calc(100vw-1rem)]"
+                  <span className="truncate">
+                    <T>More actions</T>
+                  </span>
+                </span>
+                <ChevronUpIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3 shrink-0 text-sidebar-muted-foreground/60 transition-transform",
+                    open && "rotate-180",
+                  )}
+                />
+                {feedbackBadgeCount > 0 ? (
+                  <span
+                    data-testid="sidebar-more-actions-feedback-badge"
+                    className="pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success px-1 font-mono text-3xs leading-none font-semibold tabular-nums text-white shadow-xs ring-2 ring-sidebar"
+                  >
+                    {formattedFeedbackBadge}
+                  </span>
+                ) : null}
+                {showNotifications && updates.signal.kind === "downloading" ? (
+                  <DownloadRing percent={updates.signal.percent} />
+                ) : showNotifications && updates.run !== null && !updateRunFailed(updates.run) ? (
+                  <DownloadRing percent={null} />
+                ) : null}
+              </SidebarMenuButton>
+            }
+          />
+        ) : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PopoverTrigger
+                  render={
+                    <SidebarMenuButton
+                      aria-label={triggerLabel}
+                      className="relative overflow-visible"
+                      data-sidebar-more-actions={isMoreActions ? "" : undefined}
+                      data-track={
+                        triggerKind === "more" || isMoreActions
+                          ? "sidebar.more"
+                          : "sidebar.notifications"
+                      }
+                      size="icon"
+                    >
+                      <BadgedIcon
+                        icon={triggerIcon}
+                        dotClassName={
+                          showNotifications && feedbackBadgeCount === 0 && dot
+                            ? DOT_CLASS[dot]
+                            : null
+                        }
+                      />
+                      {feedbackBadgeCount > 0 ? (
+                        <span
+                          data-testid="sidebar-more-actions-feedback-badge"
+                          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
+                        >
+                          {formattedFeedbackBadge}
+                        </span>
+                      ) : null}
+                      {showNotifications && updates.signal.kind === "downloading" ? (
+                        <DownloadRing percent={updates.signal.percent} />
+                      ) : showNotifications &&
+                        updates.run !== null &&
+                        !updateRunFailed(updates.run) ? (
+                        <DownloadRing percent={null} />
+                      ) : null}
+                    </SidebarMenuButton>
+                  }
+                />
+              }
+            />
+            <TooltipPopup side={tooltipSide}>{triggerLabel}</TooltipPopup>
+          </Tooltip>
+        )}
+        <PopoverPopup
+          side={tooltipSide}
+          align={isHeaderPlacement ? "end" : tooltipSide === "top" ? "start" : "end"}
+          padding="compact"
+          className="w-85 max-w-[calc(100vw-1rem)]"
+        >
+          <div
+            className={isHeaderPlacement ? "overflow-y-auto" : undefined}
+            style={isHeaderPlacement ? { maxHeight: "calc(100dvh - 4.5rem)" } : undefined}
           >
             <SurveyAutoHeight>
               {view === "feedback" ? (
@@ -383,72 +463,80 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                     />
                   )}
                 </WithConnectAccountEmail>
+              ) : moreMenuHeader ? (
+                moreMenuHeader(() => setOpen(false))
               ) : (
-                <>
-                  {moreMenuHeader ? moreMenuHeader(() => setOpen(false)) : null}
-                  <NotificationsPanel
-                    updates={updates}
-                    notices={notices}
-                    dismiss={dismiss}
-                    instructionUpdates={instructionUpdates > 0}
-                    surveyCard={
-                      userSurvey ? (
-                        <UserSurveyCard
-                          key={userSurvey.survey.id}
-                          survey={userSurvey.survey}
-                          draft={surveyForm.draft}
-                          onStart={(draft) => {
-                            surveyForm.start(draft);
-                            setOpen(false);
-                            setSurveyOpen(true);
-                          }}
-                          onDismiss={() => {
-                            if (surveyForm.leftOn) userSurvey.dismiss(surveyForm.leftOn);
-                          }}
-                        />
-                      ) : null
-                    }
-                    onClose={() => setOpen(false)}
-                    onSendFeedback={
-                      !moreMenuHeader && feedbackSource.available ? () => setView("feedback") : null
-                    }
-                  />
-                </>
+                <NotificationsPanel
+                  updates={updates}
+                  notices={notices}
+                  dismiss={dismiss}
+                  instructionUpdates={instructionUpdates > 0}
+                  surveyCard={
+                    userSurvey ? (
+                      <UserSurveyCard
+                        key={userSurvey.survey.id}
+                        survey={userSurvey.survey}
+                        draft={surveyForm.draft}
+                        onStart={(draft) => {
+                          surveyForm.start(draft);
+                          setOpen(false);
+                          setSurveyOpen(true);
+                        }}
+                        onDismiss={() => {
+                          if (surveyForm.leftOn) userSurvey.dismiss(surveyForm.leftOn);
+                        }}
+                      />
+                    ) : null
+                  }
+                  onClose={() => setOpen(false)}
+                  onSendFeedback={feedbackSource.available ? () => setView("feedback") : null}
+                />
               )}
             </SurveyAutoHeight>
-          </PopoverPopup>
-        </Popover>
-        <UpdateEverythingDialog
-          open={updates.confirmingEverything}
-          onOpenChange={updates.setConfirmingEverything}
-          version={updates.everything.version}
-          providerCount={updates.everything.providerCount}
-          rows={updates.everything.rows}
-          restarts={updates.everything.restarts}
-          onConfirm={updates.runEverything}
+          </div>
+        </PopoverPopup>
+      </Popover>
+      <UpdateEverythingDialog
+        open={updates.confirmingEverything}
+        onOpenChange={updates.setConfirmingEverything}
+        version={updates.everything.version}
+        providerCount={updates.everything.providerCount}
+        rows={updates.everything.rows}
+        restarts={updates.everything.restarts}
+        onConfirm={updates.runEverything}
+      />
+      {userSurvey ? (
+        <UserSurveyDialog
+          key={userSurvey.survey.id}
+          survey={userSurvey.survey}
+          draft={surveyForm.draft}
+          status={surveyForm.status}
+          step={surveyForm.step}
+          back={surveyForm.back}
+          onDraftChange={surveyForm.setDraft}
+          onStepChange={surveyForm.goTo}
+          onSubmit={surveyForm.submit}
+          open={surveyOpen}
+          onOpenChange={setSurveyOpen}
+          onBackToCard={() => {
+            setSurveyOpen(false);
+            setOpen(true);
+          }}
+          onSent={userSurvey.finish}
         />
-        {userSurvey ? (
-          <UserSurveyDialog
-            key={userSurvey.survey.id}
-            survey={userSurvey.survey}
-            draft={surveyForm.draft}
-            status={surveyForm.status}
-            step={surveyForm.step}
-            back={surveyForm.back}
-            onDraftChange={surveyForm.setDraft}
-            onStepChange={surveyForm.goTo}
-            onSubmit={surveyForm.submit}
-            open={surveyOpen}
-            onOpenChange={setSurveyOpen}
-            onBackToCard={() => {
-              setSurveyOpen(false);
-              setOpen(true);
-            }}
-            onSent={userSurvey.finish}
-          />
-        ) : null}
-      </SidebarMenuItem>
+      ) : null}
+      {extraDialogs}
     </>
+  );
+
+  if (isHeaderPlacement) {
+    return popoverNode;
+  }
+
+  return (
+    <SidebarMenuItem className={showLabeledMoreActions ? "min-w-0 flex-1" : "shrink-0"}>
+      {popoverNode}
+    </SidebarMenuItem>
   );
 });
 

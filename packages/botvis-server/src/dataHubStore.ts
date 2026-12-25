@@ -3,6 +3,14 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import {
+  DATA_VIEW_TYPES,
+  type DataSummaryOp,
+  type DataViewConfig,
+  type DataViewFilter,
+  type DataViewSort,
+  type DataViewType,
+} from "@botvis/contracts";
 import { ConflictError, NotFoundError } from "./errors.ts";
 import { decodeRow, query } from "./dataHubStoreQuery.ts";
 import {
@@ -24,6 +32,78 @@ import {
 type Input = Record<string, unknown>;
 type Schema = "main" | "space";
 
+const SUMMARY_OPS = new Set<DataSummaryOp>([
+  "none",
+  "count",
+  "filled",
+  "empty",
+  "sum",
+  "avg",
+  "min",
+  "max",
+]);
+
+function normalizeViews(input: unknown): DataViewConfig[] {
+  check(Array.isArray(input) && input.length <= 32, "Expected up to 32 views");
+  const ids = new Set<string>();
+  return input.map((item) => {
+    const raw = object(item);
+    const id = identifier(raw.id);
+    check(!ids.has(id), "Duplicate view id");
+    ids.add(id);
+    const name = label(raw.name);
+    const type = DATA_VIEW_TYPES.find((t) => t === raw.type) as DataViewType | undefined;
+    check(type, "Invalid view type");
+    const view: DataViewConfig = { id, name, type };
+    if (Array.isArray(raw.filters)) {
+      check(raw.filters.length <= 64, "Too many view filters");
+      view.filters = raw.filters.map((entry) => {
+        const f = object(entry);
+        const op = f.op;
+        check(op === "eq" || op === "contains" || op === "gt" || op === "lt", "Invalid filter op");
+        return { fieldId: identifier(f.fieldId), op, value: f.value } satisfies DataViewFilter;
+      });
+    }
+    if (raw.sort !== undefined && raw.sort !== null) {
+      const s = object(raw.sort);
+      check(s.direction === "asc" || s.direction === "desc", "Invalid sort direction");
+      view.sort = { fieldId: identifier(s.fieldId), direction: s.direction } satisfies DataViewSort;
+    }
+    if (typeof raw.groupBy === "string" && raw.groupBy) view.groupBy = identifier(raw.groupBy);
+    if (raw.density === "compact" || raw.density === "medium" || raw.density === "tall") {
+      view.density = raw.density;
+    }
+    if (raw.widths && typeof raw.widths === "object" && !Array.isArray(raw.widths)) {
+      const widths: Record<string, number> = {};
+      for (const [k, v] of Object.entries(raw.widths as Record<string, unknown>)) {
+        if (typeof v === "number" && Number.isFinite(v) && v >= 60 && v <= 1200) {
+          widths[identifier(k)] = Math.round(v);
+        }
+      }
+      if (Object.keys(widths).length) view.widths = widths;
+    }
+    if (Array.isArray(raw.order)) {
+      view.order = raw.order.filter((v): v is string => typeof v === "string").map(identifier);
+    }
+    if (Array.isArray(raw.hidden)) {
+      view.hidden = raw.hidden.filter((v): v is string => typeof v === "string").map(identifier);
+    }
+    if (typeof raw.coverFieldId === "string" && raw.coverFieldId) {
+      view.coverFieldId = identifier(raw.coverFieldId);
+    }
+    if (raw.summaries && typeof raw.summaries === "object" && !Array.isArray(raw.summaries)) {
+      const summaries: Record<string, DataSummaryOp> = {};
+      for (const [k, v] of Object.entries(raw.summaries as Record<string, unknown>)) {
+        if (typeof v === "string" && SUMMARY_OPS.has(v as DataSummaryOp)) {
+          summaries[identifier(k)] = v as DataSummaryOp;
+        }
+      }
+      if (Object.keys(summaries).length) view.summaries = summaries;
+    }
+    return view;
+  });
+}
+
 function initialize(db: NodeSqlite.DatabaseSync, schema: Schema) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${schema}.dh_tables (
@@ -35,6 +115,10 @@ function initialize(db: NodeSqlite.DatabaseSync, schema: Schema) {
       PRIMARY KEY(table_id,id)
     );
     CREATE INDEX IF NOT EXISTS ${schema}.dh_rows_created ON dh_rows(table_id,created_at DESC,id);
+    CREATE TABLE IF NOT EXISTS ${schema}.dh_views (
+      table_id TEXT PRIMARY KEY REFERENCES dh_tables(id) ON DELETE CASCADE,
+      views TEXT NOT NULL
+    );
   `);
 }
 
@@ -57,14 +141,35 @@ function tableId(space: string, value: unknown) {
 }
 
 function readTables(db: NodeSqlite.DatabaseSync, schema: Schema, space: string): DataTable[] {
+  const viewRows = db
+    .prepare(`SELECT name FROM ${schema}.sqlite_master WHERE type='table' AND name='dh_views'`)
+    .get()
+    ? db.prepare(`SELECT table_id, views FROM ${schema}.dh_views`).all()
+    : [];
+  const viewsByTable = new Map<string, DataViewConfig[]>();
+  for (const row of viewRows) {
+    try {
+      const parsed = JSON.parse(String(row.views));
+      if (Array.isArray(parsed) && parsed.length) {
+        viewsByTable.set(String(row.table_id), parsed as DataViewConfig[]);
+      }
+    } catch {
+      // Ignore corrupt view JSON; UI falls back to default view.
+    }
+  }
   const tables = db
     .prepare(`SELECT * FROM ${schema}.dh_tables ORDER BY rowid`)
     .all()
-    .map((row) => ({
-      id: String(row.id),
-      name: String(row.name),
-      fields: JSON.parse(String(row.fields)),
-    }));
+    .map((row) => {
+      const id = String(row.id);
+      const views = viewsByTable.get(id);
+      return {
+        id,
+        name: String(row.name),
+        fields: JSON.parse(String(row.fields)),
+        ...(views ? { views } : {}),
+      };
+    });
   if (space !== "hub") return tables;
   return [...systems.map((s) => structuredClone(s.table)), ...tables];
 }
@@ -274,6 +379,24 @@ export class DataHubStore {
     if (!table) throw new NotFoundError("Table not found");
     if (action === "query") return query(db, schema, table, input);
     writable(table);
+    if (action === "save_views") {
+      const views = normalizeViews(input.views);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ${schema}.dh_views (
+          table_id TEXT PRIMARY KEY REFERENCES dh_tables(id) ON DELETE CASCADE,
+          views TEXT NOT NULL
+        );
+      `);
+      if (views.length) {
+        db.prepare(`INSERT OR REPLACE INTO ${schema}.dh_views(table_id,views) VALUES(?,?)`).run(
+          table.id,
+          JSON.stringify(views),
+        );
+      } else {
+        db.prepare(`DELETE FROM ${schema}.dh_views WHERE table_id=?`).run(table.id);
+      }
+      return { views };
+    }
     if (action === "import_rows") {
       confirmation(input);
       check(
@@ -493,6 +616,12 @@ export class DataHubStore {
     );
     db.prepare("DELETE FROM dh_links WHERE source_space=?").run(space);
     db.exec(`DELETE FROM ${schema}.dh_tables`);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS ${schema}.dh_views (
+        table_id TEXT PRIMARY KEY REFERENCES dh_tables(id) ON DELETE CASCADE,
+        views TEXT NOT NULL
+      );
+    `);
     const tables = snapshot.tables.map((item: unknown) => {
       const raw = object(item);
       check(!raw.system && Array.isArray(raw.rows), "Invalid table backup");
@@ -506,6 +635,15 @@ export class DataHubStore {
         table.name,
         JSON.stringify(table.fields),
       );
+      if (raw.views !== undefined) {
+        const restoredViews = normalizeViews(raw.views);
+        if (restoredViews.length) {
+          db.prepare(`INSERT OR REPLACE INTO ${schema}.dh_views(table_id,views) VALUES(?,?)`).run(
+            table.id,
+            JSON.stringify(restoredViews),
+          );
+        }
+      }
       for (const data of raw.rows) {
         const { id, values, createdAt, updatedAt } = object(data);
         check(validDateTime(createdAt) && validDateTime(updatedAt), "Invalid row timestamp");

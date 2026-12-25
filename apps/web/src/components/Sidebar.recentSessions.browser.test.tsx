@@ -10,7 +10,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { __setClientSettingsForTests, persistClientSettingsPatch } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
@@ -125,67 +125,110 @@ it("keeps the recent session list open while switching between project threads i
       clientY: startRect.top + 900,
     }),
   );
-  await expect.poll(() => Number.parseFloat(listEl!.style.height)).toBeGreaterThan(150);
+  await expect.poll(() => Number.parseFloat(listEl!.style.maxHeight)).toBeGreaterThan(150);
+  // Even with a tall custom maxHeight, the list shrinks to fit its actual rows with no trailing blank gap.
+  expect(listEl!.style.height).toBe("");
+  expect(listEl!.getBoundingClientRect().height).toBeLessThan(150);
   const botScrollViewport = document.querySelector<HTMLElement>(
     "[data-botvis-sidebar-bots] [data-slot='scroll-area-viewport']",
   );
   expect(botScrollViewport).not.toBeNull();
   expect(botScrollViewport!.getBoundingClientRect().height).toBeGreaterThanOrEqual(135);
 
-  // Double-clicking the divider resets back to auto height.
+  // Double-clicking the divider resets back to the default maxHeight cap.
   await userEvent.dblClick(divider);
-  await expect.poll(() => listEl!.style.height).toBe("");
+  await expect.poll(() => listEl!.style.maxHeight).toContain("18rem");
 
-  // "View session history" lives at the bottom inside the scrollable list, hidden below the fold until scrolled.
+  // "View session history" is tucked into the header as a hover-reveal icon instead of taking a bottom row in the list.
   const viewHistory = screen.getByRole("button", { name: "View session history" });
   const viewHistoryEl = viewHistory.element() as HTMLElement;
-  expect(listEl!.contains(viewHistoryEl)).toBe(true);
-  const resetRect = dividerEl.getBoundingClientRect();
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointerdown", {
-      bubbles: true,
-      button: 0,
-      pointerId: 2,
-      clientY: resetRect.top,
-    }),
-  );
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointermove", {
-      bubbles: true,
-      pointerId: 2,
-      clientY: resetRect.top - 300,
-    }),
-  );
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointerup", {
-      bubbles: true,
-      pointerId: 2,
-      clientY: resetRect.top - 300,
-    }),
-  );
-  await expect.poll(() => Number.parseFloat(listEl!.style.height)).toBe(64);
-  expect(viewHistoryEl.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-    listEl!.getBoundingClientRect().bottom - 1,
-  );
-  listEl!.scrollTop = listEl!.scrollHeight;
-  expect(viewHistoryEl.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    listEl!.getBoundingClientRect().bottom + 1,
-  );
-  await userEvent.dblClick(divider);
-  await expect.poll(() => listEl!.style.height).toBe("");
+  expect(listEl!.contains(viewHistoryEl)).toBe(false);
+  await userEvent.unhover(divider);
+  await expect.poll(() => Number.parseFloat(getComputedStyle(viewHistoryEl).opacity)).toBe(0);
 
+  await userEvent.hover(sessions);
+  await expect.poll(() => Number.parseFloat(getComputedStyle(viewHistoryEl).opacity)).toBe(1);
   await userEvent.click(viewHistory);
   const history = page.getByRole("dialog", { name: "Recent Sessions" });
   await expect.element(history).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(history).not.toBeInTheDocument();
+
   await userEvent.click(screen.getByTestId("sidebar-view-mode-projects"));
   await expect.element(sessions).not.toBeInTheDocument();
   await userEvent.click(screen.getByTestId("sidebar-view-mode-bots"));
   await expect.element(sessions).toHaveAttribute("aria-expanded", "true");
   await userEvent.click(sessions);
   await expect.element(sessions).toHaveAttribute("aria-expanded", "false");
+
+  // Still reachable from the collapsed header on hover.
+  await userEvent.hover(sessions);
   await expect
-    .element(screen.getByRole("button", { name: "View session history" }))
+    .poll(() => Number.parseFloat(getComputedStyle(viewHistory.element() as HTMLElement).opacity))
+    .toBe(1);
+  await userEvent.click(viewHistory);
+  await expect.element(page.getByRole("dialog", { name: "Recent Sessions" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("dialog", { name: "Recent Sessions" }))
     .not.toBeInTheDocument();
+});
+
+it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, host switcher, and bottom view tabs", async () => {
+  const first = threadWithQuestion("alpha", "Confirm alpha?");
+  using _environment = installFakeEnvironment([first], { acceptCommands: true });
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    sidebarBotLayout: "list",
+    sidebarRecentSessionsEnabled: false,
+    sidebarHostSwitcherEnabled: false,
+    sidebarViewSwitcherEnabled: false,
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  // Recent Sessions, host switcher, and bottom view tabs are hidden; pinned Bots stay in list with pin icon.
+  await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).not.toBeNull();
+  expect(
+    document.querySelector("[data-botvis-sidebar-bots]")?.getAttribute("data-botvis-bot-layout"),
+  ).toBe("list");
+  expect(document.querySelector("[data-botvis-all-sessions-trigger]")).toBeNull();
+  expect(document.querySelector("[data-botvis-pinned-grid]")).toBeNull();
+  expect(document.querySelector("[data-sidebar-view-switcher]")).toBeNull();
+  expect(document.querySelector("[data-sidebar-host-switcher]")).toBeNull();
+
+  // More actions remains visible and surfaces the hidden view tabs, Recent sessions, and Environments.
+  const moreActions = screen.getByRole("button", { name: /More actions/ });
+  await expect.element(moreActions).toBeVisible();
+  await userEvent.click(moreActions);
+  await expect.element(page.getByTestId("sidebar-more-view-mode-bots")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-more-recent-sessions")).toBeVisible();
+  await expect.element(page.getByTestId("sidebar-more-environments")).toBeVisible();
+
+  // Switching via More actions to Projects works seamlessly.
+  await userEvent.click(page.getByTestId("sidebar-more-view-mode-projects"));
+  await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).toBeNull();
+
+  // Switch back to Bots and switch layout to cards.
+  await userEvent.click(moreActions);
+  await userEvent.click(page.getByTestId("sidebar-more-view-mode-bots"));
+  await persistClientSettingsPatch({ sidebarBotLayout: "cards" }, async () => undefined);
+  await expect
+    .poll(() =>
+      document.querySelector("[data-botvis-sidebar-bots]")?.getAttribute("data-botvis-bot-layout"),
+    )
+    .toBe("cards");
 });

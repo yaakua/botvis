@@ -265,12 +265,22 @@ describe("buildAllBotSessionsModel", () => {
       processingItems: [initial[4]!],
       recentReadItems: [...model.recentReadItems, opened],
     };
-    // Current read row stays in place after clicking so the list doesn't jump.
+    // While hovering inside the list, keep rows in place after clicking so the list doesn't jump under the cursor.
     const whileViewing = resolveRecentSessionRows(
       refreshed,
       initial.map((row) => row.id),
+      { holdNonCurrentRead: true },
     );
     expect(whileViewing).toEqual([initial[0], opened, initial[2], initial[4], incoming]);
+
+    // When the pointer is outside, all unread/attention sessions stay strictly ahead of processing
+    // and any currently viewed read row.
+    const whileViewingOutside = resolveRecentSessionRows(
+      refreshed,
+      initial.map((row) => row.id),
+      { holdNonCurrentRead: false },
+    );
+    expect(whileViewingOutside).toEqual([incoming, initial[2], initial[0], initial[4], opened]);
 
     // After switching away from `opened`, it stays only while the pointer is still inside the list.
     const leftOpened = { ...opened, isCurrent: false };
@@ -285,15 +295,16 @@ describe("buildAllBotSessionsModel", () => {
     );
     expect(whileHovering).toEqual([initial[0], leftOpened, initial[2], initial[4], incoming]);
 
-    // Once the pointer leaves (or switched from outside), the non-current read row auto-hides.
+    // Once the pointer leaves (or switched from outside), the non-current read row auto-hides
+    // and unread/attention sessions snap back to the top ahead of processing rows.
     const afterPointerLeave = resolveRecentSessionRows(
       afterSwitch,
       whileHovering.map((row) => row.id),
       { holdNonCurrentRead: false },
     );
-    expect(afterPointerLeave).toEqual([initial[0], initial[2], initial[4], incoming]);
+    expect(afterPointerLeave).toEqual([incoming, initial[2], initial[0], initial[4]]);
 
-    // If that hidden session changes status again (e.g. new reply arrives), it automatically reappears.
+    // If that hidden session or a processing session becomes unread, it moves straight to the front.
     const reactivated = { ...leftOpened, status: "unread" as const, bucket: "unread" as const };
     const reappeared = resolveRecentSessionRows(
       {
@@ -303,7 +314,7 @@ describe("buildAllBotSessionsModel", () => {
       afterPointerLeave.map((row) => row.id),
       { holdNonCurrentRead: false },
     );
-    expect(reappeared).toEqual([initial[0], initial[2], initial[4], incoming, reactivated]);
+    expect(reappeared).toEqual([reactivated, incoming, initial[2], initial[0], initial[4]]);
 
     expect(resolveRecentSessionRows(refreshed, [])).toEqual([
       ...refreshed.unreadItems,

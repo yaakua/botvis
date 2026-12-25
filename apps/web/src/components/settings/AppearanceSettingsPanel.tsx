@@ -39,6 +39,7 @@ import { TypographySection } from "./TypographySettings";
 import { ThreadListSettingsRow } from "../../sidebarThreadRow/ThreadListSettingsRow";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 import { RightPanelSurfacesSettingsSection } from "../../product/RightPanelSurfacesSettingsSection";
+import { SidebarLayoutSettingsSection } from "./SidebarLayoutSettingsSection";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
@@ -527,6 +528,8 @@ export function AppearanceSettingsPanel() {
           />
         </AdvancedSettings>
       </SettingsSection>
+
+      <SidebarLayoutSettingsSection />
 
       <RightPanelSurfacesSettingsSection />
 

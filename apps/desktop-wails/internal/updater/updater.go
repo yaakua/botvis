@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,6 +63,30 @@ func newUpdaterTransport() *http.Transport {
 	return cloned
 }
 
+// newUpdaterDownloadTransport creates a dedicated HTTP/1.1 transport for installer downloads.
+// Disabling HTTP/2 ensures concurrent ranged workers open independent TCP sockets rather than
+// multiplexing over a single proxy tunnel that fails all in-flight chunks together when it stalls.
+func newUpdaterDownloadTransport(useProxy bool) *http.Transport {
+	var cloned *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned = base.Clone()
+	} else {
+		cloned = &http.Transport{}
+	}
+	cloned.ForceAttemptHTTP2 = false
+	cloned.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	if useProxy {
+		cloned.Proxy = resolveProxyURL
+	} else {
+		cloned.Proxy = nil
+	}
+	cloned.ResponseHeaderTimeout = 30 * time.Second
+	if cloned.MaxIdleConnsPerHost < 8 {
+		cloned.MaxIdleConnsPerHost = 8
+	}
+	return cloned
+}
+
 // IsWithinWorkingHours reports whether t (in the user's local timezone) falls within 08:00..21:00 inclusive.
 func IsWithinWorkingHours(t time.Time) bool {
 	local := t.Local()
@@ -94,6 +119,10 @@ type State struct {
 	ReleaseNotes                 []ReleaseNote `json:"releaseNotes"`
 	OmittedReleaseCount          int           `json:"omittedReleaseCount"`
 	DownloadPercent              *float64      `json:"downloadPercent"`
+	DownloadedBytes              *int64        `json:"downloadedBytes,omitempty"`
+	DownloadTotalBytes           *int64        `json:"downloadTotalBytes,omitempty"`
+	DownloadBytesPerSecond       *int64        `json:"downloadBytesPerSecond,omitempty"`
+	DownloadPhase                *string       `json:"downloadPhase,omitempty"`
 	CheckedAt                    *string       `json:"checkedAt"`
 	Message                      *string       `json:"message"`
 	ErrorContext                 *string       `json:"errorContext"`
@@ -153,9 +182,13 @@ type Options struct {
 	RunningUnderArm64Translation bool
 	HTTPClient                   *http.Client
 	DownloadClient               *http.Client
+	DirectDownloadClient         *http.Client
+	ProxyResolver                func(*http.Request) (*url.URL, error)
 	DownloadConcurrency          int
 	DownloadChunkSize            int64
 	DownloadIdleTimeout          time.Duration
+	DownloadSlowFallbackGrace    time.Duration
+	DownloadMinProxyBytesPerSec  int64
 	OpenInstallerFunc            func(filePath string) error
 	OpenExternalFunc             func(targetURL string) error
 	SelfInstallFunc              func(ctx context.Context, filePath string) error
@@ -186,12 +219,17 @@ type Manager struct {
 	platform            string
 	arch                string
 	enabled             bool
-	httpClient          *http.Client
-	downloadClient      *http.Client
-	downloadConcurrency int
-	downloadChunkSize   int64
-	downloadIdleTimeout time.Duration
-	chunkRetryDelay     time.Duration
+	httpClient                  *http.Client
+	downloadClient              *http.Client
+	directDownloadClient        *http.Client
+	explicitDirectClient        bool
+	proxyResolver               func(*http.Request) (*url.URL, error)
+	downloadConcurrency         int
+	downloadChunkSize           int64
+	downloadIdleTimeout         time.Duration
+	downloadSlowFallbackGrace   time.Duration
+	downloadMinProxyBytesPerSec int64
+	chunkRetryDelay             time.Duration
 	openInstaller       func(filePath string) error
 	openExternal        func(targetURL string) error
 	selfInstall         func(ctx context.Context, filePath string) error
@@ -272,9 +310,21 @@ func NewManager(opts Options) *Manager {
 		} else {
 			downloadClient = &http.Client{
 				Timeout:   0,
-				Transport: newUpdaterTransport(),
+				Transport: newUpdaterDownloadTransport(true),
 			}
 		}
+	}
+	directDownloadClient := opts.DirectDownloadClient
+	explicitDirectClient := directDownloadClient != nil
+	if directDownloadClient == nil && opts.DownloadClient == nil && opts.HTTPClient == nil {
+		directDownloadClient = &http.Client{
+			Timeout:   0,
+			Transport: newUpdaterDownloadTransport(false),
+		}
+	}
+	proxyResolver := opts.ProxyResolver
+	if proxyResolver == nil {
+		proxyResolver = resolveProxyURL
 	}
 	downloadConcurrency := opts.DownloadConcurrency
 	if downloadConcurrency <= 0 {
@@ -287,6 +337,14 @@ func NewManager(opts Options) *Manager {
 	downloadIdleTimeout := opts.DownloadIdleTimeout
 	if downloadIdleTimeout <= 0 {
 		downloadIdleTimeout = defaultDownloadIdleTimeout
+	}
+	downloadSlowFallbackGrace := opts.DownloadSlowFallbackGrace
+	if downloadSlowFallbackGrace <= 0 {
+		downloadSlowFallbackGrace = defaultSlowFallbackGrace
+	}
+	downloadMinProxyBytesPerSec := opts.DownloadMinProxyBytesPerSec
+	if downloadMinProxyBytesPerSec <= 0 {
+		downloadMinProxyBytesPerSec = defaultMinProxyBytesPerSec
 	}
 
 	openInstaller := opts.OpenInstallerFunc
@@ -374,12 +432,17 @@ func NewManager(opts Options) *Manager {
 		platform:            platform,
 		arch:                arch,
 		enabled:             enabled,
-		httpClient:          httpClient,
-		downloadClient:      downloadClient,
-		downloadConcurrency: downloadConcurrency,
-		downloadChunkSize:   downloadChunkSize,
-		downloadIdleTimeout: downloadIdleTimeout,
-		chunkRetryDelay:     defaultChunkRetryDelay,
+		httpClient:                  httpClient,
+		downloadClient:              downloadClient,
+		directDownloadClient:        directDownloadClient,
+		explicitDirectClient:        explicitDirectClient,
+		proxyResolver:               proxyResolver,
+		downloadConcurrency:         downloadConcurrency,
+		downloadChunkSize:           downloadChunkSize,
+		downloadIdleTimeout:         downloadIdleTimeout,
+		downloadSlowFallbackGrace:   downloadSlowFallbackGrace,
+		downloadMinProxyBytesPerSec: downloadMinProxyBytesPerSec,
+		chunkRetryDelay:             defaultChunkRetryDelay,
 		openInstaller:       openInstaller,
 		openExternal:        openExternal,
 		requestQuit:         opts.RequestQuitFunc,
@@ -810,17 +873,20 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 			m.state.Status = "downloaded"
 			pct := 100.0
 			m.state.DownloadPercent = &pct
+			clearDownloadProgressDetails(&m.state)
 		} else if preDownloadedPath != "" {
 			m.downloadedPath = preDownloadedPath
 			m.state.Status = "downloaded"
 			m.state.DownloadedVersion = strPtr(latestVersion)
 			pct := 100.0
 			m.state.DownloadPercent = &pct
+			clearDownloadProgressDetails(&m.state)
 		} else {
 			m.downloadedPath = ""
 			m.state.Status = "available"
 			m.state.DownloadedVersion = nil
 			m.state.DownloadPercent = nil
+			clearDownloadProgressDetails(&m.state)
 			m.state.InstallPendingIdle = false
 		}
 	} else {
@@ -830,6 +896,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		m.state.AvailableVersion = nil
 		m.state.DownloadedVersion = nil
 		m.state.DownloadPercent = nil
+		clearDownloadProgressDetails(&m.state)
 		m.state.InstallPendingIdle = false
 		m.state.ReleaseNotes = []ReleaseNote{}
 		m.state.OmittedReleaseCount = 0
@@ -879,6 +946,7 @@ func (m *Manager) SetChannel(ctx context.Context, channel string) State {
 	m.state.AvailableVersion = nil
 	m.state.DownloadedVersion = nil
 	m.state.DownloadPercent = nil
+	clearDownloadProgressDetails(&m.state)
 	m.state.InstallPendingIdle = false
 	m.state.ReleaseNotes = []ReleaseNote{}
 	m.state.OmittedReleaseCount = 0
@@ -945,6 +1013,15 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	pct := 0.0
 	m.state.Status = "downloading"
 	m.state.DownloadPercent = &pct
+	clearDownloadProgressDetails(&m.state)
+	if artifact.Size > 0 {
+		tot := artifact.Size
+		m.state.DownloadTotalBytes = &tot
+	}
+	zeroBytes := int64(0)
+	m.state.DownloadedBytes = &zeroBytes
+	initPhase := downloadPhaseDownloading
+	m.state.DownloadPhase = &initPhase
 	m.state.Message = nil
 	m.state.ErrorContext = nil
 	m.state.CanRetry = false
@@ -1009,6 +1086,7 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	m.state.AvailableVersion = strPtr(version)
 	m.state.DownloadedVersion = strPtr(version)
 	m.state.DownloadPercent = &donePct
+	clearDownloadProgressDetails(&m.state)
 	m.state.Message = nil
 	m.state.ErrorContext = nil
 	m.state.CanRetry = false
@@ -1020,14 +1098,58 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	return ActionResult{Accepted: true, Completed: true, State: snap}
 }
 
-func (m *Manager) updateDownloadPercent(pct float64) {
+func clearDownloadProgressDetails(s *State) {
+	s.DownloadedBytes = nil
+	s.DownloadTotalBytes = nil
+	s.DownloadBytesPerSecond = nil
+	s.DownloadPhase = nil
+}
+
+func (m *Manager) updateDownloadProgress(p downloadProgressSnapshot) {
 	m.mu.Lock()
 	if m.state.Status != "downloading" {
 		m.mu.Unlock()
 		return
 	}
-	p := pct
-	m.state.DownloadPercent = &p
+	pct := p.percent
+	m.state.DownloadPercent = &pct
+	dl := p.downloaded
+	if dl < 0 {
+		dl = 0
+	}
+	m.state.DownloadedBytes = &dl
+	if p.total > 0 {
+		tot := p.total
+		m.state.DownloadTotalBytes = &tot
+	} else {
+		m.state.DownloadTotalBytes = nil
+	}
+	bps := p.bytesPerSecond
+	if bps < 0 {
+		bps = 0
+	}
+	m.state.DownloadBytesPerSecond = &bps
+	if p.phase != "" {
+		ph := p.phase
+		m.state.DownloadPhase = &ph
+	} else {
+		m.state.DownloadPhase = nil
+	}
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+	m.publish(snap)
+}
+
+func (m *Manager) publishDownloadPhase(phase string) {
+	m.mu.Lock()
+	if m.state.Status != "downloading" {
+		m.mu.Unlock()
+		return
+	}
+	ph := phase
+	m.state.DownloadPhase = &ph
+	zero := int64(0)
+	m.state.DownloadBytesPerSecond = &zero
 	snap := cloneState(m.state)
 	m.mu.Unlock()
 	m.publish(snap)
@@ -1038,6 +1160,7 @@ func (m *Manager) failDownload(message string, canRetry bool) ActionResult {
 	m.mu.Lock()
 	m.state.Status = "error"
 	m.state.DownloadPercent = nil
+	clearDownloadProgressDetails(&m.state)
 	m.state.Message = &message
 	m.state.ErrorContext = &errCtx
 	m.state.CanRetry = canRetry
@@ -1552,6 +1675,14 @@ func cloneFloatPtr(p *float64) *float64 {
 	return &v
 }
 
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func cloneState(s State) State {
 	notes := make([]ReleaseNote, len(s.ReleaseNotes))
 	for i, n := range s.ReleaseNotes {
@@ -1580,6 +1711,10 @@ func cloneState(s State) State {
 		ReleaseNotes:                 notes,
 		OmittedReleaseCount:          s.OmittedReleaseCount,
 		DownloadPercent:              cloneFloatPtr(s.DownloadPercent),
+		DownloadedBytes:              cloneInt64Ptr(s.DownloadedBytes),
+		DownloadTotalBytes:           cloneInt64Ptr(s.DownloadTotalBytes),
+		DownloadBytesPerSecond:       cloneInt64Ptr(s.DownloadBytesPerSecond),
+		DownloadPhase:                cloneStrPtr(s.DownloadPhase),
 		CheckedAt:                    cloneStrPtr(s.CheckedAt),
 		Message:                      cloneStrPtr(s.Message),
 		ErrorContext:                 cloneStrPtr(s.ErrorContext),

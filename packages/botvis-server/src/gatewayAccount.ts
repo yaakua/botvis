@@ -986,6 +986,8 @@ function defaultByokEndpointPath(capability: BotvisCapabilityCode): string {
       return "/v1/voice_clone";
     case "audio.asr":
       return "/v1/audio/transcriptions";
+    case "audio.sfx":
+      return "/v1/audio/sound-effects";
     case "model.standard":
       return "/v1/chat/completions";
     case "ecommerce.white_background":

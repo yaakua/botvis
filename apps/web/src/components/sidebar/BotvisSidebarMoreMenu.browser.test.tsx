@@ -260,3 +260,69 @@ it("renders real OAuth avatar with no-referrer policy and falls back to initial 
   img.element().dispatchEvent(new Event("error"));
   await expect.element(screen.getByText("欧")).toBeVisible();
 });
+
+it("surfaces relocated sidebar views, recent sessions, and environments when hidden from the sidebar", async () => {
+  setup(() =>
+    jsonResponse({
+      account: {
+        connected: false,
+        authType: null,
+        user: null,
+        wallet: null,
+        rechargeUrl: "https://botvis.dev/credits",
+      },
+    }),
+  );
+
+  const close = vi.fn();
+  const onSelectViewMode = vi.fn();
+  const onOpenRecentSessions = vi.fn();
+  const onNavigateEnvironments = vi.fn();
+  const onSignIn = vi.fn();
+  const noop = vi.fn();
+
+  await using screen = await render(
+    <BotvisSidebarMoreMenu
+      close={close}
+      pullRequestsSupported={false}
+      issuesSupported={false}
+      moreMenuViewModes={["bots", "projects", "tasks"]}
+      showRecentSessionsEntry
+      showHostSwitcherEntry
+      onSelectViewMode={onSelectViewMode}
+      onOpenRecentSessions={onOpenRecentSessions}
+      onNavigateEnvironments={onNavigateEnvironments}
+      onNavigateAccount={noop}
+      onSignIn={onSignIn}
+      onNavigateSettings={noop}
+      onNavigateAgentSettings={noop}
+      onNavigateAssets={noop}
+      onNavigateBotStore={noop}
+      onNavigateConnectors={noop}
+      onNavigateSchedules={noop}
+      onNavigateVault={noop}
+      onNavigateUsage={noop}
+      onNavigatePullRequests={noop}
+      onNavigateIssues={noop}
+    />,
+  );
+
+  await expect.element(screen.getByText("Not signed in")).toBeVisible();
+  await expect.element(screen.getByText("Get 500 free credits")).toBeVisible();
+  await userEvent.click(screen.getByText("Sign in & claim"));
+  expect(onSignIn).toHaveBeenCalledTimes(1);
+  expect(noop).not.toHaveBeenCalled();
+
+  await expect.element(screen.getByTestId("sidebar-more-view-mode-bots")).toBeVisible();
+  await expect.element(screen.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
+  await expect.element(screen.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
+  await userEvent.click(screen.getByTestId("sidebar-more-view-mode-projects"));
+  expect(onSelectViewMode).toHaveBeenCalledWith("projects");
+  expect(close).toHaveBeenCalledTimes(2);
+
+  await userEvent.click(screen.getByTestId("sidebar-more-recent-sessions"));
+  expect(onOpenRecentSessions).toHaveBeenCalledTimes(1);
+
+  await userEvent.click(screen.getByTestId("sidebar-more-environments"));
+  expect(onNavigateEnvironments).toHaveBeenCalledTimes(1);
+});

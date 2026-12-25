@@ -40,7 +40,11 @@ vi.mock("../product/productFlags", async (importOriginal) => ({
 
 import type { SidebarThreadStatus } from "../components/Sidebar.logic";
 import { resolveSidebarV2TopStatus, type ThreadTopStatusKind } from "./topStatus";
-import { resolveThreadStatusLabel, THREAD_STATUS_LABELS } from "./ThreadStatusLabel";
+import {
+  DRAFT_STATUS_LABEL,
+  resolveThreadStatusLabel,
+  THREAD_STATUS_LABELS,
+} from "./ThreadStatusLabel";
 
 const { SidebarThreadRow } = await import("../components/sidebar/SidebarThreadRow");
 
@@ -94,8 +98,9 @@ describe("THREAD_STATUS_LABELS", () => {
     );
   });
 
-  it("shows waiting in gray and limited in amber", () => {
-    expect(THREAD_STATUS_LABELS.waiting.className).toBe("text-muted-foreground");
+  it("shows waiting in amber (matching Bot all sessions) and limited in warning amber", () => {
+    expect(THREAD_STATUS_LABELS.waiting.className).toBe("text-warning-foreground");
+    expect(DRAFT_STATUS_LABEL.className).toBe("text-muted-foreground");
     expect(THREAD_STATUS_LABELS.limited.className).toBe("text-warning-foreground");
     expect(THREAD_STATUS_LABELS.approval.className).toBe("text-warning-foreground");
   });
@@ -115,7 +120,7 @@ describe("THREAD_STATUS_LABELS", () => {
             expect(withDraft).toEqual({
               kind: "draft",
               label: "Draft",
-              className: THREAD_STATUS_LABELS.waiting.className,
+              className: DRAFT_STATUS_LABEL.className,
             });
           } else {
             expect(withDraft).toEqual(withoutDraft);
@@ -140,7 +145,7 @@ describe("THREAD_STATUS_LABELS", () => {
 type DetailedRowProps = ComponentProps<typeof SidebarThreadRow>;
 
 function detailedThread(id: string, overrides: Record<string, unknown> = {}) {
-  const now = new Date().toISOString();
+  const now = "2026-12-01T12:00:00.000Z";
   return {
     id,
     environmentId: "env-local",
@@ -279,7 +284,7 @@ describe("detailed rows", () => {
       }),
     ).toEqual([
       ["Working", "shrink-0 whitespace-nowrap text-info-foreground"],
-      ["Waiting", "shrink-0 whitespace-nowrap text-muted-foreground"],
+      ["Waiting", "shrink-0 whitespace-nowrap text-warning-foreground"],
       ["Pending Approval", "shrink-0 whitespace-nowrap text-warning-foreground"],
       ["Limited", "shrink-0 whitespace-nowrap text-warning-foreground"],
     ]);

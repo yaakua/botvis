@@ -192,13 +192,14 @@ it("removes host actions after revocation while keeping file preview and copying
     "open-default",
     "reveal",
     "save",
+    "save-to-assets",
     "copy-relative",
     "copy-full",
   ]);
   await setAllowed(false);
   state.choose.mockResolvedValue("copy-full");
   await screen.openContextMenu();
-  expect(offeredActions()).toEqual(["save", "copy-relative", "copy-full"]);
+  expect(offeredActions()).toEqual(["save", "save-to-assets", "copy-relative", "copy-full"]);
   await vi.waitFor(() => expect(state.copy).toHaveBeenCalledWith("/work/docs/readme.md"));
   await act(async () => screen.anchor().click());
   expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined);
@@ -211,7 +212,15 @@ it.each(["[Docs](https://example.com/docs)", "[Readme](docs/readme.md)"])(
     using _setup = setup();
     await using screen = await renderMarkdown(text);
     screen.anchor().focus();
-    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    if (/Mac/i.test(navigator.userAgent)) {
+      await act(async () => {
+        const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "button", { value: -1 });
+        screen.anchor().dispatchEvent(event);
+      });
+    } else {
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    }
     await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("keyboard"));
     await userEvent.click(screen.anchor(), { button: "right" });
     await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("mouse"));

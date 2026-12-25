@@ -89,7 +89,8 @@ export interface AllBotSessionsModel {
 }
 
 // Keep rows stable while the pointer is inside the list (`holdNonCurrentRead`); once it
-// leaves, drop non-current read rows so viewed sessions auto-hide until their status changes.
+// leaves, drop non-current read rows and sort all unread/attention sessions to the top
+// ahead of processing sessions and any currently viewed read row.
 export function resolveRecentSessionRows(
   model: Pick<AllBotSessionsModel, "unreadItems" | "processingItems" | "recentReadItems">,
   previousIds: readonly string[],
@@ -97,11 +98,21 @@ export function resolveRecentSessionRows(
 ): AllBotSessionItem[] {
   const active = [...model.unreadItems, ...model.processingItems];
   if (previousIds.length === 0) return active;
+
   const holdNonCurrentRead = options?.holdNonCurrentRead === true;
-  const byId = new Map(active.map((item) => [item.id, item]));
   const previous = new Set(previousIds);
+
+  if (!holdNonCurrentRead) {
+    const activeIds = new Set(active.map((item) => item.id));
+    const currentRead = model.recentReadItems.filter(
+      (item) => previous.has(item.id) && item.isCurrent && !activeIds.has(item.id),
+    );
+    return [...active, ...currentRead];
+  }
+
+  const byId = new Map(active.map((item) => [item.id, item]));
   for (const item of model.recentReadItems) {
-    if (previous.has(item.id) && (holdNonCurrentRead || item.isCurrent)) {
+    if (previous.has(item.id)) {
       byId.set(item.id, item);
     }
   }

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { MediaVideoPlayer } from "./MediaVideoPlayer";
@@ -149,5 +150,56 @@ describe("MediaVideoPlayer", () => {
       await expect.poll(() => onRetry.mock.calls.length).toBe(1);
     }
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("pauses playback and hands off currentTime when expanded", async () => {
+    using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+    const onExpand = vi.fn();
+    await using screen = await render(
+      <MediaVideoPlayer src="/asset/clip.mp4" label="clip" onExpand={onExpand} />,
+    );
+    const video = screen.getByLabelText("clip").element() as HTMLVideoElement;
+    Object.defineProperty(video, "currentTime", {
+      value: 12.5,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(video, "paused", { value: false, configurable: true });
+    using pause = vi.spyOn(video, "pause").mockImplementation(() => {});
+
+    await userEvent.click(screen.getByRole("button", { name: "Expand clip" }));
+
+    expect(pause).toHaveBeenCalledOnce();
+    expect(onExpand).toHaveBeenCalledWith({ currentTime: 12.5, wasPlaying: true });
+  });
+
+  it("seeks to initialTime and reports video dimensions on loadedmetadata", async () => {
+    using _observer = stubGlobal("IntersectionObserver", HiddenIntersectionObserver);
+    const onVideoDimensions = vi.fn();
+    await using screen = await render(
+      <MediaVideoPlayer
+        src="/asset/clip.mp4"
+        label="clip"
+        initialTime={18.5}
+        onVideoDimensions={onVideoDimensions}
+      />,
+    );
+    const video = screen.getByLabelText("clip").element() as HTMLVideoElement;
+    Object.defineProperty(video, "videoWidth", { value: 1080, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 1920, configurable: true });
+    Object.defineProperty(video, "duration", { value: 60, configurable: true });
+    let seekedTo = 0;
+    Object.defineProperty(video, "currentTime", {
+      get: () => seekedTo,
+      set: (value: number) => {
+        seekedTo = value;
+      },
+      configurable: true,
+    });
+
+    await loadMetadata(screen);
+
+    expect(onVideoDimensions).toHaveBeenCalledWith({ width: 1080, height: 1920 });
+    expect(seekedTo).toBe(18.5);
   });
 });

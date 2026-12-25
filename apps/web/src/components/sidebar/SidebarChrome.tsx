@@ -5,7 +5,7 @@ import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -40,7 +40,7 @@ import { useShownPathname } from "../../hooks/useShownPathname";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
-import { BotvisSidebarMoreMenu } from "./BotvisSidebarMoreMenu";
+import { BotvisMoreActionsButton } from "./BotvisMoreActionsButton";
 import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
 import { SidebarHostSwitcher } from "./SidebarHostSwitcher";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
@@ -52,7 +52,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { APP_BASE_NAME } from "~/branding";
 import { observeResize } from "~/lib/observeResize";
 import { hasBotvisFeature, ProductSidebarFooterNavigation } from "~/product/ProductSlots";
-import { useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
+import { resolveSidebarViewModePlacement } from "~/sidebarViewMode/sidebarViewVisibility";
 import { SidebarViewModeToggle } from "~/sidebarViewMode/SidebarViewModeToggle";
 import {
   observeSidebarFooterHeight,
@@ -70,6 +70,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const compact = useSidebarCompact();
   const gt = useGT();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
@@ -83,6 +84,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   const hasMacTrafficLights =
     isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
   const showVersionBadge = !hideVersionBadge;
+  const showHeaderMoreActions =
+    hasBotvisFeature &&
+    showVersionBadge &&
+    !compact &&
+    productSurface("sidebarNotifications") === "upcomputer";
   const isEmptyOnDesktop =
     !isElectron && !showBrand && !pillLabel && !showVersionBadge && backdropVariant === null;
 
@@ -143,6 +149,20 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
+      {showHeaderMoreActions ? (
+        <div
+          className={cn(
+            "relative z-10 flex shrink-0 items-center [-webkit-app-region:no-drag]",
+            hasMacTrafficLights && !showBrand && "md:translate-y-0.5",
+          )}
+        >
+          <BotvisMoreActionsButton
+            placement="header"
+            size="sm"
+            onBackdrop={backdropVariant !== null}
+          />
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -277,7 +297,11 @@ function SidebarUtilityItem({
   );
 }
 
-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
+  compactOverride,
+}: {
+  readonly compactOverride?: boolean | undefined;
+} = {}) {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
@@ -285,7 +309,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   // UpComputer: follows the page on screen, like the settings nav that replaces
   // this sidebar, rather than a path whose page is still loading.
   const locationPathname = useLocation({ select: (location) => location.pathname });
-  const compact = useSidebarCompact();
+  const sidebarCompact = useSidebarCompact();
+  const compact = compactOverride ?? sidebarCompact;
   const isOnUtilityPage = isSidebarUtilityPage(useShownPathname() ?? locationPathname);
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesShown = useIssuesShown();
@@ -318,93 +343,37 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/settings/usage" });
   };
 
-  const assetHubEnabled = useSidebarAssetHubEnabled();
-
-  const handleAccountClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/settings/botvis-account" as never });
-  };
-
-  const handleAgentSettingsClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/settings/providers" });
-  };
-
-  const handleAssetsClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "assets" } });
-  };
-
-  const handleAssetHubClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "asset-hub" } });
-  };
-
-  const handleBotStoreClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "bot-store" } });
-  };
-
-  const handleConnectorsClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "connectors" } });
-  };
-
-  const handleVaultClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/settings/botvis-vault" as never });
-  };
-
-  const handleSchedulesClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "schedules" } });
-  };
-
-  const handleFeedbackClick = () => {
-    closeMobileSidebar();
-    void navigate({ to: "/$", params: { _splat: "feedback" } });
-  };
+  const sidebarHostSwitcherEnabled = useClientSettings(
+    (settings) => settings.sidebarHostSwitcherEnabled,
+  );
+  const sidebarViewSwitcherEnabled = useClientSettings(
+    (settings) => settings.sidebarViewSwitcherEnabled,
+  );
+  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
+  const { showBottomBar } = resolveSidebarViewModePlacement({
+    viewSwitcherEnabled: sidebarViewSwitcherEnabled,
+    hiddenViewModes: sidebarHiddenViewModes,
+  });
 
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
   };
 
-  const renderBotvisMoreMenuHeader = (close: () => void) => (
-    <BotvisSidebarMoreMenu
-      close={close}
-      pullRequestsSupported={pullRequestsSupported}
-      issuesSupported={issuesSupported}
-      assetHubEnabled={assetHubEnabled}
-      onNavigateAccount={handleAccountClick}
-      onNavigateSettings={handleSettingsClick}
-      onNavigateAgentSettings={handleAgentSettingsClick}
-      onNavigateAssets={handleAssetsClick}
-      onNavigateLocalAssetHub={handleAssetHubClick}
-      onNavigateBotStore={handleBotStoreClick}
-      onNavigateConnectors={handleConnectorsClick}
-      onNavigateSchedules={handleSchedulesClick}
-      onNavigateVault={handleVaultClick}
-      onNavigateUsage={handleUsageClick}
-      onNavigateFeedback={handleFeedbackClick}
-      onNavigatePullRequests={handlePullRequestsClick}
-      onNavigateIssues={handleIssuesClick}
-    />
-  );
-
   const showViews = hasBotvisFeature;
-  const inlineHost = showViews && !compact;
+  const showHostSwitcher = !hasBotvisFeature || sidebarHostSwitcherEnabled;
+  const isUpcomputerBotvis =
+    hasBotvisFeature && productSurface("sidebarNotifications") === "upcomputer";
+  const showUtilityRow = !isUpcomputerBotvis || compact;
+
   return (
     <>
-      {!inlineHost && <SidebarHostSwitcher />}
-      <SidebarMenu className="flex-row items-center">
-        {hasBotvisFeature ? (
-          <>
-            {productSurface("sidebarNotifications") === "upcomputer" ? (
-              <SidebarNotifications
-                triggerKind="more-actions"
-                moreMenuHeader={renderBotvisMoreMenuHeader}
-              />
+      {showHostSwitcher && <SidebarHostSwitcher />}
+      {showUtilityRow ? (
+        <SidebarMenu className="flex-row items-center">
+          {hasBotvisFeature ? (
+            isUpcomputerBotvis ? (
+              <BotvisMoreActionsButton placement="footer" />
             ) : (
               <>
                 <SidebarUtilityItem
@@ -420,68 +389,63 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                   onClick={handleUsageClick}
                 />
               </>
-            )}
-            {inlineHost && (
-              <SidebarMenuItem className="shrink-0">
-                <SidebarHostSwitcher inlineCompact />
-              </SidebarMenuItem>
-            )}
-          </>
-        ) : isOnUtilityPage ? (
-          <SidebarMenuItem className="min-w-0 flex-1">
-            <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
-              <ArrowLeftIcon />
-              <span>
-                <T>Back</T>
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        ) : (
-          <>
-            <SidebarUtilityItem
-              icon={<SettingsIcon />}
-              label={gt("Settings")}
-              track="sidebar.settings"
-              onClick={handleSettingsClick}
-            />
-            <ProductSidebarFooterNavigation />
-            {pullRequestsSupported ? (
-              <SidebarUtilityItem
-                icon={<PullRequestGlyph.pullRequest />}
-                label={gt("Pull requests")}
-                track="sidebar.pull_requests"
-                onClick={handlePullRequestsClick}
-              />
-            ) : null}
-            {issuesSupported ? (
-              <SidebarUtilityItem
-                icon={<IssueGlyph.issue />}
-                label={gt("Issues", { $context: "sidebar link to the list of issues" })}
-                track="sidebar.issues"
-                onClick={handleIssuesClick}
-              />
-            ) : null}
-            <SidebarUtilityItem
-              icon={<ChartNoAxesColumnIcon />}
-              label={gt("Usage")}
-              track="sidebar.usage"
-              onClick={handleUsageClick}
-            />
-          </>
-        )}
-        {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
-        {!hasBotvisFeature ? (
-          productSurface("sidebarNotifications") === "upcomputer" ? (
-            <SidebarNotifications />
+            )
+          ) : isOnUtilityPage ? (
+            <SidebarMenuItem className="min-w-0 flex-1">
+              <SidebarMenuButton data-track="sidebar.back" onClick={handleBackClick}>
+                <ArrowLeftIcon />
+                <span>
+                  <T>Back</T>
+                </span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
           ) : (
             <>
-              <SidebarThreadUndoNotice />
-              <SidebarUpdatePill />
+              <SidebarUtilityItem
+                icon={<SettingsIcon />}
+                label={gt("Settings")}
+                track="sidebar.settings"
+                onClick={handleSettingsClick}
+              />
+              <ProductSidebarFooterNavigation />
+              {pullRequestsSupported ? (
+                <SidebarUtilityItem
+                  icon={<PullRequestGlyph.pullRequest />}
+                  label={gt("Pull requests")}
+                  track="sidebar.pull_requests"
+                  onClick={handlePullRequestsClick}
+                />
+              ) : null}
+              {issuesSupported ? (
+                <SidebarUtilityItem
+                  icon={<IssueGlyph.issue />}
+                  label={gt("Issues", { $context: "sidebar link to the list of issues" })}
+                  track="sidebar.issues"
+                  onClick={handleIssuesClick}
+                />
+              ) : null}
+              <SidebarUtilityItem
+                icon={<ChartNoAxesColumnIcon />}
+                label={gt("Usage")}
+                track="sidebar.usage"
+                onClick={handleUsageClick}
+              />
             </>
-          )
-        ) : null}
-      </SidebarMenu>
-      {showViews && (
+          )}
+          {/* UpComputer: the row holds only buttons; notices sit above it (SidebarFooterNotices). */}
+          {!hasBotvisFeature ? (
+            productSurface("sidebarNotifications") === "upcomputer" ? (
+              <SidebarNotifications />
+            ) : (
+              <>
+                <SidebarThreadUndoNotice />
+                <SidebarUpdatePill />
+              </>
+            )
+          ) : null}
+        </SidebarMenu>
+      ) : null}
+      {showViews && showBottomBar && (
         <SidebarMenu>
           <SidebarViewModeToggle />
         </SidebarMenu>
@@ -490,7 +454,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  compact,
+}: {
+  readonly compact?: boolean | undefined;
+} = {}) {
   return (
     <SidebarFooter ref={observeSidebarFooterHeight}>
       <SidebarProviderUpdatePill />
@@ -499,7 +467,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       ) : (
         <SidebarUpdateArchitectureWarning />
       )}
-      <SidebarUtilityMenu />
+      <SidebarUtilityMenu compactOverride={compact} />
     </SidebarFooter>
   );
 });

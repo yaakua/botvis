@@ -29,6 +29,14 @@ import {
   BotAssetRelayResult,
   BotAssetUpdatePatch,
   BotChoiceSelectionMode,
+  ChatGptDotBindingWithRuntime,
+  ChatGptDotMessagesResponse,
+  ChatGptDotStatusResponse,
+  CreateChatGptDotBindingInput,
+  ForwardToChatGptDotInput,
+  ForwardToChatGptDotResult,
+  SendChatGptDotMessageInput,
+  UpdateChatGptDotBindingInput,
   BotFormCard,
   BotvisModelPricingTable,
   BotPackCapabilitySlotProbe,
@@ -129,6 +137,7 @@ import {
   BotTemplateDependencyInstallResult,
   BotTemplateInstallResult,
   ConflictResolutionChoice,
+  CodexAudioGenStatus,
   ContextConflict,
   Conversation,
   ConversationMaintenanceReport,
@@ -142,6 +151,7 @@ import {
   LocalAssetHubStatus,
   McpConnectorItem,
   McpConnectorsInventoryResponse,
+  UpdateCodexAudioGenSettingsInput,
   UpdateCustomMcpConnectorInput,
   UpdateLocalAssetHubSettingsInput,
   HandoffRecord,
@@ -4580,6 +4590,26 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
       return request<McpConnectorsInventoryResponse>(BOTVIS_HTTP_ROUTES.mcpConnectors);
     },
 
+    async getCodexAudioGenStatus(): Promise<CodexAudioGenStatus> {
+      const raw = await request<{ status: CodexAudioGenStatus }>(
+        BOTVIS_HTTP_ROUTES.codexAudioGenStatus,
+      );
+      return raw.status;
+    },
+
+    async updateCodexAudioGenSettings(
+      input: UpdateCodexAudioGenSettingsInput,
+    ): Promise<CodexAudioGenStatus> {
+      const raw = await request<{ status: CodexAudioGenStatus }>(
+        BOTVIS_HTTP_ROUTES.codexAudioGenSettings,
+        {
+          method: "PATCH",
+          body: input,
+        },
+      );
+      return raw.status;
+    },
+
     async createCustomMcpConnector(
       input: CreateCustomMcpConnectorInput,
     ): Promise<McpConnectorItem> {
@@ -4611,6 +4641,125 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           method: "DELETE",
         },
       );
+    },
+
+    // Optional ChatGPT Dot web companion relay
+    async getChatGptDotStatus(): Promise<ChatGptDotStatusResponse> {
+      return request<ChatGptDotStatusResponse>(BOTVIS_HTTP_ROUTES.chatGptDotStatus);
+    },
+
+    async listChatGptDotBindings(): Promise<ChatGptDotBindingWithRuntime[]> {
+      const raw = await request<{ bindings: ChatGptDotBindingWithRuntime[] }>(
+        BOTVIS_HTTP_ROUTES.chatGptDotBindings,
+      );
+      return unwrapArray<ChatGptDotBindingWithRuntime>(raw.bindings, "bindings");
+    },
+
+    async createChatGptDotBinding(
+      input: CreateChatGptDotBindingInput,
+    ): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        BOTVIS_HTTP_ROUTES.chatGptDotBindings,
+        { method: "POST", body: input },
+      );
+      return raw.binding;
+    },
+
+    async updateChatGptDotBinding(
+      bindingId: string,
+      patch: UpdateChatGptDotBindingInput,
+    ): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingById, { bindingId }),
+        { method: "PATCH", body: patch },
+      );
+      return raw.binding;
+    },
+
+    async deleteChatGptDotBinding(
+      bindingId: string,
+      options?: { readonly clearProfile?: boolean },
+    ): Promise<{ ok: true; deletedId: string }> {
+      const query = options?.clearProfile ? "?clearProfile=1" : "";
+      return request<{ ok: true; deletedId: string }>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingById, { bindingId })}${query}`,
+        { method: "DELETE" },
+      );
+    },
+
+    async prepareChatGptDotLogin(bindingId: string): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingPrepare, { bindingId }),
+        { method: "POST" },
+      );
+      return raw.binding;
+    },
+
+    async verifyChatGptDotBinding(bindingId: string): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingVerify, { bindingId }),
+        { method: "POST" },
+      );
+      return raw.binding;
+    },
+
+    async toggleChatGptDotBinding(
+      bindingId: string,
+      enabled: boolean,
+    ): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingToggle, { bindingId }),
+        { method: "POST", body: { enabled } },
+      );
+      return raw.binding;
+    },
+
+    async syncChatGptDotBinding(bindingId: string): Promise<ChatGptDotMessagesResponse> {
+      return request<ChatGptDotMessagesResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingSync, { bindingId }),
+        { method: "POST" },
+      );
+    },
+
+    async listChatGptDotMessages(bindingId: string): Promise<ChatGptDotMessagesResponse> {
+      return request<ChatGptDotMessagesResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingMessages, { bindingId }),
+      );
+    },
+
+    async sendChatGptDotMessage(
+      bindingId: string,
+      input: SendChatGptDotMessageInput,
+    ): Promise<{
+      binding: ChatGptDotBindingWithRuntime;
+      message: ChatGptDotMessagesResponse["messages"][number];
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingMessages, { bindingId }), {
+        method: "POST",
+        body: input,
+      });
+    },
+
+    async clearChatGptDotLocalHistory(bindingId: string): Promise<ChatGptDotBindingWithRuntime> {
+      const raw = await request<{ binding: ChatGptDotBindingWithRuntime }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingClearLocal, { bindingId }),
+        { method: "POST" },
+      );
+      return raw.binding;
+    },
+
+    async forwardToChatGptDot(
+      bindingId: string,
+      input: ForwardToChatGptDotInput,
+    ): Promise<ForwardToChatGptDotResult> {
+      return request<ForwardToChatGptDotResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingForward, { bindingId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    getChatGptDotImageUrl(bindingId: string, imageName: string): string {
+      return `${baseUrl}${fillRoute(BOTVIS_HTTP_ROUTES.chatGptDotBindingImage, { bindingId, imageName })}`;
     },
 
     async getGetTokenStatus(): Promise<GetTokenIntegrationStatus> {

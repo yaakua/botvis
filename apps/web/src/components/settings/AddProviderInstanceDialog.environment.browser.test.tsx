@@ -10,7 +10,7 @@ import {
   type GetTokenConnectStartResult,
   type ProviderImportCodexAccountsResult,
 } from "@t3tools/contracts";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
@@ -518,7 +518,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
       },
     ];
 
-    await using screen = await render(dialog());
+    await using _screen = await render(dialog());
     await vi.waitFor(() => {
       expect(button("Import selected").disabled).toBe(true);
     });
@@ -547,7 +547,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     );
     expect(importTab).toBeDefined();
     await act(async () => importTab!.click());
-    await userEvent.click(screen.getByText("Codex - work@example.com"));
+    await userEvent.click(page.getByText("Codex - work@example.com"));
     expect(button("Import selected (1)").disabled).toBe(false);
 
     await click("Import selected (1)");
@@ -592,7 +592,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
       },
     });
 
-    await using screen = await render(dialog());
+    await using _screen = await render(dialog());
 
     // Switch Codex add mode to Import JSON.
     const jsonTab = [...document.querySelectorAll("button")].find((element) =>
@@ -650,7 +650,7 @@ describe("AddProviderInstanceDialog environment routing", () => {
     });
 
     // Uncheck alice so only bob is imported.
-    await userEvent.click(screen.getByText("alice@example.com"));
+    await userEvent.click(page.getByText("alice@example.com"));
     expect(button("Import selected (1)").disabled).toBe(false);
 
     await click("Import selected (1)");

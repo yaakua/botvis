@@ -192,10 +192,12 @@ function AssetHubSettingsPanel({
   status,
   onStatusUpdated,
   showOpenHubButton = false,
+  fullWidth = false,
 }: {
   readonly status: LocalAssetHubStatus;
   readonly onStatusUpdated: (next: LocalAssetHubStatus) => void;
   readonly showOpenHubButton?: boolean;
+  readonly fullWidth?: boolean;
 }) {
   const api = useBotvisApi();
   const navigate = useNavigate();
@@ -280,7 +282,13 @@ function AssetHubSettingsPanel({
       : 0;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-5">
+    <div
+      className={
+        fullWidth
+          ? "flex w-full min-w-0 flex-col gap-4"
+          : "mx-auto flex w-full max-w-4xl flex-col gap-5"
+      }
+    >
       {error ? (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
           {error}
@@ -1414,13 +1422,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
           </Button>
         </div>
       ) : status ? (
-        <div
-          className={
-            activeTab === "tables"
-              ? "mx-auto flex w-full min-w-0 max-w-[1600px] flex-col gap-4"
-              : "mx-auto flex max-w-6xl flex-col gap-5"
-          }
-        >
+        <div className="mx-auto flex w-full min-w-0 max-w-[1600px] flex-col gap-4">
           {error ? (
             <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {error}
@@ -2620,7 +2622,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                   </div>
                 </div>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5">
                   {filteredAssets.map((asset, idx) => {
                     const mediaSrc = api.resolveAssetHubMediaUrl(asset.r2_key);
                     const isVideo = asset.media_type === "video";
@@ -2804,7 +2806,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
 
           {/* Tab: Projects */}
           {activeTab === "projects" ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {projects.length === 0 ? (
                 <div className="col-span-full rounded-xl border border-dashed border-border py-14 text-center text-xs text-muted-foreground">
                   {t(
@@ -2895,6 +2897,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
           {/* Tab: Storage & Settings */}
           {activeTab === "settings" ? (
             <AssetHubSettingsPanel
+              fullWidth
               status={status}
               onStatusUpdated={(next) => {
                 setStatus(next);

@@ -68,60 +68,55 @@ function expectedNotices(options: FooterState["options"]) {
 
 const STATES = [...FULL_FOOTER_STATES, ...COMPACT_FOOTER_STATES];
 
+import { SidebarChromeHeader } from "./SidebarChrome";
+import { SidebarProvider } from "../ui/sidebar";
+
 it.each(STATES.map((state) => [state.name, state] as const))(
-  "footer, %s: the utility row keeps notices separate from navigation",
+  "footer, %s: keeps notices separate from navigation",
   async (_name, state) => {
     const undo = state.setup?.();
     try {
       await using screen = await render(state.render());
       await state.settle?.(screen.container);
       const footer = screen.container.querySelector('[data-sidebar="footer"]')!;
-      const row = footer.querySelector(':scope > [data-sidebar="menu"]')!;
+      const menus = [...footer.querySelectorAll(':scope > [data-sidebar="menu"]')];
+      const isCompact = footer.closest('[data-sidebar-compact="true"]') !== null;
 
-      const host = row.querySelector("[data-sidebar-host-switcher]");
       const views = footer.querySelector("[data-sidebar-view-switcher]");
-      if (views) {
-        const tabs = views.querySelectorAll('[role="tab"]');
-        expect(tabs).toHaveLength(3);
-        const first = tabs[0]!.getBoundingClientRect();
-        const last = tabs[2]!.getBoundingClientRect();
-        if (views.closest('[data-sidebar-compact="true"]')) {
-          expect(first.bottom).toBeLessThanOrEqual(last.top);
-          expect(first.width).toBeGreaterThanOrEqual(40);
-        } else {
-          expect(first.right).toBeLessThanOrEqual(last.left);
-          expect(first.height).toBeGreaterThanOrEqual(32);
-        }
-        expect(views.closest('[data-sidebar="menu"]')).toBe(row.nextElementSibling);
+      expect(views).not.toBeNull();
+      const viewsMenu = views!.closest('[data-sidebar="menu"]');
+      const tabs = views!.querySelectorAll('[role="tab"]');
+      expect(tabs).toHaveLength(3);
+      const first = tabs[0]!.getBoundingClientRect();
+      const last = tabs[2]!.getBoundingClientRect();
+      if (isCompact) {
+        expect(first.bottom).toBeLessThanOrEqual(last.top);
+        expect(first.width).toBeGreaterThanOrEqual(40);
+        // Compact rail keeps the icon-only More actions button above the vertical view tabs.
+        expect(menus).toHaveLength(2);
+        const utilityRow = menus[0]!;
+        expect(viewsMenu).toBe(utilityRow.nextElementSibling);
+        const buttons = [...utilityRow.querySelectorAll('[data-sidebar="menu-button"]')];
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0]?.getAttribute("data-size")).toBe("icon");
+        expect(utilityRow.querySelector("[data-sidebar-more-actions]")).not.toBeNull();
+        expect(utilityRow.querySelector("[inert]")).toBeNull();
+      } else {
+        expect(first.right).toBeLessThanOrEqual(last.left);
+        expect(first.height).toBeGreaterThanOrEqual(32);
+        // Expanded Botvis footer stays a pure single-row view switcher (More actions moved
+        // to the top sidebar header, and the host switcher lives inside More actions by default).
+        expect(menus).toHaveLength(1);
+        expect(menus[0]).toBe(viewsMenu);
+        expect(footer.querySelector("[data-sidebar-more-actions]")).toBeNull();
+        expect(footer.querySelector("[data-sidebar-host-switcher]")).toBeNull();
       }
-      // Botvis keeps the unified footer across all pages (including utility pages like
-      // /issues and /pull-requests): More actions ahead of the inline host switcher, plus
-      // the 3-tab view switcher below.
-      const buttons = [...row.querySelectorAll('[data-sidebar="menu-button"]')];
-      expect(row.querySelectorAll(':scope > [data-sidebar="menu-item"]')).toHaveLength(
-        buttons.length + (host ? 1 : 0),
-      );
-      const labelled = buttons.filter((button) => button.getAttribute("data-size") !== "icon");
-      expect(labelled.map((button) => button.textContent)).toEqual(["More actions"]);
-      if (host) {
-        const moreBtn = row.querySelector("[data-sidebar-more-actions]");
-        expect(moreBtn).not.toBeNull();
-        expect(
-          Boolean(moreBtn!.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING),
-        ).toBe(true);
-      }
-      const rowText = buttons.reduce(
-        (text, button) => text.replace(button.textContent ?? "", ""),
-        (row.textContent ?? "").replace(host?.textContent ?? "", ""),
-      );
-      expect(rowText.trim()).toBe("");
-      expect(row.querySelector("[inert]")).toBeNull();
 
       // A notice that ended is inert while it fades out; only a fading state may have one.
       // The icon column's undo tile portals out of the footer and leaves a hidden anchor.
       const notices = [...footer.children].filter(
         (child) =>
-          child !== row &&
+          !menus.includes(child) &&
           !child.contains(views) &&
           !child.hasAttribute("data-sidebar-host-switcher") &&
           !(child as HTMLElement).hidden,
@@ -147,48 +142,35 @@ it.each(STATES.map((state) => [state.name, state] as const))(
   },
 );
 
-it("footer More actions opens the full secondary menu across Bot, Projects, Tasks tabs and utility pages", async () => {
-  const defaultState = FULL_FOOTER_STATES[0]!;
-  const utilityState = FULL_FOOTER_STATES.find((state) => state.options.pathname !== undefined)!;
-
+it("header More actions opens the full secondary menu (including embedded host switcher) and shows unread feedback badge", async () => {
   for (const mode of ["bots", "projects", "tasks"] as const) {
     resetSidebarViewModeForTest(mode);
-    const undo = defaultState.setup?.();
-    try {
-      await using screen = await render(defaultState.render());
-      await defaultState.settle?.(screen.container);
-      const tab = screen.container.querySelector(`[data-testid="sidebar-view-mode-${mode}"]`);
-      expect(tab?.getAttribute("aria-selected")).toBe("true");
-      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-      await expect.element(page.getByText("Model Setup")).toBeVisible();
-      await expect.element(page.getByText("Data Hub")).toBeVisible();
-      await expect.element(page.getByText("Bot Store")).toBeVisible();
-      await expect.element(page.getByText("Connectors")).toBeVisible();
-      await expect.element(page.getByText("Settings")).toBeVisible();
-    } finally {
-      if (undo) await act(undo);
-    }
-  }
-
-  resetSidebarViewModeForTest("bots");
-  const undoUtility = utilityState.setup?.();
-  try {
-    await using screen = await render(utilityState.render());
-    await utilityState.settle?.(screen.container);
-    expect(screen.container.querySelector("[data-sidebar-view-switcher]")).not.toBeNull();
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-sidebar-compact="false" className="w-64">
+          <SidebarChromeHeader isElectron={false} />
+        </div>
+      </SidebarProvider>,
+    );
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await expect.element(page.getByText("Model Setup")).toBeVisible();
+    await expect.element(page.getByText("Data Hub")).toBeVisible();
+    await expect.element(page.getByText("Bot Store")).toBeVisible();
     await expect.element(page.getByText("Connectors")).toBeVisible();
     await expect.element(page.getByText("Settings")).toBeVisible();
-  } finally {
-    if (undoUtility) await act(undoUtility);
+    await expect.element(page.getByTestId("sidebar-more-environments")).toBeVisible();
   }
 
   resetSidebarViewModeForTest("bots");
   setSidebarFeedbackUnreadCount(3);
-  const undoUnread = defaultState.setup?.();
   try {
-    await using screen = await render(defaultState.render());
-    await defaultState.settle?.(screen.container);
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-sidebar-compact="false" className="w-64">
+          <SidebarChromeHeader isElectron={false} />
+        </div>
+      </SidebarProvider>,
+    );
     await expect
       .element(screen.getByTestId("sidebar-more-actions-feedback-badge"))
       .toHaveTextContent("3");
@@ -196,6 +178,5 @@ it("footer More actions opens the full secondary menu across Bot, Projects, Task
     await expect.element(page.getByTestId("sidebar-more-feedback-badge")).toHaveTextContent("3");
   } finally {
     setSidebarFeedbackUnreadCount(0);
-    if (undoUnread) await act(undoUnread);
   }
 });

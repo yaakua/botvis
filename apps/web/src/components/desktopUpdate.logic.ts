@@ -96,6 +96,104 @@ export function getArm64IntelBuildWarningDescription(
   );
 }
 
+export type DesktopUpdateDownloadProgressFields = Pick<
+  DesktopUpdateState,
+  | "downloadPercent"
+  | "downloadedBytes"
+  | "downloadTotalBytes"
+  | "downloadBytesPerSecond"
+  | "downloadPhase"
+>;
+
+function formatUpdateTransferBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"] as const;
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const decimals = unitIndex === 0 ? 0 : value >= 100 ? 0 : 1;
+  return `${value.toFixed(decimals)} ${units[unitIndex]}`;
+}
+
+function formatUpdateTransferSpeed(bytesPerSecond: number): string {
+  return `${formatUpdateTransferBytes(bytesPerSecond)}/s`;
+}
+
+function hasDesktopUpdateDownloadTelemetry(state: DesktopUpdateDownloadProgressFields): boolean {
+  return (
+    state.downloadPhase === "retrying" ||
+    state.downloadPhase === "fallback_direct" ||
+    (typeof state.downloadedBytes === "number" &&
+      (state.downloadedBytes > 0 ||
+        (typeof state.downloadTotalBytes === "number" && state.downloadTotalBytes > 0))) ||
+    (typeof state.downloadBytesPerSecond === "number" && state.downloadBytesPerSecond > 0)
+  );
+}
+
+export function composeDesktopUpdateDownloadDetail(
+  state: DesktopUpdateDownloadProgressFields,
+  labels: {
+    readonly starting: string;
+    readonly percentOnly: (percent: number) => string;
+    readonly retrying: string;
+    readonly fallbackDirect: string;
+  },
+): string {
+  const phasePrefix =
+    state.downloadPhase === "fallback_direct"
+      ? labels.fallbackDirect
+      : state.downloadPhase === "retrying"
+        ? labels.retrying
+        : null;
+
+  const hasBytes =
+    typeof state.downloadedBytes === "number" &&
+    state.downloadedBytes >= 0 &&
+    (state.downloadedBytes > 0 ||
+      (typeof state.downloadTotalBytes === "number" && state.downloadTotalBytes > 0));
+  const bytesPart = hasBytes
+    ? typeof state.downloadTotalBytes === "number" && state.downloadTotalBytes > 0
+      ? `${formatUpdateTransferBytes(state.downloadedBytes!)} / ${formatUpdateTransferBytes(state.downloadTotalBytes)}`
+      : formatUpdateTransferBytes(state.downloadedBytes!)
+    : null;
+
+  const speedPart =
+    phasePrefix === null &&
+    typeof state.downloadBytesPerSecond === "number" &&
+    state.downloadBytesPerSecond > 0
+      ? formatUpdateTransferSpeed(state.downloadBytesPerSecond)
+      : null;
+
+  const percent =
+    typeof state.downloadPercent === "number" ? Math.floor(state.downloadPercent) : null;
+
+  if (phasePrefix === null && bytesPart === null && speedPart === null) {
+    return percent === null ? labels.starting : labels.percentOnly(percent);
+  }
+
+  const parts: string[] = [];
+  if (phasePrefix !== null) parts.push(phasePrefix);
+  if (percent !== null) parts.push(`${percent}%`);
+  if (bytesPart !== null) parts.push(bytesPart);
+  if (speedPart !== null) parts.push(speedPart);
+  return parts.join(" · ");
+}
+
+export function formatDesktopUpdateDownloadDetail(
+  state: DesktopUpdateDownloadProgressFields,
+  resolve: MessageResolver = m,
+): string {
+  return composeDesktopUpdateDownloadDetail(state, {
+    starting: resolve(msg("Starting the download")),
+    percentOnly: (percent) => resolve(msg("{percent}% downloaded", { percent })),
+    retrying: resolve(msg("Retrying download…")),
+    fallbackDirect: resolve(msg("Switching to direct connection…")),
+  });
+}
+
 export function getDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,
   resolve: MessageResolver = m,
@@ -124,6 +222,13 @@ export function getDesktopUpdateButtonTooltip(
       : resolve(msg("Update {version} ready to download", { version: state.availableVersion }));
   }
   if (state.status === "downloading") {
+    if (hasDesktopUpdateDownloadTelemetry(state)) {
+      return resolve(
+        msg("Downloading update ({detail})", {
+          detail: formatDesktopUpdateDownloadDetail(state, resolve),
+        }),
+      );
+    }
     return typeof state.downloadPercent === "number"
       ? resolve(
           msg("Downloading update ({percent}%)", { percent: Math.floor(state.downloadPercent) }),

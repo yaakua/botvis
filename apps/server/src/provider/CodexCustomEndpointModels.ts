@@ -27,6 +27,7 @@ import {
   parseGetTokenModelChannelsPayload,
   parseModelPlazaMetadata,
   parseModelPricingTableMetadata,
+  parseModelPricingTableModels,
   resolveGetTokenModelChannelsUrl,
   resolveModelPlazaUrl,
   resolveModelPricingUrl,
@@ -527,6 +528,57 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
         }
       }
 
+      const buildPricingFallbackModels = (
+        payload: unknown,
+      ): ReadonlyArray<ServerProviderModel> | undefined => {
+        const parsed = parseModelPricingTableModels(payload);
+        if (!parsed) return undefined;
+        const nativeBySlug = new Map(
+          input.nativeModels.map((model) => [model.slug.toLowerCase(), model] as const),
+        );
+        const fallbackCapabilities =
+          input.nativeModels.find((model) => model.capabilities)?.capabilities ?? null;
+        const models: ServerProviderModel[] = parsed.map((item) => {
+          const native = nativeBySlug.get(item.slug.toLowerCase());
+          return {
+            slug: item.slug,
+            name: formatEndpointModelDisplayName(item.slug, undefined, native?.name),
+            isCustom: false,
+            ...(item.vendor ? { vendor: item.vendor } : {}),
+            ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
+            ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
+            ...(item.channelLabel ? { channelLabel: item.channelLabel } : {}),
+            ...(native?.isDefault ? { isDefault: true } : {}),
+            capabilities: native?.capabilities ?? fallbackCapabilities,
+          };
+        });
+        return filterCodexDiscoveredModels(models, input.modelFilter);
+      };
+
+      const fetchPublicJson = Effect.fn("fetchPublicJson")(function* <A>(
+        sourceBaseUrl: string,
+        targetUrl: string | undefined,
+        parser: (payload: unknown) => A | undefined,
+      ) {
+        if (!targetUrl) return undefined;
+        const sourceOrigin = URL.parse(sourceBaseUrl)?.origin;
+        let req = HttpClientRequest.get(targetUrl).pipe(
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+        const targetOrigin = URL.parse(targetUrl)?.origin;
+        if (sourceOrigin && targetOrigin === sourceOrigin) {
+          for (const [key, value] of Object.entries(headers)) {
+            req = HttpClientRequest.setHeader(req, key, value);
+          }
+        }
+        return yield* http.execute(req).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
+          ),
+          Effect.catch(() => Effect.undefined),
+        );
+      });
+
       for (const url of endpoint.urls) {
         let request = HttpClientRequest.get(url);
         for (const [key, value] of Object.entries(headers)) {
@@ -567,29 +619,8 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
           if (!isBotvisRelay) {
             return models;
           }
-          const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
-          const fetchMeta = (
-            targetUrl: string | undefined,
-            parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
-          ) => {
-            if (!targetUrl) return Effect.undefined;
-            let req = HttpClientRequest.get(targetUrl).pipe(
-              HttpClientRequest.setHeader("accept", "application/json"),
-            );
-            const targetOrigin = URL.parse(targetUrl)?.origin;
-            if (sourceOrigin && targetOrigin === sourceOrigin) {
-              for (const [key, value] of Object.entries(headers)) {
-                req = HttpClientRequest.setHeader(req, key, value);
-              }
-            }
-            return http.execute(req).pipe(
-              Effect.flatMap((response) =>
-                response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
-              ),
-              Effect.catch(() => Effect.undefined),
-            );
-          };
-          const pricingTableMeta = yield* fetchMeta(
+          const pricingTableMeta = yield* fetchPublicJson(
+            effectiveBaseUrl,
             resolveModelPricingUrl(effectiveBaseUrl),
             parseModelPricingTableMetadata,
           );
@@ -599,12 +630,28 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
               pricingTableMeta,
             );
           }
-          const plazaMeta = yield* fetchMeta(
+          const plazaMeta = yield* fetchPublicJson(
+            effectiveBaseUrl,
             resolveModelPlazaUrl(effectiveBaseUrl),
             parseModelPlazaMetadata,
           );
           return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
         }
+      }
+
+      // When `/v1/models` fails on Botvis official endpoints (for example, HTTP 403 when
+      // account balance is depleted), fall back to the public `/v1/model-pricing` catalog
+      // so the client never falls back to unfiltered built-in Codex models.
+      const fallbackBaseUrl = input.fallbackBaseUrl ?? endpoint.urls[0];
+      const isBotvisRelay =
+        input.relayProvider?.trim().toLowerCase() === "botvis" ||
+        isBotvisOfficialEndpointUrl(fallbackBaseUrl);
+      if (isBotvisRelay && fallbackBaseUrl) {
+        return yield* fetchPublicJson(
+          fallbackBaseUrl,
+          resolveModelPricingUrl(fallbackBaseUrl),
+          buildPricingFallbackModels,
+        );
       }
       return undefined;
     });

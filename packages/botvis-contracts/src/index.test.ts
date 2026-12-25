@@ -86,6 +86,7 @@ describe("@botvis/contracts", () => {
       "audio.tts",
       "audio.voice_clone",
       "audio.asr",
+      "audio.sfx",
       "model.standard",
       "ecommerce.white_background",
       "ecommerce.pose_change",

@@ -33,6 +33,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BOT_PERMISSION_MODES, getBotPermissionModeMeta } from "../permissionMode.ts";
+import { ChatGptDotForwardSection } from "./ChatGptDotSettings.tsx";
 
 const AUTO_ACCOUNT_SENTINEL = "__auto__";
 
@@ -343,6 +344,12 @@ function HandoffModalForm({ target }: { readonly target: BotvisHandoffModalTarge
             />
           </label>
         </div>
+
+        <ChatGptDotForwardSection
+          sourceTitle={target.defaultGoal || target.taskId}
+          sourceSessionId={target.conversationId ?? target.taskId}
+          onForwarded={() => closeBotvisHandoffModal()}
+        />
       </DialogPanel>
 
       <DialogFooter>

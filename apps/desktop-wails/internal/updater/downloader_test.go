@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -575,4 +577,398 @@ func TestDownloadIdleTimeoutCancelsStalledStreamWithoutKillingActiveStream(t *te
 			t.Fatalf("expected active slow stream to complete beyond idle timeout total duration, got %+v", res)
 		}
 	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestUpdaterDownloadTransportForcesHTTP1AndSeparatesProxy(t *testing.T) {
+	proxied := newUpdaterDownloadTransport(true)
+	if proxied.ForceAttemptHTTP2 {
+		t.Fatalf("expected proxied download transport to disable HTTP/2")
+	}
+	if proxied.TLSNextProto == nil || len(proxied.TLSNextProto) != 0 {
+		t.Fatalf("expected proxied download transport to disable TLS ALPN HTTP/2")
+	}
+	if proxied.Proxy == nil {
+		t.Fatalf("expected proxied download transport to configure Proxy resolver")
+	}
+
+	direct := newUpdaterDownloadTransport(false)
+	if direct.ForceAttemptHTTP2 {
+		t.Fatalf("expected direct download transport to disable HTTP/2")
+	}
+	if direct.TLSNextProto == nil || len(direct.TLSNextProto) != 0 {
+		t.Fatalf("expected direct download transport to disable TLS ALPN HTTP/2")
+	}
+	if direct.Proxy != nil {
+		t.Fatalf("expected direct download transport to bypass proxy (Proxy == nil)")
+	}
+}
+
+func TestDownloadFallsBackToDirectOnProxyFailureAndResumesChunks(t *testing.T) {
+	const chunkSize = 32 * 1024
+	payload, shaHex := makeDeterministicPayload(chunkSize * 4)
+
+	var directChunksMu sync.Mutex
+	directChunkRequests := map[int64]int{}
+	var proxyRequests atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "2.0.5",
+				LatestVersion:   "2.0.6",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      srv.URL + "/Botvis-2.0.6.dmg",
+					SHA256:   shaHex,
+					Size:     int64(len(payload)),
+					Filename: "Botvis-2.0.6.dmg",
+				},
+			})
+		case "/Botvis-2.0.6.dmg":
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("ETag", `"v206-etag"`)
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			start, end, ok := parseTestRangeHeader(r.Header.Get("Range"), int64(len(payload)))
+			if !ok {
+				http.Error(w, "bad range", http.StatusBadRequest)
+				return
+			}
+			chunkIdx := start / chunkSize
+			if r.Header.Get("X-Test-Route") == "direct" {
+				directChunksMu.Lock()
+				directChunkRequests[chunkIdx]++
+				directChunksMu.Unlock()
+			}
+			part := payload[start : end+1]
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(part)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Simulated flaky proxy client: allows HEAD and chunks 0..1, fails chunks >= 2.
+	// With 2 workers, chunk 2 is only dequeued after at least one worker has finished
+	// and persisted chunk 0 or 1 to .part.state.json.
+	proxyClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			proxyRequests.Add(1)
+			if req.Method == http.MethodGet {
+				if start, _, ok := parseTestRangeHeader(req.Header.Get("Range"), int64(len(payload))); ok && start/chunkSize >= 2 {
+					return nil, errors.New("simulated proxy tunnel reset")
+				}
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	directClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.Header.Set("X-Test-Route", "direct")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	}
+
+	stateDir := t.TempDir()
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:           srv.URL,
+		CurrentVersion:       "2.0.5",
+		StateDir:             stateDir,
+		AutoUpdateDisabled:   &autoDisabled,
+		DownloadClient:       proxyClient,
+		DirectDownloadClient: directClient,
+		DownloadConcurrency:  1,
+		DownloadChunkSize:    chunkSize,
+	})
+	mgr.downloadConcurrency = 2
+	mgr.chunkRetryDelay = 0
+
+	subCh, unsub := mgr.Subscribe()
+	defer unsub()
+
+	var obsMu sync.Mutex
+	var sawFallbackDirect bool
+	var sawRetrying bool
+	var sawByteProgress bool
+	doneSub := make(chan struct{})
+	go func() {
+		defer close(doneSub)
+		for st := range subCh {
+			obsMu.Lock()
+			if st.Status == "downloading" {
+				if st.DownloadPhase != nil && *st.DownloadPhase == downloadPhaseFallbackDirect {
+					sawFallbackDirect = true
+				}
+				if st.DownloadPhase != nil && *st.DownloadPhase == downloadPhaseRetrying {
+					sawRetrying = true
+				}
+				if st.DownloadedBytes != nil && *st.DownloadedBytes > 0 && st.DownloadTotalBytes != nil && *st.DownloadTotalBytes == int64(len(payload)) {
+					sawByteProgress = true
+				}
+			}
+			obsMu.Unlock()
+		}
+	}()
+
+	mgr.CheckForUpdate(context.Background())
+	res := mgr.DownloadUpdate(context.Background())
+	unsub()
+	<-doneSub
+
+	if !res.Completed || res.State.Status != "downloaded" {
+		t.Fatalf("expected direct fallback download to succeed, got %+v", res)
+	}
+	if res.State.DownloadPhase != nil || res.State.DownloadedBytes != nil || res.State.DownloadTotalBytes != nil || res.State.DownloadBytesPerSecond != nil {
+		t.Fatalf("expected progress details cleared after completion, got %+v", res.State)
+	}
+	if proxyRequests.Load() == 0 {
+		t.Fatalf("expected primary proxy client to be attempted first")
+	}
+
+	directChunksMu.Lock()
+	if directChunkRequests[0] != 0 && directChunkRequests[1] != 0 {
+		t.Fatalf("expected direct fallback to reuse already-completed chunk(s), got direct requests=%+v", directChunkRequests)
+	}
+	if directChunkRequests[2] != 1 || directChunkRequests[3] != 1 {
+		t.Fatalf("expected direct fallback to download remaining chunks 2..3, got direct requests=%+v", directChunkRequests)
+	}
+	directChunksMu.Unlock()
+
+	obsMu.Lock()
+	defer obsMu.Unlock()
+	if !sawFallbackDirect {
+		t.Fatalf("expected subscribers to observe fallback_direct download phase")
+	}
+	if !sawRetrying {
+		t.Fatalf("expected subscribers to observe retrying download phase on chunk retry")
+	}
+	if !sawByteProgress {
+		t.Fatalf("expected subscribers to observe downloadedBytes and downloadTotalBytes")
+	}
+
+	finalBytes, err := os.ReadFile(filepath.Join(stateDir, "updates", "2.0.6", "Botvis-2.0.6.dmg"))
+	if err != nil {
+		t.Fatalf("read final file: %v", err)
+	}
+	if !bytes.Equal(finalBytes, payload) {
+		t.Fatalf("direct fallback payload mismatch")
+	}
+}
+
+func TestDownloadFallsBackToDirectWhenProxyThroughputTooSlow(t *testing.T) {
+	const chunkSize = 32 * 1024
+	payload, shaHex := makeDeterministicPayload(chunkSize * 3)
+
+	var directHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "2.0.5",
+				LatestVersion:   "2.0.6",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      srv.URL + "/Botvis.dmg",
+					SHA256:   shaHex,
+					Size:     int64(len(payload)),
+					Filename: "Botvis.dmg",
+				},
+			})
+		case "/Botvis.dmg":
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("ETag", `"slow-proxy-etag"`)
+			if r.Method == http.MethodHead {
+				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			start, end, ok := parseTestRangeHeader(r.Header.Get("Range"), int64(len(payload)))
+			if !ok {
+				http.Error(w, "bad range", http.StatusBadRequest)
+				return
+			}
+			part := payload[start : end+1]
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", strconv.Itoa(len(part)))
+			w.WriteHeader(http.StatusPartialContent)
+
+			if r.Header.Get("X-Test-Route") == "proxy" {
+				// Trickle a tiny burst then stall well below min throughput threshold.
+				_, _ = w.Write(part[:256])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+				return
+			}
+			directHits.Add(1)
+			_, _ = w.Write(part)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	proxyClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.Header.Set("X-Test-Route", "proxy")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	}
+	directClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.Header.Set("X-Test-Route", "direct")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	}
+
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:                  srv.URL,
+		CurrentVersion:              "2.0.5",
+		StateDir:                    t.TempDir(),
+		AutoUpdateDisabled:          &autoDisabled,
+		DownloadClient:              proxyClient,
+		DirectDownloadClient:        directClient,
+		DownloadConcurrency:         2,
+		DownloadChunkSize:           chunkSize,
+		DownloadIdleTimeout:         5 * time.Second,
+		DownloadSlowFallbackGrace:   100 * time.Millisecond,
+		DownloadMinProxyBytesPerSec: 256 * 1024,
+	})
+	mgr.chunkRetryDelay = 0
+
+	mgr.CheckForUpdate(context.Background())
+	res := mgr.DownloadUpdate(context.Background())
+	if !res.Completed || res.State.Status != "downloaded" {
+		t.Fatalf("expected slow proxy to fall back to direct and succeed, got %+v", res)
+	}
+	if directHits.Load() < 3 {
+		t.Fatalf("expected direct client to complete all 3 chunks, got %d hits", directHits.Load())
+	}
+}
+
+func TestDownloadSlowProxyFallsBackToProxyWhenDirectUnreachable(t *testing.T) {
+	payload, shaHex := makeDeterministicPayload(4 * 1024)
+
+	var proxyAttempts atomic.Int32
+	var directAttempts atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				CurrentVersion:  "2.0.5",
+				LatestVersion:   "2.0.6",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      srv.URL + "/Botvis.dmg",
+					SHA256:   shaHex,
+					Size:     int64(len(payload)),
+					Filename: "Botvis.dmg",
+				},
+			})
+		case "/Botvis.dmg":
+			attempt := proxyAttempts.Add(1)
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			if attempt == 1 {
+				// First attempt is slow enough to trigger slow-proxy fallback.
+				_, _ = w.Write(payload[:128])
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+				return
+			}
+			// Second attempt (retry via proxy without slow cutoff) succeeds even if slow.
+			time.Sleep(120 * time.Millisecond)
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	directClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			directAttempts.Add(1)
+			return nil, errors.New("direct connection blocked by firewall")
+		}),
+	}
+
+	autoDisabled := false
+	mgr := NewManager(Options{
+		BackendURL:                  srv.URL,
+		CurrentVersion:              "2.0.5",
+		StateDir:                    t.TempDir(),
+		AutoUpdateDisabled:          &autoDisabled,
+		DownloadClient:              &http.Client{},
+		DirectDownloadClient:        directClient,
+		ProxyResolver:               func(*http.Request) (*url.URL, error) { return url.Parse("http://127.0.0.1:7890") },
+		DownloadConcurrency:         1,
+		DownloadIdleTimeout:         5 * time.Second,
+		DownloadSlowFallbackGrace:   80 * time.Millisecond,
+		DownloadMinProxyBytesPerSec: 1024 * 1024,
+	})
+
+	mgr.CheckForUpdate(context.Background())
+	res := mgr.DownloadUpdate(context.Background())
+	if !res.Completed || res.State.Status != "downloaded" {
+		t.Fatalf("expected proxy retry without slow cutoff to succeed when direct is unreachable, got %+v", res)
+	}
+	if directAttempts.Load() == 0 {
+		t.Fatalf("expected direct fallback to be attempted")
+	}
+	if proxyAttempts.Load() != 2 {
+		t.Fatalf("expected 2 proxy attempts (initial + post-direct fallback), got %d", proxyAttempts.Load())
+	}
+}
+
+func TestDownloadProgressTrackerReportsRewindRetryAndRecovery(t *testing.T) {
+	var snapshots []downloadProgressSnapshot
+	tracker := newDownloadProgressTracker(1000, 0, time.Now, func(s downloadProgressSnapshot) {
+		snapshots = append(snapshots, s)
+	})
+
+	tracker.report(250, true)
+	tracker.setPhase(downloadPhaseRetrying, 100)
+	tracker.report(150, true)
+
+	if len(snapshots) != 3 {
+		t.Fatalf("expected 3 snapshots, got %d: %+v", len(snapshots), snapshots)
+	}
+	if snapshots[0].percent != 25 || snapshots[0].downloaded != 250 || snapshots[0].phase != downloadPhaseDownloading {
+		t.Fatalf("unexpected initial snapshot: %+v", snapshots[0])
+	}
+	// Percent stays monotonic (25%) while downloaded bytes & retrying phase reflect the rewind transparently.
+	if snapshots[1].percent != 25 || snapshots[1].downloaded != 100 || snapshots[1].phase != downloadPhaseRetrying || snapshots[1].bytesPerSecond != 0 {
+		t.Fatalf("unexpected retrying snapshot: %+v", snapshots[1])
+	}
+	// Once bytes advance past the retry baseline, phase recovers to downloading.
+	if snapshots[2].downloaded != 150 || snapshots[2].phase != downloadPhaseDownloading {
+		t.Fatalf("unexpected recovery snapshot: %+v", snapshots[2])
+	}
 }

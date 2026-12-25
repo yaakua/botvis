@@ -31,6 +31,7 @@ export interface ExpandedImageItem {
   source?: SnapShotSource;
   onCopySnapshot?: (() => Promise<void>) | undefined;
   autoPlay?: boolean;
+  initialTime?: number | undefined;
   originalUrl?: string;
   srcFragment?: string;
   actionsSource?: MediaActionSource;

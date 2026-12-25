@@ -24,6 +24,7 @@ import {
   parseGetTokenModelChannelsPayload,
   parseModelPlazaMetadata,
   parseModelPricingTableMetadata,
+  parseModelPricingTableModels,
   resolveGetTokenModelChannelsUrl,
   resolveModelPlazaUrl,
   resolveModelPricingUrl,
@@ -279,6 +280,59 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
         }
       }
 
+      const buildPricingFallbackModels = (
+        payload: unknown,
+      ): ReadonlyArray<ServerProviderModel> | undefined => {
+        const parsed = parseModelPricingTableModels(payload);
+        if (!parsed) return undefined;
+        const builtInByKey = buildBuiltInLookup(input.builtInModels);
+        const models: ServerProviderModel[] = [];
+        for (const item of parsed) {
+          if (!matchesCustomEndpointModelFilter(item.slug, input.modelFilter, item.vendor)) {
+            continue;
+          }
+          const baseModel = stripModelChannelPrefix(item.slug);
+          const builtIn =
+            builtInByKey.get(item.slug.toLowerCase()) ?? builtInByKey.get(baseModel.toLowerCase());
+          models.push({
+            slug: item.slug,
+            name: formatEndpointModelName(item.slug, undefined, builtIn?.name),
+            isCustom: false,
+            ...(item.vendor ? { vendor: item.vendor } : {}),
+            ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
+            ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
+            ...(item.channelLabel ? { channelLabel: item.channelLabel } : {}),
+            ...(builtIn?.isDefault && baseModel === item.slug ? { isDefault: true } : {}),
+            capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
+          });
+        }
+        return models.length > 0 ? models : undefined;
+      };
+
+      const fetchPublicJson = Effect.fn("fetchPublicJson")(function* <A>(
+        sourceBaseUrl: string,
+        targetUrl: string | undefined,
+        parser: (payload: unknown) => A | undefined,
+      ) {
+        if (!targetUrl) return undefined;
+        const sourceOrigin = URL.parse(sourceBaseUrl)?.origin;
+        let req = HttpClientRequest.get(targetUrl).pipe(
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+        const targetOrigin = URL.parse(targetUrl)?.origin;
+        if (sourceOrigin && targetOrigin === sourceOrigin) {
+          for (const [key, value] of Object.entries(headers)) {
+            req = HttpClientRequest.setHeader(req, key, value);
+          }
+        }
+        return yield* http.execute(req).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
+          ),
+          Effect.catch(() => Effect.undefined),
+        );
+      });
+
       for (const url of urls) {
         let request = HttpClientRequest.get(url);
         for (const [key, value] of Object.entries(headers)) {
@@ -315,29 +369,8 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
           if (!isBotvisRelay) {
             return models;
           }
-          const sourceOrigin = URL.parse(effectiveBaseUrl)?.origin;
-          const fetchMeta = (
-            targetUrl: string | undefined,
-            parser: (payload: unknown) => ReturnType<typeof parseModelPlazaMetadata>,
-          ) => {
-            if (!targetUrl) return Effect.undefined;
-            let req = HttpClientRequest.get(targetUrl).pipe(
-              HttpClientRequest.setHeader("accept", "application/json"),
-            );
-            const targetOrigin = URL.parse(targetUrl)?.origin;
-            if (sourceOrigin && targetOrigin === sourceOrigin) {
-              for (const [key, value] of Object.entries(headers)) {
-                req = HttpClientRequest.setHeader(req, key, value);
-              }
-            }
-            return http.execute(req).pipe(
-              Effect.flatMap((response) =>
-                response.status === 200 ? response.json.pipe(Effect.map(parser)) : Effect.undefined,
-              ),
-              Effect.catch(() => Effect.undefined),
-            );
-          };
-          const pricingTableMeta = yield* fetchMeta(
+          const pricingTableMeta = yield* fetchPublicJson(
+            effectiveBaseUrl,
             resolveModelPricingUrl(effectiveBaseUrl),
             parseModelPricingTableMetadata,
           );
@@ -347,12 +380,28 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
               pricingTableMeta,
             );
           }
-          const plazaMeta = yield* fetchMeta(
+          const plazaMeta = yield* fetchPublicJson(
+            effectiveBaseUrl,
             resolveModelPlazaUrl(effectiveBaseUrl),
             parseModelPlazaMetadata,
           );
           return plazaMeta ? applyModelPlazaMetadata(models, plazaMeta) : models;
         }
+      }
+
+      // When `/v1/models` fails on Botvis official endpoints (for example, HTTP 403 when
+      // account balance is depleted), fall back to the public `/v1/model-pricing` catalog
+      // so the client never falls back to unfiltered built-in / CLI-cached models.
+      const fallbackBaseUrl = input.baseUrl ?? urls[0];
+      const isBotvisRelay =
+        input.relayProvider?.trim().toLowerCase() === "botvis" ||
+        isBotvisOfficialEndpointUrl(fallbackBaseUrl);
+      if (isBotvisRelay && fallbackBaseUrl) {
+        return yield* fetchPublicJson(
+          fallbackBaseUrl,
+          resolveModelPricingUrl(fallbackBaseUrl),
+          buildPricingFallbackModels,
+        );
       }
       return undefined;
     });
