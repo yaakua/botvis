@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
@@ -22,6 +22,7 @@ import { BotvisBrandCharacter } from "~/components/bot-character-configurable/Bo
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
 import { CustomBotCharacter } from "~/components/bot-character-configurable/CustomBotCharacter";
 import { runtimeModeConfig } from "~/components/chat/runtimeModeConfig";
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -67,6 +68,7 @@ import {
   setBotvisSettingsSection,
   useBotvisApi,
   useBotvisEnvironmentId,
+  useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { DEFAULT_BOT_ID } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -243,6 +245,57 @@ export function BotEditorForm({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const groupSelection = useBotGroupSelection(!bot);
+  const isDefaultBot = bot?.id === DEFAULT_BOT_ID;
+  const [proactiveEnabled, setProactiveEnabled] = useState<boolean | null>(
+    isDefaultBot ? true : null,
+  );
+  const [proactiveSaving, setProactiveSaving] = useState(false);
+
+  const loadProactiveEnabled = useCallback(async () => {
+    if (!isDefaultBot) {
+      setProactiveEnabled(null);
+      return;
+    }
+    try {
+      const snapshot = await api.getProactiveSnapshot(DEFAULT_BOT_ID);
+      setProactiveEnabled(snapshot.config.enabled);
+    } catch {
+      // Non-fatal: keep previous toggle state.
+    }
+  }, [api, isDefaultBot]);
+
+  useBotvisRefreshEffect(loadProactiveEnabled, undefined, {
+    aggregateTypes: ["proactive"],
+  });
+
+  const handleToggleProactive = (checked: boolean) => {
+    if (!isDefaultBot) return;
+    const prev = proactiveEnabled;
+    setProactiveEnabled(checked);
+    setProactiveSaving(true);
+    setError(null);
+    void api
+      .updateProactiveConfig({
+        botId: DEFAULT_BOT_ID,
+        enabled: checked,
+        onboardingCompleted: true,
+      })
+      .then((res) => {
+        setProactiveEnabled(res.config.enabled);
+        bumpBotvisEventVersion();
+      })
+      .catch((err) => {
+        setProactiveEnabled(prev);
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to update Proactive Assistant setting.", "更新主动助手开关失败。"),
+        );
+      })
+      .finally(() => {
+        setProactiveSaving(false);
+      });
+  };
 
   const applyTemplate = (tpl: BotTemplate) => {
     setName(tpl.name);
@@ -343,8 +396,6 @@ export function BotEditorForm({
       setSubmitting(false);
     }
   };
-
-  const isDefaultBot = bot?.id === DEFAULT_BOT_ID;
 
   const handleDelete = async () => {
     if (!bot || isDefaultBot) return;
@@ -1153,22 +1204,36 @@ export function BotEditorForm({
             <div className="flex items-center gap-1.5 font-semibold text-foreground">
               <SparklesIcon className="size-3.5 text-primary" />
               <span>{t("Proactive Assistant", "主动助手")}</span>
+              {proactiveEnabled !== null ? (
+                <Badge variant={proactiveEnabled ? "default" : "secondary"} size="sm">
+                  {proactiveEnabled ? t("Active", "已开启") : t("Paused", "已关闭")}
+                </Badge>
+              ) : null}
             </div>
             <p className="text-[11px] text-muted-foreground">
               {t(
-                "Configure open loops, long-term goals, quiet hours, daily reminder caps, and privacy scopes.",
-                "管理待跟进事项、长期目标、免打扰时段、每日提醒上限和隐私范围。",
+                "Enabled by default for this AI App to track follow-ups, stalled tasks, and risks. Toggle off anytime or customize quiet hours and privacy scopes.",
+                "默认已开启，帮你持续留意遗忘事项、停滞任务与潜在风险。可随时关闭，或自定义免打扰时段与隐私范围。",
               )}
             </p>
           </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => setBotvisSettingsSection("proactive")}
-          >
-            {t("Open Proactive Settings", "配置主动助手")}
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Switch
+              size="sm"
+              aria-label={t("Toggle Proactive Assistant", "开关主动助手")}
+              checked={proactiveEnabled !== false}
+              disabled={proactiveEnabled === null || proactiveSaving}
+              onCheckedChange={(checked) => void handleToggleProactive(checked)}
+            />
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => setBotvisSettingsSection("proactive")}
+            >
+              {t("Open Proactive Settings", "配置主动助手")}
+            </Button>
+          </div>
         </div>
       ) : null}
     </>

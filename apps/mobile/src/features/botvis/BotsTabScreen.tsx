@@ -31,6 +31,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { SearchField } from "../../components/ui/SearchField";
+import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -527,6 +528,7 @@ function BotListRow(props: {
 
 function BotActionSheetModal(props: {
   readonly entry: EnrichedBotEntry | null;
+  readonly environmentId: EnvironmentId | null;
   readonly isPinned: boolean;
   readonly isDefaultBot: boolean;
   readonly hasGroups: boolean;
@@ -544,6 +546,46 @@ function BotActionSheetModal(props: {
   const t = useBotvisMobileText();
   const entry = props.entry;
   const bot = entry?.bot ?? null;
+  const [proactiveEnabled, setProactiveEnabled] = useState<boolean | null>(true);
+  const [proactiveSaving, setProactiveSaving] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads proactive assistant toggle state when default Bot action sheet opens
+  useEffect(() => {
+    if (!entry || !props.isDefaultBot || !props.environmentId) return;
+    let cancelled = false;
+    void botvisMobileApi
+      .getProactiveAssistantConfig(props.environmentId, DEFAULT_BOT_ID)
+      .then((res) => {
+        if (!cancelled && res) {
+          setProactiveEnabled(res.enabled);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entry, props.environmentId, props.isDefaultBot]);
+
+  const handleToggleProactive = (checked: boolean) => {
+    if (!props.environmentId || !props.isDefaultBot || proactiveSaving) return;
+    const prev = proactiveEnabled;
+    void Haptics.selectionAsync().catch(() => {});
+    setProactiveEnabled(checked);
+    setProactiveSaving(true);
+    void botvisMobileApi
+      .updateProactiveAssistantConfig(props.environmentId, {
+        botId: DEFAULT_BOT_ID,
+        enabled: checked,
+      })
+      .then((res) => {
+        setProactiveEnabled(res.enabled);
+      })
+      .catch(() => {
+        setProactiveEnabled(prev);
+      })
+      .finally(() => {
+        setProactiveSaving(false);
+      });
+  };
   const canMarkRead = Boolean(entry?.isUnread);
   const canMarkUnread = Boolean(
     entry &&
@@ -622,6 +664,36 @@ function BotActionSheetModal(props: {
                           )}
                         </Text>
                       </Pressable>
+
+                      {props.isDefaultBot && props.environmentId ? (
+                        <View className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+                          <SymbolView
+                            name="bell.badge"
+                            size={18}
+                            tintColorClassName="accent-icon"
+                          />
+                          <View className="min-w-0 flex-1">
+                            <Text textRole="body" className="font-t3-medium text-foreground">
+                              {t("Proactive Assistant", "主动助手")}
+                            </Text>
+                            <Text
+                              textRole="micro"
+                              numberOfLines={1}
+                              className="text-foreground-muted"
+                            >
+                              {proactiveEnabled === false
+                                ? t("Paused · toggle on anytime", "已关闭，可随时开启")
+                                : t("On by default · toggle off here", "默认已开启，可在此关闭")}
+                            </Text>
+                          </View>
+                          <ThemedSwitch
+                            accessibilityLabel={t("Proactive Assistant", "主动助手")}
+                            value={proactiveEnabled !== false}
+                            disabled={proactiveEnabled === null || proactiveSaving}
+                            onValueChange={(value) => void handleToggleProactive(value)}
+                          />
+                        </View>
+                      ) : null}
 
                       {!props.isDefaultBot ? (
                         <Pressable
@@ -2570,6 +2642,7 @@ export function BotsTabScreen(
 
       <BotActionSheetModal
         entry={actionSheetEntry}
+        environmentId={primaryEnv.environmentId}
         isDefaultBot={actionSheetEntry?.bot.id === DEFAULT_BOT_ID}
         isPinned={
           actionSheetEntry

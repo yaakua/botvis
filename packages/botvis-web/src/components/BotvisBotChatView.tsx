@@ -30,7 +30,6 @@ import type {
   Conversation,
   ManagedSystem,
   ManagedSystemRepoDiff,
-  ProactiveAssistantConfig,
   ProjectInstance,
 } from "@botvis/contracts";
 import {
@@ -58,7 +57,6 @@ import { useUiStateStore } from "~/uiStateStore";
 import type { BotRosterItem } from "../api.ts";
 import {
   bumpBotvisEventVersion,
-  openBotvisBotSettings,
   openBotvisWelcomeOnboarding,
   setBotvisSettingsOpen,
   syncBotvisAccountSummary,
@@ -203,8 +201,6 @@ export function BotvisBotChatView({
     selectedConversation?.compactedAt && selectedConversation?.archivedAt,
   );
   const [restoringArchived, setRestoringArchived] = useState(false);
-  const [proactiveConfig, setProactiveConfig] = useState<ProactiveAssistantConfig | null>(null);
-  const [proactiveBannerBusy, setProactiveBannerBusy] = useState(false);
   const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
@@ -228,23 +224,6 @@ export function BotvisBotChatView({
 
   useBotvisRefreshEffect(loadBotSystems, undefined, {
     aggregateTypes: ["managed_system", "bot", "pack"],
-  });
-
-  const loadProactiveOnboarding = useCallback(async () => {
-    if (activeBot.id !== "bot-default") {
-      setProactiveConfig(null);
-      return;
-    }
-    try {
-      const snap = await api.getProactiveSnapshot(activeBot.id);
-      setProactiveConfig(snap.config);
-    } catch {
-      // Non-fatal: keep previous state.
-    }
-  }, [activeBot.id, api]);
-
-  useBotvisRefreshEffect(loadProactiveOnboarding, undefined, {
-    aggregateTypes: ["proactive"],
   });
 
   const resolvedSurface = useMemo(
@@ -1453,79 +1432,6 @@ export function BotvisBotChatView({
             conversationId={effectiveConversationId}
             botName={activeBot.name}
           />
-        ) : null}
-        {activeBot.id === "bot-default" &&
-        proactiveConfig &&
-        !proactiveConfig.onboardingCompleted &&
-        !proactiveConfig.onboardingDismissed ? (
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/20 bg-primary/5 px-4 py-2 text-xs"
-            data-botvis-proactive-onboarding=""
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-foreground">
-              <SparklesIcon className="size-3.5 shrink-0 text-primary" />
-              <span className="min-w-0">
-                {t(
-                  "Enable Proactive Assistant to catch forgotten follow-ups, stalled tasks, and workflow insights inside your authorized scope.",
-                  "开启「主动助手」，在授权范围内帮你留意遗忘的事项、停滞任务与效率优化建议。",
-                )}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                disabled={proactiveBannerBusy}
-                onClick={() => {
-                  setProactiveBannerBusy(true);
-                  void api
-                    .updateProactiveConfig({
-                      botId: activeBot.id,
-                      enabled: true,
-                      onboardingCompleted: true,
-                    })
-                    .then((res) => {
-                      setProactiveConfig(res.config);
-                      bumpBotvisEventVersion();
-                    })
-                    .finally(() => setProactiveBannerBusy(false));
-                }}
-              >
-                {t("Enable", "开启主动助手")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => openBotvisBotSettings(activeBot.id, "proactive")}
-              >
-                {t("Customize", "自定义设置")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={proactiveBannerBusy}
-                onClick={() => {
-                  setProactiveBannerBusy(true);
-                  void api
-                    .updateProactiveConfig({
-                      botId: activeBot.id,
-                      enabled: false,
-                      onboardingDismissed: true,
-                    })
-                    .then((res) => {
-                      setProactiveConfig(res.config);
-                      bumpBotvisEventVersion();
-                    })
-                    .finally(() => setProactiveBannerBusy(false));
-                }}
-              >
-                {t("Not now", "暂不使用")}
-              </Button>
-            </div>
-          </div>
         ) : null}
         {selectedConversation && !isCompactedArchive && selectedConversation.archivedAt ? (
           <div className="flex items-center justify-between gap-3 border-b border-border/70 bg-muted/40 px-4 py-2 text-xs">

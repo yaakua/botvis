@@ -21,6 +21,7 @@ import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
+import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { useThreadShells } from "../../state/entities";
 import { botvisMobileApi } from "./api";
@@ -31,7 +32,11 @@ import {
   resolveBotConversationStatusTone,
   resolveBotConversationTitlePresentation,
 } from "./botConversations.logic";
-import { collectSilentScheduleConversationIds, resolveBotRowStatus } from "./botsList.logic";
+import {
+  DEFAULT_BOT_ID,
+  collectSilentScheduleConversationIds,
+  resolveBotRowStatus,
+} from "./botsList.logic";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import { useBotvisWorkspaceSnapshotView } from "./state";
@@ -148,6 +153,11 @@ function BotConversationsDrawerContent(
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
+  const isDefaultBot = props.botId === DEFAULT_BOT_ID;
+  const [proactiveEnabled, setProactiveEnabled] = useState<boolean | null>(
+    isDefaultBot ? true : null,
+  );
+  const [proactiveSaving, setProactiveSaving] = useState(false);
 
   const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
   const threadShells = useThreadShells();
@@ -208,6 +218,46 @@ function BotConversationsDrawerContent(
       cancelled = true;
     };
   }, [props.botId, props.environmentId, props.visible]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads proactive assistant toggle state for the default Bot when drawer opens
+  useEffect(() => {
+    if (!props.visible || !props.environmentId || !isDefaultBot) {
+      return;
+    }
+    let cancelled = false;
+    void botvisMobileApi
+      .getProactiveAssistantConfig(props.environmentId, DEFAULT_BOT_ID)
+      .then((res) => {
+        if (!cancelled && res) {
+          setProactiveEnabled(res.enabled);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDefaultBot, props.environmentId, props.visible]);
+
+  const handleToggleProactive = (checked: boolean) => {
+    if (!props.environmentId || !isDefaultBot || proactiveSaving) return;
+    const prev = proactiveEnabled;
+    void Haptics.selectionAsync().catch(() => {});
+    setProactiveEnabled(checked);
+    setProactiveSaving(true);
+    void botvisMobileApi
+      .updateProactiveAssistantConfig(props.environmentId, {
+        botId: DEFAULT_BOT_ID,
+        enabled: checked,
+      })
+      .then((res) => {
+        setProactiveEnabled(res.enabled);
+      })
+      .catch(() => {
+        setProactiveEnabled(prev);
+      })
+      .finally(() => {
+        setProactiveSaving(false);
+      });
+  };
 
   const fetchedConversations =
     fetchedState !== null && fetchedState.botId === props.botId ? fetchedState.list : null;
@@ -354,6 +404,28 @@ function BotConversationsDrawerContent(
                 />
               </Pressable>
             </View>
+
+            {isDefaultBot && props.environmentId ? (
+              <View className="flex-row items-center gap-3 border-b border-border-subtle px-4 py-2.5">
+                <SymbolView name="bell.badge" size={16} tintColorClassName="accent-icon" />
+                <View className="min-w-0 flex-1">
+                  <Text textRole="footnote" className="font-t3-medium text-foreground">
+                    {t("Proactive Assistant", "主动助手")}
+                  </Text>
+                  <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                    {proactiveEnabled === false
+                      ? t("Paused for this Bot", "已关闭，可随时重新开启")
+                      : t("On by default · toggle off anytime", "默认已开启，可在此关闭")}
+                  </Text>
+                </View>
+                <ThemedSwitch
+                  accessibilityLabel={t("Proactive Assistant", "主动助手")}
+                  value={proactiveEnabled !== false}
+                  disabled={proactiveEnabled === null || proactiveSaving}
+                  onValueChange={(value) => void handleToggleProactive(value)}
+                />
+              </View>
+            ) : null}
 
             <View className="flex-row flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5">
               <Chip

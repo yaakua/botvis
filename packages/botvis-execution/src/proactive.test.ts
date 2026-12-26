@@ -32,22 +32,33 @@ describe("ProactiveStore & Schema v12", () => {
     db.close();
   });
 
-  it("defaults personal_care to false and persists config patches", () => {
+  it("defaults proactive assistant enabled without manual onboarding for default bot and persists config patches", () => {
     const store = new BotvisProjectionsStore({ dbPath: ":memory:" });
     const initial = store.proactive.getConfig("bot-default");
     expect(initial.enabled).toBe(true);
+    expect(initial.onboardingCompleted).toBe(true);
     expect(initial.dailyMessageLimit).toBe(3);
     expect(initial.proactivityLevel).toBe("balanced");
     expect(initial.quietHours.enabled).toBe(true);
     expect(initial.categories.personal_care).toBe(false);
     expect(initial.categories.forgotten_followup).toBe(true);
 
+    const otherBot = store.proactive.getConfig("bot-custom");
+    expect(otherBot.enabled).toBe(false);
+    expect(otherBot.onboardingCompleted).toBe(false);
+
+    const disabled = store.proactive.updateConfig("bot-default", { enabled: false });
+    expect(disabled.enabled).toBe(false);
+    expect(store.proactive.getConfig("bot-default").enabled).toBe(false);
+
     const updated = store.proactive.updateConfig("bot-default", {
+      enabled: true,
       proactivityLevel: "proactive",
       dailyMessageLimit: 5,
       categories: { personal_care: true },
       quietHours: { start: "23:00", end: "07:30" },
     });
+    expect(updated.enabled).toBe(true);
     expect(updated.proactivityLevel).toBe("proactive");
     expect(updated.dailyMessageLimit).toBe(5);
     expect(updated.categories.personal_care).toBe(true);

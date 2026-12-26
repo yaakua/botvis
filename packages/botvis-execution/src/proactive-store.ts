@@ -243,7 +243,7 @@ export function defaultProactiveConfig(
   return {
     botId,
     enabled: botId === DEFAULT_PROACTIVE_BOT_ID,
-    onboardingCompleted: false,
+    onboardingCompleted: botId === DEFAULT_PROACTIVE_BOT_ID,
     onboardingDismissed: false,
     proactivityLevel: "balanced",
     dailyMessageLimit: 3,
@@ -324,7 +324,9 @@ function normalizeConfig(
     botId,
     enabled: typeof obj.enabled === "boolean" ? obj.enabled : base.enabled,
     onboardingCompleted:
-      typeof obj.onboardingCompleted === "boolean" ? obj.onboardingCompleted : false,
+      typeof obj.onboardingCompleted === "boolean"
+        ? obj.onboardingCompleted
+        : base.onboardingCompleted,
     onboardingDismissed:
       typeof obj.onboardingDismissed === "boolean" ? obj.onboardingDismissed : false,
     proactivityLevel: level,

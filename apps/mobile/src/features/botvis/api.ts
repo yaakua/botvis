@@ -87,6 +87,7 @@ import type {
 } from "./types";
 
 const BOTVIS_HTTP_BASE_PATH = "/api/extensions/botvis.core";
+let demoProactiveAssistantEnabled = true;
 
 const DEFAULT_MEMORY_POLICY: BotMemoryPolicy = {
   autoRecordRoutineFacts: true,
@@ -1735,6 +1736,56 @@ export const botvisMobileApi = {
       },
     );
     return raw.issue;
+  },
+
+  async getProactiveAssistantConfig(
+    environmentId: EnvironmentId,
+    botId = "bot-default",
+  ): Promise<{ readonly enabled: boolean } | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return { enabled: demoProactiveAssistantEnabled };
+    }
+    try {
+      const raw = asRecord(
+        await requestEnvironmentJson<unknown>(environmentId, {
+          path: `${BOTVIS_HTTP_BASE_PATH}/proactive?botId=${encodeURIComponent(botId)}`,
+          method: "GET",
+        }),
+      );
+      const config = asRecord(raw.config);
+      if (typeof config.enabled !== "boolean") return null;
+      return { enabled: config.enabled };
+    } catch {
+      return null;
+    }
+  },
+
+  async updateProactiveAssistantConfig(
+    environmentId: EnvironmentId,
+    input: {
+      readonly botId?: string | undefined;
+      readonly enabled: boolean;
+    },
+  ): Promise<{ readonly enabled: boolean }> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      demoProactiveAssistantEnabled = input.enabled;
+      return { enabled: demoProactiveAssistantEnabled };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/proactive/config`,
+        method: "PATCH",
+        body: {
+          botId: input.botId ?? "bot-default",
+          enabled: input.enabled,
+          onboardingCompleted: true,
+        },
+      }),
+    );
+    const config = asRecord(raw.config);
+    return {
+      enabled: typeof config.enabled === "boolean" ? config.enabled : input.enabled,
+    };
   },
 
   async getDeveloperIssueReportSample(
