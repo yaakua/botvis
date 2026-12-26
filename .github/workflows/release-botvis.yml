@@ -424,6 +424,8 @@ jobs:
 
           $version = "${{ needs.prepare.outputs.version }}"
           $winOutDir = (Resolve-Path "dist/wails/windows-${{ matrix.arch }}").Path
+          $progressUiRel = "apps/desktop-wails/bin/botvis-progress-ui-windows-${{ matrix.arch }}.exe"
+          $progressUiExe = if (Test-Path $progressUiRel) { (Resolve-Path $progressUiRel).Path } else { "" }
           $signtool = $null
           $pfxPath = $null
 
@@ -438,8 +440,14 @@ jobs:
 
               $pfxPath = Join-Path $env:RUNNER_TEMP "botvis-win-cert.pfx"
               [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_P12_BASE64))
-              foreach ($exe in @("botvis-desktop.exe", "botvis-server.exe")) {
-                $target = Join-Path $winOutDir $exe
+              $signTargets = @(
+                (Join-Path $winOutDir "botvis-desktop.exe"),
+                (Join-Path $winOutDir "botvis-server.exe")
+              )
+              if ($progressUiExe) {
+                $signTargets += $progressUiExe
+              }
+              foreach ($target in $signTargets) {
                 & $signtool sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $target
                 if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $target" }
                 & $signtool verify /pa /v $target
@@ -484,7 +492,19 @@ jobs:
             $nsiScript = (Resolve-Path "apps/desktop-wails/build/windows/installer.nsi").Path
             $iconFile = (Resolve-Path "apps/desktop-wails/build/windows/icon.ico").Path
 
-            & $makensis /V3 "/DPRODUCT_VERSION=$version" "/DVI_VERSION=$viVersion" "/DSOURCE_DIR=$winOutDir" "/DOUT_FILE=$installer" "/DICON_FILE=$iconFile" $nsiScript
+            $nsisArgs = @(
+              "/V3",
+              "/DPRODUCT_VERSION=$version",
+              "/DVI_VERSION=$viVersion",
+              "/DSOURCE_DIR=$winOutDir",
+              "/DOUT_FILE=$installer",
+              "/DICON_FILE=$iconFile"
+            )
+            if ($progressUiExe) {
+              $nsisArgs += "/DPROGRESS_UI_EXE=$progressUiExe"
+            }
+            $nsisArgs += $nsiScript
+            & $makensis @nsisArgs
             if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 
             if (-not $hasSignPath -and $hasPfx) {

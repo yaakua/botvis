@@ -279,6 +279,14 @@ export const DesktopUpdateDownloadPhaseSchema = Schema.Literals([
 ]);
 export type DesktopUpdateDownloadPhase = typeof DesktopUpdateDownloadPhaseSchema.Type;
 
+export const DesktopUpdateInstallPhaseSchema = Schema.Literals([
+  "preparing",
+  "extracting",
+  "verifying",
+  "restarting",
+]);
+export type DesktopUpdateInstallPhase = typeof DesktopUpdateInstallPhaseSchema.Type;
+
 export interface DesktopUpdateState {
   enabled: boolean;
   status: DesktopUpdateStatus;
@@ -289,6 +297,8 @@ export interface DesktopUpdateState {
   runningUnderArm64Translation: boolean;
   availableVersion: string | null;
   downloadedVersion: string | null;
+  /** Direct installer or release page URL for manual download fallback. */
+  downloadUrl?: string | null;
   releaseNotes: ReadonlyArray<DesktopUpdateReleaseNote>;
   omittedReleaseCount: number;
   downloadPercent: number | null;
@@ -311,6 +321,10 @@ export interface DesktopUpdateState {
   installPendingIdle?: boolean;
   /** Whether the downloaded update is currently being staged/installed before restarting. */
   installing?: boolean;
+  /** Real-time percentage (0-100) while staging/installing a downloaded desktop update. */
+  installPercent?: number | null;
+  /** Current stage while staging/installing a downloaded desktop update. */
+  installPhase?: DesktopUpdateInstallPhase | null;
   /** Active desktop Web OTA bundle version currently served by the desktop shell. */
   webOtaVersion?: string | null;
 }
@@ -348,6 +362,7 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   runningUnderArm64Translation: Schema.Boolean,
   availableVersion: Schema.NullOr(Schema.String),
   downloadedVersion: Schema.NullOr(Schema.String),
+  downloadUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
   releaseNotes: Schema.Array(DesktopUpdateReleaseNoteSchema),
   omittedReleaseCount: Schema.Number,
   downloadPercent: Schema.NullOr(Schema.Number),
@@ -365,6 +380,8 @@ export const DesktopUpdateStateSchema = Schema.Struct({
   autoInstallOnIdle: Schema.optionalKey(Schema.Boolean),
   installPendingIdle: Schema.optionalKey(Schema.Boolean),
   installing: Schema.optionalKey(Schema.Boolean),
+  installPercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  installPhase: Schema.optionalKey(Schema.NullOr(DesktopUpdateInstallPhaseSchema)),
   webOtaVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 

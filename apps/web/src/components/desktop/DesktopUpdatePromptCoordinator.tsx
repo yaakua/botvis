@@ -1,10 +1,19 @@
-import { useGT, useLocale } from "gt-react";
+import { useGT, useLocale, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useVisibleThreadShells } from "../../state/entities";
-import { getDesktopUpdateReleaseUrl } from "../desktopUpdate.logic";
-import { ReleaseNotesLink } from "../desktopUpdate.toast";
+import {
+  formatDesktopUpdateInstallDetail,
+  getDesktopUpdateManualDownloadUrl,
+  getDesktopUpdateReleaseUrl,
+  normalizeDesktopUpdateProgressPercent,
+} from "../desktopUpdate.logic";
+import {
+  ManualDownloadLink,
+  openDesktopUpdateManualDownload,
+  ReleaseNotesLink,
+} from "../desktopUpdate.toast";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -21,6 +30,7 @@ interface ActiveUpdateToast {
   readonly toastId: ReturnType<typeof toastManager.add>;
   readonly kind: UpdateToastKind;
   readonly version: string | null;
+  readonly progressKey?: string;
 }
 
 const SCHEDULED_TOAST_VISIBLE_MS = 5_000;
@@ -35,6 +45,7 @@ function closeActiveToast(activeToastRef: { current: ActiveUpdateToast | null })
 export function DesktopUpdatePromptCoordinator() {
   const gt = useGT();
   const locale = useLocale();
+  const messages = useMessages();
   const state = useDesktopUpdateState();
   const threads = useVisibleThreadShells(true);
   const [localInstallingVersion, setLocalInstallingVersion] = useState<string | null>(null);
@@ -159,8 +170,54 @@ export function DesktopUpdatePromptCoordinator() {
         if (dismissedInstallingKeyRef.current === installingKey) {
           return;
         }
+        const installPercent = normalizeDesktopUpdateProgressPercent(effectiveState.installPercent);
+        const installDetail = formatDesktopUpdateInstallDetail(effectiveState, messages);
+        const progressKey = `${effectiveState.installPhase ?? ""}:${installPercent ?? ""}`;
+        const descriptionNode = (
+          <span className="flex w-full flex-col gap-1.5">
+            <span>
+              {rawTarget.version
+                ? gt("Installing update {version}… Botvis will restart automatically.", {
+                    version: rawTarget.version,
+                  })
+                : gt("Installing update… Botvis will restart automatically.")}
+            </span>
+            <span className="flex w-full flex-col gap-1">
+              <span
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={installPercent ?? undefined}
+                className="block h-1.5 w-full overflow-hidden rounded-full bg-foreground/12"
+              >
+                <span
+                  className={
+                    installPercent !== null
+                      ? "block h-full rounded-full bg-primary transition-[width] duration-200 ease-out motion-reduce:transition-none"
+                      : "block h-full w-1/3 animate-pulse rounded-full bg-primary/80"
+                  }
+                  style={installPercent !== null ? { width: `${installPercent}%` } : undefined}
+                />
+              </span>
+              {installDetail ? (
+                <span className="text-xs text-muted-foreground tabular-nums">{installDetail}</span>
+              ) : null}
+            </span>
+          </span>
+        );
+
         const active = activeToastRef.current;
         if (active?.kind === "installing" && active.version === rawTarget.version) {
+          if (active.progressKey === progressKey) {
+            return;
+          }
+          toastManager.update(active.toastId, {
+            description: descriptionNode,
+          });
+          activeToastRef.current = {
+            ...active,
+            progressKey,
+          };
           return;
         }
         closeActiveToast(activeToastRef);
@@ -168,11 +225,7 @@ export function DesktopUpdatePromptCoordinator() {
           stackedThreadToast({
             type: "loading",
             title: gt("Updating…"),
-            description: rawTarget.version
-              ? gt("Installing update {version}… Botvis will restart automatically.", {
-                  version: rawTarget.version,
-                })
-              : gt("Installing update… Botvis will restart automatically."),
+            description: descriptionNode,
             timeout: 0,
             data: {
               hideCopyButton: true,
@@ -189,6 +242,7 @@ export function DesktopUpdatePromptCoordinator() {
           toastId,
           kind: "installing",
           version: rawTarget.version,
+          progressKey,
         };
         return;
       }
@@ -226,8 +280,12 @@ export function DesktopUpdatePromptCoordinator() {
 
       const bridge = window.desktopBridge;
       const releaseUrl = getDesktopUpdateReleaseUrl(rawTarget.version, locale);
+      const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(effectiveState);
       const releaseLink =
         bridge && releaseUrl ? <ReleaseNotesLink releaseUrl={releaseUrl} shell={bridge} /> : null;
+      const manualDownloadLink = bridge ? (
+        <ManualDownloadLink downloadUrl={manualDownloadUrl} shell={bridge} />
+      ) : null;
 
       if (rawTarget.mode === "install") {
         const canScheduleIdle =
@@ -282,15 +340,16 @@ export function DesktopUpdatePromptCoordinator() {
       const toastId = toastManager.add(
         stackedThreadToast({
           type: rawTarget.failedDownload ? "warning" : "info",
-          title: gt("Update available"),
+          title: rawTarget.failedDownload ? gt("Download failed") : gt("Update available"),
           description: (
             <>
               {rawTarget.failedDownload
                 ? (effectiveState.message ??
-                  gt("Download failed for {version}. Click to retry.", {
+                  gt("Download failed for {version}. Retry or download manually.", {
                     version: rawTarget.version,
                   }))
                 : gt("Update {version} ready to download", { version: rawTarget.version })}
+              {manualDownloadLink}
               {releaseLink}
             </>
           ),
@@ -302,6 +361,16 @@ export function DesktopUpdatePromptCoordinator() {
           data: {
             dismissAfterVisibleMs: UPDATE_NOTICE_VISIBLE_MS,
             hideCopyButton: true,
+            ...(rawTarget.failedDownload && bridge
+              ? {
+                  secondaryActionProps: {
+                    children: gt("Manual download"),
+                    onClick: () => {
+                      void openDesktopUpdateManualDownload(bridge, manualDownloadUrl);
+                    },
+                  },
+                }
+              : {}),
             onClose: () => {
               if (activeToastRef.current?.toastId === toastId) {
                 activeToastRef.current = null;

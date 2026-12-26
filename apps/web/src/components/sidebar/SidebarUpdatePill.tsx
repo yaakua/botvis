@@ -22,6 +22,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateManualDownloadUrl,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
   resolveDesktopInstallOutcome,
@@ -29,7 +30,10 @@ import {
   shouldShowArm64IntelBuildWarning,
   shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
-import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
+import {
+  openDesktopUpdateManualDownload,
+  showDesktopUpdateDownloadedToast,
+} from "../desktopUpdate.toast";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -147,11 +151,47 @@ const toastUpdateError: ReportLocalUpdateError = (title, description) => {
   toastManager.add(stackedThreadToast({ type: "error", title, description }));
 };
 
+function toastUpdateDownloadError(
+  bridge: DesktopBridge,
+  title: string,
+  errorText: string,
+  state: DesktopUpdateState | null,
+) {
+  const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(state);
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title,
+      description: (
+        <div className="flex flex-col gap-1">
+          <span>{errorText}</span>
+          <span className="text-muted-foreground">
+            <T>You can also download the installer manually:</T>
+          </span>
+          <button
+            type="button"
+            onClick={() => void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)}
+            className="w-fit max-w-full cursor-pointer break-all text-left font-mono text-xs underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+          >
+            {manualDownloadUrl}
+          </button>
+        </div>
+      ),
+      actionProps: {
+        children: m(msg("Manual download")),
+        onClick: () => {
+          void openDesktopUpdateManualDownload(bridge, manualDownloadUrl);
+        },
+      },
+    }),
+  );
+}
+
 export async function downloadLocalUpdate(
   bridge: DesktopBridge,
   {
     notifyDownloaded,
-    reportError = toastUpdateError,
+    reportError,
   }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
 ): Promise<boolean> {
   try {
@@ -162,10 +202,35 @@ export async function downloadLocalUpdate(
     const actionError = shouldToastDesktopUpdateActionResult(result)
       ? getDesktopUpdateActionError(result)
       : null;
-    if (actionError) reportError(m(msg("Could not download update")), actionError);
+    if (actionError) {
+      const title = m(msg("Could not download update"));
+      if (reportError) {
+        const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(result.state);
+        reportError(
+          title,
+          `${actionError} ${m(msg("Manual download: {url}", { url: manualDownloadUrl }))}`,
+        );
+      } else {
+        toastUpdateDownloadError(bridge, title, actionError, result.state);
+      }
+    }
     return result.completed;
   } catch (error) {
-    reportError(m(msg("Could not start update download")), plainErrorSentence(error));
+    const title = m(msg("Could not start update download"));
+    const errorText = plainErrorSentence(error);
+    const fallbackState =
+      typeof bridge.getUpdateState === "function"
+        ? await bridge.getUpdateState().catch(() => null)
+        : null;
+    if (reportError) {
+      const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(fallbackState);
+      reportError(
+        title,
+        `${errorText} ${m(msg("Manual download: {url}", { url: manualDownloadUrl }))}`,
+      );
+    } else {
+      toastUpdateDownloadError(bridge, title, errorText, fallbackState);
+    }
     return false;
   }
 }
@@ -230,7 +295,11 @@ function SidebarUpdateControl() {
   }
 
   const action = state ? resolveDesktopUpdateButtonAction(state) : "none";
-  const isDownloading = state?.status === "downloading";
+  const isInstalling = Boolean(state?.installing);
+  const isDownloading = state?.status === "downloading" || isInstalling;
+  const activeProgressPercent = isInstalling
+    ? (state?.installPercent ?? null)
+    : (state?.downloadPercent ?? null);
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
   const everything = useUpdateEverything(localUpdateVersion);
@@ -409,7 +478,7 @@ function SidebarUpdateControl() {
   const statusIcon = (
     <DesktopUpdateStatusIcon
       key={showCheckIcon ? checkAnimationKey : iconStatus}
-      downloadPercent={state?.downloadPercent ?? null}
+      downloadPercent={activeProgressPercent}
       isCheckAnimating={showCheckIcon && !prefersReducedMotion}
       onCheckAnimationIteration={handleCheckAnimationIteration}
       status={iconStatus}

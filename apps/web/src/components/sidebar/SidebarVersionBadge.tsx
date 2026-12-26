@@ -22,7 +22,12 @@ import { hasBotvisFeature } from "~/product/ProductSlots";
 import { useSidebarUpdates } from "~/sidebarNotifications/useSidebarUpdates";
 import { useSidebarInboxPendingCount } from "~/sidebarViewMode/sidebarViewMode";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
-import { canCheckForUpdate, getDesktopUpdateButtonTooltip } from "../desktopUpdate.logic";
+import {
+  canCheckForUpdate,
+  getDesktopUpdateButtonTooltip,
+  getDesktopUpdateManualDownloadUrl,
+} from "../desktopUpdate.logic";
+import { openDesktopUpdateManualDownload } from "../desktopUpdate.toast";
 import { T3Wordmark } from "../T3Wordmark";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -240,7 +245,29 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
     },
   });
 
+  const { copyToClipboard: copyDownloadUrl, isCopied: isDownloadUrlCopied } =
+    useCopyToClipboard<void>({
+      target: {
+        target: "download-url",
+        unavailableMessage: msg("Clipboard API is unavailable while copying download link."),
+        failureMessage: msg("Failed to copy download link to the clipboard."),
+      },
+      onError: (error) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not copy download link"),
+            description: error.message,
+          }),
+        );
+      },
+    });
+
   const canCheck = hasDesktopBridge && canCheckForUpdate(state);
+  const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(state);
+  const isDownloadFailed =
+    state?.errorContext === "download" &&
+    (state.status === "error" || state.status === "available");
   const isTrackMismatch =
     state?.status === "up-to-date" &&
     desktopUpdateChannelOf(state.currentVersion) !== state.channel;
@@ -433,17 +460,51 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       style={{ width: `${presentation.downloadPercent ?? 18}%` }}
                     />
                   </div>
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      <span>
+                        <T>Manual download</T>
+                      </span>
+                      <ArrowUpRightIcon aria-hidden className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
+                      aria-label={gt("Copy download link")}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                      {isDownloadUrlCopied ? (
+                        <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                      ) : (
+                        <CopyIcon aria-hidden className="size-3" />
+                      )}
+                      <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
+                    </button>
+                  </div>
                 </div>
               ) : presentation.tone === "available" && presentation.isAppUpdate ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-start gap-2">
-                    <DownloadIcon
-                      aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-info-foreground"
-                    />
+                    {isDownloadFailed ? (
+                      <AlertCircleIcon
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
+                      />
+                    ) : (
+                      <DownloadIcon
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0 text-info-foreground"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-foreground">
-                        <T>New version available</T>
+                        {isDownloadFailed ? <T>Download failed</T> : <T>New version available</T>}
                       </p>
                       {presentation.targetVersion ? (
                         <p className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -452,6 +513,19 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       ) : null}
                     </div>
                   </div>
+                  {isDownloadFailed ? (
+                    <p className="rounded-md border border-warning/30 bg-warning-surface/60 px-2 py-1.5 text-2xs leading-4 text-warning-foreground">
+                      <T>
+                        Automatic download failed. Try again or download the installer manually
+                        below.
+                      </T>
+                      {state?.message ? (
+                        <span className="mt-0.5 block line-clamp-2 text-muted-foreground">
+                          {state.message}
+                        </span>
+                      ) : null}
+                    </p>
+                  ) : null}
                   {latestReleaseNotes.length > 0 ? (
                     <ul className="space-y-1 border-t border-border/50 pt-2 text-2xs leading-4 text-muted-foreground">
                       {latestReleaseNotes.map((item) => (
@@ -470,8 +544,55 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     }}
                   >
                     <DownloadIcon aria-hidden className="size-3.5" />
-                    <T>Download update</T>
+                    {isDownloadFailed ? <T>Retry download</T> : <T>Download update</T>}
                   </Button>
+                  <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                        }
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <span>
+                          <T>Manual download</T>
+                        </span>
+                        <ArrowUpRightIcon aria-hidden className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
+                        aria-label={gt("Copy download link")}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        {isDownloadUrlCopied ? (
+                          <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                        ) : (
+                          <CopyIcon aria-hidden className="size-3" />
+                        )}
+                        <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
+                      </button>
+                    </div>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                            }
+                            className="w-full cursor-pointer truncate rounded-sm text-left font-mono text-2xs leading-4 text-muted-foreground/85 underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            {manualDownloadUrl}
+                          </button>
+                        }
+                      />
+                      <TooltipPopup side="bottom" variant="code">
+                        <span className="block max-w-xs break-all">{manualDownloadUrl}</span>
+                      </TooltipPopup>
+                    </Tooltip>
+                  </div>
                 </div>
               ) : presentation.tone === "available" ? (
                 <div className="flex flex-col gap-2">
@@ -538,6 +659,53 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       <T>Try again</T>
                     </Button>
                   ) : null}
+                  <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                        }
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        <span>
+                          <T>Manual download</T>
+                        </span>
+                        <ArrowUpRightIcon aria-hidden className="size-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
+                        aria-label={gt("Copy download link")}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
+                        {isDownloadUrlCopied ? (
+                          <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                        ) : (
+                          <CopyIcon aria-hidden className="size-3" />
+                        )}
+                        <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
+                      </button>
+                    </div>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                            }
+                            className="w-full cursor-pointer truncate rounded-sm text-left font-mono text-2xs leading-4 text-muted-foreground/85 underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            {manualDownloadUrl}
+                          </button>
+                        }
+                      />
+                      <TooltipPopup side="bottom" variant="code">
+                        <span className="block max-w-xs break-all">{manualDownloadUrl}</span>
+                      </TooltipPopup>
+                    </Tooltip>
+                  </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">

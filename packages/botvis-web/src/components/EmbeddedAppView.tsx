@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
   ExternalLinkIcon,
+  PlayIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   SparklesIcon,
@@ -24,6 +25,7 @@ export interface EmbeddedAppViewProps {
   readonly refreshSignal?: { readonly seq: number; readonly toolName?: string | undefined } | null;
   readonly onBack?: (() => void) | undefined;
   readonly onSendToAi?: ((prompt: string, autoSend: boolean) => void) | undefined;
+  readonly onSystemChanged?: (() => void) | undefined;
 }
 
 export function EmbeddedAppView({
@@ -31,12 +33,15 @@ export function EmbeddedAppView({
   refreshSignal,
   onBack,
   onSendToAi,
+  onSystemChanged,
 }: EmbeddedAppViewProps) {
   const t = useBotvisText();
   const api = useBotvisApi();
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [lastBridgeNotice, setLastBridgeNotice] = useState<string | null>(null);
 
   const iframeSrc = `${system.proxyBasePath}/${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
@@ -60,7 +65,7 @@ export function EmbeddedAppView({
         onSendToAi?.(prompt, Boolean(parsed.autoSend));
         setLastBridgeNotice(
           isZh
-            ? `已将 ${parsed.records?.length ?? 0} 条记录发送到左侧 AI 对话`
+            ? `已将 ${parsed.records?.length ?? 0} 条记录发送到右侧 AI 对话`
             : `Sent ${parsed.records?.length ?? 0} record(s) to Bot chat`,
         );
         return;
@@ -273,7 +278,7 @@ export function EmbeddedAppView({
       ) : null}
 
       {system.status !== "running" ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
           <p className="font-medium text-foreground">
             {t("System is not running", "该关联系统尚未运行")}
           </p>
@@ -283,6 +288,34 @@ export function EmbeddedAppView({
               "请先启动该系统后再打开内嵌管理界面。",
             )}
           </p>
+          {startError || system.lastError ? (
+            <p className="max-w-md rounded-md border border-destructive/30 bg-destructive/8 px-3 py-1.5 text-[11px] text-destructive">
+              {startError ?? system.lastError}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={starting}
+            onClick={() => {
+              setStarting(true);
+              setStartError(null);
+              void api
+                .startManagedSystem(system.id)
+                .then(() => {
+                  onSystemChanged?.();
+                  setReloadNonce((n) => n + 1);
+                })
+                .catch((err) => {
+                  setStartError(err instanceof Error ? err.message : String(err));
+                })
+                .finally(() => setStarting(false));
+            }}
+          >
+            <PlayIcon className="size-3.5" />
+            {starting ? t("Starting...", "正在启动...") : t("Start System", "启动系统")}
+          </Button>
         </div>
       ) : (
         <iframe

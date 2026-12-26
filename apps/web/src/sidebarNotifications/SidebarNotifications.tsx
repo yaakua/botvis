@@ -28,9 +28,13 @@ import { T, useGT, useLocale, useMessages } from "gt-react";
 
 import {
   getDesktopUpdateDownloadedVersion,
+  getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseUrl,
 } from "../components/desktopUpdate.logic";
-import { openDesktopUpdateReleaseNotes } from "../components/desktopUpdate.toast";
+import {
+  openDesktopUpdateManualDownload,
+  openDesktopUpdateReleaseNotes,
+} from "../components/desktopUpdate.toast";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { SidebarUpdatePill } from "../components/sidebar/SidebarUpdatePill";
 import { SidebarUpdateReleaseNotes } from "../components/sidebar/SidebarUpdateReleaseNotes";
@@ -728,7 +732,16 @@ function NotificationsPanel({
               ) : null
             }
             links={
-              app.action === "check" ? null : <ReleaseNotesLink state={state} title={app.title} />
+              app.action === "check" ? (
+                <ManualDownloadButton state={state} />
+              ) : (
+                <>
+                  {app.action === "download" || app.kind === "failed" ? (
+                    <ManualDownloadButton state={state} />
+                  ) : null}
+                  <ReleaseNotesLink state={state} title={app.title} />
+                </>
+              )
             }
             below={
               app.kind === "downloading" ? (
@@ -907,6 +920,20 @@ function UpdateStatus({ label, icon }: { readonly label: string; readonly icon?:
       {icon}
       {label}
     </span>
+  );
+}
+
+function ManualDownloadButton({ state }: { readonly state: DesktopUpdateState }) {
+  const shell = window.desktopBridge;
+  const downloadUrl = getDesktopUpdateManualDownloadUrl(state);
+  return (
+    <InlineButton
+      tone="muted"
+      onClick={() => void openDesktopUpdateManualDownload(shell, downloadUrl)}
+    >
+      <T>Manual download</T>
+      <ExternalLinkIcon aria-hidden className="size-3" />
+    </InlineButton>
   );
 }
 

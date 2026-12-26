@@ -17,16 +17,16 @@ import (
 )
 
 const (
-	defaultDownloadConcurrency  = 4
-	defaultDownloadChunkSize    = 4 * 1024 * 1024 // 4 MiB
-	defaultDownloadIdleTimeout  = 60 * time.Second
-	defaultHeadProbeTimeout     = 20 * time.Second
-	defaultChunkRetryDelay      = 250 * time.Millisecond
-	defaultSlowFallbackGrace    = 10 * time.Second
-	defaultMinProxyBytesPerSec  = 128 * 1024 // 128 KiB/s
-	downloadProgressHeartbeat   = 500 * time.Millisecond
-	downloadSpeedWindow         = 3 * time.Second
-	maxChunkDownloadAttempts    = 3
+	defaultDownloadConcurrency = 4
+	defaultDownloadChunkSize   = 4 * 1024 * 1024 // 4 MiB
+	defaultDownloadIdleTimeout = 60 * time.Second
+	defaultHeadProbeTimeout    = 20 * time.Second
+	defaultChunkRetryDelay     = 250 * time.Millisecond
+	defaultSlowFallbackGrace   = 10 * time.Second
+	defaultMinProxyBytesPerSec = 128 * 1024 // 128 KiB/s
+	downloadProgressHeartbeat  = 500 * time.Millisecond
+	downloadSpeedWindow        = 3 * time.Second
+	maxChunkDownloadAttempts   = 3
 
 	downloadPhaseDownloading    = "downloading"
 	downloadPhaseRetrying       = "retrying"

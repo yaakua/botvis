@@ -21,6 +21,50 @@ export async function openDesktopUpdateReleaseNotes(
   toastManager.add({ type: "error", title: m(msg("Unable to open release notes")) });
 }
 
+export async function openDesktopUpdateManualDownload(
+  shell: DesktopUpdateShell | undefined,
+  downloadUrl: string,
+): Promise<void> {
+  try {
+    if (shell && (await shell.openExternal(downloadUrl))) return;
+  } catch {}
+  if (typeof window !== "undefined") {
+    const opened = window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    if (opened) return;
+  }
+  toastManager.add({ type: "error", title: m(msg("Unable to open download link")) });
+}
+
+export function ManualDownloadLink({
+  shell,
+  downloadUrl,
+  className,
+}: {
+  shell: DesktopUpdateShell | undefined;
+  downloadUrl: string;
+  className?: string;
+}) {
+  return (
+    <button
+      className={
+        className ??
+        "ml-2 inline cursor-pointer text-muted-foreground underline decoration-dotted underline-offset-4 transition-colors hover:text-foreground"
+      }
+      onClick={() => {
+        void openDesktopUpdateManualDownload(shell, downloadUrl);
+      }}
+      type="button"
+    >
+      <T>Manual download</T>
+      <ArrowRightIcon
+        aria-hidden
+        className="ml-1 inline size-3 -rotate-45 align-[-0.125em]"
+        strokeWidth={2.25}
+      />
+    </button>
+  );
+}
+
 export function ReleaseNotesLink({
   shell,
   releaseUrl,

@@ -616,6 +616,7 @@ function renderMacInfoPlist(template, version) {
 function packageMac(arch, buildOpts) {
   const desktopBin = NodePath.join(binDir, "botvis-desktop");
   const serverBin = NodePath.join(binDir, "botvis-server");
+  const progressUiBin = NodePath.join(binDir, "botvis-progress-ui");
 
   goBuild({
     targetOS: "darwin",
@@ -625,6 +626,13 @@ function packageMac(arch, buildOpts) {
     ldflags: desktopLdflags("-s -w", buildOpts),
   });
   goBuild({ targetOS: "darwin", targetArch: arch, pkg: "./cmd/botvis-server", outPath: serverBin });
+  goBuild({
+    targetOS: "darwin",
+    targetArch: arch,
+    pkg: "./cmd/botvis-progress-ui",
+    outPath: progressUiBin,
+    ldflags: "-s -w",
+  });
 
   const appBundle = NodePath.join(distDir, "Botvis.app");
   const contentsDir = NodePath.join(appBundle, "Contents");
@@ -645,10 +653,13 @@ function packageMac(arch, buildOpts) {
 
   const bundledDesktop = NodePath.join(macOSDir, "botvis-desktop");
   const bundledServer = NodePath.join(macOSDir, "botvis-server");
+  const bundledProgressUi = NodePath.join(macOSDir, "botvis-progress-ui");
   NodeFS.copyFileSync(desktopBin, bundledDesktop);
   NodeFS.copyFileSync(serverBin, bundledServer);
+  NodeFS.copyFileSync(progressUiBin, bundledProgressUi);
   NodeFS.chmodSync(bundledDesktop, 0o755);
   NodeFS.chmodSync(bundledServer, 0o755);
+  NodeFS.chmodSync(bundledProgressUi, 0o755);
 
   const iconPng = NodePath.join(wailsDir, "assets", "icon.png");
   const icnsTarget = NodePath.join(resourcesDir, "icon.icns");
@@ -687,6 +698,7 @@ function packageMac(arch, buildOpts) {
         run("codesign", [...signArgs, "--sign", signIdentity, binaryPath]);
       }
       run("codesign", [...signArgs, "--sign", signIdentity, bundledServer]);
+      run("codesign", [...signArgs, "--sign", signIdentity, bundledProgressUi]);
       run("codesign", [...signArgs, "--sign", signIdentity, bundledDesktop]);
       run("codesign", [...signArgs, "--sign", signIdentity, appBundle]);
       run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appBundle]);
@@ -734,6 +746,7 @@ function packageWin(arch, buildOpts) {
 
   const desktopOut = NodePath.join(binDir, `botvis-desktop-windows-${arch}.exe`);
   const serverOut = NodePath.join(binDir, `botvis-server-windows-${arch}.exe`);
+  const progressUiOut = NodePath.join(binDir, `botvis-progress-ui-windows-${arch}.exe`);
   goBuild({
     targetOS: "windows",
     targetArch: arch,
@@ -746,6 +759,13 @@ function packageWin(arch, buildOpts) {
     targetArch: arch,
     pkg: "./cmd/botvis-server",
     outPath: serverOut,
+  });
+  goBuild({
+    targetOS: "windows",
+    targetArch: arch,
+    pkg: "./cmd/botvis-progress-ui",
+    outPath: progressUiOut,
+    ldflags: "-H windowsgui -s -w",
   });
 
   NodeFS.copyFileSync(desktopOut, NodePath.join(outDir, "botvis-desktop.exe"));
@@ -771,7 +791,7 @@ function packageWin(arch, buildOpts) {
       distDir,
       `Botvis-${buildOpts.version}-win32-${winArch}-setup.exe`,
     );
-    createWinNsisInstaller(outDir, installerPath, buildOpts.version);
+    createWinNsisInstaller(outDir, installerPath, buildOpts.version, progressUiOut);
   }
 }
 
@@ -811,7 +831,7 @@ function resolveMakensisBinary() {
   return "makensis";
 }
 
-function createWinNsisInstaller(sourceDir, installerPath, version) {
+function createWinNsisInstaller(sourceDir, installerPath, version, progressUiExe = "") {
   const nsiScript = NodePath.join(wailsDir, "build", "windows", "installer.nsi");
   const iconFile = NodePath.join(wailsDir, "build", "windows", "icon.ico");
   if (!NodeFS.existsSync(nsiScript)) {
@@ -821,15 +841,19 @@ function createWinNsisInstaller(sourceDir, installerPath, version) {
   NodeFS.rmSync(installerPath, { force: true });
 
   const makensis = resolveMakensisBinary();
-  run(makensis, [
+  const makensisArgs = [
     "/V3",
     `/DPRODUCT_VERSION=${version}`,
     `/DVI_VERSION=${toWindowsFileVersion(version)}`,
     `/DSOURCE_DIR=${sourceDir}`,
     `/DOUT_FILE=${installerPath}`,
     `/DICON_FILE=${iconFile}`,
-    nsiScript,
-  ]);
+  ];
+  if (progressUiExe && NodeFS.existsSync(progressUiExe)) {
+    makensisArgs.push(`/DPROGRESS_UI_EXE=${progressUiExe}`);
+  }
+  makensisArgs.push(nsiScript);
+  run(makensis, makensisArgs);
   console.log(`[build-wails] Packaged Windows NSIS installer at ${installerPath}`);
 }
 

@@ -113,8 +113,14 @@ it("shows a non-blocking toast instead of a modal dialog when a downloaded updat
   });
 });
 
-it("shows a non-blocking installing toast instead of a modal dialog while installing", async () => {
-  using _ctx = setup(makeUpdateState({ installing: true }));
+it("shows a non-blocking installing toast with live progress bar instead of a modal dialog while installing", async () => {
+  using _ctx = setup(
+    makeUpdateState({
+      installing: true,
+      installPhase: "extracting",
+      installPercent: 62,
+    }),
+  );
   await using _screen = await render(
     <ToastProvider>
       <DesktopUpdatePromptCoordinator />
@@ -125,5 +131,38 @@ it("shows a non-blocking installing toast instead of a modal dialog while instal
   await expect
     .element(page.getByText("Installing update 1.1.29… Botvis will restart automatically."))
     .toBeVisible();
+  await expect.element(page.getByText("Extracting new version… · 62%")).toBeVisible();
+  const progressbar = page.getByRole("progressbar");
+  await expect.element(progressbar).toBeInTheDocument();
+  await expect.element(progressbar).toHaveAttribute("aria-valuenow", "62");
   expect(document.querySelector('[data-slot="dialog-popup"], [aria-modal="true"]')).toBeNull();
+});
+
+it("offers a manual download fallback action when update download fails", async () => {
+  using _ctx = setup(
+    makeUpdateState({
+      status: "error",
+      availableVersion: "2.0.11",
+      downloadedVersion: null,
+      downloadUrl: "https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg",
+      errorContext: "download",
+      message: "HTTP/1.x transport connection broken",
+      canRetry: true,
+    }),
+  );
+  await using _screen = await render(
+    <ToastProvider>
+      <DesktopUpdatePromptCoordinator />
+    </ToastProvider>,
+  );
+
+  await expect.element(page.getByText("Download failed")).toBeVisible();
+  await expect.element(page.getByText(/HTTP\/1\.x transport connection broken/)).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: "Manual download" }).first());
+  await vi.waitFor(() => {
+    expect(window.desktopBridge?.openExternal).toHaveBeenCalledWith(
+      "https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg",
+    );
+  });
 });

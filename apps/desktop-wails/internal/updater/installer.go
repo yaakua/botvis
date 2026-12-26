@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 const utf8BOM = "\xef\xbb\xbf"
@@ -92,21 +95,45 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 		return fmt.Errorf("create updates work dir: %w", err)
 	}
 
+	pid := os.Getpid()
+	var progressStatusFile, copiedProgressHelper string
+	if statusPath, helperCopy, started := m.launchDarwinProgressUI(execPath, updatesDir, pid); started {
+		progressStatusFile = statusPath
+		copiedProgressHelper = helperCopy
+		m.setInstallProgressFile(progressStatusFile)
+	}
+
 	stageDir, err := os.MkdirTemp(updatesDir, "stage-*")
 	if err != nil {
+		if progressStatusFile != "" {
+			writeInstallProgressFile(progressStatusFile, "abort", 0)
+			m.setInstallProgressFile("")
+		}
+		if copiedProgressHelper != "" {
+			_ = os.Remove(copiedProgressHelper)
+		}
 		return fmt.Errorf("create staging dir: %w", err)
 	}
 	cleanupStage := true
 	defer func() {
+		m.setInstallProgressFile("")
 		if cleanupStage {
 			_ = os.RemoveAll(stageDir)
+			if progressStatusFile != "" {
+				writeInstallProgressFile(progressStatusFile, "abort", 0)
+			}
+			if copiedProgressHelper != "" {
+				_ = os.Remove(copiedProgressHelper)
+			}
 		}
 	}()
 
 	var stagedApp string
 	if strings.HasSuffix(lower, ".zip") {
+		m.updateInstallProgress(installPhaseExtracting, 15)
+		expectedBytes := estimateZipUncompressedBytes(filePath)
 		cmd := exec.CommandContext(ctx, "ditto", "-xk", filePath, stageDir)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := m.runCommandWithDirProgress(ctx, cmd, stageDir, expectedBytes, 15, 85); err != nil {
 			return fmt.Errorf("extract zip update: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 		stagedApp, err = findAppBundle(stageDir)
@@ -114,6 +141,7 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 			return err
 		}
 	} else {
+		m.updateInstallProgress(installPhasePreparing, 10)
 		mountDir, err := os.MkdirTemp(updatesDir, "dmg-mount-*")
 		if err != nil {
 			return fmt.Errorf("create dmg mount dir: %w", err)
@@ -132,25 +160,28 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 		if err != nil {
 			return err
 		}
+		m.updateInstallProgress(installPhaseExtracting, 20)
+		expectedBytes := dirSizeBytes(mountedApp)
 		stagedApp = filepath.Join(stageDir, filepath.Base(mountedApp))
 		copyCmd := exec.CommandContext(ctx, "ditto", mountedApp, stagedApp)
-		if out, err := copyCmd.CombinedOutput(); err != nil {
+		if out, err := m.runCommandWithDirProgress(ctx, copyCmd, stagedApp, expectedBytes, 20, 85); err != nil {
 			return fmt.Errorf("copy app from dmg: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
 	}
 
+	m.updateInstallProgress(installPhaseVerifying, 90)
 	if !isValidDarwinAppBundle(stagedApp) {
 		return errors.New("staged macOS update bundle is missing Contents/Info.plist or Contents/MacOS")
 	}
 
-	pid := os.Getpid()
 	scriptPath := filepath.Join(updatesDir, fmt.Sprintf("apply-update-%d.sh", pid))
 	backupApp := fmt.Sprintf("%s.botvis-backup-%d", targetApp, pid)
-	script := buildDarwinApplyScript(pid, stagedApp, targetApp, backupApp, stageDir, scriptPath)
+	script := buildDarwinApplyScript(pid, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		return fmt.Errorf("write apply script: %w", err)
 	}
 
+	m.updateInstallProgress(installPhaseRestarting, 94)
 	cmd := exec.Command("/bin/sh", scriptPath)
 	if err := m.startDetached(cmd); err != nil {
 		_ = os.Remove(scriptPath)
@@ -160,7 +191,52 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 	return nil
 }
 
-func buildDarwinApplyScript(pid int, stagedApp, targetApp, backupApp, stageDir, scriptPath string) string {
+// launchDarwinProgressUI copies the bundled macOS progress UI helper outside Botvis.app
+// (so replacing Botvis.app cannot unlink the running helper) and starts it detached.
+func (m *Manager) launchDarwinProgressUI(execPath, updatesDir string, pid int) (statusPath, helperCopy string, started bool) {
+	bundledHelper := filepath.Join(filepath.Dir(execPath), "botvis-progress-ui")
+	if !regularFileExists(bundledHelper) {
+		return "", "", false
+	}
+	helperCopy = filepath.Join(updatesDir, fmt.Sprintf("botvis-progress-ui-%d", pid))
+	if err := copyExecutableFile(bundledHelper, helperCopy); err != nil {
+		return "", "", false
+	}
+	statusPath = filepath.Join(updatesDir, fmt.Sprintf("progress-%d.status", pid))
+	writeInstallProgressFile(statusPath, installPhasePreparing, 6)
+
+	args := []string{"--update", "--parent-pid", fmt.Sprintf("%d", pid), "--status-file", statusPath}
+	if ver := m.targetInstallVersion(); ver != "" {
+		args = append(args, "--version", ver)
+	}
+	cmd := exec.Command(helperCopy, args...)
+	if err := m.startDetached(cmd); err != nil {
+		_ = os.Remove(helperCopy)
+		_ = os.Remove(statusPath)
+		return "", "", false
+	}
+	return statusPath, helperCopy, true
+}
+
+func copyExecutableFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func buildDarwinApplyScript(pid int, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
 PID=%d
@@ -169,6 +245,16 @@ TARGET_APP=%s
 BACKUP_APP=%s
 STAGE_DIR=%s
 SELF_SCRIPT=%s
+STATUS_FILE=%s
+HELPER_BIN=%s
+
+write_status() {
+  if [ -n "$STATUS_FILE" ]; then
+    printf '%%s' "$1" > "$STATUS_FILE" 2>/dev/null || true
+  fi
+}
+
+write_status "finalizing|95"
 
 # Wait for the running app process to exit (up to 30 seconds).
 I=0
@@ -180,6 +266,7 @@ while kill -0 "$PID" 2>/dev/null; do
   sleep 0.2
 done
 
+write_status "finalizing|97"
 rm -rf "$BACKUP_APP"
 if [ -d "$TARGET_APP" ]; then
   mv "$TARGET_APP" "$BACKUP_APP"
@@ -192,12 +279,22 @@ else
   if [ -d "$BACKUP_APP" ]; then
     mv "$BACKUP_APP" "$TARGET_APP" || true
   fi
+  write_status "abort|0"
   rm -rf "$STAGE_DIR" "$SELF_SCRIPT"
+  if [ -n "$HELPER_BIN" ]; then rm -f "$HELPER_BIN" 2>/dev/null || true; fi
   exit 1
 fi
 
 rm -rf "$STAGE_DIR"
 open -n "$TARGET_APP" >/dev/null 2>&1 || true
+write_status "launching|100"
+if [ -n "$STATUS_FILE" ]; then
+  sleep 1.2
+  rm -f "$STATUS_FILE" 2>/dev/null || true
+fi
+if [ -n "$HELPER_BIN" ]; then
+  rm -f "$HELPER_BIN" 2>/dev/null || true
+fi
 rm -f "$SELF_SCRIPT"
 `,
 		pid,
@@ -206,6 +303,8 @@ rm -f "$SELF_SCRIPT"
 		shellQuote(backupApp),
 		shellQuote(stageDir),
 		shellQuote(scriptPath),
+		shellQuote(progressStatusFile),
+		shellQuote(copiedProgressHelper),
 	)
 }
 
@@ -231,6 +330,7 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 
 	updatesDir := m.updatesWorkDir()
 	if strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi") {
+		m.updateInstallProgress(installPhasePreparing, 25)
 		if err := os.MkdirAll(updatesDir, 0o700); err != nil {
 			return fmt.Errorf("create updates work dir: %w", err)
 		}
@@ -243,6 +343,7 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 		} else {
 			psScript = buildWindowsMsiApplyScript(pid, absFilePath, installDir, absExecPath, scriptPath, logPath)
 		}
+		m.updateInstallProgress(installPhasePreparing, 60)
 		if err := writePowerShellScript(scriptPath, psScript); err != nil {
 			return fmt.Errorf("write windows silent installer script: %w", err)
 		}
@@ -254,6 +355,7 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 			"-WindowStyle", "Hidden",
 			"-File", scriptPath,
 		)
+		m.updateInstallProgress(installPhaseRestarting, 95)
 		if err := m.startDetached(cmd); err != nil {
 			_ = os.Remove(scriptPath)
 			return fmt.Errorf("launch windows silent installer script: %w", err)
@@ -265,6 +367,7 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 		return errFallbackToOpener
 	}
 
+	m.updateInstallProgress(installPhasePreparing, 10)
 	if err := os.MkdirAll(updatesDir, 0o700); err != nil {
 		return fmt.Errorf("create updates work dir: %w", err)
 	}
@@ -279,9 +382,13 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 		}
 	}()
 
-	if err := extractZip(ctx, absFilePath, stageDir); err != nil {
+	m.updateInstallProgress(installPhaseExtracting, 20)
+	if err := extractZipWithProgress(ctx, absFilePath, stageDir, func(frac float64) {
+		m.updateInstallProgress(installPhaseExtracting, 20+frac*65)
+	}); err != nil {
 		return fmt.Errorf("extract windows zip update: %w", err)
 	}
+	m.updateInstallProgress(installPhaseVerifying, 90)
 	exeName := filepath.Base(absExecPath)
 	if !regularFileExists(filepath.Join(stageDir, exeName)) {
 		return errFallbackToOpener
@@ -295,6 +402,7 @@ func (m *Manager) selfInstallWindows(ctx context.Context, filePath string) error
 		return fmt.Errorf("write windows apply script: %w", err)
 	}
 
+	m.updateInstallProgress(installPhaseRestarting, 95)
 	cmd := exec.Command(
 		resolvePowerShellBinary(),
 		"-NoProfile",
@@ -335,10 +443,25 @@ function Stop-LingeringInstallDirProcesses([string]$dir) {
         $false
       }
     }
+    $stoppedPids = @()
     foreach ($p in $procs) {
       try {
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+        $stoppedPids += $p.Id
       } catch {}
+    }
+    if ($stoppedPids.Count -gt 0) {
+      for ($i = 0; $i -lt 25; $i++) {
+        $alive = $false
+        foreach ($spid in $stoppedPids) {
+          if (Get-Process -Id $spid -ErrorAction SilentlyContinue) {
+            $alive = $true
+            break
+          }
+        }
+        if (-not $alive) { break }
+        Start-Sleep -Milliseconds 200
+      }
     }
   } catch {}
 }
@@ -354,9 +477,12 @@ function Start-UpdatedApp([string]$preferredExe, [string]$dir) {
   if (Test-Path -LiteralPath $launchTarget) {
     try {
       Start-Process -FilePath $launchTarget -WorkingDirectory $dir
+      Write-UpdateLog "Relaunched ${launchTarget}"
     } catch {
       Write-UpdateLog "Failed to relaunch ${launchTarget}: $($_.Exception.Message)"
     }
+  } else {
+    Write-UpdateLog "Relaunch target not found: ${launchTarget}"
   }
 }
 `
@@ -371,21 +497,26 @@ $selfScript = %s
 $logPath = %s
 
 %s
+Write-UpdateLog "Starting silent NSIS update (pid=$targetPid, dir=$installDir)"
 try {
   Wait-TargetExit $targetPid
   Stop-LingeringInstallDirProcesses $installDir
   Start-Sleep -Milliseconds 300
 
   Unblock-File -Path $installerPath -ErrorAction SilentlyContinue
-  # NSIS requires /S (uppercase) and /D=<abs path> unquoted as the final argument.
+  # NSIS requires /D=<abs path> unquoted as the final argument.
+  # Run with /UPDATE /NORUN (without /S) so the zero-wizard single-page progress bar
+  # shows real installation progress and auto-closes; Start-UpdatedApp relaunches cleanly.
   $targetInstallDir = $installDir.TrimEnd('\', '/')
-  $argLine = "/S /D=$targetInstallDir"
+  $argLine = "/UPDATE /NORUN /D=$targetInstallDir"
   $proc = Start-Process -FilePath $installerPath -ArgumentList $argLine -PassThru -Wait
   if ($proc.ExitCode -ne 0) {
-    Write-UpdateLog "Silent NSIS installer exited with code $($proc.ExitCode)"
+    Write-UpdateLog "NSIS installer exited with code $($proc.ExitCode)"
+  } else {
+    Write-UpdateLog "NSIS installer completed with exit code 0"
   }
 } catch {
-  Write-UpdateLog "Silent NSIS update failed: $($_.Exception.Message)"
+  Write-UpdateLog "NSIS update failed: $($_.Exception.Message)"
 } finally {
   Start-UpdatedApp $execPath $installDir
   Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
@@ -411,6 +542,7 @@ $selfScript = %s
 $logPath = %s
 
 %s
+Write-UpdateLog "Starting silent MSI update (pid=$targetPid, dir=$installDir)"
 try {
   Wait-TargetExit $targetPid
   Stop-LingeringInstallDirProcesses $installDir
@@ -421,6 +553,8 @@ try {
   $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $argLine -PassThru -Wait
   if ($proc.ExitCode -ne 0) {
     Write-UpdateLog "Silent MSI installer exited with code $($proc.ExitCode)"
+  } else {
+    Write-UpdateLog "Silent MSI installer completed with exit code 0"
   }
 } catch {
   Write-UpdateLog "Silent MSI update failed: $($_.Exception.Message)"
@@ -449,6 +583,7 @@ $selfScript = %s
 $logPath = %s
 
 %s
+Write-UpdateLog "Starting silent ZIP update (pid=$targetPid, dir=$installDir)"
 try {
   Wait-TargetExit $targetPid
   Stop-LingeringInstallDirProcesses $installDir
@@ -462,6 +597,7 @@ try {
     }
   }
   Copy-Item -Path (Join-Path $stageDir '*') -Destination $installDir -Recurse -Force
+  Write-UpdateLog "Silent ZIP update copied into $installDir"
 } catch {
   Write-UpdateLog "Silent ZIP update failed: $($_.Exception.Message)"
 } finally {
@@ -522,6 +658,7 @@ func (m *Manager) selfInstallLinux(_ context.Context, filePath string) error {
 		return errFallbackToOpener
 	}
 
+	m.updateInstallProgress(installPhasePreparing, 35)
 	updatesDir := m.updatesWorkDir()
 	if err := os.MkdirAll(updatesDir, 0o700); err != nil {
 		return fmt.Errorf("create updates work dir: %w", err)
@@ -551,12 +688,100 @@ rm -f "$SELF_SCRIPT"
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		return fmt.Errorf("write linux apply script: %w", err)
 	}
+	m.updateInstallProgress(installPhaseRestarting, 95)
 	cmd := exec.Command("/bin/sh", scriptPath)
 	if err := m.startDetached(cmd); err != nil {
 		_ = os.Remove(scriptPath)
 		return fmt.Errorf("launch linux apply script: %w", err)
 	}
 	return nil
+}
+
+func (m *Manager) runCommandWithDirProgress(
+	ctx context.Context,
+	cmd *exec.Cmd,
+	watchDir string,
+	expectedBytes int64,
+	startPct float64,
+	endPct float64,
+) ([]byte, error) {
+	type cmdResult struct {
+		out []byte
+		err error
+	}
+	done := make(chan cmdResult, 1)
+	go func() {
+		out, err := cmd.CombinedOutput()
+		done <- cmdResult{out: out, err: err}
+	}()
+
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+
+	lastPct := startPct
+	ticks := 0
+	for {
+		select {
+		case res := <-done:
+			if res.err == nil && lastPct < endPct {
+				m.updateInstallProgress(installPhaseExtracting, endPct)
+			}
+			return res.out, res.err
+		case <-ctx.Done():
+			res := <-done
+			return res.out, res.err
+		case <-ticker.C:
+			ticks++
+			var nextPct float64
+			if expectedBytes > 0 {
+				copied := dirSizeBytes(watchDir)
+				frac := float64(copied) / float64(expectedBytes)
+				if frac > 0.99 {
+					frac = 0.99
+				}
+				if frac < 0 {
+					frac = 0
+				}
+				nextPct = startPct + frac*(endPct-startPct)
+			} else {
+				// Asymptotically advance toward endPct-5 when total size is unknown.
+				frac := 1 - math.Exp(-float64(ticks)/18.0)
+				nextPct = startPct + frac*(endPct-5-startPct)
+			}
+			rounded := math.Floor(nextPct)
+			if rounded > lastPct {
+				lastPct = rounded
+				m.updateInstallProgress(installPhaseExtracting, rounded)
+			}
+		}
+	}
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, infoErr := d.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func estimateZipUncompressedBytes(zipPath string) int64 {
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return 0
+	}
+	defer r.Close()
+	var total int64
+	for _, f := range r.File {
+		total += int64(f.UncompressedSize64)
+	}
+	return total
 }
 
 func (m *Manager) updatesWorkDir() string {
@@ -588,15 +813,22 @@ func isValidDarwinAppBundle(appPath string) bool {
 	return err == nil && st.IsDir()
 }
 
-func extractZip(ctx context.Context, zipPath, destDir string) error {
+func extractZipWithProgress(ctx context.Context, zipPath, destDir string, onProgress func(fraction float64)) error {
 	r, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
 
-	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+	var totalBytes uint64
 	for _, f := range r.File {
+		totalBytes += f.UncompressedSize64
+	}
+	var copiedBytes uint64
+	lastStep := -1
+
+	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+	for i, f := range r.File {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -622,7 +854,7 @@ func extractZip(ctx context.Context, zipPath, destDir string) error {
 			_ = src.Close()
 			return err
 		}
-		_, copyErr := io.Copy(dst, src)
+		n, copyErr := io.Copy(dst, src)
 		closeErr := dst.Close()
 		_ = src.Close()
 		if copyErr != nil {
@@ -630,6 +862,25 @@ func extractZip(ctx context.Context, zipPath, destDir string) error {
 		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if onProgress != nil {
+			if n > 0 {
+				copiedBytes += uint64(n)
+			}
+			var frac float64
+			if totalBytes > 0 {
+				frac = float64(copiedBytes) / float64(totalBytes)
+			} else if len(r.File) > 0 {
+				frac = float64(i+1) / float64(len(r.File))
+			}
+			if frac > 1 {
+				frac = 1
+			}
+			step := int(frac * 50)
+			if step > lastStep {
+				lastStep = step
+				onProgress(frac)
+			}
 		}
 	}
 	return nil

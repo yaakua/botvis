@@ -4,9 +4,11 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import {
   canCheckForUpdate,
   formatDesktopUpdateDownloadDetail,
+  formatDesktopUpdateInstallDetail,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
   resolveDesktopInstallOutcome,
@@ -110,6 +112,43 @@ describe("desktop update UI helpers", () => {
     );
     expect(getDesktopUpdateReleaseUrl(null)).toBeNull();
   });
+
+  it("resolves manual download URLs from updater state or platform fallback", () => {
+    expect(
+      getDesktopUpdateManualDownloadUrl(
+        {
+          ...baseState,
+          availableVersion: "2.0.11",
+          downloadUrl: "https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg",
+        },
+        "darwin",
+      ),
+    ).toBe("https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg");
+
+    expect(
+      getDesktopUpdateManualDownloadUrl(
+        { ...baseState, availableVersion: "v2.0.11", hostArch: "arm64", appArch: "x64" },
+        "darwin",
+      ),
+    ).toBe("https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg");
+
+    expect(
+      getDesktopUpdateManualDownloadUrl(
+        { ...baseState, availableVersion: "2.0.11", hostArch: "x64", appArch: "x64" },
+        "darwin",
+      ),
+    ).toBe("https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-x64.dmg");
+
+    expect(
+      getDesktopUpdateManualDownloadUrl({ ...baseState, availableVersion: "2.0.11" }, "win32"),
+    ).toBe("https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-win32-x64-setup.exe");
+
+    expect(
+      getDesktopUpdateManualDownloadUrl({ ...baseState, availableVersion: "2.0.11" }, "linux"),
+    ).toBe("https://github.com/yaakua/botvis/releases/tag/v2.0.11");
+
+    expect(getDesktopUpdateManualDownloadUrl(null, "darwin")).toBe("https://botvis.dev/download/");
+  });
 });
 
 describe("canCheckForUpdate", () => {
@@ -147,6 +186,17 @@ describe("isDesktopUpdateCheckBusy", () => {
     expect(getDesktopUpdateButtonTooltip(installingState)).toBe(
       "Installing update 1.1.25… Botvis will restart automatically.",
     );
+
+    expect(
+      formatDesktopUpdateInstallDetail({ installPhase: "extracting", installPercent: 64.4 }),
+    ).toBe("Extracting new version… · 64%");
+    expect(
+      getDesktopUpdateButtonTooltip({
+        ...installingState,
+        installPhase: "extracting",
+        installPercent: 64,
+      }),
+    ).toBe("Installing update 1.1.25 (Extracting new version… · 64%)");
   });
 });
 

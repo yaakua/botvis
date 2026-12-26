@@ -196,9 +196,25 @@ export function createClientBridgeResponse(input: {
   };
 }
 
+export type ActiveBotUiSurfaceMode = "workspace_app" | "chat";
+
+/**
+ * Normalizes a persisted or configured surface mode for rendering.
+ * Legacy `"split"` configs map to `"workspace_app"` so embedded systems always get
+ * full horizontal space with a collapsible right-side AI chat drawer.
+ */
+export function normalizeBotUiSurfaceMode(
+  mode: BotUiSurfaceMode | null | undefined,
+  fallback: ActiveBotUiSurfaceMode = "workspace_app",
+): ActiveBotUiSurfaceMode {
+  if (mode === "chat") return "chat";
+  if (mode === "workspace_app" || mode === "split") return "workspace_app";
+  return fallback;
+}
+
 export interface ResolvedBotUiSurface {
   readonly hasCustomSurface: boolean;
-  readonly defaultView: BotUiSurfaceMode;
+  readonly defaultView: ActiveBotUiSurfaceMode;
   readonly kind: "declarative_schema" | "embedded_app" | null;
   readonly embeddedSystem: ManagedSystem | null;
   readonly allowViewSwitch: boolean;
@@ -216,7 +232,7 @@ export function resolveBotUiSurface(
     ) {
       return {
         hasCustomSurface: true,
-        defaultView: uiSurface.defaultView ?? "workspace_app",
+        defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
         kind: "declarative_schema",
         embeddedSystem: null,
         allowViewSwitch: uiSurface.allowViewSwitch !== false,
@@ -232,7 +248,7 @@ export function resolveBotUiSurface(
       if (matched) {
         return {
           hasCustomSurface: true,
-          defaultView: uiSurface.defaultView ?? "workspace_app",
+          defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
           kind: "embedded_app",
           embeddedSystem: matched,
           allowViewSwitch: uiSurface.allowViewSwitch !== false,

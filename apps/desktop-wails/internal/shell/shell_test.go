@@ -25,6 +25,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/yaakua/botvis/apps/desktop-wails/assets"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/auth"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/updater"
 )
@@ -1485,5 +1486,68 @@ func TestWebOTAHotSwapsServedDistAndBroadcastsVersion(t *testing.T) {
 	h.ServeHTTP(bridgeRec, httptest.NewRequest(http.MethodGet, BridgePath, nil))
 	if !strings.Contains(bridgeRec.Body.String(), `"webBundleVersion":"1.2.1"`) {
 		t.Fatalf("expected bridge init to contain webBundleVersion 1.2.1, got: %s", bridgeRec.Body.String())
+	}
+}
+
+func TestAssetHandlerGatewayProxyLocalSecretAuthForEmbeddedApps(t *testing.T) {
+	authSvc := auth.NewService(nil, "test-desktop-local-secret")
+	protectedGateway := httptest.NewServer(authSvc.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if !ok {
+			http.Error(w, "missing principal", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "<html><body>app-ok:%s:%s</body></html>", p.Method, r.URL.Path)
+	})))
+	defer protectedGateway.Close()
+
+	webDir := setupTestWebDist(t, `<html><head><title>Botvis</title></head><body></body></html>`)
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         t.TempDir(),
+		DesktopStateDir: filepath.Join(t.TempDir(), "desktop-state"),
+		WebDistDir:      webDir,
+		GatewayURL:      protectedGateway.URL,
+		LocalSecret:     authSvc.BootstrapSecret(),
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+	defer h.Close()
+
+	// 1. Wails v3 in-process WebView iframe request (synthetic RemoteAddr 192.0.2.1:1234, no Authorization header)
+	webviewReq := httptest.NewRequest(http.MethodGet, "/api/extensions/botvis.core/apps/social-publisher-studio/", nil)
+	webviewReq.RemoteAddr = "192.0.2.1:1234"
+	webviewRec := httptest.NewRecorder()
+	h.ServeHTTP(webviewRec, webviewReq)
+	if webviewRec.Code != http.StatusOK || !strings.Contains(webviewRec.Body.String(), "app-ok:loopback-secret:/api/extensions/botvis.core/apps/social-publisher-studio/") {
+		t.Fatalf("expected Wails WebView embedded app request to authenticate via local secret, got %d: %s", webviewRec.Code, webviewRec.Body.String())
+	}
+
+	// 2. Direct loopback client request via local HTTP listener
+	loopbackReq := httptest.NewRequest(http.MethodGet, "/api/extensions/botvis.core/apps/social-publisher-studio/api/items", nil)
+	loopbackReq.RemoteAddr = "127.0.0.1:54321"
+	loopbackRec := httptest.NewRecorder()
+	h.ServeHTTP(loopbackRec, loopbackReq)
+	if loopbackRec.Code != http.StatusOK || !strings.Contains(loopbackRec.Body.String(), "app-ok:loopback-secret:") {
+		t.Fatalf("expected loopback request to authenticate via local secret, got %d: %s", loopbackRec.Code, loopbackRec.Body.String())
+	}
+
+	// 3. Non-loopback or relay-forwarded request must NOT receive local secret and must be rejected 401
+	remoteReq := httptest.NewRequest(http.MethodGet, "/api/extensions/botvis.core/apps/social-publisher-studio/", nil)
+	remoteReq.RemoteAddr = "192.168.1.50:54321"
+	remoteRec := httptest.NewRecorder()
+	h.ServeHTTP(remoteRec, remoteReq)
+	if remoteRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected non-loopback request to be rejected 401, got %d: %s", remoteRec.Code, remoteRec.Body.String())
+	}
+
+	relayReq := httptest.NewRequest(http.MethodGet, "/api/extensions/botvis.core/apps/social-publisher-studio/", nil)
+	relayReq.RemoteAddr = "127.0.0.1:54321"
+	relayReq.Header.Set(auth.HeaderRelayForwarded, "1")
+	relayRec := httptest.NewRecorder()
+	h.ServeHTTP(relayRec, relayReq)
+	if relayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected relay-forwarded request to be rejected 401, got %d: %s", relayRec.Code, relayRec.Body.String())
 	}
 }

@@ -517,20 +517,7 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse GatewayURL %q: %w", gw, err)
 		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
-		proxy.FlushInterval = -1
-		origDirector := proxy.Director
-		proxy.Director = func(req *http.Request) {
-			origDirector(req)
-			req.Host = target.Host
-			if h.localSecret != "" && req.Header.Get("X-Botvis-Local-Secret") == "" {
-				req.Header.Set("X-Botvis-Local-Secret", h.localSecret)
-			}
-		}
-		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("gateway proxy error: %v", err))
-		}
-		h.gatewayProxy = proxy
+		h.gatewayProxy = h.buildGatewayProxy(target)
 	}
 
 	if h.devURL != "" {
@@ -742,25 +729,72 @@ func (h *AssetHandler) runWebOTALoop(ctx context.Context, initialDelay time.Dura
 	}
 }
 
+// isTrustedLocalShellRequest reports whether an incoming request to the desktop shell
+// AssetHandler originated directly from the local Wails WebView or a direct loopback client
+// (never forwarded through a relay or external proxy).
+//
+// Note: Wails v3's in-process assetserver assigns synthetic RFC 5737 RemoteAddr
+// "192.0.2.1:1234" when dispatching custom-scheme WebView requests (assetserver_webview.go).
+func isTrustedLocalShellRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Botvis-Relay-Forwarded")) != "" {
+		return false
+	}
+	rawAddr := strings.TrimSpace(r.RemoteAddr)
+	if rawAddr == "" {
+		return true
+	}
+	host := rawAddr
+	if h, _, err := net.SplitHostPort(rawAddr); err == nil {
+		host = h
+	}
+	if host == "192.0.2.1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (h *AssetHandler) buildGatewayProxy(target *url.URL) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = target.Host
+			if isTrustedLocalShellRequest(pr.In) {
+				// Authenticate local WebView/iframe/asset requests to the loopback gateway
+				// using X-Botvis-Local-Secret. Omit X-Forwarded-For / Forwarded so the
+				// gateway's isLoopbackRequest guard recognizes this as a direct local hop
+				// rather than a proxied remote request.
+				pr.Out.Header.Del("X-Forwarded-For")
+				pr.Out.Header.Del("Forwarded")
+				if h.localSecret != "" && pr.Out.Header.Get("X-Botvis-Local-Secret") == "" {
+					pr.Out.Header.Set("X-Botvis-Local-Secret", h.localSecret)
+				}
+			} else {
+				// Remote or already-forwarded request: preserve forwarding chain and never
+				// inject or forward the local desktop secret.
+				pr.SetXForwarded()
+				pr.Out.Header.Del("X-Botvis-Local-Secret")
+			}
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("gateway proxy error: %v", err))
+		},
+	}
+}
+
 // SetGatewayEndpoints updates runtime gateway URLs after ephemeral port binding.
 func (h *AssetHandler) SetGatewayEndpoints(gatewayURL string) error {
 	target, err := url.Parse(strings.TrimSpace(gatewayURL))
 	if err != nil {
 		return err
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.FlushInterval = -1
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Host = target.Host
-		if h.localSecret != "" && req.Header.Get("X-Botvis-Local-Secret") == "" {
-			req.Header.Set("X-Botvis-Local-Secret", h.localSecret)
-		}
-	}
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("gateway proxy error: %v", err))
-	}
+	proxy := h.buildGatewayProxy(target)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()

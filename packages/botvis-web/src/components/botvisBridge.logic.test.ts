@@ -94,7 +94,8 @@ describe("P3-1 uiSurface resolution & controlled botvisBridge security", () => {
     };
     const resolvedEmb = resolveBotUiSurface(embeddedSurface, [makeSystem()]);
     expect(resolvedEmb.hasCustomSurface).toBe(true);
-    expect(resolvedEmb.defaultView).toBe("split");
+    // Legacy "split" configs normalize to full-width workspace_app with right-side chat drawer
+    expect(resolvedEmb.defaultView).toBe("workspace_app");
     expect(resolvedEmb.kind).toBe("embedded_app");
     expect(resolvedEmb.embeddedSystem?.slug).toBe("sales-crm");
 

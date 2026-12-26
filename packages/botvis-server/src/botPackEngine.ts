@@ -1823,7 +1823,7 @@ export function installBotPack(
 /**
  * Installs & starts any `embeddedSystems` declared in a BotPackManifestV2 after
  * `installBotPack` creates the local Bot(s), binding each system to its owning Bot
- * and defaulting `uiSurface` to split-screen embedded app view when unset.
+ * and defaulting `uiSurface` to full-width embedded app view (with right-side chat drawer) when unset.
  */
 export async function installEmbeddedSystemsForPack(
   cp: BotvisControlPlane,
@@ -1848,7 +1848,7 @@ export async function installEmbeddedSystemsForPack(
       if (ownerBot && !ownerBot.uiSurface) {
         cp.updateBot(ownerBotId, {
           uiSurface: {
-            defaultView: "split",
+            defaultView: "workspace_app",
             kind: "embedded_app",
             embeddedAppSlug: system.slug,
             allowViewSwitch: true,

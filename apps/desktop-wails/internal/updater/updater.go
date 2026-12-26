@@ -128,6 +128,7 @@ type State struct {
 	RunningUnderArm64Translation bool          `json:"runningUnderArm64Translation"`
 	AvailableVersion             *string       `json:"availableVersion"`
 	DownloadedVersion            *string       `json:"downloadedVersion"`
+	DownloadURL                  *string       `json:"downloadUrl,omitempty"`
 	ReleaseNotes                 []ReleaseNote `json:"releaseNotes"`
 	OmittedReleaseCount          int           `json:"omittedReleaseCount"`
 	DownloadPercent              *float64      `json:"downloadPercent"`
@@ -143,6 +144,8 @@ type State struct {
 	AutoInstallOnIdle            bool          `json:"autoInstallOnIdle"`
 	InstallPendingIdle           bool          `json:"installPendingIdle"`
 	Installing                   bool          `json:"installing"`
+	InstallPercent               *float64      `json:"installPercent,omitempty"`
+	InstallPhase                 *string       `json:"installPhase,omitempty"`
 	WebOTAVersion                *string       `json:"webOtaVersion,omitempty"`
 }
 
@@ -225,12 +228,12 @@ type subscriber struct {
 
 // Manager handles update detection, automatic download, SHA-256 verification, in-place self-update, and idle auto-install.
 type Manager struct {
-	backendURL          string
-	fallbackManifestURL string
-	stateDir            string
-	platform            string
-	arch                string
-	enabled             bool
+	backendURL                  string
+	fallbackManifestURL         string
+	stateDir                    string
+	platform                    string
+	arch                        string
+	enabled                     bool
 	httpClient                  *http.Client
 	downloadClient              *http.Client
 	directDownloadClient        *http.Client
@@ -242,24 +245,25 @@ type Manager struct {
 	downloadSlowFallbackGrace   time.Duration
 	downloadMinProxyBytesPerSec int64
 	chunkRetryDelay             time.Duration
-	openInstaller       func(filePath string) error
-	openExternal        func(targetURL string) error
-	selfInstall         func(ctx context.Context, filePath string) error
-	requestQuit         func()
-	executablePath      func() (string, error)
-	launchDetached      func(cmd *exec.Cmd) error
-	initialDelay        time.Duration
-	checkInterval       time.Duration
-	idleThreshold       time.Duration
-	idleTickInterval    time.Duration
-	pendingIdleGrace    time.Duration
-	now                 func() time.Time
+	openInstaller               func(filePath string) error
+	openExternal                func(targetURL string) error
+	selfInstall                 func(ctx context.Context, filePath string) error
+	requestQuit                 func()
+	executablePath              func() (string, error)
+	launchDetached              func(cmd *exec.Cmd) error
+	initialDelay                time.Duration
+	checkInterval               time.Duration
+	idleThreshold               time.Duration
+	idleTickInterval            time.Duration
+	pendingIdleGrace            time.Duration
+	now                         func() time.Time
 
 	mu                        sync.RWMutex
 	state                     State
 	checking                  bool
 	downloading               bool
 	installing                bool
+	installProgressFile       string
 	availableRelease          *LatestReleaseResponse
 	downloadedPath            string
 	runningTasksCount         int
@@ -438,12 +442,12 @@ func NewManager(opts Options) *Manager {
 
 	startedAt := nowFn()
 	mgr := &Manager{
-		backendURL:          backendURL,
-		fallbackManifestURL: strings.TrimSpace(opts.FallbackManifestURL),
-		stateDir:            strings.TrimSpace(opts.StateDir),
-		platform:            platform,
-		arch:                arch,
-		enabled:             enabled,
+		backendURL:                  backendURL,
+		fallbackManifestURL:         strings.TrimSpace(opts.FallbackManifestURL),
+		stateDir:                    strings.TrimSpace(opts.StateDir),
+		platform:                    platform,
+		arch:                        arch,
+		enabled:                     enabled,
 		httpClient:                  httpClient,
 		downloadClient:              downloadClient,
 		directDownloadClient:        directDownloadClient,
@@ -455,22 +459,22 @@ func NewManager(opts Options) *Manager {
 		downloadSlowFallbackGrace:   downloadSlowFallbackGrace,
 		downloadMinProxyBytesPerSec: downloadMinProxyBytesPerSec,
 		chunkRetryDelay:             defaultChunkRetryDelay,
-		openInstaller:       openInstaller,
-		openExternal:        openExternal,
-		requestQuit:         opts.RequestQuitFunc,
-		executablePath:      executablePath,
-		launchDetached:      defaultLaunchDetached,
-		initialDelay:        initialDelay,
-		checkInterval:       checkInterval,
-		idleThreshold:       idleThreshold,
-		idleTickInterval:    idleTickInterval,
-		pendingIdleGrace:    pendingIdleGrace,
-		now:                 nowFn,
-		state:               initialState,
-		lastActivityAt:      startedAt,
-		tasksBecameIdleAt:   startedAt,
-		subs:                make(map[uint64]*subscriber),
-		idleWakeCh:          make(chan struct{}, 1),
+		openInstaller:               openInstaller,
+		openExternal:                openExternal,
+		requestQuit:                 opts.RequestQuitFunc,
+		executablePath:              executablePath,
+		launchDetached:              defaultLaunchDetached,
+		initialDelay:                initialDelay,
+		checkInterval:               checkInterval,
+		idleThreshold:               idleThreshold,
+		idleTickInterval:            idleTickInterval,
+		pendingIdleGrace:            pendingIdleGrace,
+		now:                         nowFn,
+		state:                       initialState,
+		lastActivityAt:              startedAt,
+		tasksBecameIdleAt:           startedAt,
+		subs:                        make(map[uint64]*subscriber),
+		idleWakeCh:                  make(chan struct{}, 1),
 	}
 	if opts.SelfInstallFunc != nil {
 		mgr.selfInstall = opts.SelfInstallFunc
@@ -878,6 +882,13 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		}
 		m.availableRelease = &relCopy
 		m.state.AvailableVersion = strPtr(latestVersion)
+		if payload.Artifact != nil && strings.TrimSpace(payload.Artifact.URL) != "" {
+			m.state.DownloadURL = strPtr(strings.TrimSpace(payload.Artifact.URL))
+		} else if strings.TrimSpace(payload.ReleaseURL) != "" {
+			m.state.DownloadURL = strPtr(strings.TrimSpace(payload.ReleaseURL))
+		} else {
+			m.state.DownloadURL = nil
+		}
 		m.state.ReleaseNotes = ParseReleaseNotes(latestVersion, payload.ReleaseNotes, payload.PublishedAt)
 		m.state.OmittedReleaseCount = 0
 
@@ -907,6 +918,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		m.state.Status = "up-to-date"
 		m.state.AvailableVersion = nil
 		m.state.DownloadedVersion = nil
+		m.state.DownloadURL = nil
 		m.state.DownloadPercent = nil
 		clearDownloadProgressDetails(&m.state)
 		m.state.InstallPendingIdle = false
@@ -957,6 +969,7 @@ func (m *Manager) SetChannel(ctx context.Context, channel string) State {
 	m.autoInstallAttemptedVer = ""
 	m.state.AvailableVersion = nil
 	m.state.DownloadedVersion = nil
+	m.state.DownloadURL = nil
 	m.state.DownloadPercent = nil
 	clearDownloadProgressDetails(&m.state)
 	m.state.InstallPendingIdle = false
@@ -1117,6 +1130,76 @@ func clearDownloadProgressDetails(s *State) {
 	s.DownloadPhase = nil
 }
 
+const (
+	installPhasePreparing  = "preparing"
+	installPhaseExtracting = "extracting"
+	installPhaseVerifying  = "verifying"
+	installPhaseRestarting = "restarting"
+)
+
+func clearInstallProgressDetails(s *State) {
+	s.InstallPercent = nil
+	s.InstallPhase = nil
+}
+
+func (m *Manager) setInstallProgressFile(path string) {
+	m.mu.Lock()
+	m.installProgressFile = strings.TrimSpace(path)
+	m.mu.Unlock()
+}
+
+func (m *Manager) targetInstallVersion() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state.AvailableVersion != nil && strings.TrimSpace(*m.state.AvailableVersion) != "" {
+		return strings.TrimSpace(*m.state.AvailableVersion)
+	}
+	if m.state.DownloadedVersion != nil && strings.TrimSpace(*m.state.DownloadedVersion) != "" {
+		return strings.TrimSpace(*m.state.DownloadedVersion)
+	}
+	if m.availableRelease != nil && strings.TrimSpace(m.availableRelease.LatestVersion) != "" {
+		return strings.TrimSpace(m.availableRelease.LatestVersion)
+	}
+	return ""
+}
+
+func writeInstallProgressFile(path, phase string, percent float64) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	ph := strings.TrimSpace(phase)
+	if ph == "" {
+		ph = installPhasePreparing
+	}
+	_ = os.WriteFile(path, []byte(fmt.Sprintf("%s|%.1f", ph, percent)), 0o600)
+}
+
+func (m *Manager) updateInstallProgress(phase string, percent float64) {
+	if percent < 0 {
+		percent = 0
+	} else if percent > 100 {
+		percent = 100
+	}
+	m.mu.Lock()
+	if !m.installing {
+		m.mu.Unlock()
+		return
+	}
+	p := percent
+	m.state.InstallPercent = &p
+	ph := strings.TrimSpace(phase)
+	if ph != "" {
+		m.state.InstallPhase = &ph
+	}
+	progressFile := m.installProgressFile
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+	if progressFile != "" {
+		writeInstallProgressFile(progressFile, ph, p)
+	}
+	m.publish(snap)
+}
+
 func (m *Manager) updateDownloadProgress(p downloadProgressSnapshot) {
 	m.mu.Lock()
 	if m.state.Status != "downloading" {
@@ -1225,6 +1308,10 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 	m.installing = true
 	m.state.Status = "downloaded"
 	m.state.Installing = true
+	initInstallPct := 5.0
+	initInstallPhase := installPhasePreparing
+	m.state.InstallPercent = &initInstallPct
+	m.state.InstallPhase = &initInstallPhase
 	m.state.InstallPendingIdle = false
 	m.state.Message = nil
 	m.state.ErrorContext = nil
@@ -1241,8 +1328,9 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 		}
 		m.mu.Lock()
 		m.installing = false
-		changed := m.state.Installing
+		changed := m.state.Installing || m.state.InstallPercent != nil || m.state.InstallPhase != nil
 		m.state.Installing = false
+		clearInstallProgressDetails(&m.state)
 		snap := cloneState(m.state)
 		m.mu.Unlock()
 		if changed {
@@ -1257,8 +1345,13 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 			m.state.InstallPendingIdle = false
 			if m.requestQuit != nil {
 				keepInstalling = true
+				donePct := 100.0
+				restartingPhase := installPhaseRestarting
+				m.state.InstallPercent = &donePct
+				m.state.InstallPhase = &restartingPhase
 			} else {
 				m.state.Installing = false
+				clearInstallProgressDetails(&m.state)
 			}
 			snap := cloneState(m.state)
 			m.mu.Unlock()
@@ -1280,6 +1373,7 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 	m.mu.Lock()
 	m.state.InstallPendingIdle = false
 	m.state.Installing = false
+	clearInstallProgressDetails(&m.state)
 	snap := cloneState(m.state)
 	m.mu.Unlock()
 	m.publish(snap)
@@ -1291,6 +1385,7 @@ func (m *Manager) failInstall(message string, canRetry bool) ActionResult {
 	m.mu.Lock()
 	m.state.Status = "error"
 	m.state.Installing = false
+	clearInstallProgressDetails(&m.state)
 	m.state.Message = &message
 	m.state.ErrorContext = &errCtx
 	m.state.CanRetry = canRetry
@@ -1720,6 +1815,7 @@ func cloneState(s State) State {
 		RunningUnderArm64Translation: s.RunningUnderArm64Translation,
 		AvailableVersion:             cloneStrPtr(s.AvailableVersion),
 		DownloadedVersion:            cloneStrPtr(s.DownloadedVersion),
+		DownloadURL:                  cloneStrPtr(s.DownloadURL),
 		ReleaseNotes:                 notes,
 		OmittedReleaseCount:          s.OmittedReleaseCount,
 		DownloadPercent:              cloneFloatPtr(s.DownloadPercent),
@@ -1735,6 +1831,8 @@ func cloneState(s State) State {
 		AutoInstallOnIdle:            s.AutoInstallOnIdle,
 		InstallPendingIdle:           s.InstallPendingIdle,
 		Installing:                   s.Installing,
+		InstallPercent:               cloneFloatPtr(s.InstallPercent),
+		InstallPhase:                 cloneStrPtr(s.InstallPhase),
 		WebOTAVersion:                cloneStrPtr(s.WebOTAVersion),
 	}
 }

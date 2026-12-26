@@ -44,13 +44,17 @@ import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
   formatDesktopUpdateDownloadDetail,
+  formatDesktopUpdateInstallDetail,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateManualDownloadUrl,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
+  normalizeDesktopUpdateProgressPercent,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
+import { openDesktopUpdateManualDownload } from "../../components/desktopUpdate.toast";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
@@ -317,13 +321,72 @@ function AboutVersionSection() {
   const buttonLabel = updateState?.installing
     ? gt("Updating…")
     : (actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates"));
-  const description =
-    updateState?.status === "downloading"
+  const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(updateState);
+  const showManualDownloadLink =
+    hasDesktopBridge &&
+    (action === "download" ||
+      updateState?.status === "downloading" ||
+      updateState?.status === "error");
+  const installDetail = updateState?.installing
+    ? formatDesktopUpdateInstallDetail(updateState, messages)
+    : null;
+  const activeProgressPercent = updateState?.installing
+    ? normalizeDesktopUpdateProgressPercent(updateState.installPercent)
+    : updateState?.status === "downloading"
+      ? normalizeDesktopUpdateProgressPercent(updateState.downloadPercent)
+      : null;
+  const showProgressBar = Boolean(updateState?.installing) || updateState?.status === "downloading";
+  const descriptionText = updateState?.installing
+    ? (installDetail ?? gt("Installing update… Botvis will restart automatically."))
+    : updateState?.status === "downloading"
       ? formatDesktopUpdateDownloadDetail(updateState, messages)
-      : action === "download" || action === "install"
-        ? gt("Update available.")
-        : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-          gt("Current version of the application."));
+      : action === "download" && updateState?.errorContext === "download"
+        ? (updateState.message ?? gt("Download failed. Retry or download manually."))
+        : action === "download" || action === "install"
+          ? gt("Update available.")
+          : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
+            gt("Current version of the application."));
+  const descriptionContent = showManualDownloadLink ? (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <span>{descriptionText}</span>
+      <Button
+        size="xs"
+        variant="link"
+        onClick={() => {
+          void openDesktopUpdateManualDownload(window.desktopBridge, manualDownloadUrl);
+        }}
+      >
+        <T>Manual download</T>
+      </Button>
+    </span>
+  ) : (
+    descriptionText
+  );
+  const description = showProgressBar ? (
+    <span className="flex w-full flex-col gap-1.5">
+      <span>{descriptionContent}</span>
+      <span
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={activeProgressPercent ?? undefined}
+        className="block h-1.5 w-full max-w-64 overflow-hidden rounded-full bg-foreground/12"
+      >
+        <span
+          className={
+            activeProgressPercent !== null
+              ? "block h-full rounded-full bg-primary transition-[width] duration-200 ease-out motion-reduce:transition-none"
+              : "block h-full w-1/3 animate-pulse rounded-full bg-primary/80"
+          }
+          style={
+            activeProgressPercent !== null ? { width: `${activeProgressPercent}%` } : undefined
+          }
+        />
+      </span>
+    </span>
+  ) : (
+    descriptionContent
+  );
 
   return (
     <>

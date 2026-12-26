@@ -8,6 +8,11 @@ import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
 
 const BOTVIS_WEBSITE_ORIGIN = "https://botvis.dev";
+const BOTVIS_DOWNLOADS_ORIGIN = "https://downloads.botvis.dev";
+const BOTVIS_DOWNLOAD_PAGE_URL = `${BOTVIS_WEBSITE_ORIGIN}/download/`;
+const BOTVIS_GITHUB_RELEASES_BASE_URL = "https://github.com/yaakua/botvis/releases";
+
+export type DesktopDownloadPlatform = "darwin" | "win32" | "linux";
 
 function getBotvisChangelogBaseUrl(locale?: string | null): string {
   const isZh = typeof locale === "string" && locale.trim().toLowerCase().startsWith("zh");
@@ -15,8 +20,57 @@ function getBotvisChangelogBaseUrl(locale?: string | null): string {
 }
 
 /** The download RPC can beat the updater's downloadedVersion event; fall back to the requested version. */
-export function getDesktopUpdateDownloadedVersion(state: DesktopUpdateState): string | null {
+export function getDesktopUpdateDownloadedVersion(
+  state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion">,
+): string | null {
   return state.downloadedVersion ?? state.availableVersion;
+}
+
+function detectDesktopDownloadPlatform(
+  platformHint?: DesktopDownloadPlatform | null,
+): DesktopDownloadPlatform | null {
+  if (platformHint) return platformHint;
+  if (typeof navigator === "undefined") return null;
+  const source = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
+  if (source.includes("mac") || source.includes("darwin")) return "darwin";
+  if (source.includes("win")) return "win32";
+  if (source.includes("linux")) return "linux";
+  return null;
+}
+
+function isHttpDownloadUrl(value: string | null | undefined): value is string {
+  return typeof value === "string" && /^https?:\/\//i.test(value.trim());
+}
+
+/** Resolves a direct installer or download page URL for manual update fallback. */
+export function getDesktopUpdateManualDownloadUrl(
+  state:
+    | Pick<
+        DesktopUpdateState,
+        "availableVersion" | "downloadedVersion" | "downloadUrl" | "hostArch" | "appArch"
+      >
+    | null
+    | undefined,
+  platformHint?: DesktopDownloadPlatform | null,
+): string {
+  if (isHttpDownloadUrl(state?.downloadUrl)) {
+    return state.downloadUrl.trim();
+  }
+  const rawVersion = state ? getDesktopUpdateDownloadedVersion(state) : null;
+  const normalizedVersion = rawVersion?.trim().replace(/^[vV]/, "") ?? "";
+  if (normalizedVersion.length > 0) {
+    const encodedVersion = encodeURIComponent(normalizedVersion);
+    const platform = detectDesktopDownloadPlatform(platformHint);
+    if (platform === "darwin") {
+      const arch = state?.hostArch === "arm64" || state?.appArch === "arm64" ? "arm64" : "x64";
+      return `${BOTVIS_DOWNLOADS_ORIGIN}/v${encodedVersion}/Botvis-${encodedVersion}-darwin-${arch}.dmg`;
+    }
+    if (platform === "win32") {
+      return `${BOTVIS_DOWNLOADS_ORIGIN}/v${encodedVersion}/Botvis-${encodedVersion}-win32-x64-setup.exe`;
+    }
+    return `${BOTVIS_GITHUB_RELEASES_BASE_URL}/tag/v${encodedVersion}`;
+  }
+  return BOTVIS_DOWNLOAD_PAGE_URL;
 }
 
 /**
@@ -104,6 +158,42 @@ export type DesktopUpdateDownloadProgressFields = Pick<
   | "downloadBytesPerSecond"
   | "downloadPhase"
 >;
+
+export type DesktopUpdateInstallProgressFields = Pick<
+  DesktopUpdateState,
+  "installPercent" | "installPhase"
+>;
+
+export function normalizeDesktopUpdateProgressPercent(
+  percent: number | null | undefined,
+): number | null {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return null;
+  return Math.min(100, Math.max(0, Math.round(percent)));
+}
+
+export function formatDesktopUpdateInstallDetail(
+  state: DesktopUpdateInstallProgressFields | null | undefined,
+  resolve: MessageResolver = m,
+): string | null {
+  if (!state) return null;
+  const percent = normalizeDesktopUpdateProgressPercent(state.installPercent);
+  const phaseLabel =
+    state.installPhase === "preparing"
+      ? resolve(msg("Preparing update…"))
+      : state.installPhase === "extracting"
+        ? resolve(msg("Extracting new version…"))
+        : state.installPhase === "verifying"
+          ? resolve(msg("Verifying update…"))
+          : state.installPhase === "restarting"
+            ? resolve(msg("Restarting Botvis…"))
+            : null;
+  if (phaseLabel && percent !== null) {
+    return `${phaseLabel} · ${percent}%`;
+  }
+  if (phaseLabel) return phaseLabel;
+  if (percent !== null) return `${percent}%`;
+  return null;
+}
 
 function formatUpdateTransferBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -238,6 +328,17 @@ export function getDesktopUpdateButtonTooltip(
   if (state.status === "downloaded") {
     const version = state.downloadedVersion ?? state.availableVersion;
     if (state.installing) {
+      const installDetail = formatDesktopUpdateInstallDetail(state, resolve);
+      if (installDetail) {
+        return version === null
+          ? resolve(msg("Installing update ({detail})", { detail: installDetail }))
+          : resolve(
+              msg("Installing update {version} ({detail})", {
+                version,
+                detail: installDetail,
+              }),
+            );
+      }
       return version === null
         ? resolve(msg("Installing update… Botvis will restart automatically."))
         : resolve(

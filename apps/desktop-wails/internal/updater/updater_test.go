@@ -199,6 +199,9 @@ func TestCheckAvailableDownloadVerifyAndInstall(t *testing.T) {
 	if !st.Enabled || st.Status != "available" || st.AvailableVersion == nil || *st.AvailableVersion != "0.2.0" {
 		t.Fatalf("unexpected available state: %+v", st)
 	}
+	if st.DownloadURL == nil || *st.DownloadURL != srv.URL+"/downloads/Botvis-0.2.0-darwin-arm64.zip" {
+		t.Fatalf("unexpected downloadUrl: %v", st.DownloadURL)
+	}
 	if len(st.ReleaseNotes) != 1 || st.ReleaseNotes[0].Intro != "Major stability release." || st.ReleaseNotes[0].TotalItems != 2 {
 		t.Fatalf("unexpected release notes: %+v", st.ReleaseNotes)
 	}
@@ -887,7 +890,7 @@ func TestSelfInstallWindowsSilentInstaller(t *testing.T) {
 		}
 		for _, wantSnippet := range []string{
 			`O''Brien 张三`,
-			`$argLine = "/S /D=$targetInstallDir"`,
+			`$argLine = "/UPDATE /NORUN /D=$targetInstallDir"`,
 			`Start-Process -FilePath $installerPath -ArgumentList $argLine -PassThru -Wait`,
 			`Wait-TargetExit $targetPid`,
 			`Stop-LingeringInstallDirProcesses $installDir`,
@@ -1196,17 +1199,29 @@ func TestInstallUpdateExposesInstallingStateAndCoalescesConcurrentRequests(t *te
 		t.Fatal("timed out waiting for selfInstall to start")
 	}
 
-	// State immediately exposes installing=true and subscribers receive it.
-	if !mgr.State().Installing {
-		t.Fatal("expected mgr.State().Installing=true while selfInstall is running")
+	// State immediately exposes installing=true with initial preparing progress and subscribers receive it.
+	curState := mgr.State()
+	if !curState.Installing || curState.InstallPhase == nil || *curState.InstallPhase != installPhasePreparing || curState.InstallPercent == nil || *curState.InstallPercent <= 0 {
+		t.Fatalf("expected mgr.State() installing preparing progress, got %+v", curState)
 	}
 	select {
 	case snap := <-subCh:
-		if !snap.Installing {
-			t.Fatalf("expected published installing snapshot, got %+v", snap)
+		if !snap.Installing || snap.InstallPhase == nil || *snap.InstallPhase != installPhasePreparing {
+			t.Fatalf("expected published installing preparing snapshot, got %+v", snap)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for installing state broadcast")
+	}
+
+	// Mid-install progress updates broadcast cleanly to subscribers.
+	mgr.updateInstallProgress(installPhaseExtracting, 62)
+	select {
+	case snap := <-subCh:
+		if snap.InstallPhase == nil || *snap.InstallPhase != installPhaseExtracting || snap.InstallPercent == nil || *snap.InstallPercent != 62 {
+			t.Fatalf("expected extracting 62%% broadcast, got %+v", snap)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for extracting progress broadcast")
 	}
 
 	// Concurrent user click while background/idle install is already running joins cleanly.
@@ -1229,8 +1244,8 @@ func TestInstallUpdateExposesInstallingStateAndCoalescesConcurrentRequests(t *te
 
 	close(releaseInstall)
 	firstRes := <-firstResultCh
-	if !firstRes.Accepted || !firstRes.Completed || !firstRes.State.Installing {
-		t.Fatalf("expected completed selfInstall to keep Installing=true while quitting, got %+v", firstRes)
+	if !firstRes.Accepted || !firstRes.Completed || !firstRes.State.Installing || firstRes.State.InstallPhase == nil || *firstRes.State.InstallPhase != installPhaseRestarting || firstRes.State.InstallPercent == nil || *firstRes.State.InstallPercent != 100 {
+		t.Fatalf("expected completed selfInstall to keep Installing=true at restarting 100%% while quitting, got %+v", firstRes)
 	}
 	select {
 	case <-quitCh:
