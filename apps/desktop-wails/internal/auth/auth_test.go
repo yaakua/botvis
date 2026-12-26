@@ -317,6 +317,9 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 	if got := doReq("GET", "/api/botvis/v1/auth/devices", roHdr, ""); got != http.StatusForbidden {
 		t.Fatalf("mobile:readonly GET devices: got %d, want 403", got)
 	}
+	if got := doReq("GET", "/api/extensions/botvis.core/bot-store/developer/overview", roHdr, ""); got != http.StatusForbidden {
+		t.Fatalf("mobile:readonly GET developer overview: got %d, want 403", got)
+	}
 
 	// mobile:control -> GET & mutating control-plane routes allowed, desktop admin routes blocked (403).
 	ctrlHdr := map[string]string{"Authorization": "Bearer " + tokCtrl}
@@ -328,6 +331,9 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 	}
 	if got := doReq("GET", "/api/botvis/v1/remote/status", ctrlHdr, ""); got != http.StatusOK {
 		t.Fatalf("mobile:control GET remote/status: got %d, want 200", got)
+	}
+	if got := doReq("GET", "/api/extensions/botvis.core/bot-store/developer/overview", ctrlHdr, ""); got != http.StatusOK {
+		t.Fatalf("mobile:control GET developer overview: got %d, want 200", got)
 	}
 	if got := doReq("POST", "/api/botvis/v1/auth/pair/create", ctrlHdr, ""); got != http.StatusForbidden {
 		t.Fatalf("mobile:control POST pair/create: got %d, want 403", got)

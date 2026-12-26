@@ -1544,11 +1544,15 @@ export const botvisMobileApi = {
     environmentId: EnvironmentId,
     listingId: string,
     enabled: boolean,
+    expectedConsentEpoch?: number | undefined,
   ): Promise<MobileAppTelemetryPrivacyState> {
     return await requestEnvironmentJson<MobileAppTelemetryPrivacyState>(environmentId, {
       path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/privacy/${encodeURIComponent(listingId)}`,
       method: "PATCH",
-      body: { enabled },
+      body: {
+        enabled,
+        ...(expectedConsentEpoch !== undefined ? { expectedConsentEpoch } : {}),
+      },
     });
   },
 
@@ -1563,7 +1567,7 @@ export const botvisMobileApi = {
     const raw = await requestEnvironmentJson<{ incident: MobileAppDiagnosticIncidentSummary }>(
       environmentId,
       {
-        path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/incident`, {
+        path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/bot-store/incidents/resolve`, {
           threadId: query.threadId,
           systemId: query.systemId,
           listingId: query.listingId,
@@ -1611,7 +1615,7 @@ export const botvisMobileApi = {
 
   async cancelDiagnosticPreview(environmentId: EnvironmentId, snapshotId: string): Promise<void> {
     await requestEnvironmentJson<unknown>(environmentId, {
-      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/preview/${encodeURIComponent(snapshotId)}`,
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/previews/${encodeURIComponent(snapshotId)}`,
       method: "DELETE",
     });
   },
@@ -1622,7 +1626,7 @@ export const botvisMobileApi = {
     const raw = await requestEnvironmentJson<{ receipts: MobileAppDiagnosticReceiptRecord[] }>(
       environmentId,
       {
-        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts`,
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/reports`,
         method: "GET",
       },
     );
@@ -1636,8 +1640,8 @@ export const botvisMobileApi = {
     const raw = await requestEnvironmentJson<{ receipt: MobileAppDiagnosticReceiptRecord }>(
       environmentId,
       {
-        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts/${encodeURIComponent(receiptRef)}/refresh`,
-        method: "POST",
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/reports/${encodeURIComponent(receiptRef)}`,
+        method: "GET",
       },
     );
     return raw.receipt;
@@ -1650,7 +1654,7 @@ export const botvisMobileApi = {
     const raw = await requestEnvironmentJson<{ receipt: MobileAppDiagnosticReceiptRecord }>(
       environmentId,
       {
-        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts/${encodeURIComponent(receiptRef)}`,
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/reports/${encodeURIComponent(receiptRef)}`,
         method: "DELETE",
       },
     );

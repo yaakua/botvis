@@ -203,6 +203,11 @@ func IsAuthorized(p *Principal, method string, path string) (bool, string) {
 		return true, ""
 	}
 
+	// Developer Center routes require at least mobile:control (or desktop:admin).
+	if isControlScopeRequiredRoute(m, path) {
+		return false, "insufficient scope: mobile:control or desktop:admin required"
+	}
+
 	// mobile:readonly can only invoke read methods on non-admin endpoints.
 	if p.HasScope(ScopeMobileReadonly) {
 		if isReadMethod || isReadOnlyPostRoute(m, path) {
@@ -274,12 +279,15 @@ func isDesktopAdminOnlyRoute(method string, path string) bool {
 		return true
 	case strings.HasPrefix(path, "/api/extensions/botvis.core/backup/restore"):
 		return true
-	case strings.HasPrefix(path, "/api/extensions/botvis.core/bot-store/developer/"):
-		return true
 	default:
 		_ = method
 		return false
 	}
+}
+
+func isControlScopeRequiredRoute(method string, path string) bool {
+	_ = method
+	return strings.HasPrefix(path, "/api/extensions/botvis.core/bot-store/developer/")
 }
 
 func isReadOnlyPostRoute(method string, path string) bool {
