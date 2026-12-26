@@ -5,8 +5,8 @@ import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // v1.1.34 (build 9) iOS App Store build keeps runtime fc4b76790a210a098b87589161b14ad532d2b993.
 // v2.0.0 (36ffa119ca) published Botvis-2.0.0-android-universal.apk with runtime a3d847cf93a3d4b857764d624fa1929914fe6c0c;
-// changes up to v2.0.7 (84dffbe657) only added non-mobile server dependencies (playwright-core) and kept native bridges compatible.
-const reviewedCommit = "84dffbe6571f4d3186b5d52bb640db9831bdf42d";
+// changes up to v2.0.10 (25f2feac92) only added non-mobile server dependencies (playwright-core, @modelcontextprotocol/sdk) and kept native bridges compatible.
+const reviewedCommit = "25f2feac9231d24c464f3ee37b9b24cafcf7d94e";
 const runtimes = {
   "ios-runtime": "fc4b76790a210a098b87589161b14ad532d2b993",
   "android-runtime": "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
