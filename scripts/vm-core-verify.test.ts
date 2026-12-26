@@ -5,16 +5,45 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   BOTVIS_API_BASE,
+  capturePreUpgradeSnapshot,
+  evaluateVmVerificationGate,
   formatVerificationMarkdown,
   isVmVerificationPassed,
   runCoreApiVerification,
+  verifyPostUpgradePreservation,
 } from "./vm-core-verify.mjs";
 
-function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {}) {
+function createMockBotvisServer(
+  options: {
+    readonly leakSecret?: boolean;
+    readonly appProxyStatus?: number;
+    readonly serverVersion?: string;
+    readonly relayLinked?: boolean;
+    readonly accountConnected?: boolean;
+    readonly accounts?: ReadonlyArray<Record<string, unknown>>;
+    readonly providers?: ReadonlyArray<Record<string, unknown>>;
+    readonly bots?: ReadonlyArray<Record<string, unknown>>;
+  } = {},
+) {
   const deletedResources: string[] = [];
   let proactiveMax = 3;
+  let serverVersion = options.serverVersion ?? "2.0.9-test";
+  let relayLinked = options.relayLinked ?? true;
+  let accountConnected = options.accountConnected ?? true;
+  let appProxyStatus = options.appProxyStatus ?? 200;
+  let accounts: Array<Record<string, unknown>> = [
+    ...(options.accounts ?? [{ id: "acc-1", status: "ready" }]),
+  ];
+  let providers: Array<Record<string, unknown>> = [
+    ...(options.providers ?? [{ instanceId: "codex", status: "ready", enabled: true }]),
+  ];
+  let bots: Array<Record<string, unknown>> = [
+    ...(options.bots ?? [{ id: "bot-default", name: "Botvis" }]),
+  ];
   const openLoops = new Map<string, Record<string, unknown>>();
   const dataRows = new Map<string, Record<string, unknown>>();
+  const memories = new Map<string, Record<string, unknown>>();
+  let memorySeq = 0;
 
   const server = NodeHttp.createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -32,7 +61,11 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     };
 
     if (method === "GET" && url.pathname === "/healthz") {
-      return send(200, { status: "ok", upstream: { ready: true, serverVersion: "2.0.9-test" } });
+      return send(200, {
+        status: "ok",
+        relay: { linked: relayLinked },
+        upstream: { ready: true, serverVersion, environmentId: "env-stable-1" },
+      });
     }
     if (method === "POST" && url.pathname === "/api/botvis/v1/remote/pairing/create") {
       return send(200, { code: "PAIR-TEST-1234" });
@@ -56,8 +89,12 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     if (method === "GET" && p === "/system/data-dir") return send(200, { dataDir: "/tmp/botvis" });
 
     // Bots & conversations
-    if (method === "GET" && p === "/bots")
-      return send(200, { bots: [{ id: "bot-default", name: "Botvis" }] });
+    if (method === "GET" && p === "/bots") return send(200, { bots });
+    if (method === "GET" && p === "/accounts") return send(200, { accounts });
+    if (method === "GET" && p === "/providers") return send(200, { providers });
+    if (method === "GET" && p === "/account/state") {
+      return send(200, { state: { connected: accountConnected } });
+    }
     if (method === "GET" && p === "/bot-templates")
       return send(200, { templates: [{ id: "tpl-1" }] });
     if (method === "GET" && p === "/bot-sidebar-preferences") return send(200, { order: [] });
@@ -183,13 +220,67 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     }
 
     // Memory & Ontology
-    if (method === "POST" && p === "/memories/global")
-      return send(201, { memory: { id: "mem-tmp-1" } });
-    if (method === "PATCH" && p === "/memories/mem-tmp-1")
-      return send(200, { memory: { id: "mem-tmp-1" } });
-    if (method === "DELETE" && p === "/memories/mem-tmp-1") {
-      deletedResources.push("memory:mem-tmp-1");
+    if (method === "GET" && p === "/memories/global") {
+      return send(200, { memories: [...memories.values()] });
+    }
+    if (method === "POST" && p === "/memories/global") {
+      memorySeq += 1;
+      const id = `mem-tmp-${memorySeq}`;
+      const record = { id, summary: body.summary, content: body.content };
+      memories.set(id, record);
+      return send(201, { memory: record });
+    }
+    if (method === "PATCH" && p.startsWith("/memories/")) {
+      const id = decodeURIComponent(p.slice("/memories/".length));
+      const existing = memories.get(id) ?? { id };
+      const updated = { ...existing, ...body };
+      memories.set(id, updated);
+      return send(200, { memory: updated });
+    }
+    if (method === "DELETE" && p.startsWith("/memories/")) {
+      const id = decodeURIComponent(p.slice("/memories/".length));
+      memories.delete(id);
+      deletedResources.push(`memory:${id}`);
       return send(200, { ok: true });
+    }
+    // Packs & Managed Systems
+    if (method === "POST" && p === "/packs/install") {
+      return send(201, { pack: { packInstanceId: "pack-tmp-1" } });
+    }
+    if (method === "POST" && p === "/packs/pack-tmp-1/smoke-test") {
+      return send(200, { result: { passed: true } });
+    }
+    if (method === "POST" && p === "/packs/pack-tmp-1/uninstall") {
+      deletedResources.push("pack:pack-tmp-1");
+      return send(200, { ok: true });
+    }
+    if (method === "POST" && p === "/managed-systems") {
+      return send(201, {
+        system: {
+          id: "sys-tmp-1",
+          slug: body.slug,
+          status: "running",
+          proxyBasePath: `${BOTVIS_API_BASE}/apps/${body.slug}`,
+        },
+      });
+    }
+    if (method === "GET" && p === "/managed-systems/sys-tmp-1/tools") {
+      return send(200, { tools: [] });
+    }
+    if (method === "DELETE" && p === "/managed-systems/sys-tmp-1") {
+      deletedResources.push("managed-system:sys-tmp-1");
+      return send(200, { ok: true });
+    }
+    if (method === "GET" && p.startsWith("/apps/")) {
+      if (appProxyStatus !== 200) {
+        return send(appProxyStatus, { error: "unauthorized loopback request" });
+      }
+      if (p.endsWith("/health")) {
+        return send(200, { ok: true });
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<html><body><h1>Botvis Store App</h1></body></html>");
+      return;
     }
     if (method === "POST" && p === "/ontology/entities")
       return send(201, { entity: { id: "ent-tmp-1" } });
@@ -283,11 +374,34 @@ function createMockBotvisServer(options: { readonly leakSecret?: boolean } = {})
     socket.end();
   });
 
-  return { server, deletedResources, getProactiveMax: () => proactiveMax };
+  return {
+    server,
+    deletedResources,
+    getProactiveMax: () => proactiveMax,
+    setState(patch: {
+      serverVersion?: string;
+      relayLinked?: boolean;
+      accountConnected?: boolean;
+      appProxyStatus?: number;
+      accounts?: Array<Record<string, unknown>>;
+      providers?: Array<Record<string, unknown>>;
+      bots?: Array<Record<string, unknown>>;
+      clearMemories?: boolean;
+    }) {
+      if (patch.serverVersion !== undefined) serverVersion = patch.serverVersion;
+      if (patch.relayLinked !== undefined) relayLinked = patch.relayLinked;
+      if (patch.accountConnected !== undefined) accountConnected = patch.accountConnected;
+      if (patch.appProxyStatus !== undefined) appProxyStatus = patch.appProxyStatus;
+      if (patch.accounts !== undefined) accounts = patch.accounts;
+      if (patch.providers !== undefined) providers = patch.providers;
+      if (patch.bots !== undefined) bots = patch.bots;
+      if (patch.clearMemories) memories.clear();
+    },
+  };
 }
 
 describe("vm-core-verify", () => {
-  it("runs all core API, WebSocket, and CRUD checks and cleans up every synthetic entity", async () => {
+  it("runs all core API, WebSocket, pack/app launch, and CRUD checks and enforces strict gates", async () => {
     const mock = createMockBotvisServer();
     await new Promise<void>((resolve) => mock.server.listen(0, "127.0.0.1", resolve));
     const addr = mock.server.address();
@@ -304,7 +418,7 @@ describe("vm-core-verify", () => {
       expect(result.serverVersion).toBe("2.0.9-test");
       expect(result.failed).toBe(0);
       expect(result.passed).toBe(result.total);
-      expect(result.total).toBeGreaterThanOrEqual(20);
+      expect(result.total).toBeGreaterThanOrEqual(22);
       expect(mock.getProactiveMax()).toBe(3);
 
       expect(mock.deletedResources).toEqual(
@@ -319,10 +433,12 @@ describe("vm-core-verify", () => {
           "secret:sec-tmp-1",
           "schedule:sch-tmp-1",
           "quick-command:qc-tmp-1",
+          "pack:pack-tmp-1",
+          "managed-system:sys-tmp-1",
         ]),
       );
 
-      const summary = {
+      const skippedSummary = {
         vm: "test",
         host: "mock",
         skipUi: true,
@@ -332,14 +448,93 @@ describe("vm-core-verify", () => {
         apiFailed: result.failed,
         apiTotal: result.total,
         apiChecks: result.checks,
+        uiPassed: 0,
+        uiFailed: 0,
+        uiChecks: [],
         pageErrors: [],
         consoleErrors: [],
         failed5xx: [],
       };
-      expect(isVmVerificationPassed(summary)).toBe(true);
-      const md = formatVerificationMarkdown([summary]);
+      expect(isVmVerificationPassed(skippedSummary)).toBe(false);
+      expect(evaluateVmVerificationGate(skippedSummary).reasons).toContain(
+        "ui verification was skipped",
+      );
+      expect(isVmVerificationPassed(skippedSummary, { allowSkipUi: true })).toBe(true);
+
+      const fullUiSummary = {
+        ...skippedSummary,
+        skipUi: false,
+        uiPassed: 1,
+        uiChecks: [{ name: "chat_hub", route: "/", ok: true, durationMs: 10 }],
+      };
+      expect(isVmVerificationPassed(fullUiSummary, { expectedVersion: "2.0.9-test" })).toBe(true);
+      expect(isVmVerificationPassed(fullUiSummary, { expectedVersion: "26.1227.1" })).toBe(false);
+      expect(
+        evaluateVmVerificationGate(fullUiSummary, { expectedVersion: "26.1227.1" }).reasons[0],
+      ).toContain("serverVersion mismatch");
+
+      const md = formatVerificationMarkdown([fullUiSummary], { expectedVersion: "2.0.9-test" });
       expect(md).toContain("| test | mock | 2.0.9-test |");
       expect(md).toContain("PASS");
+    } finally {
+      mock.server.close();
+    }
+  });
+
+  it("fails managed app launch verification on HTTP 401 and still cleans up the app", async () => {
+    const mock = createMockBotvisServer({ appProxyStatus: 401 });
+    await new Promise<void>((resolve) => mock.server.listen(0, "127.0.0.1", resolve));
+    const addr = mock.server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected numeric port");
+
+    try {
+      const result = await runCoreApiVerification({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        vm: "test",
+        runTag: "app401",
+      });
+      const appCheck = result.checks.find(
+        (c) => c.id === "platform.managed_app_launch_and_proxy_non_401",
+      );
+      expect(appCheck?.ok).toBe(false);
+      expect(appCheck?.error).toContain("401");
+      expect(mock.deletedResources).toContain("managed-system:sys-tmp-1");
+    } finally {
+      mock.server.close();
+    }
+  });
+
+  it("verifies pre/post-upgrade account, relay, bot, and sentinel memory preservation", async () => {
+    const mock = createMockBotvisServer();
+    await new Promise<void>((resolve) => mock.server.listen(0, "127.0.0.1", resolve));
+    const addr = mock.server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected numeric port");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const prePass = await capturePreUpgradeSnapshot({ baseUrl, runTag: "upg1" });
+      mock.setState({ serverVersion: "26.1227.1" });
+      const postPass = await verifyPostUpgradePreservation({ baseUrl, preSnapshot: prePass });
+      expect(postPass.ok).toBe(true);
+      expect(postPass.sentinelVerified).toBe(true);
+      expect(mock.deletedResources).toContain(`memory:${prePass.sentinelMemoryId}`);
+
+      const preFail = await capturePreUpgradeSnapshot({ baseUrl, runTag: "upg2" });
+      mock.setState({
+        accountConnected: false,
+        accounts: [{ id: "acc-1", status: "error" }],
+        clearMemories: true,
+      });
+      const postFail = await verifyPostUpgradePreservation({ baseUrl, preSnapshot: preFail });
+      expect(postFail.ok).toBe(false);
+      expect(postFail.failures).toEqual(
+        expect.arrayContaining([
+          "Botvis account connected state regressed to false",
+          "accounts lost or errored after upgrade: acc-1",
+          "pre-upgrade sentinel memory lost across upgrade",
+        ]),
+      );
+      expect(mock.deletedResources).toContain(`memory:${preFail.sentinelMemoryId}`);
     } finally {
       mock.server.close();
     }

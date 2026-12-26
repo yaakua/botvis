@@ -25,6 +25,11 @@ import {
   splitTests,
   type Step,
 } from "./check-changed.ts";
+import {
+  evaluateCrossPlatformParity,
+  formatParityObservationJsonl,
+  formatParitySummaryLines,
+} from "./lib/cross-platform-parity.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 const GiB = 1024 ** 3;
@@ -379,6 +384,7 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/cross-platform-parity.ts",
     "scripts/lib/mobile-app.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
@@ -529,4 +535,79 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+describe("cross-platform parity advisor", () => {
+  it("ignores desktop-only updater, shell, shortcut, docs, and test files", () => {
+    const report = evaluateCrossPlatformParity([
+      "apps/desktop-wails/internal/updater/updater.go",
+      "apps/web/src/components/desktopUpdate.logic.ts",
+      "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",
+      "apps/web/src/components/chat/ModelPickerContent.test.tsx",
+      "apps/web/src/i18n/translations/en.json",
+      "docs/operations/development.md",
+    ]);
+    expect(report.level).toBe("none");
+    expect(report.warnSurfaces).toEqual([]);
+    expect(report.coupledContractTests).toEqual([]);
+    expect(formatParitySummaryLines(report)).toEqual([]);
+  });
+
+  it("warns on single-side edits to a paired surface and pulls in its shared contract test", () => {
+    const report = evaluateCrossPlatformParity([
+      "apps/web/src/components/chat/ModelPickerContent.tsx",
+    ]);
+    expect(report.level).toBe("warn");
+    expect(report.warnSurfaces.map((s) => s.id)).toEqual(["model-picker"]);
+    expect(report.coupledContractTests).toEqual([
+      "packages/client-runtime/src/modelPicker/relayProvider.test.ts",
+    ]);
+    expect(formatParitySummaryLines(report)[0]).toContain("[parity:warn] model-picker");
+  });
+
+  it("clears warning when both platforms change while keeping the shared contract test", () => {
+    const report = evaluateCrossPlatformParity([
+      "apps/web/src/components/chat/ModelPickerContent.tsx",
+      "apps/mobile/src/features/threads/thread-settings-sheet-state.ts",
+    ]);
+    expect(report.level).toBe("none");
+    expect(report.warnSurfaces).toEqual([]);
+    expect(report.coupledContractTests).toEqual([
+      "packages/client-runtime/src/modelPicker/relayProvider.test.ts",
+    ]);
+  });
+
+  it("reminds on general single-side UI edits and records rationale notes without blocking", () => {
+    const remind = evaluateCrossPlatformParity([
+      "packages/botvis-web/src/components/SomePanel.tsx",
+    ]);
+    expect(remind.level).toBe("remind");
+    expect(formatParitySummaryLines(remind)[0]).toContain("[parity:remind]");
+
+    const noted = evaluateCrossPlatformParity(
+      ["apps/web/src/components/chat/ModelPickerContent.tsx"],
+      { parityNote: "PC keyboard shortcut only" },
+    );
+    expect(noted.exempted).toBe(true);
+    expect(formatParitySummaryLines(noted)).toEqual([
+      "  parity (warn, noted): single-platform rationale recorded (PC keyboard shortcut only)",
+    ]);
+
+    const jsonl = formatParityObservationJsonl(noted, {
+      timestampIso: "2026-12-27T00:00:00.000Z",
+      base: "ab8928b912c4",
+      ref: "origin/main",
+    });
+    expect(JSON.parse(jsonl)).toEqual({
+      timestamp: "2026-12-27T00:00:00.000Z",
+      base: "ab8928b912c4",
+      ref: "origin/main",
+      level: "warn",
+      exempted: true,
+      parityNote: "PC keyboard shortcut only",
+      warnSurfaces: ["model-picker"],
+      pcUiCount: 1,
+      mobileUiCount: 0,
+    });
+  });
 });

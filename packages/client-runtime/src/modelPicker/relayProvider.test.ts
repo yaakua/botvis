@@ -1,8 +1,21 @@
+import { ProviderDriverKind, ProviderInstanceId, type ServerSettings } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  inferModelVendor,
+  resolveConsumptionSpeed,
+  resolveRelayExecutionDriver,
+  sortModelsByConsumptionSpeed,
+} from "./modelVendor.ts";
+import {
   buildUnifiedRelayCatalog,
+  detectRelayProvider,
+  formatModelPickerSourceLabel,
+  formatProviderAccountShortLabel,
   getTokenBaseModelKey,
+  modelPickerGroupKeyForProvider,
+  modelPickerGroupOrderWeight,
+  resolveProviderInstanceRelayMeta,
   type RelayCatalogModelLike,
 } from "./relayProvider.ts";
 
@@ -195,5 +208,362 @@ describe("buildUnifiedRelayCatalog", () => {
     expect(models.map((item) => `${item.driverKind}:${item.slug}`)).toEqual([
       "claudeAgent:claude-opus-5-5",
     ]);
+  });
+
+  it("enforces the execution driver contract matrix across Claude and non-Claude families", () => {
+    const cases: ReadonlyArray<readonly [string, string, "claudeAgent" | "codex"]> = [
+      ["claude-sonnet-4-6", "anthropic", "claudeAgent"],
+      ["claude-opus-5-5", "anthropic", "claudeAgent"],
+      ["anthropic/claude-3-7-sonnet", "openai", "claudeAgent"],
+      ["bedrock/claude-opus-4-6", "openai", "claudeAgent"],
+      ["us.anthropic.claude-opus-4-6-v1", "anthropic", "claudeAgent"],
+      ["claude-stable/claude-sonnet-4-6", "anthropic", "claudeAgent"],
+      ["gpt-5.4", "anthropic", "codex"],
+      ["gpt-6.3-astra", "anthropic", "codex"],
+      ["o3-pro", "anthropic", "codex"],
+      ["deepseek-v4.1-flash", "anthropic", "codex"],
+      ["deepseek/deepseek-r1", "anthropic", "codex"],
+      ["china/deepseek-v4.1-flash", "anthropic", "codex"],
+      ["gemini-4-carbon", "anthropic", "codex"],
+      ["MiniMax-M4", "anthropic", "codex"],
+      ["glm-5", "anthropic", "codex"],
+      ["qwen3-coder", "anthropic", "codex"],
+      ["kimi-k2.5", "anthropic", "codex"],
+      ["grok-4", "anthropic", "codex"],
+      ["doubao-seed-2", "anthropic", "codex"],
+      ["hunyuan-t1", "anthropic", "codex"],
+      ["custom-internal-v1", "anthropic", "codex"],
+    ];
+
+    for (const [slug, vendor, expectedDriver] of cases) {
+      expect(resolveRelayExecutionDriver(slug, vendor), slug).toBe(expectedDriver);
+    }
+  });
+
+  it("isolates single enabled backend models from stale wrong-driver cache entries", () => {
+    const onlyDeepSeek = buildUnifiedRelayCatalog({
+      relayKind: "botvis",
+      models: [
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+        }),
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+        }),
+        makeModel({
+          slug: "gpt-6.3-astra",
+          label: "GPT-6.3-Astra",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+        }),
+      ],
+    });
+    expect(onlyDeepSeek.models.map((item) => `${item.instanceId}:${item.slug}`)).toEqual([
+      "codex_botvis_official:deepseek-v4.1-flash",
+    ]);
+
+    const onlyClaude = buildUnifiedRelayCatalog({
+      relayKind: "botvis",
+      models: [
+        makeModel({
+          slug: "claude-opus-5-5",
+          label: "Claude Opus 5.5",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+        }),
+        makeModel({
+          slug: "claude-opus-5-5",
+          label: "Claude Opus 5.5",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+        }),
+      ],
+    });
+    expect(onlyClaude.models.map((item) => `${item.instanceId}:${item.slug}`)).toEqual([
+      "claudeAgent_botvis_official:claude-opus-5-5",
+    ]);
+  });
+
+  it("pins the active selection and merges donor metadata in both Botvis and GetToken relays", () => {
+    const botvisAliasPinned = buildUnifiedRelayCatalog({
+      relayKind: "botvis",
+      activeInstanceId: "codex_botvis_official",
+      activeModelSlug: "deepseek-v4.1-flash-1214",
+      models: [
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+          vendor: "deepseek",
+          rateMultiplier: 0.05,
+          rateDescription: "0.05x",
+        }),
+        makeModel({
+          slug: "deepseek-v4.1-flash-1214",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+        }),
+      ],
+    });
+    expect(botvisAliasPinned.models).toHaveLength(1);
+    expect(botvisAliasPinned.models[0]).toMatchObject({
+      slug: "deepseek-v4.1-flash-1214",
+      instanceId: "codex_botvis_official",
+      driverKind: "codex",
+      vendor: "deepseek",
+      rateMultiplier: 0.05,
+      rateDescription: "0.05x",
+    });
+
+    const botvisPreferredMerge = buildUnifiedRelayCatalog({
+      relayKind: "botvis",
+      activeInstanceId: "claudeAgent_botvis_official",
+      activeModelSlug: "deepseek-v4.1-flash",
+      models: [
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+        }),
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+          vendor: "deepseek",
+          rateMultiplier: 0.05,
+          rateDescription: "0.05x",
+        }),
+      ],
+    });
+    expect(botvisPreferredMerge.models).toHaveLength(1);
+    expect(botvisPreferredMerge.models[0]).toMatchObject({
+      instanceId: "codex_botvis_official",
+      driverKind: "codex",
+      vendor: "deepseek",
+      rateMultiplier: 0.05,
+      rateDescription: "0.05x",
+    });
+
+    const getToken = buildUnifiedRelayCatalog({
+      relayKind: "gettoken",
+      activeInstanceId: "codex_gettoken",
+      activeModelSlug: "stable/gpt-6-sol",
+      models: [
+        makeModel({
+          slug: "gpt-6-sol",
+          label: "GPT-6-Sol",
+          instanceId: "codex_gettoken",
+          driverKind: "codex",
+          channelRouteKey: "default",
+          channelLabel: "Default",
+          rateMultiplier: 0.2,
+        }),
+        makeModel({
+          slug: "stable/gpt-6-sol",
+          label: "GPT-6-Sol",
+          instanceId: "codex_gettoken",
+          driverKind: "codex",
+          channelRouteKey: "stable",
+          channelBaseModel: "GPT-6-Sol",
+          rateDescription: "0.3x",
+        }),
+      ],
+    });
+    expect(getToken.models[0]).toMatchObject({
+      slug: "stable/gpt-6-sol",
+      channelRouteKey: "stable",
+      channelBaseModel: "GPT-6-Sol",
+      rateDescription: "0.3x",
+    });
+    expect(getToken.channelsByBaseModel.get("gpt-6-sol")).toHaveLength(2);
+  });
+});
+
+describe("relay detection, grouping, labels, and vendor sorting", () => {
+  it("detects relay providers and custom endpoint status across known hosts and ids", () => {
+    expect(
+      detectRelayProvider({
+        instanceId: "custom",
+        endpointUrl: "https://tokenapi.youidian.com/v1",
+      }),
+    ).toBe("botvis");
+    expect(
+      detectRelayProvider({ instanceId: "custom", endpointUrl: "https://gateway.botvis.dev/v1" }),
+    ).toBe("botvis");
+    expect(
+      detectRelayProvider({ instanceId: "custom", endpointUrl: "https://api.clawto.link/v1" }),
+    ).toBe("gettoken");
+    expect(
+      detectRelayProvider({ instanceId: "custom", endpointUrl: "https://api2.clawto.link/v1" }),
+    ).toBe("gettoken");
+    expect(
+      detectRelayProvider({ instanceId: "custom", endpointUrl: "https://sub.gettoken.dev/v1" }),
+    ).toBe("gettoken");
+    expect(detectRelayProvider({ instanceId: "codex_botvis_official" })).toBe("botvis");
+    expect(detectRelayProvider({ instanceId: "claudeAgent_gettoken" })).toBe("gettoken");
+
+    const settings: Pick<ServerSettings, "providerInstances"> = {
+      providerInstances: {
+        codex_relay: {
+          driver: "codex",
+          enabled: true,
+          config: { apiBaseUrl: "https://proxy.example.com/v1" },
+        },
+      } as ServerSettings["providerInstances"],
+    };
+
+    expect(
+      resolveProviderInstanceRelayMeta({
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        auth: { type: "oauth", endpoint: "https://api.openai.com/v1" },
+      }),
+    ).toEqual({ isCustomEndpoint: false });
+    expect(
+      resolveProviderInstanceRelayMeta({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: { type: "apiKey", endpoint: "https://api.anthropic.com" },
+      }),
+    ).toEqual({ isCustomEndpoint: false });
+    expect(
+      resolveProviderInstanceRelayMeta(
+        {
+          instanceId: ProviderInstanceId.make("codex_relay"),
+          driver: ProviderDriverKind.make("codex"),
+        },
+        settings,
+      ),
+    ).toEqual({ isCustomEndpoint: true });
+    expect(
+      resolveProviderInstanceRelayMeta({
+        instanceId: ProviderInstanceId.make("codex_botvis_official"),
+        driver: ProviderDriverKind.make("codex"),
+      }),
+    ).toEqual({ relayProvider: "botvis", isCustomEndpoint: true });
+  });
+
+  it("maintains group key conventions and ordering weights", () => {
+    expect(
+      modelPickerGroupKeyForProvider({
+        driverKind: "codex",
+        instanceId: "codex_botvis",
+        relayProvider: "botvis",
+      }),
+    ).toBe("relay:botvis");
+    expect(
+      modelPickerGroupKeyForProvider({
+        driverKind: "codex",
+        instanceId: "codex_gettoken",
+        relayProvider: "gettoken",
+      }),
+    ).toBe("relay:gettoken");
+    expect(
+      modelPickerGroupKeyForProvider({
+        driverKind: "acpRegistry",
+        instanceId: "acp_1",
+        acpRegistryAgentId: "kiro",
+      }),
+    ).toBe("acp:kiro");
+    expect(
+      modelPickerGroupKeyForProvider({
+        driverKind: "codex",
+        instanceId: "codex_custom",
+        isCustomEndpoint: true,
+      }),
+    ).toBe("instance:codex_custom");
+    expect(modelPickerGroupKeyForProvider({ driverKind: "codex", instanceId: "codex" })).toBe(
+      "driver:codex",
+    );
+
+    const weights = [
+      modelPickerGroupOrderWeight({ relayKind: "botvis" }),
+      modelPickerGroupOrderWeight({ relayKind: "gettoken" }),
+      modelPickerGroupOrderWeight({}),
+      modelPickerGroupOrderWeight({ isCustomEndpointGroup: true }),
+    ];
+    expect(weights).toEqual([0, 1, 2, 3]);
+  });
+
+  it("formats account short labels and disambiguated model picker source labels", () => {
+    expect(
+      formatProviderAccountShortLabel({
+        displayName: "Codex - Team",
+        groupLabel: "Codex",
+        instanceId: "codex_team",
+      }),
+    ).toBe("Team");
+    expect(
+      formatProviderAccountShortLabel({
+        displayName: "Codex (.com)",
+        email: "dev@botvis.dev",
+        groupLabel: "Codex",
+        instanceId: "codex_1",
+      }),
+    ).toBe("dev@botvis.dev");
+    expect(
+      formatModelPickerSourceLabel({
+        driverKind: "codex",
+        displayName: "Botvis",
+        instanceId: "codex_botvis",
+        relayProvider: "botvis",
+      }),
+    ).toBe("Botvis · Codex");
+    expect(
+      formatModelPickerSourceLabel({
+        driverKind: "codex",
+        displayName: "GetToken",
+        instanceId: "codex_gettoken",
+        relayProvider: "gettoken",
+        slug: "stable/gpt-6-sol",
+      }),
+    ).toBe("GetToken · Codex · stable");
+    expect(
+      formatModelPickerSourceLabel({
+        driverKind: "codex",
+        displayName: "Codex - Work",
+        instanceId: "codex_work",
+        hasMultipleAccountsInGroup: true,
+      }),
+    ).toBe("Codex · Work");
+    expect(
+      formatModelPickerSourceLabel({
+        driverKind: "codex",
+        displayName: "My Relay",
+        instanceId: "codex_custom",
+        isCustomEndpoint: true,
+      }),
+    ).toBe("My Relay · Codex");
+  });
+
+  it("infers vendor families and sorts models by consumption speed", () => {
+    expect(inferModelVendor("deepseek/deepseek-r1", "openai")).toBe("deepseek");
+    expect(inferModelVendor("custom-model", "anthropic")).toBe("anthropic");
+    expect(resolveConsumptionSpeed({ rateMultiplier: 0.05 })).toMatchObject({
+      label: "0.05×",
+      tier: "low",
+    });
+    expect(resolveConsumptionSpeed({ rateDescription: "2.5x peak" })).toMatchObject({
+      ratio: 2.5,
+      tier: "very_high",
+    });
+    expect(
+      sortModelsByConsumptionSpeed([
+        { slug: "slow", rateMultiplier: 2 },
+        { slug: "unknown" },
+        { slug: "free", rateMultiplier: 0 },
+        { slug: "fast", rateMultiplier: 0.2 },
+      ]).map((m) => m.slug),
+    ).toEqual(["free", "fast", "slow", "unknown"]);
   });
 });

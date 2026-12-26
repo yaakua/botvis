@@ -865,6 +865,142 @@ export async function runCoreApiVerification(options) {
     return `store=${storeRes.status} packs=${Array.isArray(packsRes.json?.packs) ? packsRes.json.packs.length : "?"} systems=${Array.isArray(sysRes.json?.systems) ? sysRes.json.systems.length : "?"}`;
   });
 
+  await runCheck(
+    checks,
+    "platform",
+    "platform.bot_store_pack_install_smoke_and_uninstall",
+    async () => {
+      const packSlug = `verify-pack-${runTag
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9-]/g, "")
+        .slice(0, 20)}`;
+      let packInstanceId = "";
+      try {
+        const installRes = await req(`${BOTVIS_API_BASE}/packs/install`, {
+          method: "POST",
+          body: {
+            source: "file",
+            acceptPermissions: true,
+            allowIncompatibleOs: true,
+            manifest: {
+              schemaVersion: 2,
+              slug: packSlug,
+              name: `${prefix}Pack`,
+              version: "1.0.0",
+              description: "Automated store pack install verification",
+              category: "productivity",
+              kind: "single",
+              os: ["darwin", "win32", "linux"],
+              permissions: {
+                directories: [],
+                outboundDomains: [],
+                secrets: [],
+                connectors: [],
+                defaultPermissionMode: "standard",
+              },
+              capabilitySlots: [],
+              dependencies: [],
+              bots: [
+                {
+                  logicalKey: "assistant",
+                  name: `${prefix}PackBot`,
+                  role: "primary",
+                  instructions: "Verify pack install and smoke test.",
+                },
+              ],
+            },
+          },
+        });
+        assertStatus(installRes, [200, 201], "POST /packs/install");
+        packInstanceId =
+          installRes.json?.pack?.packInstanceId ??
+          installRes.json?.result?.pack?.packInstanceId ??
+          "";
+        assertCondition(
+          packInstanceId.length > 0,
+          `Installed pack missing packInstanceId: ${installRes.text}`,
+        );
+
+        const smokeRes = await req(
+          `${BOTVIS_API_BASE}/packs/${encodeURIComponent(packInstanceId)}/smoke-test`,
+          { method: "POST", body: {} },
+        );
+        assertStatus(smokeRes, 200, "POST /packs/:packInstanceId/smoke-test");
+        assertCondition(
+          smokeRes.json?.result?.passed !== false,
+          `Pack smoke test failed: ${smokeRes.text}`,
+        );
+        return `packInstanceId=${packInstanceId}`;
+      } finally {
+        if (packInstanceId) {
+          const uninstallRes = await req(
+            `${BOTVIS_API_BASE}/packs/${encodeURIComponent(packInstanceId)}/uninstall`,
+            {
+              method: "POST",
+              body: { dataDisposition: "purge", memoryDisposition: "purge" },
+            },
+          );
+          assertStatus(uninstallRes, 200, "POST /packs/:packInstanceId/uninstall (cleanup)");
+        }
+      }
+    },
+  );
+
+  await runCheck(checks, "platform", "platform.managed_app_launch_and_proxy_non_401", async () => {
+    const appSlug = `verify-app-${runTag
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9-]/g, "")
+      .slice(0, 20)}`;
+    let systemId = "";
+    try {
+      const createRes = await req(`${BOTVIS_API_BASE}/managed-systems`, {
+        method: "POST",
+        body: {
+          botId: defaultBotId,
+          slug: appSlug,
+          name: `${prefix}StoreApp`,
+          scaffold: true,
+          autoStartNow: true,
+        },
+      });
+      assertStatus(createRes, [200, 201], "POST /managed-systems");
+      systemId = createRes.json?.system?.id ?? "";
+      assertCondition(systemId.length > 0, `Created managed app missing id: ${createRes.text}`);
+      assertCondition(
+        createRes.json?.system?.status === "running",
+        `Managed app did not start cleanly: ${createRes.text}`,
+      );
+      const proxyBasePath =
+        createRes.json?.system?.proxyBasePath || `${BOTVIS_API_BASE}/apps/${appSlug}`;
+
+      const [rootRes, healthRes, toolsRes] = await Promise.all([
+        req(`${proxyBasePath}/`, { timeoutMs: 20000 }),
+        req(`${proxyBasePath}/health`, { timeoutMs: 20000 }),
+        req(`${BOTVIS_API_BASE}/managed-systems/${encodeURIComponent(systemId)}/tools`),
+      ]);
+      assertCondition(
+        rootRes.status !== 401 && healthRes.status !== 401,
+        `Managed app proxy returned HTTP 401 (loopback/gateway auth failure): root=${rootRes.status} health=${healthRes.status}`,
+      );
+      assertStatus(rootRes, 200, `GET ${proxyBasePath}/`);
+      assertStatus(healthRes, 200, `GET ${proxyBasePath}/health`);
+      assertCondition(
+        rootRes.text.length > 20,
+        `Managed app root HTML unexpectedly short (${rootRes.text.length} bytes)`,
+      );
+      assertStatus(toolsRes, 200, "GET /managed-systems/:systemId/tools");
+      return `systemId=${systemId} proxy=${proxyBasePath} rootLen=${rootRes.text.length}`;
+    } finally {
+      if (systemId) {
+        const delRes = await req(
+          `${BOTVIS_API_BASE}/managed-systems/${encodeURIComponent(systemId)}?removeFiles=true`,
+          { method: "DELETE" },
+        );
+        assertStatus(delRes, 200, "DELETE /managed-systems/:systemId (cleanup)");
+      }
+    }
+  });
+
   await runCheck(checks, "platform", "discovery_and_projects", async () => {
     const [groupsRes, searchRes] = await Promise.all([
       req(`${BOTVIS_API_BASE}/project-root-groups`),
@@ -1175,26 +1311,278 @@ export async function runCoreUiVerification({ baseUrl, vm, outDir, pairCode = ""
   };
 }
 
-/**
- * Evaluates whether a VM verification summary passed all strict core quality gates.
- * @param {{ healthOk: boolean; apiFailed: number; uiFailed?: number; pageErrors: string[]; consoleErrors: string[]; failed5xx: string[] }} summary
- */
-export function isVmVerificationPassed(summary) {
-  return (
-    summary.healthOk === true &&
-    summary.apiFailed === 0 &&
-    (summary.uiFailed ?? 0) === 0 &&
-    summary.pageErrors.length === 0 &&
-    summary.consoleErrors.length === 0 &&
-    summary.failed5xx.length === 0
-  );
+function extractItems(json, ...keys) {
+  for (const key of keys) {
+    if (Array.isArray(json?.[key])) return json[key];
+  }
+  return [];
+}
+
+function extractReadyAccountIds(json) {
+  return extractItems(json, "accounts", "items")
+    .filter((a) => a && typeof a.id === "string" && a.status !== "error" && a.disabled !== true)
+    .map((a) => a.id);
+}
+
+function extractReadyProviderIds(json) {
+  return extractItems(json, "providers", "items")
+    .filter(
+      (p) =>
+        p &&
+        (typeof p.instanceId === "string" || typeof p.id === "string") &&
+        p.status !== "error" &&
+        p.enabled !== false,
+    )
+    .map((p) => p.instanceId ?? p.id);
+}
+
+function extractBotIds(json) {
+  return extractItems(json, "bots", "items")
+    .filter((b) => b && typeof b.id === "string" && !b.id.startsWith("__botvis_verify_"))
+    .map((b) => b.id);
 }
 
 /**
- * Renders a concise Markdown report across all verified machines.
- * @param {Array<Record<string, any>>} results
+ * Captures pre-upgrade accounts, providers, relay link, bots, and a sentinel memory
+ * so post-upgrade verification can prove real user state survived.
  */
-export function formatVerificationMarkdown(results) {
+export async function capturePreUpgradeSnapshot({ baseUrl, extraHeaders = {}, runTag }) {
+  const tag = runTag ?? `${Date.now().toString(36)}_${NodeCrypto.randomBytes(3).toString("hex")}`;
+  const req = (path, opts = {}) =>
+    requestJson(baseUrl, path, {
+      ...opts,
+      headers: { ...extraHeaders, ...opts.headers },
+    });
+
+  const [healthRes, accountStateRes, accountsRes, providersRes, botsRes] = await Promise.all([
+    req("/healthz"),
+    req(`${BOTVIS_API_BASE}/account/state`),
+    req(`${BOTVIS_API_BASE}/accounts`),
+    req(`${BOTVIS_API_BASE}/providers`),
+    req(`${BOTVIS_API_BASE}/bots`),
+  ]);
+  assertStatus(healthRes, 200, "GET /healthz (pre-upgrade)");
+  assertStatus(accountStateRes, 200, "GET /account/state (pre-upgrade)");
+  assertStatus(accountsRes, 200, "GET /accounts (pre-upgrade)");
+  assertStatus(providersRes, 200, "GET /providers (pre-upgrade)");
+  assertStatus(botsRes, 200, "GET /bots (pre-upgrade)");
+
+  const sentinelSummary = `__botvis_upgrade_sentinel_${tag}__`;
+  const memRes = await req(`${BOTVIS_API_BASE}/memories/global`, {
+    method: "POST",
+    body: {
+      summary: sentinelSummary,
+      content: "Pre-upgrade preservation sentinel",
+      category: "preference",
+    },
+  });
+  assertStatus(memRes, [200, 201], "POST /memories/global (pre-upgrade sentinel)");
+  const sentinelMemoryId = memRes.json?.memory?.id ?? "";
+  assertCondition(
+    sentinelMemoryId.length > 0,
+    `Pre-upgrade sentinel memory missing id: ${memRes.text}`,
+  );
+
+  return {
+    capturedAt: new Date().toISOString(),
+    serverVersion: healthRes.json?.upstream?.serverVersion ?? null,
+    relayLinked: Boolean(healthRes.json?.relay?.linked),
+    environmentId: healthRes.json?.upstream?.environmentId ?? null,
+    accountConnected: Boolean(
+      accountStateRes.json?.state?.connected ?? accountStateRes.json?.connected,
+    ),
+    readyAccountIds: extractReadyAccountIds(accountsRes.json),
+    readyProviderIds: extractReadyProviderIds(providersRes.json),
+    botIds: extractBotIds(botsRes.json),
+    sentinelMemoryId,
+    sentinelSummary,
+  };
+}
+
+/**
+ * Verifies relay link, environment identity, accounts, providers, bots, and sentinel memory
+ * remained intact across an in-place upgrade, always cleaning up the sentinel memory.
+ */
+export async function verifyPostUpgradePreservation({ baseUrl, extraHeaders = {}, preSnapshot }) {
+  const req = (path, opts = {}) =>
+    requestJson(baseUrl, path, {
+      ...opts,
+      headers: { ...extraHeaders, ...opts.headers },
+    });
+
+  const failures = [];
+  let postVersion = null;
+  let sentinelFound = false;
+  try {
+    const [healthRes, accountStateRes, accountsRes, providersRes, botsRes, memoriesRes] =
+      await Promise.all([
+        req("/healthz"),
+        req(`${BOTVIS_API_BASE}/account/state`),
+        req(`${BOTVIS_API_BASE}/accounts`),
+        req(`${BOTVIS_API_BASE}/providers`),
+        req(`${BOTVIS_API_BASE}/bots`),
+        req(`${BOTVIS_API_BASE}/memories/global`),
+      ]);
+    assertStatus(healthRes, 200, "GET /healthz (post-upgrade)");
+    assertStatus(accountStateRes, 200, "GET /account/state (post-upgrade)");
+    assertStatus(accountsRes, 200, "GET /accounts (post-upgrade)");
+    assertStatus(providersRes, 200, "GET /providers (post-upgrade)");
+    assertStatus(botsRes, 200, "GET /bots (post-upgrade)");
+    assertStatus(memoriesRes, 200, "GET /memories/global (post-upgrade)");
+
+    postVersion = healthRes.json?.upstream?.serverVersion ?? null;
+    const postRelayLinked = Boolean(healthRes.json?.relay?.linked);
+    const postEnvironmentId = healthRes.json?.upstream?.environmentId ?? null;
+    const postAccountConnected = Boolean(
+      accountStateRes.json?.state?.connected ?? accountStateRes.json?.connected,
+    );
+
+    if (preSnapshot.relayLinked && !postRelayLinked) {
+      failures.push("relay link lost after upgrade");
+    }
+    if (
+      preSnapshot.environmentId &&
+      postEnvironmentId &&
+      preSnapshot.environmentId !== postEnvironmentId
+    ) {
+      failures.push(
+        `environmentId changed after upgrade (${preSnapshot.environmentId} -> ${postEnvironmentId})`,
+      );
+    }
+    if (preSnapshot.accountConnected && !postAccountConnected) {
+      failures.push("Botvis account connected state regressed to false");
+    }
+
+    const postAccountIds = new Set(extractReadyAccountIds(accountsRes.json));
+    const missingAccounts = preSnapshot.readyAccountIds.filter((id) => !postAccountIds.has(id));
+    if (missingAccounts.length > 0) {
+      failures.push(`accounts lost or errored after upgrade: ${missingAccounts.join(", ")}`);
+    }
+
+    const postProviderIds = new Set(extractReadyProviderIds(providersRes.json));
+    const missingProviders = preSnapshot.readyProviderIds.filter((id) => !postProviderIds.has(id));
+    if (missingProviders.length > 0) {
+      failures.push(`providers lost or errored after upgrade: ${missingProviders.join(", ")}`);
+    }
+
+    const postBotIds = new Set(extractBotIds(botsRes.json));
+    const missingBots = preSnapshot.botIds.filter((id) => !postBotIds.has(id));
+    if (missingBots.length > 0) {
+      failures.push(`bots missing after upgrade: ${missingBots.join(", ")}`);
+    }
+
+    const memories = extractItems(memoriesRes.json, "memories", "items");
+    sentinelFound =
+      Boolean(preSnapshot.sentinelMemoryId) &&
+      memories.some(
+        (m) =>
+          m && (m.id === preSnapshot.sentinelMemoryId || m.summary === preSnapshot.sentinelSummary),
+      );
+    if (preSnapshot.sentinelMemoryId && !sentinelFound) {
+      failures.push("pre-upgrade sentinel memory lost across upgrade");
+    }
+  } finally {
+    if (preSnapshot.sentinelMemoryId) {
+      await req(`${BOTVIS_API_BASE}/memories/${encodeURIComponent(preSnapshot.sentinelMemoryId)}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
+  }
+
+  return {
+    ok: failures.length === 0,
+    preVersion: preSnapshot.serverVersion,
+    postVersion,
+    preservedAccounts: preSnapshot.readyAccountIds.length,
+    preservedProviders: preSnapshot.readyProviderIds.length,
+    preservedBots: preSnapshot.botIds.length,
+    sentinelVerified: Boolean(preSnapshot.sentinelMemoryId) && sentinelFound,
+    failures,
+    ...(failures.length > 0 ? { error: failures.join("; ") } : {}),
+  };
+}
+
+export function normalizeVerifyVersion(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^[vV]/u, "");
+}
+
+/**
+ * Evaluates strict VM verification gates (UI coverage, version match, upgrade preservation,
+ * and runtime errors), returning explicit failure reasons.
+ */
+export function evaluateVmVerificationGate(summary, options = {}) {
+  const reasons = [];
+  if (summary?.healthOk !== true) {
+    reasons.push("healthz not ready");
+  }
+  if (
+    typeof summary?.apiTotal !== "number" ||
+    summary.apiTotal <= 0 ||
+    summary.apiFailed !== 0 ||
+    summary.apiPassed !== summary.apiTotal
+  ) {
+    reasons.push(
+      `api checks failed or incomplete (${summary?.apiPassed ?? 0}/${summary?.apiTotal ?? 0}, failed=${summary?.apiFailed ?? "?"})`,
+    );
+  }
+
+  const allowSkipUi = options.allowSkipUi === true;
+  if ((summary?.uiFailed ?? 0) !== 0) {
+    reasons.push(`ui checks reported failures (${summary.uiFailed})`);
+  }
+  if (!allowSkipUi) {
+    if (summary?.skipUi) {
+      reasons.push("ui verification was skipped");
+    } else if (!Array.isArray(summary?.uiChecks) || summary.uiChecks.length === 0) {
+      reasons.push("no ui checks executed");
+    } else if ((summary.uiPassed ?? 0) !== summary.uiChecks.length) {
+      reasons.push(`ui checks incomplete (${summary.uiPassed ?? 0}/${summary.uiChecks.length})`);
+    }
+  }
+
+  const expectedVersion = normalizeVerifyVersion(
+    options.expectedVersion ?? summary?.expectedVersion ?? "",
+  );
+  if (options.requireExpectedVersion === true && !expectedVersion) {
+    reasons.push("expectedVersion is required");
+  }
+  if (expectedVersion) {
+    const actualVersion = normalizeVerifyVersion(summary?.serverVersion ?? "");
+    if (!actualVersion || actualVersion !== expectedVersion) {
+      reasons.push(
+        `serverVersion mismatch: expected ${expectedVersion}, got ${summary?.serverVersion ?? "null"}`,
+      );
+    }
+  }
+
+  if (
+    summary?.upgradeVerification &&
+    summary.upgradeVerification.required !== false &&
+    summary.upgradeVerification.ok !== true
+  ) {
+    reasons.push(`upgrade verification failed: ${summary.upgradeVerification.error || "not ok"}`);
+  }
+
+  if ((summary?.pageErrors?.length ?? 0) > 0) {
+    reasons.push(`pageErrors=${summary.pageErrors.length}`);
+  }
+  if ((summary?.consoleErrors?.length ?? 0) > 0) {
+    reasons.push(`consoleErrors=${summary.consoleErrors.length}`);
+  }
+  if ((summary?.failed5xx?.length ?? 0) > 0) {
+    reasons.push(`failed5xx=${summary.failed5xx.length}`);
+  }
+
+  return { passed: reasons.length === 0, reasons };
+}
+
+export function isVmVerificationPassed(summary, options = {}) {
+  return evaluateVmVerificationGate(summary, options).passed;
+}
+
+export function formatVerificationMarkdown(results, gateOptions = {}) {
   const lines = [
     "# Botvis Dual-VM Core Verification Report",
     "",
@@ -1205,15 +1593,35 @@ export function formatVerificationMarkdown(results) {
   ];
 
   for (const r of results) {
-    const passed = isVmVerificationPassed(r);
+    const gate = evaluateVmVerificationGate(r, gateOptions);
     const uiCol = r.skipUi ? "skipped" : `${r.uiPassed ?? 0}/${(r.uiChecks ?? []).length}`;
     lines.push(
-      `| ${r.vm} | ${r.host} | ${r.serverVersion ?? "-"} | ${r.apiPassed}/${r.apiTotal} | ${uiCol} | ${r.pageErrors.length} | ${r.consoleErrors.length} | ${r.failed5xx.length} | ${passed ? "PASS" : "FAIL"} |`,
+      `| ${r.vm} | ${r.host} | ${r.serverVersion ?? "-"} | ${r.apiPassed}/${r.apiTotal} | ${uiCol} | ${r.pageErrors.length} | ${r.consoleErrors.length} | ${r.failed5xx.length} | ${gate.passed ? "PASS" : "FAIL"} |`,
     );
   }
 
   for (const r of results) {
+    const gate = evaluateVmVerificationGate(r, gateOptions);
     lines.push("", `## ${r.vm} (${r.host})`, "");
+    const provenance = [];
+    if (r.gitSha) provenance.push(`- Git SHA: \`${r.gitSha}\``);
+    if (typeof r.gitDirty === "boolean")
+      provenance.push(`- Working Tree: \`${r.gitDirty ? "dirty" : "clean"}\``);
+    if (r.expectedVersion) provenance.push(`- Expected Version: \`${r.expectedVersion}\``);
+    if (r.artifactSha256) provenance.push(`- Artifact SHA-256: \`${r.artifactSha256}\``);
+    if (r.winAmd64Sha256) provenance.push(`- Win x64 SHA-256: \`${r.winAmd64Sha256}\``);
+    if (r.upgradeVerification) {
+      const uv = r.upgradeVerification;
+      provenance.push(
+        `- Upgrade Preservation: \`${uv.ok ? "PASS" : "FAIL"}\` (${uv.preVersion ?? "fresh"} -> ${uv.postVersion ?? r.serverVersion ?? "?"}, sentinel=${Boolean(uv.sentinelVerified)}, webBundleMatched=${uv.webBundleMatched ?? "n/a"})`,
+      );
+    }
+    if (gate.reasons.length > 0) {
+      provenance.push(`- Gate Reasons: ${gate.reasons.join("; ")}`);
+    }
+    if (provenance.length > 0) {
+      lines.push("### Provenance & Gate", "", ...provenance, "");
+    }
     lines.push("### API & Core Feature Checks", "");
     for (const c of r.apiChecks ?? []) {
       const mark = c.ok ? "PASS" : "FAIL";
@@ -1247,6 +1655,8 @@ async function main() {
   let secret = process.env.BOTVIS_LOCAL_SECRET || "";
   let outDir = NodePath.join(REPO_ROOT, "dist", "core-verify-report");
   let skipUi = false;
+  let allowSkipUi = false;
+  let expectedVersion = "";
   let vm = "local";
 
   for (let i = 0; i < args.length; i += 1) {
@@ -1255,16 +1665,25 @@ async function main() {
     else if (arg === "--secret" && args[i + 1]) secret = args[++i];
     else if (arg === "--out-dir" && args[i + 1]) outDir = NodePath.resolve(args[++i]);
     else if (arg === "--vm" && args[i + 1]) vm = args[++i];
+    else if (arg === "--expected-version" && args[i + 1]) expectedVersion = args[++i];
+    else if (arg.startsWith("--expected-version="))
+      expectedVersion = arg.slice("--expected-version=".length);
     else if (arg === "--skip-ui") skipUi = true;
+    else if (arg === "--allow-skip-ui") allowSkipUi = true;
     else if (arg === "-h" || arg === "--help") {
       console.log(
-        "Usage: node scripts/vm-core-verify.mjs [--base-url URL] [--secret SECRET] [--out-dir DIR] [--vm NAME] [--skip-ui]",
+        "Usage: node scripts/vm-core-verify.mjs [--base-url URL] [--secret SECRET] [--out-dir DIR] [--vm NAME] [--expected-version VER] [--skip-ui] [--allow-skip-ui]",
       );
       return;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
+
+  const gateOptions = {
+    allowSkipUi: allowSkipUi || skipUi,
+    ...(expectedVersion ? { expectedVersion } : {}),
+  };
 
   const extraHeaders = secret ? { "x-botvis-local-secret": secret } : {};
   const apiResult = await runCoreApiVerification({ baseUrl, vm, extraHeaders });
@@ -1281,6 +1700,7 @@ async function main() {
     vm,
     host: baseUrl,
     skipUi,
+    ...(expectedVersion ? { expectedVersion: normalizeVerifyVersion(expectedVersion) } : {}),
     healthOk: apiResult.healthOk,
     serverVersion: apiResult.serverVersion,
     apiPassed: apiResult.passed,
@@ -1303,12 +1723,12 @@ async function main() {
   );
   NodeFS.writeFileSync(
     NodePath.join(outDir, "report.md"),
-    formatVerificationMarkdown([summary]),
+    formatVerificationMarkdown([summary], gateOptions),
     "utf8",
   );
 
-  console.log(formatVerificationMarkdown([summary]));
-  if (!isVmVerificationPassed(summary)) {
+  console.log(formatVerificationMarkdown([summary], gateOptions));
+  if (!isVmVerificationPassed(summary, gateOptions)) {
     process.exit(1);
   }
 }

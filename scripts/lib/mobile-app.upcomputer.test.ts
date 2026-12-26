@@ -4,7 +4,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { mobileDepsInstalled, withoutMobile } from "./mobile-app.ts";
+import {
+  MOBILE_UNVERIFIED,
+  hasMobileChanges,
+  mobileDepsInstalled,
+  withoutMobile,
+} from "./mobile-app.ts";
 
 const files = ["apps/web/src/a.test.ts", "apps/mobile/src/b.test.ts", "apps/mobile-x/c.test.ts"];
 const self = (file: string) => file;
@@ -36,5 +41,14 @@ describe("mobileDepsInstalled", () => {
     expect(mobileDepsInstalled(root.path)).toBe(false);
     NodeFS.mkdirSync(NodePath.join(root.path, "apps/mobile/node_modules"), { recursive: true });
     expect(mobileDepsInstalled(root.path)).toBe(true);
+  });
+});
+
+describe("hasMobileChanges", () => {
+  it("detects apps/mobile paths and exposes explicit UNVERIFIED banner text", () => {
+    expect(hasMobileChanges(["apps/web/src/a.tsx"])).toBe(false);
+    expect(hasMobileChanges(["apps/mobile-x/a.tsx"])).toBe(false);
+    expect(hasMobileChanges(["apps/mobile/src/HomeScreen.tsx"])).toBe(true);
+    expect(MOBILE_UNVERIFIED).toContain("UNVERIFIED");
   });
 });

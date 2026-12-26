@@ -5,6 +5,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 export const MOBILE_SKIPPED = "apps/mobile skipped: its dependencies are not installed";
+export const MOBILE_UNVERIFIED =
+  "UNVERIFIED  apps/mobile: dependencies are not installed (run vp run mobile:install); mobile checks were NOT verified";
+
+export const hasMobileChanges = (files: ReadonlyArray<string>) =>
+  files.some((file) => file.startsWith("apps/mobile/"));
 
 export const mobileDepsInstalled = (root: string) =>
   NodeFS.existsSync(NodePath.join(root, "apps/mobile/node_modules"));

@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { classifyChangedFiles } from "./detect-release-mode.mjs";
+import { evaluateVmVerificationGate } from "./vm-core-verify.mjs";
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const GITHUB_REPO = "yaakua/botvis";
@@ -38,8 +39,11 @@ Options:
   --ios                  Force iOS App Store build, upload, and review submission
   --no-ios               Skip iOS App Store build/upload even if mobile native files changed
   --message, -m <text>   Commit message for auto-committing pending working-tree changes
-  --strict-clean         Fail if the working tree has uncommitted changes instead of auto-committing
-  --allow-dirty          Kept for backwards compatibility (auto-commit is now the default)
+  --strict-clean         Fail if the working tree has uncommitted changes (default)
+  --allow-dirty          Opt in to auto-committing pending working-tree changes
+  --auto-commit          Alias for --allow-dirty
+  --verify-report <path> Require a passing verification summary JSON bound to HEAD
+  --require-verify       Validate dist/vm-verify-report/summary.json bound to HEAD
   --skip-push            Skip git push to origin/main
   --dry-run              Preview detected version, modes, and pending files without writing
   -h, --help             Show this help message
@@ -53,8 +57,10 @@ export function parseArgs(argv) {
     forceMode: "", // "ota" | "shell" | "auto"
     forceIos: null, // true | false | null (auto)
     skipPush: false,
-    strictClean: false,
-    allowDirty: true,
+    strictClean: true,
+    allowDirty: false,
+    verifyReport: "",
+    requireVerify: false,
     commitMessage: "",
     help: false,
   };
@@ -69,12 +75,20 @@ export function parseArgs(argv) {
     else if (arg === "--ios") opts.forceIos = true;
     else if (arg === "--no-ios") opts.forceIos = false;
     else if (arg === "--skip-push") opts.skipPush = true;
-    else if (arg === "--allow-dirty") {
+    else if (arg === "--allow-dirty" || arg === "--auto-commit") {
       opts.allowDirty = true;
       opts.strictClean = false;
     } else if (arg === "--strict-clean" || arg === "--no-auto-commit") {
       opts.strictClean = true;
       opts.allowDirty = false;
+    } else if (arg === "--verify-report" && argv[i + 1]) {
+      opts.verifyReport = NodePath.resolve(argv[++i]);
+      opts.requireVerify = true;
+    } else if (arg.startsWith("--verify-report=")) {
+      opts.verifyReport = NodePath.resolve(arg.slice("--verify-report=".length));
+      opts.requireVerify = true;
+    } else if (arg === "--require-verify") {
+      opts.requireVerify = true;
     } else if ((arg === "--message" || arg === "-m") && argv[i + 1]) {
       opts.commitMessage = argv[++i];
     } else if (arg.startsWith("--message=")) {
@@ -323,6 +337,47 @@ export function buildPendingChangesCommitMessage(files, nextVersion, customMessa
     subject: `chore(${scopePart}): commit pending updates before v${nextVersion}`,
     body: areaLines.join("\n"),
   };
+}
+
+/**
+ * Ensures release candidates match a clean, UI-verified report bound to HEAD.
+ */
+export function validateReleaseVerificationReport({
+  reportEntries,
+  headSha = "",
+  requireBothDesktopVms = false,
+}) {
+  const errors = [];
+  if (!Array.isArray(reportEntries) || reportEntries.length === 0) {
+    return { ok: false, errors: ["Verification report is empty or not an array"] };
+  }
+
+  for (const entry of reportEntries) {
+    const label = entry?.vm || "unknown-vm";
+    const gate = evaluateVmVerificationGate(entry, { allowSkipUi: false });
+    if (!gate.passed) {
+      errors.push(`[${label}] ${gate.reasons.join("; ")}`);
+    }
+    if (entry?.gitDirty !== false) {
+      errors.push(`[${label}] verification report was not produced from a clean working tree`);
+    }
+    if (headSha && entry?.gitSha !== headSha) {
+      errors.push(
+        `[${label}] verification report gitSha (${entry?.gitSha ?? "missing"}) does not match HEAD (${headSha})`,
+      );
+    }
+  }
+
+  if (requireBothDesktopVms) {
+    for (const requiredVm of ["mac", "win"]) {
+      const matched = reportEntries.find((entry) => entry?.vm === requiredVm);
+      if (!matched) {
+        errors.push(`Missing required desktop VM verification entry for "${requiredVm}"`);
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
 }
 
 function getReleaseTags() {
@@ -713,6 +768,27 @@ function main() {
   console.log(
     `iOS App Store: ${needsIosSubmit ? "build + upload + auto-submit" : "skip (OTA only)"}`,
   );
+
+  if (opts.verifyReport || opts.requireVerify) {
+    const reportPath =
+      opts.verifyReport || NodePath.join(REPO_ROOT, "dist", "vm-verify-report", "summary.json");
+    if (!NodeFS.existsSync(reportPath)) {
+      throw new Error(`Required verification report not found: ${reportPath}`);
+    }
+    const reportEntries = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
+    const headSha = capture("git", ["rev-parse", "HEAD"]);
+    const reportCheck = validateReleaseVerificationReport({
+      reportEntries,
+      headSha,
+      requireBothDesktopVms: needsShell && classified.desktopMode === "shell",
+    });
+    if (!reportCheck.ok) {
+      throw new Error(
+        `Verification report validation failed (${reportPath}):\n- ${reportCheck.errors.join("\n- ")}`,
+      );
+    }
+    console.log(`Verified report: ${reportPath} (HEAD ${headSha.slice(0, 12)})`);
+  }
 
   if (opts.dryRun) {
     console.log("\n[dry-run] No files modified, no commit/push, no workflow triggered.");

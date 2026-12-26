@@ -27,6 +27,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -40,7 +41,18 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
-import { MOBILE_SKIPPED, mobileDepsInstalled, withoutMobile } from "./lib/mobile-app.ts";
+import {
+  evaluateCrossPlatformParity,
+  formatParityObservationJsonl,
+  formatParitySummaryLines,
+} from "./lib/cross-platform-parity.ts";
+import {
+  MOBILE_SKIPPED,
+  MOBILE_UNVERIFIED,
+  hasMobileChanges,
+  mobileDepsInstalled,
+  withoutMobile,
+} from "./lib/mobile-app.ts";
 
 const GiB = 1024 ** 3;
 
@@ -260,6 +272,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
   readonly timeout: Option.Option<number>;
+  readonly requireMobile?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -301,10 +314,22 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   // Include them in the key, but skip large ignored folders that no check reads.
   // Recompute after a passing run so edits made during it are never cached as passing.
   const ci = Option.getOrElse(yield* Config.option(Config.String("CI")), () => "");
+  const requireMobileEffective =
+    Boolean(input.requireMobile) ||
+    Option.getOrElse(
+      yield* Config.option(Config.Boolean("CHECK_CHANGED_REQUIRE_MOBILE")),
+      () => false,
+    );
+  const parityNote = Option.getOrUndefined(
+    yield* Config.option(Config.String("CHECK_CHANGED_PARITY_NOTE")),
+  );
+  const parity = evaluateCrossPlatformParity(files, { parityNote });
   const inputKey = Effect.gen(function* () {
     const hash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    hash.update(`${process.version}\0${base}\0${ci}\0`);
+    hash.update(
+      `${process.version}\0${base}\0${ci}\0${requireMobileEffective}\0${parityNote ?? ""}\0`,
+    );
     // Installing the mobile dependencies brings back the mobile tests it skipped.
     hash.update(`${mobileDepsInstalled(root)}\0`);
     hash.update(
@@ -367,6 +392,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
   }
   for (const test of docReaderTests(files)) tests.add(test);
+  for (const contractTest of parity.coupledContractTests) {
+    if (yield* fs.exists(inRoot(contractTest))) tests.add(contractTest);
+  }
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests: allVitestTests, nodeTests } = splitTests(tests);
@@ -588,9 +616,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const results = yield* runSteps(steps, { concurrency, timeoutSeconds });
 
-  const summary = ["check:changed summary"];
+  const mobileUnverified =
+    !mobileInstalled && (vitest.skipped || compiler.skipped || hasMobileChanges(files));
+  const summary = [
+    mobileUnverified
+      ? "check:changed summary (PARTIAL: apps/mobile UNVERIFIED)"
+      : "check:changed summary",
+  ];
   for (const result of results) {
     summary.push(`  ${result.outcome}  ${result.name}  ${result.time}`);
+  }
+  if (mobileUnverified) {
+    summary.push(`  ${MOBILE_UNVERIFIED}`);
   }
   if (results.some((result) => result.outcome === "TIMEOUT")) {
     summary.push(
@@ -609,9 +646,35 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   if (!runPatchCheck) summary.push("  unused patch check skipped: no dependency files changed");
   if (!runKnip) summary.push("  knip skipped: no code or manifest changed");
   if (vitest.skipped || compiler.skipped) summary.push(`  ${MOBILE_SKIPPED}`);
+  summary.push(...formatParitySummaryLines(parity));
   yield* Console.log(`\n${summary.join("\n")}`);
 
+  if (parity.level !== "none") {
+    const parityLogPath = Option.getOrElse(
+      yield* Config.option(Config.String("BOTVIS_PARITY_LOG_PATH")),
+      () => inRoot("node_modules/.cache/parity-observations.jsonl"),
+    );
+    const observationLine = formatParityObservationJsonl(parity, {
+      timestampIso: DateTime.formatIso(yield* DateTime.now),
+      base: base.slice(0, 12),
+      ref,
+    });
+    const parityTemp = `${parityLogPath}.${process.pid}`;
+    yield* Effect.gen(function* () {
+      yield* fs.makeDirectory(path.dirname(parityLogPath), { recursive: true });
+      const existing = yield* fs.readFileString(parityLogPath).pipe(Effect.orElseSucceed(() => ""));
+      yield* fs.writeFileString(parityTemp, existing + observationLine);
+      yield* fs.rename(parityTemp, parityLogPath);
+    }).pipe(Effect.ignore);
+  }
+
   if (results.some((result) => result.outcome !== "pass")) return false;
+  if (mobileUnverified && requireMobileEffective) {
+    yield* Console.error(
+      "check:changed: failing because --require-mobile (or CHECK_CHANGED_REQUIRE_MOBILE) is set and apps/mobile dependencies are missing.",
+    );
+    return false;
+  }
   if ((yield* inputKey) !== key) {
     yield* Console.log("  pass not cached: files changed during the run");
     return true;
@@ -644,6 +707,12 @@ export const checkChangedCommand = Command.make(
         "Seconds before a step is killed; also CHECK_CHANGED_TIMEOUT. Defaults to 900.",
       ),
       Flag.optional,
+    ),
+    requireMobile: Flag.Boolean("require-mobile").pipe(
+      Flag.withDescription(
+        "Fail instead of marking UNVERIFIED when apps/mobile changes lack installed mobile dependencies.",
+      ),
+      Flag.withDefault(false),
     ),
   },
   (input) =>

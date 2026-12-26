@@ -7,29 +7,50 @@ import {
   parseArgs,
   partitionUntrackedFiles,
   resolveNextVersion,
+  validateReleaseVerificationReport,
 } from "./release-botvis-auto.mjs";
 
 describe("release-botvis-auto", () => {
-  it("parses one-click defaults and explicit flags", () => {
+  it("parses strict-clean defaults and explicit flags", () => {
     expect(parseArgs([])).toMatchObject({
       dryRun: false,
       version: "",
       forceMode: "",
       forceIos: null,
       skipPush: false,
-      strictClean: false,
-      allowDirty: true,
+      strictClean: true,
+      allowDirty: false,
+      requireVerify: false,
+      verifyReport: "",
       commitMessage: "",
     });
 
     expect(
-      parseArgs(["--version", "v1.2.3", "--mode=ota", "--strict-clean", "-m", "feat: ready"]),
+      parseArgs([
+        "--version",
+        "v1.2.3",
+        "--mode=ota",
+        "--auto-commit",
+        "--require-verify",
+        "-m",
+        "feat: ready",
+      ]),
     ).toMatchObject({
       version: "1.2.3",
       forceMode: "ota",
-      strictClean: true,
-      allowDirty: false,
+      strictClean: false,
+      allowDirty: true,
+      requireVerify: true,
       commitMessage: "feat: ready",
+    });
+
+    expect(parseArgs(["--allow-dirty"])).toMatchObject({
+      strictClean: false,
+      allowDirty: true,
+    });
+    expect(parseArgs(["--verify-report=/tmp/summary.json"])).toMatchObject({
+      verifyReport: "/tmp/summary.json",
+      requireVerify: true,
     });
 
     expect(() => parseArgs(["--mode", "invalid"])).toThrow(/Invalid --mode/);
@@ -151,5 +172,69 @@ describe("release-botvis-auto", () => {
       subject: "feat: custom",
       body: "",
     });
+  });
+
+  it("validates verification report provenance, UI coverage, and desktop VM completeness", () => {
+    const validEntry = (vm: string, overrides: Record<string, unknown> = {}) => ({
+      vm,
+      healthOk: true,
+      apiPassed: 22,
+      apiFailed: 0,
+      apiTotal: 22,
+      skipUi: false,
+      uiPassed: 1,
+      uiFailed: 0,
+      uiChecks: [{ name: "chat_hub", ok: true }],
+      pageErrors: [],
+      consoleErrors: [],
+      failed5xx: [],
+      serverVersion: "26.1227.1",
+      expectedVersion: "26.1227.1",
+      gitSha: "abc123",
+      gitDirty: false,
+      ...overrides,
+    });
+
+    expect(
+      validateReleaseVerificationReport({
+        reportEntries: [validEntry("mac"), validEntry("win")],
+        headSha: "abc123",
+        requireBothDesktopVms: true,
+      }),
+    ).toEqual({ ok: true, errors: [] });
+
+    expect(
+      validateReleaseVerificationReport({
+        reportEntries: [validEntry("mac", { gitDirty: true })],
+        headSha: "abc123",
+        requireBothDesktopVms: true,
+      }).errors,
+    ).toEqual(
+      expect.arrayContaining([
+        "[mac] verification report was not produced from a clean working tree",
+        'Missing required desktop VM verification entry for "win"',
+      ]),
+    );
+
+    expect(
+      validateReleaseVerificationReport({
+        reportEntries: [
+          validEntry("mac", {
+            skipUi: true,
+            uiPassed: 0,
+            uiChecks: [],
+            serverVersion: "2.0.9",
+            gitSha: "oldsha",
+          }),
+        ],
+        headSha: "abc123",
+      }).errors,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("ui verification was skipped"),
+        expect.stringContaining("serverVersion mismatch"),
+        expect.stringContaining("does not match HEAD"),
+      ]),
+    );
   });
 });
