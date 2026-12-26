@@ -2314,6 +2314,8 @@ export class BotvisGatewayService {
       lastSyncedAt: this.now().toISOString(),
       lastError: null,
     });
+    this.cp.appTelemetry.onAccountChanged();
+    this.cp.appDiagnostics.onAccountChanged();
     return this.getAccountState();
   }
 

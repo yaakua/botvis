@@ -1,3 +1,18 @@
+import type { BotFormCard } from "@t3tools/client-runtime/bot-form-card";
+
+export type {
+  BotFormCard,
+  BotFormCsvImportValue,
+  BotFormField,
+  BotFormFieldType,
+  BotFormOption,
+  BotFormPreset,
+  BotFormSubmitTarget,
+  BotFormTableColumn,
+  BotFormTableRow,
+  BotFormUploadedFileValue,
+} from "@t3tools/client-runtime/bot-form-card";
+
 export type ProjectKind =
   | "web"
   | "app"
@@ -475,6 +490,7 @@ export interface BotThreadTurnEnrichment {
   readonly botId: string | null;
   readonly projectId: string | null;
   readonly choiceCard?: BotChoiceCard | null | undefined;
+  readonly formCard?: BotFormCard | null | undefined;
   readonly projectAction?: BotProjectActionProposal | null | undefined;
   readonly quickCommandProposal?: BotQuickCommandProposal | null | undefined;
   readonly memoryProposalIds?: ReadonlyArray<string> | undefined;
@@ -508,4 +524,18 @@ export interface ResolveThreadProjectActionResponse {
   readonly enrichment?: BotThreadTurnEnrichment | null | undefined;
   readonly task: BotInboxTask | null;
   readonly childTasks: ReadonlyArray<BotInboxTask>;
+}
+
+export interface SubmitThreadFormInput {
+  readonly messageId?: string | undefined;
+  readonly formId?: string | undefined;
+  readonly values: Record<string, unknown>;
+  readonly card?: BotFormCard | undefined;
+}
+
+export interface SubmitThreadFormResponse {
+  readonly ok: boolean;
+  readonly formCard: BotFormCard | null;
+  readonly mcpResult?: unknown;
+  readonly summary?: string | undefined;
 }

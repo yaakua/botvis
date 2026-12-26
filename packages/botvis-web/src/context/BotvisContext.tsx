@@ -199,6 +199,14 @@ export interface BotvisConnectorsModalOptions {
   readonly initialQuery?: string | undefined;
 }
 
+export interface BotvisAppDiagnosticModalTarget {
+  readonly incidentRef?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly systemId?: string | undefined;
+  readonly packInstanceId?: string | undefined;
+  readonly listingId?: string | undefined;
+}
+
 interface BotvisUiStoreState {
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly sseStatus: BotvisSseStatus;
@@ -229,6 +237,7 @@ interface BotvisUiStoreState {
   readonly connectorsModalOpen: boolean;
   readonly connectorsModalOpenCount: number;
   readonly connectorsModalOptions: BotvisConnectorsModalOptions | null;
+  readonly appDiagnosticModalTarget: BotvisAppDiagnosticModalTarget | null;
   readonly accountSummary: BotvisAccountState | null;
   readonly onboardingState: BotvisOnboardingState | null;
   readonly badges: BotvisBadgeCounts;
@@ -352,6 +361,7 @@ let storeState: BotvisUiStoreState = {
   connectorsModalOpen: false,
   connectorsModalOpenCount: 0,
   connectorsModalOptions: null,
+  appDiagnosticModalTarget: null,
   accountSummary: null,
   onboardingState: null,
   badges: {
@@ -739,6 +749,7 @@ const CLOSED_TRANSIENT_OVERLAYS = {
   allSessionsDialogOpen: false,
   connectorsModalOpen: false,
   connectorsModalOptions: null,
+  appDiagnosticModalTarget: null,
   activeTaskId: null,
   activeScheduleTarget: null,
   handoffTarget: null,
@@ -1089,6 +1100,19 @@ export function closeBotvisCreditTopupModal() {
     prev.creditTopupModalOpen || prev.creditTopupModalOptions !== null
       ? { ...prev, creditTopupModalOpen: false, creditTopupModalOptions: null }
       : prev,
+  );
+}
+
+export function openBotvisAppDiagnosticModal(target: BotvisAppDiagnosticModalTarget) {
+  setStoreState((prev) => ({
+    ...prev,
+    appDiagnosticModalTarget: target,
+  }));
+}
+
+export function closeBotvisAppDiagnosticModal() {
+  setStoreState((prev) =>
+    prev.appDiagnosticModalTarget !== null ? { ...prev, appDiagnosticModalTarget: null } : prev,
   );
 }
 

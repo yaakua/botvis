@@ -1,7 +1,7 @@
 // @effect-diagnostics globalDate:off
 import * as NodeCrypto from "node:crypto";
 import { BOTVIS_EXTENSION_OWNER_ID } from "@botvis/contracts";
-import { CommandId } from "@t3tools/contracts";
+import { AuthProvidersManageScope, CommandId, type AuthEnvironmentScope } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -9,6 +9,7 @@ import {
   defineHttpRouteContribution,
   type HttpRouteContribution,
 } from "../../../apps/server/src/extensionApi.ts";
+import * as EnvironmentAuth from "../../../apps/server/src/auth/EnvironmentAuth.ts";
 import * as ToolLaunch from "../../../apps/server/src/resourceTelemetry/ToolLaunch.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { ConflictError, ValidationError, mapErrorToHttp } from "./errors.ts";
@@ -92,8 +93,14 @@ export interface BotvisRequestContext {
   readonly query: URLSearchParams;
   readonly requestId: string | null;
   readonly idempotencyKey: string | null;
+  readonly principalSubject: string;
   readonly readBody: <T extends Record<string, unknown> = Record<string, unknown>>() => T;
   readonly syncCoreProjectMetadata: (input: CoreProjectMetadataSyncInput) => Promise<void>;
+}
+
+export interface BotvisRouteAuthOptions {
+  readonly requiredScopes?: ReadonlyArray<AuthEnvironmentScope> | undefined;
+  readonly requireDeveloperAccountAuthority?: boolean | undefined;
 }
 
 export function defineBotvisRoute(
@@ -103,12 +110,58 @@ export function defineBotvisRoute(
   handler: (
     ctx: BotvisRequestContext,
   ) => HttpServerResponse.HttpServerResponse | Promise<HttpServerResponse.HttpServerResponse>,
+  authOptions?: BotvisRouteAuthOptions,
 ): HttpRouteContribution {
   const shouldReadBody = method !== "GET" && method !== "OPTIONS";
   const effectHandler = Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
     const projectServiceOpt = yield* Effect.serviceOption(ProjectService);
+    const envAuthOpt = yield* Effect.serviceOption(EnvironmentAuth.EnvironmentAuth);
     const request = yield* HttpServerRequest.HttpServerRequest;
+
+    let principalSubject = "local-unscoped";
+    if (
+      authOptions &&
+      (authOptions.requiredScopes?.length || authOptions.requireDeveloperAccountAuthority) &&
+      Option.isSome(envAuthOpt)
+    ) {
+      const authResult = yield* envAuthOpt.value
+        .authenticateHttpRequest(request)
+        .pipe(Effect.result);
+      if (authResult._tag === "Failure") {
+        return jsonResponse({ error: "Authentication required", code: "AUTH_REQUIRED" }, 401);
+      }
+      const session = authResult.success;
+      principalSubject = session.subject || session.sessionId;
+      const scopeSet = new Set<string>(session.scopes);
+      for (const reqScope of authOptions.requiredScopes ?? []) {
+        if (!scopeSet.has(reqScope)) {
+          return jsonResponse(
+            {
+              error: `Insufficient environment permission: ${reqScope} required`,
+              code: "INSUFFICIENT_SCOPE",
+            },
+            403,
+          );
+        }
+      }
+      if (authOptions.requireDeveloperAccountAuthority) {
+        const hasAuthority =
+          scopeSet.has(AuthProvidersManageScope) ||
+          session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
+          session.subject === EnvironmentAuth.INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT;
+        if (!hasAuthority) {
+          return jsonResponse(
+            {
+              error:
+                "Remote or limited sessions cannot use the host developer account. Grant providers:manage permission or open Developer Center on the host.",
+              code: "REMOTE_DEVELOPER_AUTH_REQUIRED",
+            },
+            403,
+          );
+        }
+      }
+    }
     const params = yield* HttpRouter.params;
     const query = getQueryParams(request);
     const requestId = getHeader(request, "x-request-id");
@@ -159,12 +212,29 @@ export function defineBotvisRoute(
           query,
           requestId,
           idempotencyKey,
+          principalSubject,
           readBody,
           syncCoreProjectMetadata,
         }),
       catch: (err) => err,
     }).pipe(
       Effect.catch((err) => {
+        if (
+          err &&
+          typeof err === "object" &&
+          "status" in err &&
+          typeof (err as { status?: unknown }).status === "number" &&
+          "code" in err &&
+          typeof (err as { code?: unknown }).code === "string"
+        ) {
+          const custom = err as { status: number; code: string; message?: string };
+          return Effect.succeed(
+            jsonResponse(
+              { error: custom.message ?? custom.code, code: custom.code },
+              custom.status as 400,
+            ),
+          );
+        }
         const mapped = mapErrorToHttp(err);
         return Effect.succeed(
           jsonResponse(

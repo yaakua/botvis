@@ -244,6 +244,20 @@ import {
   VaultImportFormat,
   VaultImportPreview,
   VaultImportResult,
+  AppAnalyticsRange,
+  AppDiagnosticIncidentSummary,
+  AppDiagnosticPreviewSnapshot,
+  AppDiagnosticReceiptRecord,
+  AppErrorSource,
+  AppIssueSeverity,
+  AppIssueStatus,
+  AppTelemetryPrivacyState,
+  DeveloperAppAnalyticsResponse,
+  DeveloperErrorReportSample,
+  DeveloperIssueDetailResponse,
+  DeveloperIssuePatchInput,
+  DeveloperIssuesListResponse,
+  DeveloperOverviewResponse,
   VaultImportStrategy,
 } from "@botvis/contracts";
 
@@ -4084,6 +4098,171 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         sync: options?.sync === false ? "0" : undefined,
       });
       return request<BotvisFeedbackListResult>(`${BOTVIS_HTTP_ROUTES.feedbackList}${qs}`);
+    },
+
+    async getBotStorePrivacy(): Promise<AppTelemetryPrivacyState> {
+      return request<AppTelemetryPrivacyState>(BOTVIS_HTTP_ROUTES.botStorePrivacy);
+    },
+
+    async updateBotStoreListingPrivacy(
+      listingId: string,
+      input: { readonly enabled: boolean; readonly expectedConsentEpoch?: number | undefined },
+    ): Promise<AppTelemetryPrivacyState> {
+      return request<AppTelemetryPrivacyState>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStorePrivacyByListing, { listingId }),
+        { method: "PATCH", body: input },
+      );
+    },
+
+    async resolveBotStoreIncident(query: {
+      readonly incidentRef?: string | undefined;
+      readonly threadId?: string | undefined;
+      readonly systemId?: string | undefined;
+      readonly packInstanceId?: string | undefined;
+      readonly listingId?: string | undefined;
+    }): Promise<AppDiagnosticIncidentSummary> {
+      const qs = toQueryString({
+        incidentRef: query.incidentRef,
+        threadId: query.threadId,
+        systemId: query.systemId,
+        packInstanceId: query.packInstanceId,
+        listingId: query.listingId,
+      });
+      const res = await request<{ incident: AppDiagnosticIncidentSummary }>(
+        `${BOTVIS_HTTP_ROUTES.botStoreIncidentsResolve}${qs}`,
+      );
+      return res.incident;
+    },
+
+    async createDiagnosticPreview(input: {
+      readonly incidentRef: string;
+      readonly includeLogs?: boolean | undefined;
+      readonly includeDependencies?: boolean | undefined;
+      readonly userNote?: string | undefined;
+    }): Promise<AppDiagnosticPreviewSnapshot> {
+      const res = await request<{ snapshot: AppDiagnosticPreviewSnapshot }>(
+        BOTVIS_HTTP_ROUTES.botStoreDiagnosticsPreview,
+        { method: "POST", body: input },
+      );
+      return res.snapshot;
+    },
+
+    async confirmDiagnosticPreview(snapshotId: string): Promise<AppDiagnosticReceiptRecord> {
+      const res = await request<{ receipt: AppDiagnosticReceiptRecord }>(
+        BOTVIS_HTTP_ROUTES.botStoreDiagnosticsConfirm,
+        { method: "POST", body: { snapshotId } },
+      );
+      return res.receipt;
+    },
+
+    async cancelDiagnosticPreview(snapshotId: string): Promise<void> {
+      await request<void>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreDiagnosticsPreviewById, { snapshotId }),
+        { method: "DELETE" },
+      );
+    },
+
+    async listDiagnosticReceipts(): Promise<AppDiagnosticReceiptRecord[]> {
+      const res = await request<{ receipts: AppDiagnosticReceiptRecord[] }>(
+        BOTVIS_HTTP_ROUTES.botStoreReports,
+      );
+      return res.receipts ?? [];
+    },
+
+    async refreshDiagnosticReceipt(receiptRef: string): Promise<AppDiagnosticReceiptRecord> {
+      const res = await request<{ receipt: AppDiagnosticReceiptRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreReportByRef, { receiptRef }),
+      );
+      return res.receipt;
+    },
+
+    async withdrawDiagnosticReceipt(receiptRef: string): Promise<AppDiagnosticReceiptRecord> {
+      const res = await request<{ receipt: AppDiagnosticReceiptRecord }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreReportByRef, { receiptRef }),
+        { method: "DELETE" },
+      );
+      return res.receipt;
+    },
+
+    async getDeveloperOverview(
+      range: AppAnalyticsRange = "30d",
+    ): Promise<DeveloperOverviewResponse> {
+      const qs = toQueryString({ range });
+      return request<DeveloperOverviewResponse>(
+        `${BOTVIS_HTTP_ROUTES.botStoreDeveloperOverview}${qs}`,
+      );
+    },
+
+    async getDeveloperAppAnalytics(
+      listingId: string,
+      range: AppAnalyticsRange = "30d",
+    ): Promise<DeveloperAppAnalyticsResponse> {
+      const qs = toQueryString({ range });
+      return request<DeveloperAppAnalyticsResponse>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppAnalytics, { listingId })}${qs}`,
+      );
+    },
+
+    async listDeveloperAppIssues(
+      listingId: string,
+      query?: {
+        readonly range?: AppAnalyticsRange | undefined;
+        readonly status?: AppIssueStatus | undefined;
+        readonly source?: AppErrorSource | undefined;
+        readonly severity?: AppIssueSeverity | undefined;
+        readonly version?: string | undefined;
+        readonly cursor?: string | undefined;
+        readonly limit?: number | undefined;
+      },
+    ): Promise<DeveloperIssuesListResponse> {
+      const qs = toQueryString({
+        range: query?.range,
+        status: query?.status,
+        source: query?.source,
+        severity: query?.severity,
+        version: query?.version,
+        cursor: query?.cursor,
+        limit: query?.limit,
+      });
+      return request<DeveloperIssuesListResponse>(
+        `${fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppIssues, { listingId })}${qs}`,
+      );
+    },
+
+    async getDeveloperAppIssueDetail(
+      listingId: string,
+      groupId: string,
+    ): Promise<DeveloperIssueDetailResponse> {
+      return request<DeveloperIssueDetailResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppIssueDetail, { listingId, groupId }),
+      );
+    },
+
+    async getDeveloperIssueReportSample(
+      listingId: string,
+      groupId: string,
+      reportId: string,
+    ): Promise<DeveloperErrorReportSample> {
+      const res = await request<{ sample: DeveloperErrorReportSample }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppIssueReportSample, {
+          listingId,
+          groupId,
+          reportId,
+        }),
+      );
+      return res.sample;
+    },
+
+    async updateDeveloperAppIssueStatus(
+      listingId: string,
+      groupId: string,
+      patch: DeveloperIssuePatchInput,
+    ): Promise<DeveloperIssueDetailResponse["issue"]> {
+      const res = await request<{ issue: DeveloperIssueDetailResponse["issue"] }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppIssueDetail, { listingId, groupId }),
+        { method: "PATCH", body: patch },
+      );
+      return res.issue;
     },
 
     async submitFeedback(input: BotvisFeedbackCreateInput): Promise<BotvisFeedbackItem> {

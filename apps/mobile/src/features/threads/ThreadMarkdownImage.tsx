@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { Image } from "expo-image";
 import { T, useGT } from "gt-react-native";
-import { createContext, useContext, useId, useState } from "react";
+import { createContext, useContext, useId, useRef, useState } from "react";
 import { fetch } from "expo/fetch";
 import { parse, SvgAst, type JsxAST } from "react-native-svg";
 import { Pressable, StyleSheet, View, type ViewStyle } from "react-native";
@@ -23,6 +23,7 @@ import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
+import { MarkdownBlockSlotLayoutContext } from "../../native/markdownBlockSlotLayoutContext";
 import {
   MARKDOWN_IMAGE_MAX_WIDTH,
   type MarkdownImageDisplaySize,
@@ -107,6 +108,8 @@ export function ThreadMarkdownImageView(props: {
   const localSourceIdentifier = useId();
   const sourceIdentifier = props.sourceIdentifier ?? localSourceIdentifier;
   const mediaActions = useMediaActions(props.actionsSource);
+  const notifySlotSizeChange = useContext(MarkdownBlockSlotLayoutContext);
+  const lastLayoutHeightRef = useRef<number | null>(null);
   const contextWidth = useContext(MarkdownImageAvailableWidthContext);
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const availableWidth =
@@ -144,7 +147,19 @@ export function ThreadMarkdownImageView(props: {
 
   return (
     <View
-      onLayout={(event) => setMeasuredWidth(event.nativeEvent.layout.width)}
+      onLayout={(event) => {
+        const { width, height } = event.nativeEvent.layout;
+        setMeasuredWidth(width);
+        if (
+          lastLayoutHeightRef.current !== null &&
+          Math.abs(height - lastLayoutHeightRef.current) >= 1
+        ) {
+          lastLayoutHeightRef.current = height;
+          notifySlotSizeChange?.();
+          return;
+        }
+        lastLayoutHeightRef.current = height;
+      }}
       style={{ alignSelf: "stretch", gap: 6 }}
     >
       {props.uri === null || failed ? (
@@ -199,16 +214,14 @@ export function ThreadMarkdownImageView(props: {
                 <ThreadMarkdownImageRequest
                   uri={props.uri}
                   cacheKey={props.cacheKey}
-                  onLoad={(size) =>
+                  onLoad={(size) => {
                     // Only the first decode counts: later loads report the bitmap
                     // downsampled for the current frame (969 vs 970 wide), so keeping
                     // them resizes the frame, which reloads the image, and so on.
-                    setDecoded((current) =>
-                      current?.sourceKey === props.sourceKey
-                        ? current
-                        : { sourceKey: props.sourceKey, size },
-                    )
-                  }
+                    if (decoded?.sourceKey === props.sourceKey) return;
+                    setDecoded({ sourceKey: props.sourceKey, size });
+                    notifySlotSizeChange?.();
+                  }}
                   onError={() => setFailure({ uri: props.uri, failed: true })}
                 />
               )}

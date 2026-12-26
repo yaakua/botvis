@@ -361,6 +361,8 @@ export interface BotPackInstallInput {
   readonly protectionMode?: BotPackProtectionMode | undefined;
   readonly publisherType?: BotPackPublisherType | undefined;
   readonly licenseType?: string | undefined;
+  readonly enableAppTelemetry?: boolean | undefined;
+  readonly attemptId?: string | undefined;
 }
 
 export interface BotPackInstallResult {

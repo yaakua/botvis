@@ -1,3 +1,4 @@
+import { normalizeBotFormCard } from "@t3tools/client-runtime/bot-form-card";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   executeConnectedEnvironmentJsonRequest,
@@ -35,6 +36,20 @@ import {
 } from "./threadContext.logic";
 import { normalizeBotSidebarAppearance } from "./sidebarAppearance.logic";
 import type {
+  MobileAppAnalyticsRange,
+  MobileAppDiagnosticIncidentSummary,
+  MobileAppDiagnosticPreviewSnapshot,
+  MobileAppDiagnosticReceiptRecord,
+  MobileAppTelemetryPrivacyState,
+  MobileDeveloperAppAnalyticsResponse,
+  MobileDeveloperErrorReportSample,
+  MobileDeveloperIssueDetailResponse,
+  MobileDeveloperIssuePatchInput,
+  MobileDeveloperIssuesListResponse,
+  MobileDeveloperIssueSummary,
+  MobileDeveloperOverviewResponse,
+} from "./developerCenter.types";
+import type {
   BotApprovalRequest,
   BotBatchTaskAction,
   BotConversationMessage,
@@ -66,6 +81,8 @@ import type {
   ResolveThreadProjectActionResponse,
   Schedule,
   ScheduleOccurrence,
+  SubmitThreadFormInput,
+  SubmitThreadFormResponse,
   TaskStatus,
 } from "./types";
 
@@ -1292,6 +1309,7 @@ export const botvisMobileApi = {
         const messageId = typeof item.messageId === "string" ? item.messageId.trim() : "";
         if (!messageId) return null;
         const choiceCard = normalizeChoiceCard(item.choiceCard);
+        const formCard = normalizeBotFormCard(item.formCard);
         const projectAction = normalizeProjectActionProposal(item.projectAction);
         const quickCommandProposal = normalizeQuickCommandProposal(item.quickCommandProposal);
         return {
@@ -1303,6 +1321,7 @@ export const botvisMobileApi = {
               ? item.projectId.trim()
               : null,
           ...(choiceCard ? { choiceCard } : {}),
+          ...(formCard ? { formCard } : {}),
           ...(projectAction ? { projectAction } : {}),
           ...(quickCommandProposal ? { quickCommandProposal } : {}),
           memoryProposalIds: Array.isArray(item.memoryProposalIds)
@@ -1395,6 +1414,46 @@ export const botvisMobileApi = {
     };
   },
 
+  async submitThreadForm(
+    environmentId: EnvironmentId,
+    threadId: string,
+    input: SubmitThreadFormInput,
+  ): Promise<SubmitThreadFormResponse> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      const submittedAt = new Date().toISOString();
+      const lockedCard = input.card
+        ? {
+            ...input.card,
+            submitted: true,
+            submittedAt,
+            submittedValues: input.values,
+          }
+        : null;
+      return {
+        ok: true,
+        formCard: lockedCard,
+      };
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/threads/${encodeURIComponent(threadId)}/form-submit`,
+        method: "POST",
+        body: {
+          ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+          ...(input.formId !== undefined ? { formId: input.formId } : {}),
+          values: input.values,
+          ...(input.card !== undefined ? { card: input.card } : {}),
+        },
+      }),
+    );
+    return {
+      ok: raw.ok !== false,
+      formCard: normalizeBotFormCard(raw.formCard),
+      ...(raw.mcpResult !== undefined ? { mcpResult: raw.mcpResult } : {}),
+      ...(typeof raw.summary === "string" ? { summary: raw.summary } : {}),
+    };
+  },
+
   async resolveMemoryProposal(
     environmentId: EnvironmentId,
     proposal: Pick<BotMemoryProposal, "id" | "botId">,
@@ -1472,6 +1531,222 @@ export const botvisMobileApi = {
     } catch {
       return null;
     }
+  },
+
+  async getBotStorePrivacy(environmentId: EnvironmentId): Promise<MobileAppTelemetryPrivacyState> {
+    return await requestEnvironmentJson<MobileAppTelemetryPrivacyState>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/privacy`,
+      method: "GET",
+    });
+  },
+
+  async updateBotStoreListingPrivacy(
+    environmentId: EnvironmentId,
+    listingId: string,
+    enabled: boolean,
+  ): Promise<MobileAppTelemetryPrivacyState> {
+    return await requestEnvironmentJson<MobileAppTelemetryPrivacyState>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/privacy/${encodeURIComponent(listingId)}`,
+      method: "PATCH",
+      body: { enabled },
+    });
+  },
+
+  async resolveBotStoreIncident(
+    environmentId: EnvironmentId,
+    query: {
+      readonly threadId?: string | undefined;
+      readonly systemId?: string | undefined;
+      readonly listingId?: string | undefined;
+    },
+  ): Promise<MobileAppDiagnosticIncidentSummary> {
+    const raw = await requestEnvironmentJson<{ incident: MobileAppDiagnosticIncidentSummary }>(
+      environmentId,
+      {
+        path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/incident`, {
+          threadId: query.threadId,
+          systemId: query.systemId,
+          listingId: query.listingId,
+        }),
+        method: "GET",
+      },
+    );
+    return raw.incident;
+  },
+
+  async createDiagnosticPreview(
+    environmentId: EnvironmentId,
+    input: {
+      readonly incidentRef: string;
+      readonly includeDependencies: boolean;
+      readonly includeLogs: boolean;
+      readonly userNote?: string | undefined;
+    },
+  ): Promise<MobileAppDiagnosticPreviewSnapshot> {
+    const raw = await requestEnvironmentJson<{ snapshot: MobileAppDiagnosticPreviewSnapshot }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/preview`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return raw.snapshot;
+  },
+
+  async confirmDiagnosticPreview(
+    environmentId: EnvironmentId,
+    snapshotId: string,
+  ): Promise<MobileAppDiagnosticReceiptRecord> {
+    const raw = await requestEnvironmentJson<{ receipt: MobileAppDiagnosticReceiptRecord }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/confirm`,
+        method: "POST",
+        body: { snapshotId },
+      },
+    );
+    return raw.receipt;
+  },
+
+  async cancelDiagnosticPreview(environmentId: EnvironmentId, snapshotId: string): Promise<void> {
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/preview/${encodeURIComponent(snapshotId)}`,
+      method: "DELETE",
+    });
+  },
+
+  async listDiagnosticReceipts(
+    environmentId: EnvironmentId,
+  ): Promise<MobileAppDiagnosticReceiptRecord[]> {
+    const raw = await requestEnvironmentJson<{ receipts: MobileAppDiagnosticReceiptRecord[] }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts`,
+        method: "GET",
+      },
+    );
+    return Array.isArray(raw.receipts) ? raw.receipts : [];
+  },
+
+  async refreshDiagnosticReceipt(
+    environmentId: EnvironmentId,
+    receiptRef: string,
+  ): Promise<MobileAppDiagnosticReceiptRecord> {
+    const raw = await requestEnvironmentJson<{ receipt: MobileAppDiagnosticReceiptRecord }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts/${encodeURIComponent(receiptRef)}/refresh`,
+        method: "POST",
+      },
+    );
+    return raw.receipt;
+  },
+
+  async withdrawDiagnosticReceipt(
+    environmentId: EnvironmentId,
+    receiptRef: string,
+  ): Promise<MobileAppDiagnosticReceiptRecord> {
+    const raw = await requestEnvironmentJson<{ receipt: MobileAppDiagnosticReceiptRecord }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/diagnostics/receipts/${encodeURIComponent(receiptRef)}`,
+        method: "DELETE",
+      },
+    );
+    return raw.receipt;
+  },
+
+  async getDeveloperOverview(
+    environmentId: EnvironmentId,
+    range: MobileAppAnalyticsRange,
+  ): Promise<MobileDeveloperOverviewResponse> {
+    return await requestEnvironmentJson<MobileDeveloperOverviewResponse>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/overview`, { range }),
+      method: "GET",
+    });
+  },
+
+  async getDeveloperAppAnalytics(
+    environmentId: EnvironmentId,
+    listingId: string,
+    range: MobileAppAnalyticsRange,
+  ): Promise<MobileDeveloperAppAnalyticsResponse> {
+    return await requestEnvironmentJson<MobileDeveloperAppAnalyticsResponse>(environmentId, {
+      path: withQuery(
+        `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/${encodeURIComponent(listingId)}/analytics`,
+        { range },
+      ),
+      method: "GET",
+    });
+  },
+
+  async listDeveloperAppIssues(
+    environmentId: EnvironmentId,
+    listingId: string,
+    params?: {
+      readonly status?: string | undefined;
+      readonly source?: string | undefined;
+      readonly range?: MobileAppAnalyticsRange | undefined;
+      readonly cursor?: string | undefined;
+    },
+  ): Promise<MobileDeveloperIssuesListResponse> {
+    return await requestEnvironmentJson<MobileDeveloperIssuesListResponse>(environmentId, {
+      path: withQuery(
+        `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/${encodeURIComponent(listingId)}/issues`,
+        {
+          status: params?.status,
+          source: params?.source,
+          range: params?.range,
+          cursor: params?.cursor,
+        },
+      ),
+      method: "GET",
+    });
+  },
+
+  async getDeveloperIssueDetail(
+    environmentId: EnvironmentId,
+    listingId: string,
+    groupId: string,
+  ): Promise<MobileDeveloperIssueDetailResponse> {
+    return await requestEnvironmentJson<MobileDeveloperIssueDetailResponse>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/${encodeURIComponent(listingId)}/issues/${encodeURIComponent(groupId)}`,
+      method: "GET",
+    });
+  },
+
+  async patchDeveloperIssue(
+    environmentId: EnvironmentId,
+    listingId: string,
+    groupId: string,
+    input: MobileDeveloperIssuePatchInput,
+  ): Promise<MobileDeveloperIssueSummary> {
+    const raw = await requestEnvironmentJson<{ issue: MobileDeveloperIssueSummary }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/${encodeURIComponent(listingId)}/issues/${encodeURIComponent(groupId)}`,
+        method: "PATCH",
+        body: input,
+      },
+    );
+    return raw.issue;
+  },
+
+  async getDeveloperIssueReportSample(
+    environmentId: EnvironmentId,
+    listingId: string,
+    groupId: string,
+    reportId: string,
+  ): Promise<MobileDeveloperErrorReportSample> {
+    const raw = await requestEnvironmentJson<{ sample: MobileDeveloperErrorReportSample }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/${encodeURIComponent(listingId)}/issues/${encodeURIComponent(groupId)}/reports/${encodeURIComponent(reportId)}`,
+        method: "GET",
+      },
+    );
+    return raw.sample;
   },
 };
 

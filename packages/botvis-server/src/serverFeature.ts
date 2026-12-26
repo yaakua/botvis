@@ -3,9 +3,15 @@ import { ThreadId } from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ServerConfig from "../../../apps/server/src/config.ts";
+import * as ManagedPolicy from "../../../apps/server/src/policy/ManagedPolicy.ts";
+import * as TelemetryOptOut from "../../../apps/server/src/telemetry/TelemetryOptOut.ts";
+import { resolveBotvisThreadTarget } from "./turnContext.ts";
 import {
   defineExperimentalServerFeature,
   eraseExperimentalServerLayer,
@@ -44,12 +50,62 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const cp = yield* BotvisControlPlaneService;
     const envOpt = yield* Effect.serviceOption(ServerEnvironment);
+    const policyOpt = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
+    const serverConfigOpt = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOpt = yield* Effect.serviceOption(Path.Path);
     const resultStoreOpt = yield* Effect.serviceOption(ToolResultStore);
     const exposureOpt = yield* Effect.serviceOption(McpToolExposure);
     const envId =
       envOpt._tag === "Some"
         ? String(yield* envOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => "local")))
         : "local";
+    const envLabel =
+      envOpt._tag === "Some"
+        ? yield* envOpt.value.getDescriptor.pipe(
+            Effect.map((d) => d.label),
+            Effect.orElseSucceed(() => envId),
+          )
+        : envId;
+    const runWithServices = Effect.runPromiseWith(yield* Effect.context<never>());
+    cp.appTelemetry.bindRuntime({
+      environmentLabel: typeof envLabel === "string" ? envLabel : envId,
+      policyChecker: async () => {
+        if (policyOpt._tag === "Some") {
+          const denied = ManagedPolicy.deniedBy(policyOpt.value, "telemetry");
+          if (denied !== undefined) {
+            return {
+              globalTelemetryEnabled: false,
+              orgPolicyDisabled: true,
+              disabledReason: "Telemetry disabled by organization policy",
+            };
+          }
+        }
+        if (serverConfigOpt._tag === "Some" && fsOpt._tag === "Some" && pathOpt._tag === "Some") {
+          const optedOut = await runWithServices(
+            TelemetryOptOut.load.pipe(
+              Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+              Effect.provideService(Path.Path, pathOpt.value),
+              Effect.provideService(ServerConfig.ServerConfig, serverConfigOpt.value),
+              Effect.map((r) => r.optedOut),
+              Effect.orElseSucceed(() => false),
+            ),
+          );
+          if (optedOut) {
+            return {
+              globalTelemetryEnabled: false,
+              orgPolicyDisabled: false,
+              disabledReason: "Global usage statistics are turned off",
+            };
+          }
+        }
+        return {
+          globalTelemetryEnabled: true,
+          orgPolicyDisabled: false,
+          disabledReason: null,
+        };
+      },
+    });
     cp.mcpGateway.bindRuntime({
       environmentId: envId,
       ...(resultStoreOpt._tag === "Some" ? { resultStore: resultStoreOpt.value } : {}),
@@ -187,6 +243,73 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
         ),
       ),
     );
+    if (threads._tag === "Some") {
+      const threadsSvc = threads.value;
+      const seenTerminalRuns = new Set<string>();
+      yield* forkParked(
+        threadsSvc.streamDomainEvents.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              if (event.type !== "run.updated") return;
+              const run = event.payload;
+              if (
+                run.status !== "completed" &&
+                run.status !== "failed" &&
+                run.status !== "interrupted"
+              ) {
+                return;
+              }
+              const runIdStr = String(run.id);
+              if (seenTerminalRuns.has(runIdStr)) return;
+              seenTerminalRuns.add(runIdStr);
+              if (seenTerminalRuns.size > 1000) {
+                const first = seenTerminalRuns.values().next().value;
+                if (first) seenTerminalRuns.delete(first);
+              }
+              const threadIdStr = String(event.threadId);
+              const target = yield* resolveBotvisThreadTarget(cp, threadIdStr);
+              const botId = target.kind === "bot" ? target.bot?.id : undefined;
+              if (!botId) return;
+              const isSchedule = threadIdStr.startsWith("botvis:conv:conv_sched_");
+              const isWebhook = threadIdStr.startsWith("botvis:conv:conv_wh_");
+              const trigger = isSchedule ? "schedule" : isWebhook ? "webhook" : "interactive";
+              const outcome =
+                run.status === "completed"
+                  ? "ok"
+                  : run.status === "interrupted"
+                    ? "cancelled"
+                    : "failed";
+              yield* Effect.tryPromise({
+                try: async () => {
+                  await cp.appTelemetry.recordRunResult({
+                    botId,
+                    rootExecutionKey: runIdStr,
+                    trigger,
+                    outcome,
+                    source: isSchedule ? "schedule" : isWebhook ? "webhook" : "chat_turn",
+                    ...(outcome === "failed" ? { code: "EXECUTION_FAILED" as const } : {}),
+                  });
+                  if (outcome === "failed") {
+                    cp.appDiagnostics.recordIncident({
+                      threadId: threadIdStr,
+                      botId,
+                      source: isSchedule ? "schedule" : isWebhook ? "webhook" : "chat_turn",
+                      component: "runtime",
+                      category: "app",
+                      code: "EXECUTION_FAILED",
+                    });
+                  }
+                },
+                catch: (cause) => cause,
+              }).pipe(Effect.ignore);
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logError("Botvis app telemetry run watcher failed", { cause }),
+          ),
+        ),
+      );
+    }
     const isVitest = Option.isSome(
       yield* Config.String("VITEST").pipe(
         Config.option,
@@ -200,6 +323,20 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
             Effect.logError("Botvis proactive assistant watcher failed", { cause }),
           ),
         ),
+      );
+      const flushAppTelemetryOnce = Effect.tryPromise({
+        try: () => cp.appTelemetry.flushNow(),
+        catch: (cause) => cause,
+      }).pipe(Effect.ignore);
+      yield* forkParked(
+        Effect.gen(function* () {
+          yield* Effect.sleep(Duration.seconds(20));
+          yield* flushAppTelemetryOnce;
+          return yield* Effect.forever(
+            Effect.sleep(Duration.seconds(60)).pipe(Effect.andThen(flushAppTelemetryOnce)),
+            { disableYield: true },
+          );
+        }).pipe(Effect.ignoreCause),
       );
       const syncFeedbackOnce = Effect.tryPromise({
         try: () => cp.feedback.syncIfRelevant(),

@@ -54,3 +54,10 @@ You can create specialized Bots—such as a _Release Manager_, _SEO & Docs Audit
 - **Start small**: Use the default `Botvis` Bot until you notice a workflow you repeat every week with distinct rules or secret permissions.
 - **Scope secrets tightly**: Give a _Deploy Bot_ access only to deployment credentials in the Secret Vault, while keeping coding Bots read-only on production infrastructure.
 - **Combine with Schedules**: Attach Bot-exclusive cron schedules so a Bot runs recurring audits or digests using its latest memory and skills. See [Bot Schedules, Quick Commands & Global Inbox](/docs/schedules-and-commands).
+
+## AI App Developer Center
+
+Certified developers and publishers can open **Developer Center** from the **AI App Store** (`/developer-center`), the command palette, or the mobile quick drawer:
+
+- **Overview & Versions**: Review `7d`, `30d`, and `90d` opted-in install success, readiness breakdown, first-run success, interactive failure rate, and per-version comparisons.
+- **Sanitized Issue Reports**: Filter grouped issues by status, source, severity, or version, load plain-text sanitized samples on demand, and mark issues resolved against an approved version so affected users see the fix in their diagnostic receipts.

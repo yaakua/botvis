@@ -662,6 +662,14 @@
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"
+    },
+    "./bot-form-card": {
+      "types": "./src/botFormCard.ts",
+      "default": "./src/botFormCard.ts"
+    },
+    "./developer-center": {
+      "types": "./src/developer-center/index.ts",
+      "default": "./src/developer-center/index.ts"
     }
   },
   "scripts": {

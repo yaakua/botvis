@@ -148,6 +148,8 @@ import {
 } from "../botvis/BotPendingTaskDetailSheet";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { BotProjectActionSheet } from "../botvis/BotProjectActionSheet";
+import { formatMcpFormSubmissionForChat } from "@t3tools/client-runtime/bot-form-card";
+import { BotFormCardMobile } from "../botvis/BotFormCardMobile";
 import {
   BotChoiceCardMobile,
   BotProjectActionInlineCardMobile,
@@ -1003,6 +1005,60 @@ function ThreadRouteContent(
             disabled={!canOperateThread}
             onSubmit={(reply) => {
               void composer.onSendCommand(reply);
+            }}
+          />
+        ) : null}
+        {cards.formCard ? (
+          <BotFormCardMobile
+            key={cards.formCard.id}
+            card={cards.formCard}
+            disabled={!canOperateThread}
+            onSubmitChat={async (reply, submittedValues) => {
+              if (selectedThread && activeThreadIdString) {
+                try {
+                  await botvisMobileApi.submitThreadForm(
+                    selectedThread.environmentId,
+                    activeThreadIdString,
+                    {
+                      messageId: cards.targetFormMessageId,
+                      formId: cards.formCard!.id,
+                      values: submittedValues,
+                      card: cards.formCard!,
+                    },
+                  );
+                  bumpBotvisMobileRefresh();
+                  await botvisThreadContext.refresh();
+                } catch {
+                  // Still deliver reply to chat even if context persistence fails transiently.
+                }
+              }
+              void composer.onSendCommand(reply);
+            }}
+            onSubmitMcpTool={async ({ card, values }) => {
+              if (!selectedThread || !activeThreadIdString) {
+                throw new Error(tBotvis("Thread unavailable", "当前对话不可用"));
+              }
+              const res = await botvisMobileApi.submitThreadForm(
+                selectedThread.environmentId,
+                activeThreadIdString,
+                {
+                  messageId: cards.targetFormMessageId,
+                  formId: card.id,
+                  values,
+                  card,
+                },
+              );
+              bumpBotvisMobileRefresh();
+              await botvisThreadContext.refresh();
+              return {
+                summary: res.summary,
+                notifyChatText: formatMcpFormSubmissionForChat(
+                  card,
+                  res.summary,
+                  res.mcpResult ?? values,
+                  tBotvis("en", "zh") === "zh",
+                ),
+              };
             }}
           />
         ) : null}

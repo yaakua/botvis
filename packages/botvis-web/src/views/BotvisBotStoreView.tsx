@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   ArrowUpCircleIcon,
+  BarChart3Icon,
   BoxesIcon,
   CheckCircle2Icon,
   CheckIcon,
@@ -45,10 +46,13 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 
 import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
+import { canAccessDeveloperCenter } from "@t3tools/client-runtime/developer-center";
+import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   bumpBotvisEventVersion,
+  openBotvisAppDiagnosticModal,
   quoteBotvisAssetInComposer,
   selectBotvisBot,
   setBotvisDraftConversation,
@@ -171,6 +175,7 @@ function BotvisBotStoreContent({
   const [localeScope, setLocaleScope] = useState<"current" | "all">("current");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [failedInstallListingId, setFailedInstallListingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const openTemplate = (id: string) => {
     void navigate({ to: ".", search: true, state: { botStoreTemplateId: id } });
@@ -597,11 +602,14 @@ function BotvisBotStoreContent({
   const handleDeployTemplate = async (tpl: BotTemplate, options?: BotStoreDeployOptions) => {
     setInstallingId(tpl.id);
     setError(null);
+    setFailedInstallListingId(null);
     setNotice(null);
     const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
     const deployOptions: BotStoreDeployOptions = {
       acceptPermissions: options?.acceptPermissions ?? true,
       allowIncompatibleOs: options?.allowIncompatibleOs ?? false,
+      enableAppTelemetry: options?.enableAppTelemetry ?? false,
+      ...(options?.attemptId ? { attemptId: options.attemptId } : {}),
       slotBindings: options?.slotBindings,
       dataBindings: options?.dataBindings,
       acceptedDataModels: options?.acceptedDataModels,
@@ -678,6 +686,9 @@ function BotvisBotStoreContent({
       void navigate({ to: "/$", params: { _splat: "botvis" } });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (tpl.source === "cloud" && tpl.storeListingId) {
+        setFailedInstallListingId(tpl.storeListingId);
+      }
     } finally {
       setInstallingId(null);
     }
@@ -794,6 +805,19 @@ function BotvisBotStoreContent({
             <DownloadIcon className="size-3.5" />
             <span>{t("Package & Export", "脱敏打包")}</span>
           </Button>
+          {canAccessDeveloperCenter(accountState, localStoreLinks) ? (
+            <Button
+              size="xs"
+              variant="outline"
+              data-bot-store-developer-center-btn=""
+              onClick={() => {
+                void navigate({ to: "/$", params: { _splat: "developer-center" } });
+              }}
+            >
+              <BarChart3Icon className="size-3.5" />
+              <span>{t("Developer Center", "开发者中心")}</span>
+            </Button>
+          ) : null}
           {publishCapability.mode === "developer_role_required" ? (
             <Button
               size="xs"
@@ -1001,90 +1025,95 @@ function BotvisBotStoreContent({
             </Button>
           </div>
           {installedExpanded ? (
-            <div className="grid gap-2.5 pt-1 md:grid-cols-2">
-              {installedPacks.map((pack) => {
-                const memberCount = Object.keys(pack.memberMap).length;
-                const isBusy = packBusyId === pack.packInstanceId;
-                return (
-                  <div
-                    key={pack.packInstanceId}
-                    data-installed-pack-card={pack.packInstanceId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
-                  >
-                    <div className="min-w-0">
+            <>
+              <div className="grid gap-2.5 pt-1 md:grid-cols-2">
+                {installedPacks.map((pack) => {
+                  const memberCount = Object.keys(pack.memberMap).length;
+                  const isBusy = packBusyId === pack.packInstanceId;
+                  return (
+                    <div
+                      key={pack.packInstanceId}
+                      data-installed-pack-card={pack.packInstanceId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">{pack.name}</span>
+                          <Badge variant="outline" size="sm">
+                            v{pack.version}
+                          </Badge>
+                          <Badge variant="secondary" size="sm">
+                            {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
+                          </Badge>
+                          {pack.protectionMode === "store_protected" ? (
+                            <Badge variant="warning" size="sm">
+                              <LockIcon className="mr-1 size-2.5" />
+                              {pack.publisherType === "official"
+                                ? t("👑 Protected", "👑 加密受保护")
+                                : t("🟦 Protected", "🟦 加密受保护")}
+                            </Badge>
+                          ) : null}
+                          {pack.detached ? (
+                            <Badge variant="warning" size="sm">
+                              <UnlinkIcon className="mr-1 size-2.5" />
+                              {t("Detached", "已脱离上游")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                          {pack.dataDir}
+                        </div>
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-foreground">{pack.name}</span>
-                        <Badge variant="outline" size="sm">
-                          v{pack.version}
-                        </Badge>
-                        <Badge variant="secondary" size="sm">
-                          {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
-                        </Badge>
-                        {pack.protectionMode === "store_protected" ? (
-                          <Badge variant="warning" size="sm">
-                            <LockIcon className="mr-1 size-2.5" />
-                            {pack.publisherType === "official"
-                              ? t("👑 Protected", "👑 加密受保护")
-                              : t("🟦 Protected", "🟦 加密受保护")}
-                          </Badge>
-                        ) : null}
-                        {pack.detached ? (
-                          <Badge variant="warning" size="sm">
-                            <UnlinkIcon className="mr-1 size-2.5" />
-                            {t("Detached", "已脱离上游")}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                        {pack.dataDir}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void handleSmokeTestPack(pack)}
-                      >
-                        <PlayIcon className="size-3" />
-                        <span>{t("Smoke Test", "冒烟试跑")}</span>
-                      </Button>
-                      {!pack.detached && pack.source === "cloud" ? (
                         <Button
                           size="xs"
                           variant="outline"
                           disabled={isBusy}
-                          onClick={() => void handleOpenUpdateMerge(pack)}
+                          onClick={() => void handleSmokeTestPack(pack)}
                         >
-                          <ArrowUpCircleIcon className="size-3" />
-                          <span>{t("Smart Update", "语义升级")}</span>
+                          <PlayIcon className="size-3" />
+                          <span>{t("Smoke Test", "冒烟试跑")}</span>
                         </Button>
-                      ) : null}
-                      {pack.rollbackSnapshots.length > 0 ? (
+                        {!pack.detached && pack.source === "cloud" ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleOpenUpdateMerge(pack)}
+                          >
+                            <ArrowUpCircleIcon className="size-3" />
+                            <span>{t("Smart Update", "语义升级")}</span>
+                          </Button>
+                        ) : null}
+                        {pack.rollbackSnapshots.length > 0 ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleRollbackPack(pack)}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            <span>{t("Rollback", "回滚")}</span>
+                          </Button>
+                        ) : null}
                         <Button
                           size="xs"
-                          variant="outline"
+                          variant="ghost"
                           disabled={isBusy}
-                          onClick={() => void handleRollbackPack(pack)}
+                          onClick={() => void handleOpenUninstallPlan(pack)}
                         >
-                          <RotateCcwIcon className="size-3" />
-                          <span>{t("Rollback", "回滚")}</span>
+                          <Trash2Icon className="size-3 text-destructive" />
+                          <span>{t("Uninstall", "卸载")}</span>
                         </Button>
-                      ) : null}
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={isBusy}
-                        onClick={() => void handleOpenUninstallPlan(pack)}
-                      >
-                        <Trash2Icon className="size-3 text-destructive" />
-                        <span>{t("Uninstall", "卸载")}</span>
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+              <div className="pt-2">
+                <AppTelemetryPrivacyCard />
+              </div>
+            </>
           ) : null}
         </section>
       ) : null}
@@ -1204,8 +1233,18 @@ function BotvisBotStoreContent({
       ) : null}
 
       {error ? (
-        <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
+          <span>{error}</span>
+          {failedInstallListingId ? (
+            <Button
+              size="xs"
+              variant="outline"
+              data-bot-store-report-install-error=""
+              onClick={() => openBotvisAppDiagnosticModal({ listingId: failedInstallListingId })}
+            >
+              {t("Report to Developer", "上报给开发者")}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

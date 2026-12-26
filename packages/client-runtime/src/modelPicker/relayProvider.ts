@@ -4,6 +4,11 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
+import {
+  inferModelVendor,
+  resolveConsumptionSpeed,
+  resolveRelayExecutionDriver,
+} from "./modelVendor.ts";
 
 export type ModelPickerRelayKind = "botvis" | "gettoken";
 
@@ -289,4 +294,267 @@ export function formatModelPickerSourceLabel(input: {
   pushUniqueSourcePart(parts, channel);
   pushUniqueSourcePart(parts, input.subProvider);
   return parts.join(" · ");
+}
+
+export interface RelayCatalogModelLike {
+  readonly slug: string;
+  readonly label: string;
+  readonly instanceId: string;
+  readonly driverKind: string;
+  readonly vendor?: string | undefined;
+  readonly rateMultiplier?: number | undefined;
+  readonly rateDescription?: string | undefined;
+  readonly channelLabel?: string | undefined;
+  readonly channelRouteKey?: string | undefined;
+  readonly channelBaseModel?: string | undefined;
+}
+
+export interface BuildUnifiedRelayCatalogInput<T extends RelayCatalogModelLike> {
+  readonly relayKind: ModelPickerRelayKind;
+  readonly models: ReadonlyArray<T>;
+  readonly activeInstanceId?: string | null | undefined;
+  readonly activeModelSlug?: string | null | undefined;
+}
+
+export interface UnifiedRelayCatalog<T> {
+  readonly models: ReadonlyArray<T>;
+  readonly channelsByBaseModel: ReadonlyMap<string, ReadonlyArray<T>>;
+}
+
+function getTokenBaseModelName(
+  model: Pick<RelayCatalogModelLike, "slug" | "channelRouteKey" | "channelBaseModel">,
+): string {
+  if (model.channelBaseModel) return model.channelBaseModel;
+  if (model.channelRouteKey && !model.slug.startsWith(`${model.channelRouteKey}/`)) {
+    return model.slug;
+  }
+  const slashIndex = model.slug.indexOf("/");
+  return slashIndex >= 0 ? model.slug.slice(slashIndex + 1) : model.slug;
+}
+
+export function getTokenBaseModelKey(
+  model: Pick<RelayCatalogModelLike, "slug" | "channelRouteKey" | "channelBaseModel">,
+): string {
+  return getTokenBaseModelName(model).trim().toLowerCase();
+}
+
+function mergeRelayModelMetadata<T extends RelayCatalogModelLike>(winner: T, donor: T): T {
+  return {
+    ...winner,
+    ...(winner.vendor ? {} : donor.vendor ? { vendor: donor.vendor } : {}),
+    ...(winner.rateMultiplier !== undefined
+      ? {}
+      : donor.rateMultiplier !== undefined
+        ? { rateMultiplier: donor.rateMultiplier }
+        : {}),
+    ...(winner.rateDescription
+      ? {}
+      : donor.rateDescription
+        ? { rateDescription: donor.rateDescription }
+        : {}),
+    ...(winner.channelLabel ? {} : donor.channelLabel ? { channelLabel: donor.channelLabel } : {}),
+    ...(winner.channelRouteKey
+      ? {}
+      : donor.channelRouteKey
+        ? { channelRouteKey: donor.channelRouteKey }
+        : {}),
+    ...(winner.channelBaseModel
+      ? {}
+      : donor.channelBaseModel
+        ? { channelBaseModel: donor.channelBaseModel }
+        : {}),
+  };
+}
+
+function normalizeRelayDisplayLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function getTokenRouteDedupKey(model: RelayCatalogModelLike): string {
+  if (model.channelRouteKey?.trim()) {
+    return `route:${model.channelRouteKey.trim().toLowerCase()}`;
+  }
+  const slashIndex = model.slug.indexOf("/");
+  if (slashIndex > 0) {
+    return `route:${model.slug.slice(0, slashIndex).trim().toLowerCase()}`;
+  }
+  if (model.channelLabel?.trim()) {
+    return `label:${model.channelLabel.trim().toLowerCase()}`;
+  }
+  return `slug:${model.slug.trim().toLowerCase()}`;
+}
+
+/**
+ * Deduplicates relay catalogs across PC and Mobile: Claude models run on Claude Code, all others
+ * default to Codex when both backends exist, GetToken routes group case-insensitively without
+ * duplicate route entries, and Botvis aliases with identical vendor + display label collapse.
+ */
+export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
+  input: BuildUnifiedRelayCatalogInput<T>,
+): UnifiedRelayCatalog<T> {
+  const isActiveSelection = (model: T): boolean =>
+    input.activeInstanceId !== null &&
+    input.activeInstanceId !== undefined &&
+    input.activeModelSlug !== null &&
+    input.activeModelSlug !== undefined &&
+    model.instanceId === input.activeInstanceId &&
+    model.slug === input.activeModelSlug;
+
+  const hasCodexBackend = input.models.some((model) => model.driverKind === "codex");
+  const hasClaudeBackend = input.models.some((model) => model.driverKind === "claudeAgent");
+  const enforcePreferredDriver =
+    input.relayKind === "gettoken" || (hasCodexBackend && hasClaudeBackend);
+
+  // Pass 1: Deduplicate identical slugs across relay backends.
+  const bySlug = new Map<string, T>();
+  for (const candidate of input.models) {
+    const key = candidate.slug.trim().toLowerCase();
+    const existing = bySlug.get(key);
+    if (!existing) {
+      bySlug.set(key, candidate);
+      continue;
+    }
+    const preferredDriver = resolveRelayExecutionDriver(candidate.slug, candidate.vendor);
+    const candidateMatchesPreferred = candidate.driverKind === preferredDriver;
+    const existingMatchesPreferred = existing.driverKind === preferredDriver;
+    const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
+    const existingHasRate = resolveConsumptionSpeed(existing) !== null;
+    const candidateIsActiveInstance =
+      input.activeInstanceId !== null &&
+      input.activeInstanceId !== undefined &&
+      candidate.instanceId === input.activeInstanceId;
+    const existingIsActiveInstance =
+      input.activeInstanceId !== null &&
+      input.activeInstanceId !== undefined &&
+      existing.instanceId === input.activeInstanceId;
+
+    const preferCandidate =
+      (candidateMatchesPreferred && !existingMatchesPreferred) ||
+      (candidateMatchesPreferred === existingMatchesPreferred &&
+        ((candidateHasRate && !existingHasRate) ||
+          (candidateHasRate === existingHasRate &&
+            candidateIsActiveInstance &&
+            !existingIsActiveInstance)));
+    const winner = preferCandidate ? candidate : existing;
+    const donor = preferCandidate ? existing : candidate;
+    bySlug.set(key, mergeRelayModelMetadata(winner, donor));
+  }
+
+  let deduped = [...bySlug.values()];
+
+  // Pass 2: When both Codex and Claude Code backends exist in the relay group, prevent
+  // wrong-driver stale/alias models from leaking under the wrong execution agent.
+  if (enforcePreferredDriver) {
+    const driverFiltered = deduped.filter(
+      (model) =>
+        model.driverKind === resolveRelayExecutionDriver(model.slug, model.vendor) ||
+        isActiveSelection(model),
+    );
+    if (driverFiltered.length > 0) {
+      deduped = driverFiltered;
+    }
+  }
+
+  const channelsByBaseModel = new Map<string, T[]>();
+
+  if (input.relayKind === "gettoken") {
+    const rawByBase = new Map<string, T[]>();
+    for (const item of deduped) {
+      const baseKey = getTokenBaseModelKey(item);
+      const routes = rawByBase.get(baseKey);
+      if (routes) {
+        routes.push(item);
+      } else {
+        rawByBase.set(baseKey, [item]);
+      }
+    }
+
+    const representatives: T[] = [];
+    for (const [baseKey, routes] of rawByBase) {
+      const preferredDriver = resolveRelayExecutionDriver(baseKey);
+      // Collapse duplicate channel routes (e.g. stale `default/gpt-6-sol` + bare `gpt-6-sol`).
+      const byRoute = new Map<string, T>();
+      for (const candidate of routes) {
+        const routeKey = getTokenRouteDedupKey(candidate);
+        const existing = byRoute.get(routeKey);
+        if (!existing) {
+          byRoute.set(routeKey, candidate);
+          continue;
+        }
+        const candidateScore =
+          (isActiveSelection(candidate) ? 16 : 0) +
+          (candidate.driverKind === preferredDriver ? 8 : 0) +
+          (candidate.slug.trim().toLowerCase() === baseKey ? 4 : 0) +
+          (candidate.channelLabel ? 2 : 0) +
+          (resolveConsumptionSpeed(candidate) !== null ? 1 : 0);
+        const existingScore =
+          (isActiveSelection(existing) ? 16 : 0) +
+          (existing.driverKind === preferredDriver ? 8 : 0) +
+          (existing.slug.trim().toLowerCase() === baseKey ? 4 : 0) +
+          (existing.channelLabel ? 2 : 0) +
+          (resolveConsumptionSpeed(existing) !== null ? 1 : 0);
+        const winner = candidateScore > existingScore ? candidate : existing;
+        const donor = candidateScore > existingScore ? existing : candidate;
+        byRoute.set(routeKey, mergeRelayModelMetadata(winner, donor));
+      }
+
+      const dedupedRoutes = [...byRoute.values()];
+      channelsByBaseModel.set(baseKey, dedupedRoutes);
+
+      const representative =
+        dedupedRoutes.find(isActiveSelection) ??
+        dedupedRoutes.find(
+          (item) =>
+            item.driverKind === preferredDriver && item.slug.trim().toLowerCase() === baseKey,
+        ) ??
+        dedupedRoutes.find((item) => item.driverKind === preferredDriver) ??
+        dedupedRoutes.find((item) => item.slug.trim().toLowerCase() === baseKey) ??
+        dedupedRoutes[0]!;
+      representatives.push(representative);
+    }
+
+    return { models: representatives, channelsByBaseModel };
+  }
+
+  // Pass 3 (non-GetToken relays such as Botvis): Collapse alias slugs that share the same
+  // vendor and display label (e.g. `deepseek-v4.1-flash` and `deepseek-v4.1-flash-1214`).
+  const byDisplayIdentity = new Map<string, T>();
+  for (const candidate of deduped) {
+    const normalizedLabel = normalizeRelayDisplayLabel(candidate.label);
+    const identityKey =
+      normalizedLabel.length > 0
+        ? `${inferModelVendor(candidate.slug, candidate.vendor)}\0${normalizedLabel}`
+        : `slug:${candidate.slug.trim().toLowerCase()}`;
+    const existing = byDisplayIdentity.get(identityKey);
+    if (!existing) {
+      byDisplayIdentity.set(identityKey, candidate);
+      continue;
+    }
+    const preferredDriver = resolveRelayExecutionDriver(candidate.slug, candidate.vendor);
+    const candidateMatchesPreferred = candidate.driverKind === preferredDriver;
+    const existingMatchesPreferred = existing.driverKind === preferredDriver;
+    const candidateIsActive = isActiveSelection(candidate);
+    const existingIsActive = isActiveSelection(existing);
+    const candidateIsBare = !candidate.slug.includes("/");
+    const existingIsBare = !existing.slug.includes("/");
+    const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
+    const existingHasRate = resolveConsumptionSpeed(existing) !== null;
+
+    const preferCandidate =
+      (candidateMatchesPreferred && !existingMatchesPreferred) ||
+      (candidateMatchesPreferred === existingMatchesPreferred &&
+        ((candidateIsActive && !existingIsActive) ||
+          (candidateIsActive === existingIsActive &&
+            ((candidateIsBare && !existingIsBare) ||
+              (candidateIsBare === existingIsBare &&
+                ((candidateHasRate && !existingHasRate) ||
+                  (candidateHasRate === existingHasRate &&
+                    candidate.slug.length < existing.slug.length)))))));
+
+    const winner = preferCandidate ? candidate : existing;
+    const donor = preferCandidate ? existing : candidate;
+    byDisplayIdentity.set(identityKey, mergeRelayModelMetadata(winner, donor));
+  }
+
+  return { models: [...byDisplayIdentity.values()], channelsByBaseModel };
 }

@@ -148,6 +148,18 @@ function parseTimeLabelToSec(timeLabel?: string): number | null {
   return null;
 }
 
+function createInstallAttemptId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+    bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `install-${Date.now()}`;
+}
+
 function formatIsoDateShort(iso?: string | null): string {
   if (!iso) return "-";
   const trimmed = iso.trim();
@@ -217,6 +229,7 @@ export function BotStoreDetailPageView({
   const [permissionsAccepted, setPermissionsAccepted] = useState(true);
   const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
   const [connectorGapsAcknowledged, setConnectorGapsAcknowledged] = useState(false);
+  const [enableAppTelemetry, setEnableAppTelemetry] = useState(false);
   const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
     {},
   );
@@ -722,6 +735,8 @@ export function BotStoreDetailPageView({
                     allowIncompatibleOs: Boolean(
                       preflight && !preflight.osCompatible && allowIncompatibleOs,
                     ),
+                    enableAppTelemetry,
+                    attemptId: createInstallAttemptId(),
                     slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
                   })
                 }
@@ -2480,6 +2495,24 @@ export function BotStoreDetailPageView({
                   )}
                 </span>
               </label>
+
+              {template.source === "cloud" ? (
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    data-bot-store-telemetry-consent=""
+                    checked={enableAppTelemetry}
+                    onChange={(e) => setEnableAppTelemetry(e.target.checked)}
+                  />
+                  <span>
+                    {t(
+                      "Share anonymous app usage statistics (install/run counts and error codes only) with the developer. Never includes chats, files, secrets, or logs. You can turn this off anytime in Settings -> Approvals & Ops.",
+                      "向此应用开发者共享匿名使用统计（仅包含安装、运行结果与错误码，不包含聊天内容、文件、密钥或日志）。可随时在「设置 -> 审批与运维」关闭。",
+                    )}
+                  </span>
+                </label>
+              ) : null}
             </section>
           ) : null}
 

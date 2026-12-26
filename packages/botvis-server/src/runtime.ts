@@ -100,6 +100,8 @@ import {
   TASKS_BOT_SOURCE_TAG,
 } from "./tasksBotSync.ts";
 import { makeMemoryHistory } from "./memoryHistory.ts";
+import { BotvisAppDiagnosticsService } from "./appDiagnosticsService.ts";
+import { BotvisAppTelemetryService } from "./appTelemetryService.ts";
 import { BotvisFeedbackService } from "./feedbackService.ts";
 import { BotvisGatewayService } from "./gatewayAccount.ts";
 import { ConflictError, NotFoundError, ValidationError } from "./errors.ts";
@@ -196,6 +198,8 @@ export class BotvisControlPlane {
   readonly vault: SecretVaultService;
   readonly gateway: BotvisGatewayService;
   readonly feedback: BotvisFeedbackService;
+  readonly appTelemetry: BotvisAppTelemetryService;
+  readonly appDiagnostics: BotvisAppDiagnosticsService;
   readonly uiBundles: UiBundleManager;
   readonly businessDb: BusinessDatabaseService;
   readonly chatGptDot: ChatGptDotService;
@@ -281,6 +285,8 @@ export class BotvisControlPlane {
       now: options.now,
     });
     this.feedback = new BotvisFeedbackService(this);
+    this.appTelemetry = new BotvisAppTelemetryService(this);
+    this.appDiagnostics = new BotvisAppDiagnosticsService(this);
     this.uiBundles = new UiBundleManager({
       bundlesDir: this.dataDirLayout.uiBundlesDir,
       now: options.now,
@@ -338,6 +344,37 @@ export class BotvisControlPlane {
       },
       onEvent: (eventType, systemId, payload) => {
         this.publishDomainEvent("managed_system", systemId, eventType, payload);
+      },
+      onStartAttempt: (attempt) => {
+        void this.appTelemetry.recordSystemStartResult({
+          botId: attempt.botId,
+          attemptId: attempt.attemptId,
+          outcome: attempt.outcome,
+          code: attempt.code,
+          durationMs: attempt.durationMs,
+        });
+        if (attempt.outcome === "failed") {
+          this.appDiagnostics.recordIncident({
+            botId: attempt.botId,
+            systemId: attempt.systemId,
+            systemLogPath: attempt.logPath,
+            source: "managed_system",
+            component: "managed_system",
+            category: "app",
+            code: attempt.code ?? "SYSTEM_HEALTH_FAILED",
+          });
+        }
+      },
+      onCrashExit: (info) => {
+        this.appDiagnostics.recordIncident({
+          botId: info.botId,
+          systemId: info.systemId,
+          systemLogPath: info.logPath,
+          source: "managed_system",
+          component: "managed_system",
+          category: "app",
+          code: "SYSTEM_CRASH_EXIT",
+        });
       },
     });
     this.mcpGateway = new BotvisExternalMcpGateway(this, {

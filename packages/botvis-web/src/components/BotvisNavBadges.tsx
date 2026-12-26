@@ -50,6 +50,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
+import { AppDiagnosticReportDialog } from "./AppDiagnosticReportDialog.tsx";
 import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { ChatGptDotForwardSection } from "./ChatGptDotSettings.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
@@ -249,6 +250,7 @@ export function BotvisCoordinator() {
       <BotAllSessionsDialogHost />
       <WelcomeOnboardingModal />
       <CreditTopupModal />
+      <AppDiagnosticReportDialog />
       <ConnectorsManagerModal />
       <UiBundleUpdateBanner />
     </>

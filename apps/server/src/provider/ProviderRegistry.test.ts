@@ -1807,6 +1807,68 @@ it.layer(
       },
     );
 
+    it("replaces stale custom-endpoint claudeAgent models when a ready refresh succeeds", () => {
+      const previousProvider = {
+        instanceId: ProviderInstanceId.make("claudeAgent_botvis_official"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: {
+          status: "authenticated",
+          type: "customEndpoint",
+          endpoint: "https://tokenapi.youidian.com",
+        },
+        checkedAt: "2026-12-26T00:00:00.000Z",
+        version: "1.0.0",
+        models: [
+          {
+            slug: "deepseek-v4.1-flash",
+            name: "DeepSeek-V4.1-Flash",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "deepseek-v4.1-flash-1214",
+            name: "DeepSeek-V4.1-Flash",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "gpt-5.4",
+            name: "GPT-5.4",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+
+      const refreshedReady = {
+        ...previousProvider,
+        checkedAt: "2026-12-26T00:01:00.000Z",
+        models: [previousProvider.models[0]],
+      } satisfies ServerProvider;
+
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, refreshedReady).models,
+        [previousProvider.models[0]],
+      );
+
+      // A failed/warning custom-endpoint refresh still preserves the last known catalog.
+      const refreshedWarning = {
+        ...previousProvider,
+        status: "warning" as const,
+        checkedAt: "2026-12-26T00:02:00.000Z",
+        models: [],
+      } satisfies ServerProvider;
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, refreshedWarning).models,
+        [...previousProvider.models],
+      );
+    });
+
     it("retains stale OpenCode models when a refresh fails or lists none", () => {
       const previousProvider = {
         instanceId: ProviderInstanceId.make("opencode"),

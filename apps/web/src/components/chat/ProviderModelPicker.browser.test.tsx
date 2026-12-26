@@ -910,8 +910,12 @@ it("filters each relay independently and jumps within the deduplicated family", 
       { id: "codex_botvis", models: ["gpt-6", "claude-sonnet"] },
       { id: "claudeAgent_botvis", models: ["claude-sonnet", "claude-opus"] },
       {
+        id: "codex_gettoken",
+        models: ["china/glm-5.4", "global/hy4flash", "china/hy4flash"],
+      },
+      {
         id: "claudeAgent_gettoken",
-        models: ["china/glm-5.4", "global/hy4flash", "china/hy4flash", "claude-opus"],
+        models: ["claude-opus"],
       },
     ].map(({ id, models }) => ({
       instanceId: ProviderInstanceId.make(id),

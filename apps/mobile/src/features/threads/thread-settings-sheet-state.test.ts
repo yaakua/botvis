@@ -1174,4 +1174,80 @@ describe("thread settings sheet state", () => {
       "Standard",
     ]);
   });
+
+  it("drops stale wrong-driver Botvis aliases and collapses duplicate display labels", () => {
+    const deepseekCodex: ModelOption = {
+      ...modelOption("deepseek-v4.1-flash"),
+      key: "codex_botvis_official:deepseek-v4.1-flash",
+      label: "DeepSeek-V4.1-Flash（编码主力·峰谷）",
+      providerKey: "codex_botvis_official",
+      providerLabel: "Botvis",
+      providerDriver: "codex",
+      relayProvider: "botvis",
+      vendor: "deepseek",
+      rateMultiplier: 0.02,
+      selection: {
+        instanceId: ProviderInstanceId.make("codex_botvis_official"),
+        model: "deepseek-v4.1-flash",
+      },
+    };
+    const deepseekClaudeAlias1: ModelOption = {
+      ...deepseekCodex,
+      key: "claudeAgent_botvis_official:deepseek-v4.1-flash-1214",
+      providerKey: "claudeAgent_botvis_official",
+      providerDriver: "claudeAgent",
+      selection: {
+        instanceId: ProviderInstanceId.make("claudeAgent_botvis_official"),
+        model: "deepseek-v4.1-flash-1214",
+      },
+    };
+    const deepseekClaudeAlias2: ModelOption = {
+      ...deepseekCodex,
+      key: "claudeAgent_botvis_official:deepseek/deepseek-flash",
+      providerKey: "claudeAgent_botvis_official",
+      providerDriver: "claudeAgent",
+      selection: {
+        instanceId: ProviderInstanceId.make("claudeAgent_botvis_official"),
+        model: "deepseek/deepseek-flash",
+      },
+    };
+    const claudeModel: ModelOption = {
+      ...modelOption("claude-opus-5-5"),
+      key: "claudeAgent_botvis_official:claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      providerKey: "claudeAgent_botvis_official",
+      providerLabel: "Botvis",
+      providerDriver: "claudeAgent",
+      relayProvider: "botvis",
+      vendor: "anthropic",
+      selection: {
+        instanceId: ProviderInstanceId.make("claudeAgent_botvis_official"),
+        model: "claude-opus-5-5",
+      },
+    };
+
+    const [botvisAgent] = groupProviderGroupsByAgent([
+      {
+        providerKey: "codex_botvis_official",
+        providerLabel: "Botvis",
+        relayProvider: "botvis",
+        models: [deepseekCodex],
+      },
+      {
+        providerKey: "claudeAgent_botvis_official",
+        providerLabel: "Botvis",
+        relayProvider: "botvis",
+        models: [claudeModel, deepseekClaudeAlias1, deepseekClaudeAlias2],
+      },
+    ]);
+
+    const { models } = buildRelayCatalogModels({
+      agent: botvisAgent!,
+      activeModelSelection: null,
+    });
+    expect(models.map((m) => `${m.providerDriver}:${m.selection.model}`)).toEqual([
+      "codex:deepseek-v4.1-flash",
+      "claudeAgent:claude-opus-5-5",
+    ]);
+  });
 });

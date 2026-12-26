@@ -100,12 +100,14 @@ import { AtomRegistry } from "effect/reactivity";
 import { fetch } from "expo/fetch";
 import { parse } from "react-native-svg";
 
+import { MarkdownBlockSlotLayoutContext } from "../../native/markdownBlockSlotLayoutContext";
 import { MarkdownImageAvailableWidthContext, ThreadMarkdownImageView } from "./ThreadMarkdownImage";
 
 it("keeps the frame size when the same image reports a different decoded width", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
+  const notifySlotSizeChange = vi.fn();
   const frameSize = () =>
     [...container.querySelectorAll<HTMLElement>("div[data-style]")]
       .map((element) => JSON.parse(element.dataset.style ?? "null") as Record<string, unknown>)
@@ -113,16 +115,18 @@ it("keeps the frame size when the same image reports a different decoded width",
   try {
     await act(async () =>
       root.render(
-        <MarkdownImageAvailableWidthContext value={345}>
-          <ThreadMarkdownImageView
-            uri="https://example.test/hero.png"
-            sourceKey="workspace:hero.png"
-            unavailable={false}
-            alt={null}
-            knownSize={{ width: 1000, height: 585 }}
-            onPressPreview={() => {}}
-          />
-        </MarkdownImageAvailableWidthContext>,
+        <MarkdownBlockSlotLayoutContext value={notifySlotSizeChange}>
+          <MarkdownImageAvailableWidthContext value={345}>
+            <ThreadMarkdownImageView
+              uri="https://example.test/hero.png"
+              sourceKey="workspace:hero.png"
+              unavailable={false}
+              alt={null}
+              knownSize={{ width: 1000, height: 585 }}
+              onPressPreview={() => {}}
+            />
+          </MarkdownImageAvailableWidthContext>
+        </MarkdownBlockSlotLayoutContext>,
       ),
     );
     // Android reports the bitmap downsampled for the current frame, so the same file
@@ -130,9 +134,11 @@ it("keeps the frame size when the same image reports a different decoded width",
     await act(async () => harness.loadImage({ source: { width: 970, height: 567 } }));
     const first = frameSize();
     expect(first).toBeDefined();
+    expect(notifySlotSizeChange).toHaveBeenCalledOnce();
 
     await act(async () => harness.loadImage({ source: { width: 969, height: 567 } }));
     expect(frameSize()).toEqual(first);
+    expect(notifySlotSizeChange).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }

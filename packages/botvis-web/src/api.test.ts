@@ -44,6 +44,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
       "/asset-hub",
       "/assets",
       "/bot-store",
+      "/developer-center",
       "/connectors",
       "/feedback",
     ]);

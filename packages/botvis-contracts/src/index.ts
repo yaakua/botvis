@@ -8,3 +8,4 @@ export * from "./os-platform.ts";
 export * from "./data-hub.ts";
 export * from "./chatgpt-dot.ts";
 export * from "./proactive.ts";
+export * from "./developerCenter.ts";

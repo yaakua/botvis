@@ -19,6 +19,8 @@ export interface BotStoreDeployOptions extends Pick<
 > {
   readonly acceptPermissions: boolean;
   readonly allowIncompatibleOs: boolean;
+  readonly enableAppTelemetry?: boolean | undefined;
+  readonly attemptId?: string | undefined;
   readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
 }
 
@@ -579,6 +581,8 @@ export function buildBotPackInstallPayload(
       listingId: tpl.storeListingId ?? null,
       acceptPermissions: options.acceptPermissions,
       allowIncompatibleOs: options.allowIncompatibleOs,
+      enableAppTelemetry: options.enableAppTelemetry ?? false,
+      ...(options.attemptId ? { attemptId: options.attemptId } : {}),
       slotBindings,
       locale: options.locale,
     };

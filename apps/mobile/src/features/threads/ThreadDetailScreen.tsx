@@ -98,11 +98,13 @@ import {
   AppState,
   Keyboard,
   Platform,
+  Pressable,
   useWindowDimensions,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from "react-native";
+import { AppText } from "../../components/ui/AppText";
 import {
   KeyboardController,
   KeyboardStickyView,
@@ -185,6 +187,9 @@ import type {
 } from "../../lib/threadActivity";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
+import { botvisMobileApi } from "../botvis/api";
+import { AppDiagnosticsSheet } from "../botvis/AppDiagnosticsSheet";
+import { useBotvisMobileText } from "../botvis/i18n";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -647,6 +652,45 @@ function ThreadDetailBody(
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
+  const tBotvis = useBotvisMobileText();
+  const [storeIncidentProbe, setStoreIncidentProbe] = useState<{
+    readonly key: string;
+    readonly canReport: boolean;
+  } | null>(null);
+  const [reportSheetOpen, setReportSheetOpen] = useState(false);
+  const threadRuntimeFailed =
+    props.selectedThread.runtime?.status === "failed" &&
+    props.selectedThread.runtime.lastErrorClass !== "usage_limit";
+  const incidentProbeKey = threadRuntimeFailed
+    ? `${props.environmentId}\u0000${props.selectedThread.id}`
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes store app incident eligibility for failed thread
+  useEffect(() => {
+    if (!incidentProbeKey) return;
+    let cancelled = false;
+    void botvisMobileApi
+      .resolveBotStoreIncident(props.environmentId, { threadId: props.selectedThread.id })
+      .then((incident) => {
+        if (!cancelled) {
+          setStoreIncidentProbe({
+            key: incidentProbeKey,
+            canReport: incident.canReportToDeveloper,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStoreIncidentProbe({ key: incidentProbeKey, canReport: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [incidentProbeKey, props.environmentId, props.selectedThread.id]);
+  const canReportStoreIncident =
+    incidentProbeKey !== null &&
+    storeIncidentProbe?.key === incidentProbeKey &&
+    storeIncidentProbe.canReport;
   useFocusEffect(
     useCallback(() => {
       setLifecycleNow(new Date().toISOString());
@@ -1817,6 +1861,27 @@ function ThreadDetailBody(
                       />
                     </Animated.View>
                   ) : null}
+                  {threadRuntimeFailed && canReportStoreIncident ? (
+                    <View className="shrink-0 flex-row justify-end px-4 pb-2">
+                      <Pressable
+                        testID="mobile-thread-report-developer"
+                        accessibilityRole="button"
+                        onPress={() => setReportSheetOpen(true)}
+                        className="rounded-full border border-border-subtle bg-card px-3 py-1.5 active:opacity-75"
+                      >
+                        <AppText textRole="caption" className="font-t3-medium text-foreground">
+                          {tBotvis("Report to Developer", "上报给开发者")}
+                        </AppText>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                  <AppDiagnosticsSheet
+                    visible={reportSheetOpen}
+                    mode="report"
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                    onClose={() => setReportSheetOpen(false)}
+                  />
                   {usageLimitsReport && activeUserInputRequestId === null ? (
                     <Animated.View
                       className="shrink-0 px-4"
@@ -1946,21 +2011,29 @@ function ThreadDetailBody(
                 ) : (
                   <>
                     {!props.draftMode && !isProviderSubagent && props.composerDraftKey !== null ? (
-                      <View
-                        className="self-center pb-1"
-                        style={{ width: "100%", maxWidth: contentMaxWidth }}
-                      >
-                        <MultiProjectComposerBar
-                          environmentId={props.environmentId}
-                          threadId={props.selectedThread.id}
-                          conversationId={props.botConversationId}
-                          botId={props.botId}
-                          hasMessages={props.selectedThreadFeed.length > 0}
-                          disabled={!props.canOperateThread || props.isSavingQueuedEdit}
-                          preselectProjects={props.botPreselectProjects}
-                          mentionPicker={props.botMentionPicker}
-                          onInsertPrompt={props.onChangeDraftMessage}
-                        />
+                      <View className={Platform.OS === "android" ? "w-full bg-screen" : "w-full"}>
+                        {Platform.OS !== "android" ? (
+                          <View
+                            className="absolute inset-0 bg-linear-to-b from-screen/0 via-screen/70 to-screen/90"
+                            pointerEvents="none"
+                          />
+                        ) : null}
+                        <View
+                          className="self-center pt-1.5 pb-1"
+                          style={{ width: "100%", maxWidth: contentMaxWidth }}
+                        >
+                          <MultiProjectComposerBar
+                            environmentId={props.environmentId}
+                            threadId={props.selectedThread.id}
+                            conversationId={props.botConversationId}
+                            botId={props.botId}
+                            hasMessages={props.selectedThreadFeed.length > 0}
+                            disabled={!props.canOperateThread || props.isSavingQueuedEdit}
+                            preselectProjects={props.botPreselectProjects}
+                            mentionPicker={props.botMentionPicker}
+                            onInsertPrompt={props.onChangeDraftMessage}
+                          />
+                        </View>
                       </View>
                     ) : null}
                     <ThreadComposer

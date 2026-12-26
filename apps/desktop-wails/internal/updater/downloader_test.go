@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -586,12 +587,35 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestUpdaterDownloadTransportForcesHTTP1AndSeparatesProxy(t *testing.T) {
+	// Exercise an HTTP/2-capable TLS server so we verify ALPN actually negotiates HTTP/1.1
+	// even when http.DefaultTransport has previously served HTTP/2 requests (whose cloned
+	// TLSClientConfig.NextProtos otherwise still advertises "h2").
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(r.Proto))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	// Warm a base transport with HTTP/2 to simulate DefaultTransport after normal app traffic.
+	h2Client := srv.Client()
+	h2Resp, err := h2Client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("h2 warmup failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, h2Resp.Body)
+	_ = h2Resp.Body.Close()
+
 	proxied := newUpdaterDownloadTransport(true)
 	if proxied.ForceAttemptHTTP2 {
 		t.Fatalf("expected proxied download transport to disable HTTP/2")
 	}
 	if proxied.TLSNextProto == nil || len(proxied.TLSNextProto) != 0 {
 		t.Fatalf("expected proxied download transport to disable TLS ALPN HTTP/2")
+	}
+	if proxied.TLSClientConfig == nil || len(proxied.TLSClientConfig.NextProtos) != 1 || proxied.TLSClientConfig.NextProtos[0] != "http/1.1" {
+		t.Fatalf("expected proxied download transport to pin TLS ALPN to http/1.1, got %+v", proxied.TLSClientConfig)
 	}
 	if proxied.Proxy == nil {
 		t.Fatalf("expected proxied download transport to configure Proxy resolver")
@@ -604,8 +628,23 @@ func TestUpdaterDownloadTransportForcesHTTP1AndSeparatesProxy(t *testing.T) {
 	if direct.TLSNextProto == nil || len(direct.TLSNextProto) != 0 {
 		t.Fatalf("expected direct download transport to disable TLS ALPN HTTP/2")
 	}
+	if direct.TLSClientConfig == nil || len(direct.TLSClientConfig.NextProtos) != 1 || direct.TLSClientConfig.NextProtos[0] != "http/1.1" {
+		t.Fatalf("expected direct download transport to pin TLS ALPN to http/1.1, got %+v", direct.TLSClientConfig)
+	}
 	if direct.Proxy != nil {
 		t.Fatalf("expected direct download transport to bypass proxy (Proxy == nil)")
+	}
+
+	// Verify real TLS handshake against the HTTP/2 server succeeds over HTTP/1.1 (no SETTINGS frame error).
+	direct.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	resp, err := (&http.Client{Transport: direct}).Get(srv.URL)
+	if err != nil {
+		t.Fatalf("expected download transport to negotiate HTTP/1.1 against HTTP/2 TLS server, got: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.Proto != "HTTP/1.1" || string(body) != "HTTP/1.1" {
+		t.Fatalf("expected HTTP/1.1 negotiation, got resp.Proto=%q body=%q", resp.Proto, string(body))
 	}
 }
 

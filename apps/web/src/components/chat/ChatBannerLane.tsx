@@ -68,6 +68,8 @@ export function ChatBannerLane(props: {
         onOpenProviderSetup={onOpenProviderSetup}
       />
       <ThreadErrorBanner
+        environmentId={props.environmentId}
+        threadId={threadId}
         error={threadError}
         errorClass={threadErrorClass}
         errorCode={threadErrorCode}

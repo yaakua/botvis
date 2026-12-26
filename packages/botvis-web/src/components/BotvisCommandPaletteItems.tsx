@@ -1,6 +1,7 @@
 import type { Conversation, Schedule } from "@botvis/contracts";
 import {
   ArrowUpCircleIcon,
+  BarChart3Icon,
   BrainCircuitIcon,
   CalendarClockIcon,
   CheckCheckIcon,
@@ -401,6 +402,32 @@ export function buildBotvisCommandPaletteItems(
       icon: <StoreIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         await navigate({ to: "/$", params: { _splat: "bot-store" } });
+      },
+    },
+    {
+      id: "botvis:page:developer-center",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Open Developer Center", "打开开发者中心"),
+      description: t(
+        "View published AI app installs, reliability metrics, and sanitized issue reports",
+        "查看已上架 AI 应用的安装量、可用率指标与脱敏异常问题单",
+      ),
+      searchTerms: [
+        "developer",
+        "developer center",
+        "analytics",
+        "issues",
+        "telemetry",
+        "开发者",
+        "开发者中心",
+        "统计",
+        "异常",
+        "问题单",
+      ],
+      icon: <BarChart3Icon className={ICON_CLASS} />,
+      run: async ({ navigate }) => {
+        await navigate({ to: "/$", params: { _splat: "developer-center" } });
       },
     },
     {

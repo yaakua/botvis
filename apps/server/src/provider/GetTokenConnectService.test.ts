@@ -968,6 +968,91 @@ describe("GetTokenConnectService", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "evicts a failing cached balance model and falls back across diversified default channels",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("claudeAgent_gettoken");
+        const { serverSettings } = makeFakeServerSettings({
+          [instanceId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            config: { apiBaseUrl: "https://api.clawto.link" },
+            environment: [
+              { name: "ANTHROPIC_AUTH_TOKEN", value: "gt-fallback-key", sensitive: true },
+            ],
+          },
+        });
+        const cache = createGetTokenChannelStatsCache();
+        cache.balanceModels.set("cn\0gt-fallback-key", "stalled-cached-model");
+        const requestedUrls: string[] = [];
+
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            requestedUrls.push(request.url);
+            const url = new URL(request.url);
+            if (url.pathname === "/v1/model-channels") {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  items: [
+                    {
+                      model: "claude-opus-5-5",
+                      route_key: "claude-stable",
+                      default: true,
+                      platform: "anthropic",
+                    },
+                    {
+                      model: "gpt-6.3-astra",
+                      route_key: "default",
+                      default: true,
+                      platform: "openai",
+                    },
+                  ],
+                }),
+              );
+            }
+            if (url.pathname === "/v1/user/balance") {
+              const model = url.searchParams.get("model");
+              if (model === "gpt-6.3-astra") {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    remaining: 168.77,
+                    unit: "USD",
+                    extra: "Wallet balance: $168.77",
+                  }),
+                );
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ error: "timeout" }, { status: 504 }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+          }),
+        );
+
+        const first = yield* getTokenBalance({ instanceId }, serverSettings, { cache }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        assert.deepStrictEqual(first, { kind: "wallet", remaining: 168.77 });
+
+        // Working fallback model is cached so the next balance call succeeds on the first request.
+        const second = yield* getTokenBalance({ instanceId }, serverSettings, { cache }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        assert.deepStrictEqual(second, { kind: "wallet", remaining: 168.77 });
+
+        assert.deepStrictEqual(requestedUrls, [
+          "https://api.clawto.link/v1/user/balance?model=stalled-cached-model",
+          "https://api.clawto.link/v1/model-channels?include_stats=false",
+          "https://api.clawto.link/v1/user/balance?model=claude-opus-5-5",
+          "https://api.clawto.link/v1/user/balance?model=gpt-6.3-astra",
+          "https://api.clawto.link/v1/user/balance?model=gpt-6.3-astra",
+        ]);
+      }),
+  );
+
   it("guards all GetToken connect RPCs with AuthProvidersManageScope", () => {
     for (const method of [
       WS_METHODS.providerGetTokenBalance,

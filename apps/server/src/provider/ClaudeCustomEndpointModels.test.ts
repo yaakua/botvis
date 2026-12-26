@@ -137,3 +137,42 @@ it.effect("returns undefined when the custom endpoint does not expose a models l
     assert.isUndefined(models);
   }),
 );
+
+it.effect("defaults GetToken Claude endpoints to claude-only when modelFilter is omitted", () =>
+  Effect.gen(function* () {
+    const http = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            items: [
+              {
+                model: "claude-opus-5-5",
+                route_key: "claude-stable",
+                default: true,
+                platform: "anthropic",
+              },
+              { model: "gpt-6.3-astra", route_key: "default", default: true, platform: "openai" },
+              {
+                model: "deepseek-v4.1-flash",
+                route_key: "china",
+                default: true,
+                platform: "anthropic",
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    const models = yield* discoverClaudeCustomEndpointModels({
+      baseUrl: "https://api.clawto.link",
+      authToken: "sk-gt-token",
+      builtInModels,
+    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+    assert.deepStrictEqual(
+      models?.map((model) => model.slug),
+      ["claude-opus-5-5"],
+    );
+  }),
+);

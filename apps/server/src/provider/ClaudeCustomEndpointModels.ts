@@ -245,6 +245,9 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
     const isGetTokenRelay =
       input.relayProvider?.trim().toLowerCase() === "gettoken" ||
       getTokenGateway(input.baseUrl) !== undefined;
+    // GetToken policy: only Claude models run on Claude Code; non-Claude models default to Codex.
+    const effectiveModelFilter: CustomEndpointModelFilter | undefined =
+      input.modelFilter ?? (isGetTokenRelay ? "claude-only" : undefined);
     const getTokenChannelsUrl = isGetTokenRelay
       ? resolveGetTokenModelChannelsUrl(input.baseUrl)
       : undefined;
@@ -263,7 +266,7 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
                     parseClaudeGetTokenModelChannelsResponse(
                       payload,
                       input.builtInModels,
-                      input.modelFilter,
+                      effectiveModelFilter,
                     ),
                   ),
                 )
@@ -289,7 +292,7 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
         const builtInByKey = buildBuiltInLookup(input.builtInModels);
         const models: ServerProviderModel[] = [];
         for (const item of parsed) {
-          if (!matchesCustomEndpointModelFilter(item.slug, input.modelFilter, item.vendor)) {
+          if (!matchesCustomEndpointModelFilter(item.slug, effectiveModelFilter, item.vendor)) {
             continue;
           }
           const baseModel = stripModelChannelPrefix(item.slug);
@@ -348,7 +351,7 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
                     parseClaudeCustomEndpointModelsResponse(
                       payload,
                       input.builtInModels,
-                      input.modelFilter,
+                      effectiveModelFilter,
                     ),
                   ),
                 )

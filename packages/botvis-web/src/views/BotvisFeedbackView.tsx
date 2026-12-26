@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import type { BotvisFeedbackCategory, BotvisFeedbackItem } from "@botvis/contracts";
+import type {
+  AppDiagnosticReceiptRecord,
+  BotvisFeedbackCategory,
+  BotvisFeedbackItem,
+} from "@botvis/contracts";
+import { resolveReceiptDisplayStatus } from "@t3tools/client-runtime/developer-center";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
@@ -8,6 +13,7 @@ import {
   CheckCheckIcon,
   CheckCircle2Icon,
   ClockIcon,
+  ExternalLinkIcon,
   HelpCircleIcon,
   InboxIcon,
   LightbulbIcon,
@@ -19,6 +25,7 @@ import {
   SendIcon,
   ShieldCheckIcon,
   SparklesIcon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react";
 
@@ -147,6 +154,18 @@ export default function BotvisFeedbackView() {
   const feedbackIdFromUrl = useLocation({
     select: (location) => new URLSearchParams(location.searchStr).get("id")?.trim(),
   });
+  const tabFromUrl = useLocation({
+    select: (location) => new URLSearchParams(location.searchStr).get("tab")?.trim(),
+  });
+  const [tabOverride, setTabOverride] = useState<"platform" | "app-reports" | null>(null);
+  const activeTab: "platform" | "app-reports" =
+    tabOverride ?? (tabFromUrl === "app-reports" ? "app-reports" : "platform");
+  const setActiveTab = setTabOverride;
+  const [receipts, setReceipts] = useState<AppDiagnosticReceiptRecord[]>([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [receiptBusyRef, setReceiptBusyRef] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [confirmWithdrawRef, setConfirmWithdrawRef] = useState<string | null>(null);
   const selectedId = feedbackIdFromUrl || activeFeedbackId;
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -210,6 +229,82 @@ export default function BotvisFeedbackView() {
   );
 
   useBotvisRefreshEffect(() => loadFeedback(true));
+
+  const loadReceipts = useCallback(async () => {
+    setReceiptsLoading(true);
+    setReceiptError(null);
+    try {
+      const list = await api.listDiagnosticReceipts();
+      setReceipts(list);
+    } catch (err) {
+      setReceiptError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to load diagnostic reports", "加载应用诊断回执失败"),
+      );
+    } finally {
+      setReceiptsLoading(false);
+    }
+  }, [api, t]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads app diagnostic receipts when switching tab
+  useEffect(() => {
+    if (activeTab !== "app-reports") return;
+    let cancelled = false;
+    void api
+      .listDiagnosticReceipts()
+      .then((list) => {
+        if (cancelled) return;
+        setReceipts(list);
+        setReceiptError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setReceiptError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to load diagnostic reports", "加载应用诊断回执失败"),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, api, t]);
+
+  const handleRefreshReceipt = async (receiptRef: string) => {
+    setReceiptBusyRef(receiptRef);
+    setReceiptError(null);
+    try {
+      const updated = await api.refreshDiagnosticReceipt(receiptRef);
+      setReceipts((prev) => prev.map((item) => (item.receiptRef === receiptRef ? updated : item)));
+    } catch (err) {
+      setReceiptError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to refresh report status", "同步回执状态失败"),
+      );
+    } finally {
+      setReceiptBusyRef(null);
+    }
+  };
+
+  const handleWithdrawReceipt = async (receiptRef: string) => {
+    setReceiptBusyRef(receiptRef);
+    setReceiptError(null);
+    try {
+      const updated = await api.withdrawDiagnosticReceipt(receiptRef);
+      setReceipts((prev) => prev.map((item) => (item.receiptRef === receiptRef ? updated : item)));
+      setConfirmWithdrawRef(null);
+    } catch (err) {
+      setReceiptError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to withdraw report sample", "撤回诊断样本失败"),
+      );
+    } finally {
+      setReceiptBusyRef(null);
+    }
+  };
 
   // Pre-fill contact email from signed-in Botvis account if user hasn't typed anything yet
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads signed-in account email from control plane on mount
@@ -409,7 +504,268 @@ export default function BotvisFeedbackView() {
       <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         {/* Left Main Column: Detail View OR Submit Form + My Feedback History */}
         <div className="flex min-w-0 flex-col gap-5">
-          {selectedItem ? (
+          {!selectedItem ? (
+            <div
+              role="tablist"
+              aria-label={t("Feedback sections", "反馈分类")}
+              className="inline-flex w-fit items-center gap-1 rounded-xl border border-border bg-muted/40 p-1 text-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="feedback-tab-platform"
+                aria-selected={activeTab === "platform"}
+                onClick={() => setActiveTab("platform")}
+                className={`cursor-pointer rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                  activeTab === "platform"
+                    ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("Platform Feedback", "平台反馈")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="feedback-tab-app-reports"
+                aria-selected={activeTab === "app-reports"}
+                onClick={() => setActiveTab("app-reports")}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors ${
+                  activeTab === "app-reports"
+                    ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>{t("App Diagnostic Reports", "应用诊断回执")}</span>
+                {receipts.length > 0 ? (
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                    {receipts.length}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+          ) : null}
+
+          {!selectedItem && activeTab === "app-reports" ? (
+            <section
+              data-testid="botvis-app-diagnostic-receipts"
+              className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-foreground">
+                    {t("My App Diagnostic Reports", "我的应用诊断回执")}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t(
+                      "Track sanitized diagnostic snapshots sent to app developers, check fixes, or withdraw samples before expiry.",
+                      "跟踪你主动发送给应用开发者的脱敏诊断回执，查看修复进展，或在样本到期前一键撤回。",
+                    )}
+                  </p>
+                </div>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={receiptsLoading}
+                  onClick={() => void loadReceipts()}
+                >
+                  <RefreshCwIcon className={`size-3.5 ${receiptsLoading ? "animate-spin" : ""}`} />
+                  <span>{t("Refresh", "刷新")}</span>
+                </Button>
+              </div>
+
+              {receiptError ? (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                >
+                  {receiptError}
+                </div>
+              ) : null}
+
+              {receiptsLoading && receipts.length === 0 ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  {t("Loading diagnostic receipts...", "正在加载诊断回执...")}
+                </div>
+              ) : receipts.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-8 text-center text-xs text-muted-foreground">
+                  {t(
+                    "No app diagnostic reports submitted yet. When a store AI app fails, use Report to Developer to preview and send a sanitized snapshot.",
+                    "暂无应用诊断回执。当商店 AI 应用出现异常时，可点击「上报给开发者」预览并发送脱敏快照。",
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {receipts.map((receipt) => {
+                    const display = resolveReceiptDisplayStatus(receipt);
+                    const isBusy = receiptBusyRef === receipt.receiptRef;
+                    const canWithdraw =
+                      !receipt.withdrawnAt &&
+                      !receipt.detailExpired &&
+                      display !== "receipt_expired";
+                    const canRefresh = !receipt.withdrawnAt && display !== "receipt_expired";
+                    const statusBadge = (() => {
+                      switch (display) {
+                        case "withdrawn":
+                          return {
+                            label: t("Withdrawn", "已撤回"),
+                            className: "border-border bg-muted text-muted-foreground",
+                          };
+                        case "receipt_expired":
+                          return {
+                            label: t("Receipt expired", "回执已过期"),
+                            className: "border-border bg-muted text-muted-foreground",
+                          };
+                        case "detail_expired":
+                          return {
+                            label: t("Sample expired", "样本已过期"),
+                            className:
+                              "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                          };
+                        case "sync_error":
+                          return {
+                            label: t("Sync unavailable", "暂无法同步"),
+                            className:
+                              "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+                          };
+                        case "resolved_update_available":
+                        case "resolved":
+                          return {
+                            label: receipt.resolvedVersion
+                              ? t(
+                                  `Fixed in v${receipt.resolvedVersion}`,
+                                  `已在 v${receipt.resolvedVersion} 修复`,
+                                )
+                              : t("Resolved", "已解决"),
+                            className:
+                              "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                          };
+                        case "investigating":
+                          return {
+                            label: t("Investigating", "排查中"),
+                            className:
+                              "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+                          };
+                        case "ignored":
+                          return {
+                            label: t("Ignored", "已忽略"),
+                            className: "border-border bg-muted text-muted-foreground",
+                          };
+                        default:
+                          return {
+                            label: t("Submitted", "已提交"),
+                            className: "border-primary/30 bg-primary/10 text-primary",
+                          };
+                      }
+                    })();
+
+                    return (
+                      <div
+                        key={receipt.receiptRef}
+                        data-testid={`diagnostic-receipt-${receipt.receiptRef}`}
+                        className="flex flex-col gap-2 rounded-xl border border-border bg-background/70 p-3.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-foreground">{receipt.appName}</span>
+                            <Badge variant="outline" size="sm">
+                              v{receipt.appVersion}
+                            </Badge>
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${statusBadge.className}`}
+                            >
+                              {statusBadge.label}
+                            </span>
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              {receipt.code}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[11px] text-muted-foreground">
+                            {formatDateTime(receipt.createdAt)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                          <span className="font-mono">{receipt.reportId}</span>
+                          {receipt.resolutionCode ? <span>{receipt.resolutionCode}</span> : null}
+                          {receipt.syncError ? (
+                            <span className="text-amber-600 dark:text-amber-400">
+                              {receipt.syncError}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {display === "resolved_update_available" && receipt.slug ? (
+                            <Button
+                              size="xs"
+                              variant="default"
+                              onClick={() => {
+                                void navigate({
+                                  to: "/$",
+                                  params: { _splat: "bot-store" },
+                                  search: { install: receipt.slug } as never,
+                                });
+                              }}
+                            >
+                              <ExternalLinkIcon className="size-3" />
+                              <span>{t("Update in Store", "去商店更新")}</span>
+                            </Button>
+                          ) : null}
+                          {canRefresh ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={isBusy}
+                              data-testid={`diagnostic-receipt-refresh-${receipt.receiptRef}`}
+                              onClick={() => void handleRefreshReceipt(receipt.receiptRef)}
+                            >
+                              <RefreshCwIcon className={`size-3 ${isBusy ? "animate-spin" : ""}`} />
+                              <span>{t("Refresh Status", "刷新状态")}</span>
+                            </Button>
+                          ) : null}
+                          {canWithdraw ? (
+                            confirmWithdrawRef === receipt.receiptRef ? (
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  size="xs"
+                                  variant="destructive"
+                                  disabled={isBusy}
+                                  data-testid={`diagnostic-receipt-withdraw-confirm-${receipt.receiptRef}`}
+                                  onClick={() => void handleWithdrawReceipt(receipt.receiptRef)}
+                                >
+                                  {t("Confirm Withdraw", "确认撤回")}
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmWithdrawRef(null)}
+                                >
+                                  {t("Cancel", "取消")}
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                disabled={isBusy}
+                                data-testid={`diagnostic-receipt-withdraw-${receipt.receiptRef}`}
+                                onClick={() => setConfirmWithdrawRef(receipt.receiptRef)}
+                              >
+                                <Trash2Icon className="size-3 text-destructive" />
+                                <span>{t("Withdraw Sample", "撤回样本")}</span>
+                              </Button>
+                            )
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : selectedItem ? (
             /* Detailed Feedback Thread View */
             <section
               data-testid="botvis-feedback-detail"

@@ -44,9 +44,11 @@ export * from "./components/quickCommands.logic.ts";
 export * from "./components/sessionBackgroundTasks.logic.ts";
 export {
   bumpBotvisEventVersion,
+  closeBotvisAppDiagnosticModal,
   closeBotvisConnectorsModal,
   closeBotvisQuickCommandLogDrawer,
   openBotvisAllSessionsDialog,
+  openBotvisAppDiagnosticModal,
   openBotvisConnectorsModal,
   openBotvisCreditTopupModal,
   openBotvisQuickCommandLogDrawer,
@@ -55,6 +57,7 @@ export {
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
+  type BotvisAppDiagnosticModalTarget,
   type BotvisConnectorsModalOptions,
   type BotvisCreditTopupModalOptions,
   type BotvisQuickCommandLogTarget,

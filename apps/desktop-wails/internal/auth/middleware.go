@@ -274,6 +274,8 @@ func isDesktopAdminOnlyRoute(method string, path string) bool {
 		return true
 	case strings.HasPrefix(path, "/api/extensions/botvis.core/backup/restore"):
 		return true
+	case strings.HasPrefix(path, "/api/extensions/botvis.core/bot-store/developer/"):
+		return true
 	default:
 		_ = method
 		return false

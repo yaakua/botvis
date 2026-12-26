@@ -530,6 +530,7 @@ describe("botStoreInstall.logic", () => {
       listingId: "lst_99",
       acceptPermissions: true,
       allowIncompatibleOs: true,
+      enableAppTelemetry: false,
       slotBindings,
       locale: "en",
     });

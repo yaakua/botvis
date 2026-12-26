@@ -240,6 +240,17 @@ const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean =>
   }
 
   if (provider.driver === ProviderDriverKind.make("claudeAgent")) {
+    // Ready custom-endpoint Claude instances discover their catalog directly via HTTP
+    // (`/v1/models`, `/v1/model-pricing`, `/v1/model-channels`) rather than Claude Code's
+    // shared local gateway cache, so their ready list is authoritative and must not keep
+    // stale or removed models across refreshes.
+    if (
+      provider.auth.type === "customEndpoint" &&
+      provider.installed &&
+      provider.status === "ready"
+    ) {
+      return false;
+    }
     // Claude Code keeps one gateway model cache per Claude home, for one base URL at a time, so a
     // ready probe can omit this instance's gateway models after another instance or a terminal
     // `claude` on a different gateway rewrote that cache.

@@ -588,7 +588,7 @@ export const getTokenBalance = Effect.fn("GetTokenConnect.balance")(function* (
     );
   };
 
-  const discoverBalanceModel = () => {
+  const discoverBalanceModels = () => {
     const request = HttpClientRequest.get(
       `${gatewayBase}/v1/model-channels?include_stats=false`,
     ).pipe(
@@ -599,45 +599,95 @@ export const getTokenBalance = Effect.fn("GetTokenConnect.balance")(function* (
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       Effect.timeout(Duration.seconds(6)),
       Effect.map(({ status, payload }) => {
-        if (status !== 200) return undefined;
+        if (status !== 200) return [] as ReadonlyArray<string>;
         const channels = parseGetTokenModelChannelsPayload(payload);
-        if (!channels || channels.length === 0) return undefined;
-        return channels.find((item) => item.isDefaultChannel)?.baseModel ?? channels[0]?.baseModel;
+        if (!channels || channels.length === 0) return [] as ReadonlyArray<string>;
+        const defaultChannels = channels.filter((item) => item.isDefaultChannel);
+        const ordered = defaultChannels.length > 0 ? defaultChannels : channels;
+        const picked: string[] = [];
+        const seenModels = new Set<string>();
+        const seenPlatforms = new Set<string>();
+        // Prefer distinct upstream platforms first so a stalled upstream channel does not
+        // block fallback balance probes.
+        for (const item of ordered) {
+          const modelKey = item.baseModel.toLowerCase();
+          const platformKey = item.platform.toLowerCase();
+          if (seenModels.has(modelKey)) continue;
+          if (platformKey && seenPlatforms.has(platformKey)) continue;
+          seenModels.add(modelKey);
+          if (platformKey) seenPlatforms.add(platformKey);
+          picked.push(item.baseModel);
+          if (picked.length >= 3) return picked;
+        }
+        for (const item of ordered) {
+          const modelKey = item.baseModel.toLowerCase();
+          if (seenModels.has(modelKey)) continue;
+          seenModels.add(modelKey);
+          picked.push(item.baseModel);
+          if (picked.length >= 3) return picked;
+        }
+        return picked;
       }),
-      Effect.orElseSucceed(() => undefined),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
     );
   };
 
-  const cachedModel = cache.balanceModels.get(cacheKey);
-  const first = yield* fetchBalance(cachedModel);
-  if (!first) return null;
-  if (first.status === 200) {
-    return parseBalance(first.payload);
-  }
-  if (!isBalanceModelRequiredResponse(first.status, first.payload)) {
-    return null;
-  }
-  if (cachedModel) {
-    cache.balanceModels.delete(cacheKey);
-  }
+  const tryBalanceForModel = (model: string) =>
+    fetchBalance(model).pipe(
+      Effect.map((response) => {
+        if (response?.status !== 200) return null;
+        const parsed = parseBalance(response.payload);
+        if (parsed !== null) {
+          cache.balanceModels.set(cacheKey, model);
+        }
+        return parsed;
+      }),
+    );
 
-  const statsModel = cache.entries.get(cacheKey)?.data.items[0]?.model;
-  if (statsModel && statsModel !== cachedModel) {
-    const retryFromStats = yield* fetchBalance(statsModel);
-    if (retryFromStats?.status === 200) {
-      cache.balanceModels.set(cacheKey, statsModel);
-      return parseBalance(retryFromStats.payload);
+  const triedModels = new Set<string>();
+  const cachedModel = cache.balanceModels.get(cacheKey);
+  if (cachedModel) {
+    triedModels.add(cachedModel.toLowerCase());
+    const fromCached = yield* tryBalanceForModel(cachedModel);
+    if (fromCached !== null) {
+      return fromCached;
+    }
+    cache.balanceModels.delete(cacheKey);
+  } else {
+    const bare = yield* fetchBalance();
+    if (bare?.status === 200) {
+      return parseBalance(bare.payload);
+    }
+    if (bare !== null && !isBalanceModelRequiredResponse(bare.status, bare.payload)) {
+      return null;
     }
   }
 
-  const discoveredModel = yield* discoverBalanceModel();
-  if (!discoveredModel || discoveredModel === statsModel) {
-    return null;
+  const statsItems = [...(cache.entries.get(cacheKey)?.data.items ?? [])].toSorted(
+    (left, right) => right.success - left.success,
+  );
+  let statsAttempts = 0;
+  for (const item of statsItems) {
+    const key = item.model.toLowerCase();
+    if (triedModels.has(key)) continue;
+    triedModels.add(key);
+    const fromStats = yield* tryBalanceForModel(item.model);
+    if (fromStats !== null) {
+      return fromStats;
+    }
+    statsAttempts += 1;
+    if (statsAttempts >= 2) break;
   }
-  const retryFromCatalog = yield* fetchBalance(discoveredModel);
-  if (retryFromCatalog?.status === 200) {
-    cache.balanceModels.set(cacheKey, discoveredModel);
-    return parseBalance(retryFromCatalog.payload);
+
+  const discoveredModels = yield* discoverBalanceModels();
+  for (const model of discoveredModels) {
+    const key = model.toLowerCase();
+    if (triedModels.has(key)) continue;
+    triedModels.add(key);
+    const fromCatalog = yield* tryBalanceForModel(model);
+    if (fromCatalog !== null) {
+      return fromCatalog;
+    }
   }
   return null;
 });

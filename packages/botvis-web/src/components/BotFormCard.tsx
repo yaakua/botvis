@@ -22,6 +22,7 @@ import { Input } from "~/components/ui/input";
 import { useBotvisText } from "../i18n.ts";
 import {
   buildInitialFormValues,
+  extractSelectedDataTableIds,
   formatFormSubmissionForChat,
   normalizeSubmittedValues,
   parseDelimitedText,
@@ -73,7 +74,11 @@ export function BotFormCardView({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [tableFilter, setTableFilter] = useState<Record<string, string>>({});
 
-  const isLocked = disabled || lockedSubmitted || submitting;
+  const isSubmitted = Boolean(card.submitted) || lockedSubmitted;
+  const effectiveSummary = card.submissionSummary ?? submitSummary;
+  const displayedValues =
+    card.submitted && card.submittedValues && !lockedSubmitted ? card.submittedValues : values;
+  const isLocked = disabled || isSubmitted || submitting;
   const hasInteractiveInputs = useMemo(
     () => card.fields.some((f) => f.type !== "export_action"),
     [card.fields],
@@ -175,7 +180,7 @@ export function BotFormCardView({
     <div
       className="mt-3 space-y-3 workspace-card p-3.5"
       data-botvis-form-card={card.id}
-      data-submitted={lockedSubmitted ? "true" : "false"}
+      data-submitted={isSubmitted ? "true" : "false"}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -193,7 +198,7 @@ export function BotFormCardView({
               MCP · {card.submitTarget.appSlug}
             </Badge>
           ) : null}
-          {lockedSubmitted ? (
+          {isSubmitted ? (
             <Badge
               variant="outline"
               size="sm"
@@ -206,7 +211,7 @@ export function BotFormCardView({
         </div>
       </div>
 
-      {card.presets && card.presets.length > 0 && !lockedSubmitted ? (
+      {card.presets && card.presets.length > 0 && !isSubmitted ? (
         <div className="flex flex-wrap items-center gap-1.5" data-botvis-form-presets="">
           <span className="text-[11px] text-muted-foreground">
             {t("Quick presets:", "快捷预设：")}
@@ -229,7 +234,7 @@ export function BotFormCardView({
 
       <div className="space-y-3">
         {card.fields.map((field) => {
-          const val = values[field.name];
+          const val = displayedValues[field.name];
           const fieldError = errors[field.name];
 
           return (
@@ -497,7 +502,7 @@ export function BotFormCardView({
                               .filter((k) => k !== "id")
                               .map((key) => ({ key, label: key }))
                           : [];
-                    const selectedIds = new Set(Array.isArray(val) ? val.map(String) : []);
+                    const selectedIds = new Set(extractSelectedDataTableIds(val));
                     const selectable = field.selectable !== false;
                     const query = (tableFilter[field.name] ?? "").trim().toLowerCase();
                     const filteredRows = query
@@ -658,10 +663,10 @@ export function BotFormCardView({
         </p>
       ) : null}
 
-      {lockedSubmitted ? (
+      {isSubmitted ? (
         <div className="flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/8 px-2.5 py-1.5 text-xs text-emerald-700 dark:text-emerald-300">
           <CheckCircle2Icon className="size-3.5 shrink-0" />
-          <span>{submitSummary ?? t("Form submitted and locked", "表单已提交并锁定")}</span>
+          <span>{effectiveSummary ?? t("Form submitted and locked", "表单已提交并锁定")}</span>
         </div>
       ) : hasInteractiveInputs ? (
         <div className="flex items-center justify-end gap-2 pt-1">

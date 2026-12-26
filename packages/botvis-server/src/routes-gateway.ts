@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import {
   BOTVIS_EXTENSION_OWNER_ID,
   BOTVIS_HTTP_ROUTES,
@@ -1083,48 +1084,95 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     } else {
       throw new ValidationError("Provide one of 'manifest', 'templateId', or 'cloudSlug'");
     }
-    const result = installBotPack(ctx.cp, manifest, {
-      source,
-      listingId,
-      acceptPermissions: body.acceptPermissions,
-      allowIncompatibleOs: body.allowIncompatibleOs,
-      slotBindings: body.slotBindings,
-      dataBindings: body.dataBindings,
-      acceptedDataModels: body.acceptedDataModels,
-      autoBindDataModels:
-        body.autoBindDataModels ??
-        (source === "cloud" && !body.dataBindings && !body.acceptedDataModels),
-      locale: body.locale,
-      protectionMode:
-        body.protectionMode ??
-        cloudListing?.protectionMode ??
-        (source === "cloud" ? "store_protected" : undefined),
-      publisherType: body.publisherType ?? cloudListing?.publisherType,
-      licenseType: body.licenseType ?? cloudListing?.licenseType,
-    });
-    const installedSystems = await installEmbeddedSystemsForPack(
-      ctx.cp,
-      manifest,
-      result.pack.memberMap,
-      result.primaryBotId,
-    );
-    const refreshedBots = result.bots.map((b) => ctx.cp.store.getBot(b.id) ?? b);
-    if (cloudListing) {
-      ctx.cp.gateway.recordInstalledCloudStoreLink({
-        botId: result.primaryBotId,
-        listingId: cloudListing.id,
-        slug: cloudListing.slug,
-        version: cloudListing.latestVersion,
+    const attemptId = body.attemptId?.trim() || NodeCrypto.randomUUID();
+    const installStartedMs = Date.now();
+    try {
+      const result = installBotPack(ctx.cp, manifest, {
+        source,
+        listingId,
+        acceptPermissions: body.acceptPermissions,
+        allowIncompatibleOs: body.allowIncompatibleOs,
+        slotBindings: body.slotBindings,
+        dataBindings: body.dataBindings,
+        acceptedDataModels: body.acceptedDataModels,
+        autoBindDataModels:
+          body.autoBindDataModels ??
+          (source === "cloud" && !body.dataBindings && !body.acceptedDataModels),
+        locale: body.locale,
+        protectionMode:
+          body.protectionMode ??
+          cloudListing?.protectionMode ??
+          (source === "cloud" ? "store_protected" : undefined),
+        publisherType: body.publisherType ?? cloudListing?.publisherType,
+        licenseType: body.licenseType ?? cloudListing?.licenseType,
       });
+      const installedSystems = await installEmbeddedSystemsForPack(
+        ctx.cp,
+        manifest,
+        result.pack.memberMap,
+        result.primaryBotId,
+      );
+      const refreshedBots = result.bots.map((b) => ctx.cp.store.getBot(b.id) ?? b);
+      if (cloudListing) {
+        ctx.cp.gateway.recordInstalledCloudStoreLink({
+          botId: result.primaryBotId,
+          listingId: cloudListing.id,
+          slug: cloudListing.slug,
+          version: cloudListing.latestVersion,
+        });
+        await ctx.cp.appTelemetry.recordLifecycleInstallResult({
+          listingId: cloudListing.id,
+          slug: cloudListing.slug,
+          version: cloudListing.latestVersion,
+          attemptId,
+          outcome: "ok",
+          pack: result.pack,
+          durationMs: Date.now() - installStartedMs,
+          enableConsentIfRequested: body.enableAppTelemetry,
+        });
+        const anySystemUnhealthy = installedSystems.some(
+          (s) => s.status === "error" || s.status === "unhealthy",
+        );
+        await ctx.cp.appTelemetry.recordReadinessState(
+          result.pack,
+          anySystemUnhealthy ? "system_unhealthy" : "ready",
+          anySystemUnhealthy ? "SYSTEM_HEALTH_FAILED" : undefined,
+        );
+      }
+      return jsonResponse(
+        {
+          ...result,
+          installedSystems,
+          bots: refreshedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
+        },
+        201,
+      );
+    } catch (err) {
+      if (cloudListing) {
+        await ctx.cp.appTelemetry.recordLifecycleInstallResult({
+          listingId: cloudListing.id,
+          slug: cloudListing.slug,
+          version: cloudListing.latestVersion,
+          attemptId,
+          outcome: "failed",
+          code: "PACK_INSTALL_FAILED",
+          durationMs: Date.now() - installStartedMs,
+          enableConsentIfRequested: body.enableAppTelemetry,
+        });
+        ctx.cp.appDiagnostics.recordIncident({
+          listingId: cloudListing.id,
+          slug: cloudListing.slug,
+          appName: manifest.name,
+          appVersion: cloudListing.latestVersion,
+          source: "install",
+          component: "runtime",
+          category: "app",
+          code: "PACK_INSTALL_FAILED",
+          rawLogTail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      throw err;
     }
-    return jsonResponse(
-      {
-        ...result,
-        installedSystems,
-        bots: refreshedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
-      },
-      201,
-    );
   }),
 
   defineBotvisRoute(
@@ -1175,42 +1223,90 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
         targetManifest = cloudListingToManifestV2(detail.listing);
       }
-      const result = await applyBotPackUpdate(ctx.cp, packInstanceId, targetManifest, {
-        resolutions: body.resolutions,
-        confirmStructuralChanges: body.confirmStructuralChanges,
-        acceptedDataModels: body.acceptedDataModels,
-      });
-      if (result.pack.source === "cloud" && result.pack.listingId) {
-        const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
-        if (primaryBotId) {
-          ctx.cp.gateway.recordInstalledCloudStoreLink({
-            botId: primaryBotId,
-            listingId: result.pack.listingId,
-            slug: result.pack.slug,
-            version: result.pack.version,
+      const updateAttemptId = NodeCrypto.randomUUID();
+      try {
+        const result = await applyBotPackUpdate(ctx.cp, packInstanceId, targetManifest, {
+          resolutions: body.resolutions,
+          confirmStructuralChanges: body.confirmStructuralChanges,
+          acceptedDataModels: body.acceptedDataModels,
+        });
+        if (result.pack.source === "cloud" && result.pack.listingId) {
+          const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
+          if (primaryBotId) {
+            ctx.cp.gateway.recordInstalledCloudStoreLink({
+              botId: primaryBotId,
+              listingId: result.pack.listingId,
+              slug: result.pack.slug,
+              version: result.pack.version,
+            });
+          }
+          await ctx.cp.appTelemetry.recordPackLifecycleEvent({
+            pack: result.pack,
+            operation: "update",
+            attemptId: updateAttemptId,
+            outcome: "ok",
+            fromVersion: lock.version,
+            targetVersion: result.pack.version,
           });
         }
+        return jsonResponse(
+          {
+            ...result,
+            updatedBots: result.updatedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
+          },
+          200,
+        );
+      } catch (err) {
+        if (lock.source === "cloud" && lock.listingId) {
+          await ctx.cp.appTelemetry.recordPackLifecycleEvent({
+            pack: lock,
+            operation: "update",
+            attemptId: updateAttemptId,
+            outcome: "failed",
+            fromVersion: lock.version,
+            targetVersion: targetManifest.version,
+            code: "PACK_UPDATE_FAILED",
+          });
+          ctx.cp.appDiagnostics.recordIncident({
+            packInstanceId: lock.packInstanceId,
+            listingId: lock.listingId,
+            slug: lock.slug,
+            appName: lock.name,
+            appVersion: targetManifest.version,
+            source: "update",
+            component: "runtime",
+            category: "app",
+            code: "PACK_UPDATE_FAILED",
+            rawLogTail: err instanceof Error ? err.message : String(err),
+          });
+        }
+        throw err;
       }
-      return jsonResponse(
-        {
-          ...result,
-          updatedBots: result.updatedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
-        },
-        200,
-      );
     },
   ),
 
-  defineBotvisRoute("packs.rollback", "POST", BOTVIS_HTTP_ROUTES.botPackRollback, (ctx) => {
+  defineBotvisRoute("packs.rollback", "POST", BOTVIS_HTTP_ROUTES.botPackRollback, async (ctx) => {
     const packInstanceId = requireParam(ctx.params, "packInstanceId");
     const body = ctx.readBody<{ snapshotId?: string }>();
+    const before = getInstalledBotPack(ctx.cp, packInstanceId);
     const result = rollbackBotPackUpdate(ctx.cp, packInstanceId, body.snapshotId);
+    if (result.pack.source === "cloud" && result.pack.listingId) {
+      await ctx.cp.appTelemetry.recordPackLifecycleEvent({
+        pack: result.pack,
+        operation: "rollback",
+        attemptId: NodeCrypto.randomUUID(),
+        outcome: "ok",
+        fromVersion: before?.version,
+        targetVersion: result.pack.version,
+      });
+    }
     return jsonResponse(result, 200);
   }),
 
   defineBotvisRoute("packs.detach", "POST", BOTVIS_HTTP_ROUTES.botPackDetach, (ctx) => {
     const packInstanceId = requireParam(ctx.params, "packInstanceId");
     const pack = detachBotPack(ctx.cp, packInstanceId);
+    ctx.cp.appTelemetry.onPackDetached(packInstanceId);
     return jsonResponse({ pack }, 200);
   }),
 
@@ -1231,9 +1327,19 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     },
   ),
 
-  defineBotvisRoute("packs.uninstall", "POST", BOTVIS_HTTP_ROUTES.botPackUninstall, (ctx) => {
+  defineBotvisRoute("packs.uninstall", "POST", BOTVIS_HTTP_ROUTES.botPackUninstall, async (ctx) => {
     const packInstanceId = requireParam(ctx.params, "packInstanceId");
     const body = ctx.readBody<Partial<BotPackUninstallInput>>();
+    const existingLock = getInstalledBotPack(ctx.cp, packInstanceId);
+    if (existingLock?.source === "cloud" && existingLock.listingId) {
+      await ctx.cp.appTelemetry.recordPackLifecycleEvent({
+        pack: existingLock,
+        operation: "uninstall",
+        attemptId: NodeCrypto.randomUUID(),
+        outcome: "ok",
+        fromVersion: existingLock.version,
+      });
+    }
     const result = uninstallBotPack(ctx.cp, packInstanceId, {
       dataDisposition: body.dataDisposition === "purge" ? "purge" : "backup",
       memoryDisposition: body.memoryDisposition === "purge" ? "purge" : "backup",

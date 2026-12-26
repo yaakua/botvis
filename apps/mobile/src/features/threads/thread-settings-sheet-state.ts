@@ -1,19 +1,16 @@
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import {
+  buildUnifiedRelayCatalog,
   formatModelPickerSourceLabel,
   formatProviderAccountShortLabel,
+  getTokenBaseModelKey,
   modelPickerGroupKeyForProvider,
   modelPickerGroupOrderWeight,
   resolveProviderInstanceRelayMeta,
   type ModelPickerRelayKind,
 } from "@t3tools/client-runtime/model-picker-relay";
-import {
-  inferModelVendor,
-  resolveConsumptionSpeed,
-  resolveRelayExecutionDriver,
-  type ModelVendorKey,
-} from "@t3tools/client-runtime/model-vendor";
+import { inferModelVendor, type ModelVendorKey } from "@t3tools/client-runtime/model-vendor";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -416,13 +413,11 @@ export function filterAgentAccounts(
 }
 
 export function getTokenBaseModelForOption(option: ModelOption): string {
-  const slug = option.selection.model;
-  if (option.channelBaseModel) return option.channelBaseModel;
-  if (option.channelRouteKey && !slug.startsWith(`${option.channelRouteKey}/`)) {
-    return slug;
-  }
-  const slashIndex = slug.indexOf("/");
-  return slashIndex >= 0 ? slug.slice(slashIndex + 1) : slug;
+  return getTokenBaseModelKey({
+    slug: option.selection.model,
+    channelRouteKey: option.channelRouteKey,
+    channelBaseModel: option.channelBaseModel,
+  });
 }
 
 export function getTokenRouteLabelForOption(option: ModelOption): string | undefined {
@@ -452,8 +447,9 @@ export function formatRelayModelDisplayLabel(
 
 /**
  * Merges multi-driver relay backends (Botvis / GetToken) into one unified deduplicated model list,
- * matching PC's `ModelPickerContent`: Claude models route to Claude Code; all other models default
- * to Codex. For GetToken, also groups multi-channel routes by base model.
+ * sharing the exact same rules as PC's `ModelPickerContent`: Claude models route to Claude Code;
+ * all other models default to Codex, duplicate aliases and GetToken routes are collapsed, and
+ * GetToken channels are grouped case-insensitively by base model.
  */
 export function buildRelayCatalogModels(input: {
   readonly agent: AgentGroup;
@@ -463,100 +459,51 @@ export function buildRelayCatalogModels(input: {
   readonly channelsByBaseModel: ReadonlyMap<string, ReadonlyArray<ModelOption>>;
 } {
   const rawModels = input.agent.accounts.flatMap((account) => account.group.models);
-  const bySlug = new Map<string, ModelOption>();
-
-  for (const candidate of rawModels) {
-    const key = candidate.selection.model.toLowerCase();
-    const existing = bySlug.get(key);
-    if (!existing) {
-      bySlug.set(key, candidate);
-      continue;
-    }
-    const preferredDriver = resolveRelayExecutionDriver(
-      candidate.selection.model,
-      candidate.vendor,
-    );
-    const candidateMatchesPreferred = candidate.providerDriver === preferredDriver;
-    const existingMatchesPreferred = existing.providerDriver === preferredDriver;
-    const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
-    const existingHasRate = resolveConsumptionSpeed(existing) !== null;
-    const candidateIsActive =
-      input.activeModelSelection?.instanceId === candidate.selection.instanceId;
-    const existingIsActive =
-      input.activeModelSelection?.instanceId === existing.selection.instanceId;
-
-    const preferCandidate =
-      (candidateMatchesPreferred && !existingMatchesPreferred) ||
-      (candidateMatchesPreferred === existingMatchesPreferred &&
-        ((candidateHasRate && !existingHasRate) ||
-          (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)));
-    const winner = preferCandidate ? candidate : existing;
-    const donor = preferCandidate ? existing : candidate;
-
-    bySlug.set(key, {
-      ...winner,
-      ...(winner.vendor ? {} : donor.vendor ? { vendor: donor.vendor } : {}),
-      ...(winner.rateMultiplier !== undefined
-        ? {}
-        : donor.rateMultiplier !== undefined
-          ? { rateMultiplier: donor.rateMultiplier }
-          : {}),
-      ...(winner.rateDescription
-        ? {}
-        : donor.rateDescription
-          ? { rateDescription: donor.rateDescription }
-          : {}),
-      ...(winner.channelLabel
-        ? {}
-        : donor.channelLabel
-          ? { channelLabel: donor.channelLabel }
-          : {}),
-      ...(winner.channelRouteKey
-        ? {}
-        : donor.channelRouteKey
-          ? { channelRouteKey: donor.channelRouteKey }
-          : {}),
-      ...(winner.channelBaseModel
-        ? {}
-        : donor.channelBaseModel
-          ? { channelBaseModel: donor.channelBaseModel }
-          : {}),
-    });
+  const relayKind = input.agent.relayKind;
+  if (!relayKind) {
+    return { models: rawModels, channelsByBaseModel: new Map() };
   }
 
-  let deduped = [...bySlug.values()];
-  const channelsByBaseModel = new Map<string, ModelOption[]>();
+  const unified = buildUnifiedRelayCatalog({
+    relayKind,
+    models: rawModels.map((option) => ({
+      slug: option.selection.model,
+      label: option.label,
+      instanceId: String(option.selection.instanceId),
+      driverKind: option.providerDriver,
+      vendor: option.vendor,
+      rateMultiplier: option.rateMultiplier,
+      rateDescription: option.rateDescription,
+      channelLabel: option.channelLabel,
+      channelRouteKey: option.channelRouteKey,
+      channelBaseModel: option.channelBaseModel,
+      option,
+    })),
+    activeInstanceId: input.activeModelSelection
+      ? String(input.activeModelSelection.instanceId)
+      : null,
+    activeModelSlug: input.activeModelSelection?.model ?? null,
+  });
 
-  if (input.agent.relayKind === "gettoken") {
-    for (const item of deduped) {
-      const base = getTokenBaseModelForOption(item);
-      const routes = channelsByBaseModel.get(base);
-      if (routes) {
-        routes.push(item);
-      } else {
-        channelsByBaseModel.set(base, [item]);
-      }
-    }
-    deduped = Array.from(channelsByBaseModel, ([base, routes]) => {
-      const preferredDriver = resolveRelayExecutionDriver(base);
-      return (
-        routes.find(
-          (item) =>
-            input.activeModelSelection !== null &&
-            item.selection.instanceId === input.activeModelSelection.instanceId &&
-            item.selection.model === input.activeModelSelection.model,
-        ) ??
-        routes.find(
-          (item) => item.providerDriver === preferredDriver && item.selection.model === base,
-        ) ??
-        routes.find((item) => item.providerDriver === preferredDriver) ??
-        routes.find((item) => item.selection.model === base) ??
-        routes[0]!
-      );
-    });
+  const unwrap = (entry: (typeof unified.models)[number]): ModelOption => ({
+    ...entry.option,
+    ...(entry.vendor ? { vendor: entry.vendor } : {}),
+    ...(entry.rateMultiplier !== undefined ? { rateMultiplier: entry.rateMultiplier } : {}),
+    ...(entry.rateDescription ? { rateDescription: entry.rateDescription } : {}),
+    ...(entry.channelLabel ? { channelLabel: entry.channelLabel } : {}),
+    ...(entry.channelRouteKey ? { channelRouteKey: entry.channelRouteKey } : {}),
+    ...(entry.channelBaseModel ? { channelBaseModel: entry.channelBaseModel } : {}),
+  });
+
+  const channelsByBaseModel = new Map<string, ReadonlyArray<ModelOption>>();
+  for (const [baseKey, routes] of unified.channelsByBaseModel) {
+    channelsByBaseModel.set(baseKey, routes.map(unwrap));
   }
 
-  return { models: deduped, channelsByBaseModel };
+  return {
+    models: unified.models.map(unwrap),
+    channelsByBaseModel,
+  };
 }
 
 export function buildModelFamilyCounts(

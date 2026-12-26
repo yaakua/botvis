@@ -31,6 +31,14 @@ To help improve stability across operating systems without tracking your work, B
 - **What is NEVER sent**: Your source code, repository names, prompts, memory entries, ontology nodes, secrets, or personal identifiers.
 - **User Feedback**: When you submit feedback inside the app (`POST /api/v1/feedback`), you can choose whether to attach basic environment diagnostics or submit completely anonymously.
 
+## AI App Usage Statistics & Sanitized Diagnostics
+
+Anonymous usage statistics for apps installed from the AI App Store are turned off by default:
+
+- **Per-app opt-in**: Only after you explicitly opt in are anonymous install, readiness, and run outcome counts sent. Prompts, files, secrets, and logs are never included. Toggle any app off anytime in **Settings -> Approvals & Ops** (or **App Reports & Privacy** on mobile) to clear its pending local queue.
+- **Full preview before sending**: When you click **Report to Developer** on a failed store app, Botvis redacts data locally and shows the exact JSON payload and byte count before upload. Dependency health states and redacted log tails are optional toggles.
+- **Retention and withdrawal**: Diagnostic samples are retained on the store server for 30 days and fix-status receipts for 90 days (receipt tokens live in your local Secret Vault). Open **Feedback -> App Diagnostic Reports** to refresh fix status or withdraw an unexpired sample.
+
 ## Backup & Machine Migration
 
 Before switching laptops or reinstalling your operating system:

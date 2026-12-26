@@ -595,6 +595,11 @@ function ThreadSettingsSessionProvider(
       ? `${props.environmentId}:${getTokenGatewayInfo.account}:${getTokenGatewayInfo.gateway ?? "custom"}`
       : null;
 
+  const fetchGetTokenChannelStats = useEffectEvent(
+    (environmentId: EnvironmentId, instanceId: ProviderInstanceId, signal: AbortSignal) =>
+      readGetTokenChannelStats({ environmentId, input: { instanceId } }, { signal }),
+  );
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads GetToken 30-minute channel health stats while the GetToken tab is active
   useEffect(() => {
     if (!getTokenMonitorScope || !props.environmentId || !getTokenGatewayInfo.account) {
@@ -611,10 +616,7 @@ function ThreadSettingsSessionProvider(
         loading: prev.stats === null,
         error: false,
       }));
-      const result = await readGetTokenChannelStats(
-        { environmentId, input: { instanceId } },
-        { signal: controller.signal },
-      );
+      const result = await fetchGetTokenChannelStats(environmentId, instanceId, controller.signal);
       if (cancelled || controller.signal.aborted) return;
       const nowMs = Date.now();
       if (result._tag === "Success" && result.value !== null) {
@@ -644,12 +646,7 @@ function ThreadSettingsSessionProvider(
       controller.abort();
       clearInterval(timer);
     };
-  }, [
-    getTokenGatewayInfo.account,
-    getTokenMonitorScope,
-    props.environmentId,
-    readGetTokenChannelStats,
-  ]);
+  }, [getTokenGatewayInfo.account, getTokenMonitorScope, props.environmentId]);
 
   const setFamilyForRelay = (relay: ModelPickerRelayKind, family: ModelFamilyFilterKey) => {
     void Haptics.selectionAsync();
@@ -1197,15 +1194,17 @@ function GetTokenGatewayBar() {
   const [refreshing, setRefreshing] = useState(false);
   const requestRef = useRef<AbortController | null>(null);
 
+  const readGetTokenBalance = useEffectEvent(
+    (environmentId: EnvironmentId, instanceId: ProviderInstanceId, signal: AbortSignal) =>
+      readBalance({ environmentId, input: { instanceId } }, { signal }),
+  );
+
   const fetchBalance = useEffectEvent(async (scope: string, manual: boolean) => {
     if (!session.environmentId || !account || !session.canReadGetTokenBalance) return;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    const result = await readBalance(
-      { environmentId: session.environmentId, input: { instanceId: account } },
-      { signal: controller.signal },
-    );
+    const result = await readGetTokenBalance(session.environmentId, account, controller.signal);
     if (controller.signal.aborted) return;
     setBalanceState({ scope, value: result._tag === "Success" ? result.value : null });
     if (manual) setRefreshing(false);
@@ -1219,10 +1218,7 @@ function GetTokenGatewayBar() {
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    void readBalance(
-      { environmentId: session.environmentId, input: { instanceId: account } },
-      { signal: controller.signal },
-    ).then((result) => {
+    void readGetTokenBalance(session.environmentId, account, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       setBalanceState({
         scope: balanceScope,
@@ -1232,7 +1228,7 @@ function GetTokenGatewayBar() {
     return () => {
       controller.abort();
     };
-  }, [account, balanceScope, readBalance, session.canReadGetTokenBalance, session.environmentId]);
+  }, [account, balanceScope, session.canReadGetTokenBalance, session.environmentId]);
 
   const balance = balanceScope && balanceState.scope === balanceScope ? balanceState.value : null;
   const pending = refreshing || (balanceScope !== null && balanceState.scope !== balanceScope);

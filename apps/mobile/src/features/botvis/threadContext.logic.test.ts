@@ -365,5 +365,109 @@ describe("threadContext.logic", () => {
         }),
       ),
     ).toBe(true);
+    expect(
+      hasThreadContextInteractiveCards(
+        makeEmptyContext({
+          turnEnrichments: [
+            {
+              threadId: "t-1",
+              messageId: "user-1",
+              botId: "bot-1",
+              projectId: null,
+              formCard: {
+                id: "form-yt-auth",
+                title: "YouTube 频道授权方案",
+                fields: [
+                  {
+                    name: "plan",
+                    label: "方案",
+                    type: "select",
+                    options: [{ value: "all_5", label: "全矩阵5频道统一授权" }],
+                  },
+                ],
+              },
+              createdAt: "2026-12-26T07:13:00.000Z",
+              updatedAt: "2026-12-26T07:13:00.000Z",
+            },
+          ],
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves formCard from run-correlated turnEnrichments and prefers submitted state on merge", () => {
+    const context = makeEmptyContext({
+      turnEnrichments: [
+        {
+          threadId: "t-1",
+          messageId: "user-msg-1",
+          botId: "bot-1",
+          projectId: null,
+          formCard: {
+            id: "form-yt-auth",
+            title: "YouTube 频道授权方案",
+            presets: [
+              {
+                id: "all_5",
+                label: "全矩阵5频道统一授权",
+                values: { plan: "all_5" },
+              },
+            ],
+            fields: [
+              {
+                name: "plan",
+                label: "方案",
+                type: "select",
+                required: true,
+                options: [
+                  { value: "all_5", label: "全矩阵5频道统一授权" },
+                  { value: "per_channel", label: "按频道单独确认" },
+                ],
+              },
+            ],
+          },
+          createdAt: "2026-12-26T07:13:00.000Z",
+          updatedAt: "2026-12-26T07:13:00.000Z",
+        },
+        {
+          threadId: "t-1",
+          messageId: "assistant-msg-1",
+          botId: "bot-1",
+          projectId: null,
+          formCard: {
+            id: "form-yt-auth",
+            title: "YouTube 频道授权方案",
+            submitted: true,
+            submittedValues: { plan: "all_5" },
+            submissionSummary: "Submitted",
+            fields: [
+              {
+                name: "plan",
+                label: "方案",
+                type: "select",
+                required: true,
+                options: [
+                  { value: "all_5", label: "全矩阵5频道统一授权" },
+                  { value: "per_channel", label: "按频道单独确认" },
+                ],
+              },
+            ],
+          },
+          createdAt: "2026-12-26T07:13:00.000Z",
+          updatedAt: "2026-12-26T07:14:00.000Z",
+        },
+      ],
+    });
+
+    const resolved = resolveMessageInteractiveCards({
+      context,
+      messageId: "assistant-msg-1",
+      runId: "run-1",
+      runs: [{ id: "run-1", userMessageId: "user-msg-1" }],
+      allowRunCorrelation: true,
+    });
+    expect(resolved?.formCard?.id).toBe("form-yt-auth");
+    expect(resolved?.formCard?.submitted).toBe(true);
+    expect(resolved?.targetFormMessageId).toBe("assistant-msg-1");
   });
 });

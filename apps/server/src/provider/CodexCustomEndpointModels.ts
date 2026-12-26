@@ -492,7 +492,11 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
 
     const isGetTokenRelay =
       input.relayProvider?.trim().toLowerCase() === "gettoken" ||
-      getTokenGateway(input.fallbackBaseUrl) !== undefined;
+      getTokenGateway(input.fallbackBaseUrl) !== undefined ||
+      getTokenGateway(endpoint.urls[0]) !== undefined;
+    // GetToken policy: non-Claude models run on Codex; Claude models run on Claude Code.
+    const effectiveModelFilter: CustomEndpointModelFilter | undefined =
+      input.modelFilter ?? (isGetTokenRelay ? "non-claude" : undefined);
     const getTokenChannelsUrl = isGetTokenRelay
       ? resolveGetTokenModelChannelsUrl(input.fallbackBaseUrl ?? endpoint.urls[0])
       : undefined;
@@ -511,7 +515,7 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
                     parseCodexGetTokenModelChannelsResponse(
                       payload,
                       input.nativeModels,
-                      input.modelFilter,
+                      effectiveModelFilter,
                     ),
                   ),
                 )
@@ -553,7 +557,7 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             capabilities: native?.capabilities ?? fallbackCapabilities,
           };
         });
-        return filterCodexDiscoveredModels(models, input.modelFilter);
+        return filterCodexDiscoveredModels(models, effectiveModelFilter);
       };
 
       const fetchPublicJson = Effect.fn("fetchPublicJson")(function* <A>(
@@ -597,7 +601,7 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
                         input.nativeModels,
                         input.mapCapabilities,
                       ),
-                      input.modelFilter,
+                      effectiveModelFilter,
                     ),
                   ),
                 )

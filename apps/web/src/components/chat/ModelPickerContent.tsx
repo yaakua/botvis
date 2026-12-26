@@ -48,10 +48,13 @@ import { ModelListRow } from "./ModelListRow";
 import { ModelPickerAccountSwitcher } from "./ModelPickerAccountSwitcher";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import {
+  buildUnifiedRelayCatalog,
+  getTokenBaseModelKey,
+} from "@t3tools/client-runtime/model-picker-relay";
+import {
   inferModelVendor,
   type ModelVendorKey,
   resolveConsumptionSpeed,
-  resolveRelayExecutionDriver,
   sortModelsByConsumptionSpeed,
 } from "./modelVendor.logic";
 import {
@@ -139,12 +142,7 @@ type ModelPickerItem = {
 };
 
 function getTokenBaseModel(model: ModelPickerItem) {
-  return (
-    model.channelBaseModel ??
-    (model.channelRouteKey && !model.slug.startsWith(model.channelRouteKey + "/")
-      ? model.slug
-      : model.slug.slice(model.slug.indexOf("/") + 1))
-  );
+  return getTokenBaseModelKey(model);
 }
 
 function getTokenLabel(model: ModelPickerItem) {
@@ -1154,89 +1152,29 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
   const availableModels =
     lockedProvider === null ? flatModels : flatModels.filter(matchesLockedProvider);
-  const channelsByModel = new Map<string, ModelPickerItem[]>();
+  let channelsByModel: ReadonlyMap<string, ReadonlyArray<ModelPickerItem>> = new Map();
   const groupModels = (() => {
     let result = availableModels;
 
     if (selectedInstanceId === "favorites") {
       result = result.filter((m) => favoritesSet.has(providerModelKey(m.instanceId, m.slug)));
-    } else if (isRelayGroupSelected && selectedGroupInstanceIds !== null) {
+    } else if (
+      isRelayGroupSelected &&
+      selectedGroupInstanceIds !== null &&
+      selectedGroup?.relayKind !== undefined
+    ) {
       const relayModels = result.filter((m) => selectedGroupInstanceIds.has(m.instanceId));
-      // Deduplicate identical model slugs across multi-driver relay backends:
-      // Claude models route to Claude Code; all other models default to Codex.
-      const bySlug = new Map<string, ModelPickerItem>();
-      for (const candidate of relayModels) {
-        const key = candidate.slug.toLowerCase();
-        const existing = bySlug.get(key);
-        if (!existing) {
-          bySlug.set(key, candidate);
-          continue;
-        }
-        const preferredDriver = resolveRelayExecutionDriver(candidate.slug, candidate.vendor);
-        const candidateMatchesPreferred = candidate.driverKind === preferredDriver;
-        const existingMatchesPreferred = existing.driverKind === preferredDriver;
-        const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
-        const existingHasRate = resolveConsumptionSpeed(existing) !== null;
-        const candidateIsActive = candidate.instanceId === props.activeInstanceId;
-        const existingIsActive = existing.instanceId === props.activeInstanceId;
-        const preferCandidate =
-          (candidateMatchesPreferred && !existingMatchesPreferred) ||
-          (candidateMatchesPreferred === existingMatchesPreferred &&
-            ((candidateHasRate && !existingHasRate) ||
-              (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)));
-        const winner = preferCandidate ? candidate : existing;
-        const donor = preferCandidate ? existing : candidate;
-        bySlug.set(key, {
-          ...winner,
-          ...(winner.vendor ? {} : donor.vendor ? { vendor: donor.vendor } : {}),
-          ...(winner.rateMultiplier !== undefined
-            ? {}
-            : donor.rateMultiplier !== undefined
-              ? { rateMultiplier: donor.rateMultiplier }
-              : {}),
-          ...(winner.rateDescription
-            ? {}
-            : donor.rateDescription
-              ? { rateDescription: donor.rateDescription }
-              : {}),
-          ...(winner.channelLabel
-            ? {}
-            : donor.channelLabel
-              ? { channelLabel: donor.channelLabel }
-              : {}),
-          ...(winner.channelRouteKey
-            ? {}
-            : donor.channelRouteKey
-              ? { channelRouteKey: donor.channelRouteKey }
-              : {}),
-          ...(winner.channelBaseModel
-            ? {}
-            : donor.channelBaseModel
-              ? { channelBaseModel: donor.channelBaseModel }
-              : {}),
-        });
-      }
-      result = [...bySlug.values()];
-      if (selectedGroup?.relayKind === "gettoken") {
-        for (const item of result) {
-          const base = getTokenBaseModel(item);
-          const routes = channelsByModel.get(base);
-          if (routes) routes.push(item);
-          else channelsByModel.set(base, [item]);
-        }
-        result = Array.from(channelsByModel, ([base, routes]) => {
-          const preferredDriver = resolveRelayExecutionDriver(base);
-          return (
-            routes.find(
-              (item) => item.instanceId === props.activeInstanceId && item.slug === activeModelSlug,
-            ) ??
-            routes.find((item) => item.driverKind === preferredDriver && item.slug === base) ??
-            routes.find((item) => item.driverKind === preferredDriver) ??
-            routes.find((item) => item.slug === base) ??
-            routes[0]!
-          );
-        });
-      }
+      const unified = buildUnifiedRelayCatalog({
+        relayKind: selectedGroup.relayKind,
+        models: relayModels.map((item) => ({
+          ...item,
+          label: item.name,
+        })),
+        activeInstanceId: props.activeInstanceId,
+        activeModelSlug,
+      });
+      channelsByModel = unified.channelsByBaseModel;
+      result = [...unified.models];
     } else {
       result = result.filter((m) => m.instanceId === selectedInstanceId);
     }

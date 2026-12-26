@@ -1,7 +1,9 @@
+import { extractMessageFormCard } from "@t3tools/client-runtime/bot-form-card";
 import type {
   BotChoiceCard,
   BotChoiceOption,
   BotChoiceSelectionMode,
+  BotFormCard,
   BotMemoryProposal,
   BotProjectActionProposal,
   BotQuickCommandProposal,
@@ -273,6 +275,8 @@ function mergeTurnEnrichments(
   );
 
   let choiceCard: BotChoiceCard | null = null;
+  let formCard: BotFormCard | null = null;
+  let formEntryMessageId: string | null = null;
   const actionEntry =
     enrichments.findLast(
       ({ projectAction }) =>
@@ -282,17 +286,29 @@ function mergeTurnEnrichments(
 
   for (const entry of enrichments) {
     if (entry.choiceCard) choiceCard = entry.choiceCard;
+    if (entry.formCard) {
+      if (
+        !formCard ||
+        entry.formCard.submitted ||
+        !formCard.submitted ||
+        entry.formCard.id !== formCard.id
+      ) {
+        formCard = entry.formCard;
+        formEntryMessageId = entry.messageId;
+      }
+    }
     if (entry.quickCommandProposal) quickCommandProposal = entry.quickCommandProposal;
   }
 
   return {
     threadId: base.threadId,
-    messageId: actionEntry?.messageId ?? base.messageId,
+    messageId: actionEntry?.messageId ?? formEntryMessageId ?? base.messageId,
     botId: base.botId,
     projectId: base.projectId,
     createdAt: enrichments[0]!.createdAt,
     updatedAt: base.updatedAt,
     ...(choiceCard ? { choiceCard } : {}),
+    ...(formCard ? { formCard } : {}),
     ...(actionEntry?.projectAction ? { projectAction: actionEntry.projectAction } : {}),
     ...(quickCommandProposal ? { quickCommandProposal } : {}),
     ...(memoryProposalIds.length > 0 ? { memoryProposalIds } : {}),
@@ -349,8 +365,10 @@ export function findTurnEnrichmentForMessage(
 
 export interface ResolvedMessageInteractiveCards {
   readonly targetActionMessageId: string;
+  readonly targetFormMessageId: string;
   readonly projectAction: BotProjectActionProposal | null;
   readonly choiceCard: BotChoiceCard | null;
+  readonly formCard: BotFormCard | null;
   readonly quickCommandProposal: BotQuickCommandProposal | null;
 }
 
@@ -366,6 +384,7 @@ export function hasThreadContextInteractiveCards(
   for (const enrichment of context.turnEnrichments) {
     if (
       enrichment.choiceCard ||
+      enrichment.formCard ||
       enrichment.projectAction ||
       enrichment.quickCommandProposal ||
       (enrichment.quickCommandProposalIds !== undefined &&
@@ -377,6 +396,7 @@ export function hasThreadContextInteractiveCards(
   for (const legacy of context.legacyMessages) {
     if (
       extractMessageChoiceCard(legacy.metadata) ||
+      extractMessageFormCard(legacy.metadata) ||
       extractMessageProjectAction(legacy.metadata) ||
       extractMessageQuickCommandProposal(legacy.metadata)
     ) {
@@ -415,6 +435,7 @@ export function resolveMessageInteractiveCards(input: {
     ? {
         messageId: legacy.id,
         choiceCard: extractMessageChoiceCard(legacy.metadata),
+        formCard: extractMessageFormCard(legacy.metadata),
         projectAction: extractMessageProjectAction(legacy.metadata),
         quickCommandProposal: extractMessageQuickCommandProposal(legacy.metadata),
       }
@@ -429,6 +450,7 @@ export function resolveMessageInteractiveCards(input: {
   });
 
   const choiceCard = enrichment?.choiceCard ?? legacyFallback?.choiceCard ?? null;
+  const formCard = enrichment?.formCard ?? legacyFallback?.formCard ?? null;
   const useLegacyAction =
     Boolean(legacyFallback?.projectAction) &&
     (!enrichment?.projectAction || enrichment.projectAction.status === "pending");
@@ -446,7 +468,7 @@ export function resolveMessageInteractiveCards(input: {
       : null;
   const quickCommandProposal = liveProposal ?? directProposal;
 
-  if (!projectAction && !choiceCard && !quickCommandProposal) {
+  if (!projectAction && !choiceCard && !formCard && !quickCommandProposal) {
     return null;
   }
 
@@ -454,8 +476,12 @@ export function resolveMessageInteractiveCards(input: {
     targetActionMessageId: useLegacyAction
       ? legacyFallback!.messageId
       : (enrichment?.messageId ?? messageId),
+    targetFormMessageId: enrichment?.formCard
+      ? enrichment.messageId
+      : (legacyFallback?.messageId ?? enrichment?.messageId ?? messageId),
     projectAction,
     choiceCard,
+    formCard,
     quickCommandProposal,
   };
 }

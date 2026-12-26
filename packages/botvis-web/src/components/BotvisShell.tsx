@@ -25,6 +25,7 @@ export type BotvisSectionId =
   | "hub"
   | "assets"
   | "bot-store"
+  | "developer-center"
   | "connectors"
   | "inbox"
   | "feedback"
@@ -149,7 +150,10 @@ export function BotvisShell({
               {actions}
               <BotvisDocsHelpLink
                 topic={
-                  section === "assets" || section === "bot-store" || section === "connectors"
+                  section === "assets" ||
+                  section === "bot-store" ||
+                  section === "developer-center" ||
+                  section === "connectors"
                     ? "hub"
                     : section === "feedback"
                       ? "faq"

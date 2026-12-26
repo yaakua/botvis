@@ -1,7 +1,14 @@
-import { openBotvisCreditTopupModal } from "@botvis/web";
 import {
+  openBotvisAppDiagnosticModal,
+  openBotvisCreditTopupModal,
+  useBotvisApi,
+} from "@botvis/web";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  type EnvironmentId,
   ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE,
   type OrchestrationV2ProviderFailureClass,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { isBotvisInsufficientBalanceFailure } from "@t3tools/client-runtime/state/turn-item-presentation";
 import {
@@ -10,7 +17,7 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { msg, T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { m } from "../../i18n/messages";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
@@ -85,28 +92,68 @@ export function isThreadErrorBannerDismissedForSession(bannerKey: string | null)
 }
 
 export const ThreadErrorBanner = memo(function ThreadErrorBanner({
+  environmentId,
+  threadId,
   error,
   onDismiss,
   errorClass,
   errorCode,
 }: {
+  environmentId?: EnvironmentId;
+  threadId?: ThreadId;
   error: string | null;
   errorClass?: OrchestrationV2ProviderFailureClass | null;
   errorCode?: string | null;
   onDismiss?: () => void;
 }) {
   const gt = useGT();
-  if (!error) return null;
+  const navigate = useNavigate();
+  const botvisApi = useBotvisApi(environmentId ?? null);
+  const [incidentProbe, setIncidentProbe] = useState<{
+    readonly key: string;
+    readonly canReport: boolean;
+  } | null>(null);
+
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
   const botvisInsufficientBalance =
     errorCode === ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE ||
     isBotvisInsufficientBalanceFailure({
       class: errorClass ?? "provider_error",
-      message: error,
+      message: error ?? "",
       code: errorCode ?? null,
       retryable: true,
     });
+  const probeKey =
+    error && threadId && !chatGptLimit && !botvisInsufficientBalance
+      ? `${threadId}\u0000${error}`
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes whether the failed thread belongs to a store AI app
+  useEffect(() => {
+    if (!probeKey || !threadId) return;
+    let cancelled = false;
+    void botvisApi
+      .resolveBotStoreIncident({ threadId })
+      .then((incident) => {
+        if (!cancelled) {
+          setIncidentProbe({ key: probeKey, canReport: incident.canReportToDeveloper });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIncidentProbe({ key: probeKey, canReport: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [botvisApi, probeKey, threadId]);
+
+  const canReportToDeveloper =
+    probeKey !== null && incidentProbe?.key === probeKey && incidentProbe.canReport;
+
+  if (!error) return null;
   const variant =
     errorClass === "usage_limit" || chatGptLimit || botvisInsufficientBalance ? "warning" : "error";
   return (
@@ -148,36 +195,54 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
             <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
           )}
         </AlertDescription>
-        {(chatGptLimit || botvisInsufficientBalance || onDismiss) && (
-          <AlertAction>
-            {workspaceLimit ? (
-              <Button variant="default" size="sm" onClick={copyAdminRequest}>
-                <T>Copy request for admin</T>
-              </Button>
-            ) : chatGptLimit ? (
-              <ChatGptUsageButton variant="default" size="sm" />
-            ) : botvisInsufficientBalance ? (
-              <Button
-                variant="default"
-                size="sm"
-                onClick={() => openBotvisCreditTopupModal({ reason: "insufficient_balance" })}
-              >
-                <CoinsIcon className="size-3.5" aria-hidden="true" />
-                <T>Top up credits</T>
-              </Button>
-            ) : null}
-            {onDismiss ? (
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={gt("Dismiss error")}
-                onClick={onDismiss}
-              >
-                <XIcon />
-              </Button>
-            ) : null}
-          </AlertAction>
-        )}
+        <AlertAction>
+          {workspaceLimit ? (
+            <Button variant="default" size="sm" onClick={copyAdminRequest}>
+              <T>Copy request for admin</T>
+            </Button>
+          ) : chatGptLimit ? (
+            <ChatGptUsageButton variant="default" size="sm" />
+          ) : botvisInsufficientBalance ? (
+            <Button
+              variant="default"
+              size="sm"
+              onClick={() => openBotvisCreditTopupModal({ reason: "insufficient_balance" })}
+            >
+              <CoinsIcon className="size-3.5" aria-hidden="true" />
+              <T>Top up credits</T>
+            </Button>
+          ) : threadId && canReportToDeveloper ? (
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="thread-error-report-developer"
+              onClick={() => openBotvisAppDiagnosticModal({ threadId })}
+            >
+              <T>Report to developer</T>
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid="thread-error-feedback-botvis"
+              onClick={() => {
+                void navigate({ to: "/$", params: { _splat: "feedback" } });
+              }}
+            >
+              <T>Send feedback</T>
+            </Button>
+          )}
+          {onDismiss ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={gt("Dismiss error")}
+              onClick={onDismiss}
+            >
+              <XIcon />
+            </Button>
+          ) : null}
+        </AlertAction>
       </Alert>
     </div>
   );

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import {
+  AlertTriangleIcon,
   AppWindowIcon,
   DatabaseBackupIcon,
   DownloadIcon,
@@ -38,7 +39,12 @@ import type {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { useBotvisApi, useBotvisRefreshEffect, useBotvisStore } from "../context/BotvisContext.tsx";
+import {
+  openBotvisAppDiagnosticModal,
+  useBotvisApi,
+  useBotvisRefreshEffect,
+  useBotvisStore,
+} from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BotPackInstallConfirmCard } from "./BotPackInstallConfirmCard.tsx";
 import {
@@ -98,6 +104,7 @@ export function BotManagedSystemsPanel({
   const [pendingUpgradeBySystem, setPendingUpgradeBySystem] = useState<
     Record<string, ManagedSystemUpgradeSession | null>
   >({});
+  const [reportableSystemIds, setReportableSystemIds] = useState<Record<string, boolean>>({});
 
   // Create form & AI guide state
   const [createOpen, setCreateOpen] = useState(false);
@@ -135,6 +142,24 @@ export function BotManagedSystemsPanel({
           }),
       );
       setPendingUpgradeBySystem(Object.fromEntries(pendingPairs));
+      const failingSystems = list.filter(
+        (sys) => sys.status === "error" || sys.status === "unhealthy" || Boolean(sys.lastError),
+      );
+      if (failingSystems.length > 0) {
+        const incidentChecks = await Promise.all(
+          failingSystems.map(async (sys) => {
+            try {
+              const inc = await api.resolveBotStoreIncident({ systemId: sys.id });
+              return [sys.id, inc.canReportToDeveloper] as const;
+            } catch {
+              return [sys.id, false] as const;
+            }
+          }),
+        );
+        setReportableSystemIds(Object.fromEntries(incidentChecks));
+      } else {
+        setReportableSystemIds({});
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1040,6 +1065,22 @@ export function BotManagedSystemsPanel({
                       <ScrollTextIcon className="size-3" />
                       {t("Logs", "日志")}
                     </Button>
+
+                    {reportableSystemIds[sys.id] &&
+                    (sys.status === "error" ||
+                      sys.status === "unhealthy" ||
+                      Boolean(sys.lastError)) ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-botvis-system-report-error={sys.slug}
+                        onClick={() => openBotvisAppDiagnosticModal({ systemId: sys.id })}
+                      >
+                        <AlertTriangleIcon className="size-3 text-amber-500" />
+                        {t("Report to Developer", "上报给开发者")}
+                      </Button>
+                    ) : null}
 
                     <Button
                       type="button"

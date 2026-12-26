@@ -27,6 +27,8 @@ import { useSettingsEnvironmentFilter } from "../settings/settings-environment-f
 import { useDefaultAgentSummaryValue } from "../settings/SettingsDefaultAgentRouteScreen";
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
+import { AppDiagnosticsSheet } from "./AppDiagnosticsSheet";
+import { DeveloperCenterSheet } from "./DeveloperCenterSheet";
 import { useBotvisMobileText } from "./i18n";
 import {
   resolveMobileSidebarViewPlacement,
@@ -147,7 +149,10 @@ const DRAWER_CLOSE_FALLBACK_MS = DRAWER_CLOSE_DURATION_MS + 100;
 
 export function QuickSettingsDrawer() {
   const visible = useQuickSettingsDrawerOpen();
+  const primaryEnv = usePrimaryBotvisEnvironment();
   const drawerDismiss = useAfterModalDismiss();
+  const [developerCenterOpen, setDeveloperCenterOpen] = useState(false);
+  const [privacySheetOpen, setPrivacySheetOpen] = useState(false);
 
   const [prevVisible, setPrevVisible] = useState(visible);
   const [mounted, setMounted] = useState(visible);
@@ -217,29 +222,46 @@ export function QuickSettingsDrawer() {
   };
 
   return (
-    <Modal
-      visible={mounted}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      onRequestClose={closeQuickSettingsDrawer}
-      onDismiss={drawerDismiss.onDismiss}
-    >
-      {mounted ? (
-        <QuickSettingsDrawerContent
-          progress={progress}
-          onDismissForNavigation={dismissForNavigation}
-        />
-      ) : null}
-    </Modal>
+    <>
+      <Modal
+        visible={mounted}
+        transparent
+        animationType="none"
+        statusBarTranslucent
+        onRequestClose={closeQuickSettingsDrawer}
+        onDismiss={drawerDismiss.onDismiss}
+      >
+        {mounted ? (
+          <QuickSettingsDrawerContent
+            progress={progress}
+            onDismissForNavigation={dismissForNavigation}
+            onOpenDeveloperCenter={() => dismissForNavigation(() => setDeveloperCenterOpen(true))}
+            onOpenAppPrivacy={() => dismissForNavigation(() => setPrivacySheetOpen(true))}
+          />
+        ) : null}
+      </Modal>
+      <DeveloperCenterSheet
+        visible={developerCenterOpen}
+        environmentId={primaryEnv.environmentId}
+        onClose={() => setDeveloperCenterOpen(false)}
+      />
+      <AppDiagnosticsSheet
+        visible={privacySheetOpen}
+        mode="privacy"
+        environmentId={primaryEnv.environmentId}
+        onClose={() => setPrivacySheetOpen(false)}
+      />
+    </>
   );
 }
 
 function QuickSettingsDrawerContent(props: {
   readonly progress: Animated.Value;
   readonly onDismissForNavigation: (action: () => void) => void;
+  readonly onOpenDeveloperCenter: () => void;
+  readonly onOpenAppPrivacy: () => void;
 }) {
-  const { progress, onDismissForNavigation } = props;
+  const { progress, onDismissForNavigation, onOpenDeveloperCenter, onOpenAppPrivacy } = props;
   const navigation = useNavigation();
   const t = useBotvisMobileText();
   const { width: windowWidth } = useWindowDimensions();
@@ -358,6 +380,26 @@ function QuickSettingsDrawerContent(props: {
       label: t("Providers", "智能体提供方"),
       disabled: noServerTargets,
       onPress: () => navigateDirect("SettingsProviderAccounts"),
+    },
+    {
+      id: "developer-center",
+      icon: "chart.bar.xaxis",
+      label: t("Developer Center", "开发者中心"),
+      disabled: noServerTargets,
+      onPress: () => {
+        void Haptics.selectionAsync();
+        onOpenDeveloperCenter();
+      },
+    },
+    {
+      id: "app-diagnostics-privacy",
+      icon: "exclamationmark.shield",
+      label: t("App Reports & Privacy", "应用诊断与隐私"),
+      disabled: noServerTargets,
+      onPress: () => {
+        void Haptics.selectionAsync();
+        onOpenAppPrivacy();
+      },
     },
     {
       id: "all-settings",

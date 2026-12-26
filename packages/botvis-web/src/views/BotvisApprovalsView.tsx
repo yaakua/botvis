@@ -38,6 +38,7 @@ import { Switch } from "~/components/ui/switch";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { ProjectionsRebuildResponse } from "../api.ts";
+import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisLanguageSettingCard } from "../components/BotvisLanguageSettingCard.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
@@ -968,6 +969,10 @@ export function BotvisApprovalsAndOpsContent({
             </div>
           </div>
         </section>
+      ) : null}
+
+      {tab === "approvals" || tab === "backup" || tab === "accounts" ? (
+        <AppTelemetryPrivacyCard />
       ) : null}
     </div>
   );

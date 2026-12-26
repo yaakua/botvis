@@ -75,6 +75,18 @@ func newUpdaterDownloadTransport(useProxy bool) *http.Transport {
 	}
 	cloned.ForceAttemptHTTP2 = false
 	cloned.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	cloned.Protocols = &protocols
+	// http.DefaultTransport.Clone() copies TLSClientConfig.NextProtos (which includes "h2" once
+	// DefaultTransport has served any HTTP/2 request). Pinning ALPN to http/1.1 prevents TLS
+	// servers from negotiating h2 and sending HTTP/2 SETTINGS frames to our HTTP/1.x parser.
+	if cloned.TLSClientConfig == nil {
+		cloned.TLSClientConfig = &tls.Config{}
+	} else {
+		cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
+	}
+	cloned.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	if useProxy {
 		cloned.Proxy = resolveProxyURL
 	} else {

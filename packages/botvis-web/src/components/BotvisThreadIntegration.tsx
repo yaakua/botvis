@@ -135,7 +135,7 @@ import {
 import { abandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { BotChoiceCardView, extractMessageChoiceCard } from "./BotChoiceCard.tsx";
 import { BotFormCardView } from "./BotFormCard.tsx";
-import { extractMessageFormCard } from "./BotFormCard.logic.ts";
+import { extractMessageFormCard, formatMcpFormSubmissionForChat } from "./BotFormCard.logic.ts";
 import {
   BotSystemReleaseCardView,
   extractMessageSystemReleaseCard,
@@ -2677,7 +2677,12 @@ function ThreadMessageFooterView(
             await refresh();
             return {
               summary: res.summary,
-              notifyChatText: `已通过表单「${card.title}」调用 ${res.summary ?? "MCP Tool"}：\n\`\`\`json\n${JSON.stringify(res.mcpResult ?? values, null, 2)}\n\`\`\``,
+              notifyChatText: formatMcpFormSubmissionForChat(
+                card,
+                res.summary,
+                res.mcpResult ?? values,
+                t("en", "zh") === "zh",
+              ),
             };
           }}
         />

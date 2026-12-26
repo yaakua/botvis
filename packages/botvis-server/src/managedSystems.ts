@@ -60,6 +60,24 @@ export interface ManagedSystemServiceOptions {
   readonly onEvent?:
     | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
     | undefined;
+  readonly onStartAttempt?:
+    | ((attempt: {
+        readonly systemId: string;
+        readonly botId: string;
+        readonly attemptId: string;
+        readonly outcome: "ok" | "failed";
+        readonly code?: "SYSTEM_SPAWN_FAILED" | "SYSTEM_HEALTH_FAILED" | undefined;
+        readonly durationMs: number;
+        readonly logPath: string;
+      }) => void)
+    | undefined;
+  readonly onCrashExit?:
+    | ((info: {
+        readonly systemId: string;
+        readonly botId: string;
+        readonly logPath: string;
+      }) => void)
+    | undefined;
   readonly getDataHubEnv?:
     | (() => {
         readonly url: string;
@@ -246,6 +264,8 @@ export class ManagedSystemService {
   private readonly onEvent?:
     | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
     | undefined;
+  private readonly onStartAttempt?: ManagedSystemServiceOptions["onStartAttempt"];
+  private readonly onCrashExit?: ManagedSystemServiceOptions["onCrashExit"];
   private readonly getDataHubEnv?:
     | (() => {
         readonly url: string;
@@ -271,6 +291,8 @@ export class ManagedSystemService {
     this.serverPort = options.serverPort ?? Number(process.env.T3CODE_PORT || 3773);
     this.now = options.now ?? (() => new Date());
     this.onEvent = options.onEvent;
+    this.onStartAttempt = options.onStartAttempt;
+    this.onCrashExit = options.onCrashExit;
     this.getDataHubEnv = options.getDataHubEnv;
     this.fetchImpl = options.fetchImpl ?? fetch;
 
@@ -662,6 +684,8 @@ export class ManagedSystemService {
     }
 
     this.intentionalStops.delete(existing.id);
+    const startAttemptId = NodeCrypto.randomUUID();
+    const startAttemptMs = Date.now();
     const port = await this.allocatePort(existing.port);
     const databaseUrl =
       this.businessDb.resolveSchemaDatabaseUrl(existing.slug, existing.botId) ?? "";
@@ -724,6 +748,15 @@ export class ManagedSystemService {
 
     if (!pid) {
       this.reservedPorts.delete(port);
+      this.onStartAttempt?.({
+        systemId: existing.id,
+        botId: existing.botId,
+        attemptId: startAttemptId,
+        outcome: "failed",
+        code: "SYSTEM_SPAWN_FAILED",
+        durationMs: Math.max(0, Date.now() - startAttemptMs),
+        logPath,
+      });
       throw new ValidationError(`Failed to spawn managed system "${existing.slug}"`);
     }
 
@@ -764,6 +797,11 @@ export class ManagedSystemService {
         pid: null,
         lastError: `Process exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`,
       });
+      this.onCrashExit?.({
+        systemId: existing.id,
+        botId: existing.botId,
+        logPath,
+      });
       this.scheduleAutoRestart(existing.id);
     });
 
@@ -789,6 +827,15 @@ export class ManagedSystemService {
         pid: isProcessAlive(pid) ? pid : null,
         status: isProcessAlive(pid) ? "unhealthy" : "error",
         lastError: `Health check failed at http://127.0.0.1:${port}${existing.healthPath}`,
+      });
+      this.onStartAttempt?.({
+        systemId: existing.id,
+        botId: existing.botId,
+        attemptId: startAttemptId,
+        outcome: "failed",
+        code: "SYSTEM_HEALTH_FAILED",
+        durationMs: Math.max(0, Date.now() - startAttemptMs),
+        logPath,
       });
       return this.toPublicSystem(unhealthy);
     }
@@ -816,6 +863,14 @@ export class ManagedSystemService {
       discoveredTools,
     };
     const publicSystem = this.toPublicSystem(finalRow);
+    this.onStartAttempt?.({
+      systemId: existing.id,
+      botId: existing.botId,
+      attemptId: startAttemptId,
+      outcome: "ok",
+      durationMs: Math.max(0, Date.now() - startAttemptMs),
+      logPath,
+    });
     this.onEvent?.("managed_system.started", finalRow.id, { system: publicSystem });
     return publicSystem;
   }

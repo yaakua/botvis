@@ -14,7 +14,14 @@ import {
   prepareNativeMarkdownCached,
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
-import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import {
+  isValidElement,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Platform, Share, StyleSheet, useWindowDimensions, View } from "react-native";
 import {
   EnrichedMarkdownText,
@@ -24,6 +31,7 @@ import {
   type MarkdownLinkOccurrence,
   type MarkdownStyle,
 } from "react-native-enriched-markdown";
+import { MarkdownBlockSlotLayoutContext } from "./markdownBlockSlotLayoutContext";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
@@ -229,6 +237,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
+  const [slotLayoutRevision, setSlotLayoutRevision] = useState(0);
+  const notifySlotSizeChange = useCallback(() => {
+    if (Platform.OS !== "android") return;
+    setSlotLayoutRevision((current) => current + 1);
+  }, []);
   // The library fills in {n}, {content} and {speech} itself when VoiceOver or TalkBack speaks.
   const accessibilityLabels = useMemo<AccessibilityLabels>(
     () => ({
@@ -447,63 +460,66 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : undefined;
 
     return (
-      <View
-        style={{
-          flexShrink: 1,
-          minWidth: 0,
-          marginTop: props.marginTop,
-          marginBottom: props.marginBottom,
-        }}
-      >
-        <EnrichedMarkdownText
-          markdown={markdown}
-          markdownStyle={markdownStyle}
-          writingDirection={props.writingDirection}
-          onLinksChange={onLinksChange}
-          renderers={renderers}
-          resolveImageSource={resolveNativeImageSource}
-          onImagePress={
-            props.onImagePress || props.onLinkPress
-              ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
-              : undefined
-          }
-          linkRecognition={linkRecognition}
-          containerStyle={{ flexShrink: 1, minWidth: 0 }}
-          flavor="github"
-          selectable
-          contextMenuItems={
-            props.onCiteText
-              ? [
-                  {
-                    text: gt("Cite", { $context: "verb, quote selected text" }),
-                    icon: "quote.bubble",
-                    onPress: ({ text }) => props.onCiteText?.(text),
-                  },
-                ]
-              : undefined
-          }
-          selectionClipboard={selectionClipboard}
-          selectionColor={props.textStyle.selectionColor}
-          selectionHandleColor={props.textStyle.selectionHandleColor}
-          md4cFlags={{
-            latexMath: mathRenderingEnabled,
-            hardSoftBreaks: props.preserveSoftBreaks ?? false,
-            admonitions: true,
-            preserveWindowsPaths: true,
+      <MarkdownBlockSlotLayoutContext value={notifySlotSizeChange}>
+        <View
+          style={{
+            flexShrink: 1,
+            minWidth: 0,
+            marginTop: props.marginTop,
+            marginBottom: props.marginBottom,
           }}
-          enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-          onTaskListItemPress={props.onTaskListItemPress}
-          enableCodeBlockWrapToggle
-          spoilerOverlay="solid"
-          onLinkPress={
-            props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
-          }
-          onLinkLongPress={onLinkLongPress}
-          linkContextMenuItems={linkContextMenuItems}
-          linkPillContent={linkPillContent}
-          accessibilityLabels={accessibilityLabels}
-        />
-      </View>
+        >
+          <EnrichedMarkdownText
+            nativeID={slotLayoutRevision > 0 ? `md-slot-rev-${slotLayoutRevision}` : undefined}
+            markdown={markdown}
+            markdownStyle={markdownStyle}
+            writingDirection={props.writingDirection}
+            onLinksChange={onLinksChange}
+            renderers={renderers}
+            resolveImageSource={resolveNativeImageSource}
+            onImagePress={
+              props.onImagePress || props.onLinkPress
+                ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
+                : undefined
+            }
+            linkRecognition={linkRecognition}
+            containerStyle={{ flexShrink: 1, minWidth: 0 }}
+            flavor="github"
+            selectable
+            contextMenuItems={
+              props.onCiteText
+                ? [
+                    {
+                      text: gt("Cite", { $context: "verb, quote selected text" }),
+                      icon: "quote.bubble",
+                      onPress: ({ text }) => props.onCiteText?.(text),
+                    },
+                  ]
+                : undefined
+            }
+            selectionClipboard={selectionClipboard}
+            selectionColor={props.textStyle.selectionColor}
+            selectionHandleColor={props.textStyle.selectionHandleColor}
+            md4cFlags={{
+              latexMath: mathRenderingEnabled,
+              hardSoftBreaks: props.preserveSoftBreaks ?? false,
+              admonitions: true,
+              preserveWindowsPaths: true,
+            }}
+            enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
+            onTaskListItemPress={props.onTaskListItemPress}
+            enableCodeBlockWrapToggle
+            spoilerOverlay="solid"
+            onLinkPress={
+              props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
+            }
+            onLinkLongPress={onLinkLongPress}
+            linkContextMenuItems={linkContextMenuItems}
+            linkPillContent={linkPillContent}
+            accessibilityLabels={accessibilityLabels}
+          />
+        </View>
+      </MarkdownBlockSlotLayoutContext>
     );
   };
 
