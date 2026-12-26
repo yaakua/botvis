@@ -43,6 +43,10 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2OlderSettledCount,
   OrchestrationV2OlderSettledCursor,
+  OrchestrationV2QueryThreadSessionsInput,
+  OrchestrationV2SessionTimeRange,
+  OrchestrationV2ThreadSessionCounts,
+  OrchestrationV2ThreadSessionsCursor,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
@@ -546,6 +550,17 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export type ThreadSessionsQuery = OrchestrationV2QueryThreadSessionsInput;
+
+export interface ThreadSessionsListing {
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly nextCursor: OrchestrationV2ThreadSessionsCursor | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number;
+  readonly hiddenOlderCount: number;
+  readonly counts: OrchestrationV2ThreadSessionCounts;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -656,6 +671,10 @@ export interface ProjectionStoreV2Shape {
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
   ) => Effect.Effect<OlderSettledThreadsListing, ProjectionStoreV2Error>;
+  /** Filtered, keyset-paginated active listed thread ids with accurate counts in scope. */
+  readonly queryThreadSessions: (
+    query: ThreadSessionsQuery,
+  ) => Effect.Effect<ThreadSessionsListing, ProjectionStoreV2Error>;
   /**
    * Callers that combine the shell with other reads run this inside their own
    * transaction and the returned decode after it commits, so the shared
@@ -9780,6 +9799,256 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       };
     }, Effect.mapError(shellSnapshotReadError));
 
+    const queryThreadSessions: ProjectionStoreV2Shape["queryThreadSessions"] = Effect.fn(
+      "ProjectionStore.queryThreadSessions",
+    )(function* (query) {
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const timeRange: OrchestrationV2SessionTimeRange = query.timeRange ?? "3d";
+      const statusFilter = query.status ?? "all";
+      const dayMs = 24 * 60 * 60 * 1000;
+      const windowDays =
+        timeRange === "1d" ? 1 : timeRange === "3d" ? 3 : timeRange === "7d" ? 7 : null;
+      const cutoffMs = windowDays === null ? null : nowMs - windowDays * dayMs;
+
+      if (query.projectIds !== undefined && query.projectIds.length === 0) {
+        return {
+          threadIds: [],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 0,
+          hiddenOlderCount: 0,
+          counts: { activeCount: 0, abnormalCount: 0, unreadCount: 0 },
+        } satisfies ThreadSessionsListing;
+      }
+
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly created_at: string;
+        readonly updated_at: string;
+        readonly settled_override: string | null;
+        readonly pinned_at: string | null;
+        readonly snoozed_until: string | null;
+        readonly last_visited_at: string | null;
+        readonly active_run_status: string | null;
+        readonly latest_run_status: string | null;
+        readonly latest_run_requested_at: string | null;
+        readonly latest_run_completed_at: string | null;
+        readonly has_pending_approval: number;
+        readonly has_pending_user_input: number;
+        readonly has_pending_guest_message: number;
+        readonly is_usage_limit: number;
+      }>`
+        SELECT
+          t.thread_id,
+          t.created_at,
+          t.updated_at,
+          ${indexedField("$.settledOverride")} AS settled_override,
+          ${indexedField("$.pinnedAt")} AS pinned_at,
+          ${indexedField("$.snoozedUntil")} AS snoozed_until,
+          json_extract(t.payload_json, '$.lastVisitedAt') AS last_visited_at,
+          (
+            SELECT r.status
+            FROM orchestration_v2_projection_runs r
+              INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+            WHERE r.thread_id = t.thread_id
+              AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+              AND NOT ${isSilentShellRun("r")}
+            ORDER BY r.ordinal DESC, r.run_id DESC
+            LIMIT 1
+          ) AS active_run_status,
+          presented.status AS latest_run_status,
+          presented.requested_at AS latest_run_requested_at,
+          presented.completed_at AS latest_run_completed_at,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests req
+            WHERE req.thread_id = t.thread_id
+              AND req.status = 'pending'
+              AND req.kind NOT IN ('user_input', 'auth_refresh', 'dynamic_tool_call')
+          ) AS has_pending_approval,
+          EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests req
+            WHERE req.thread_id = t.thread_id
+              AND req.status = 'pending'
+              AND req.kind = 'user_input'
+          ) AS has_pending_user_input,
+          CASE WHEN json_extract(t.payload_json, '$.guestShare') IS NOT NULL
+            THEN EXISTS (
+              SELECT 1 FROM json_each(t.payload_json, '$.guestShare.messages') m
+              WHERE json_extract(m.value, '$.status') = 'pending'
+            )
+            ELSE 0 END AS has_pending_guest_message,
+          CASE WHEN presented.status = 'failed'
+            THEN EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_turn_items item
+              WHERE item.thread_id = t.thread_id
+                AND item.run_id = presented.run_id
+                AND item.type = 'error'
+                AND item.status = 'failed'
+                AND json_extract(item.payload_json, '$.class') = 'usage_limit'
+            )
+            ELSE 0 END AS is_usage_limit
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN orchestration_v2_projection_runs presented
+          ON presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+          AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+          AND json_extract(t.payload_json, '$.sidebarHidden') IS NOT 1${
+            query.projectIds === undefined
+              ? sql``
+              : sql` AND t.project_id IN ${sql.in(query.projectIds)}`
+          }
+      `;
+
+      const parseMs = (iso: string | null | undefined): number | null => {
+        if (!iso) return null;
+        const parsed = Date.parse(iso);
+        return Number.isFinite(parsed) ? parsed : null;
+      };
+      const maxMs = (...values: ReadonlyArray<number | null>): number | null => {
+        let best: number | null = null;
+        for (const value of values) {
+          if (value !== null && (best === null || value > best)) best = value;
+        }
+        return best;
+      };
+
+      let activeCount = 0;
+      let abnormalCount = 0;
+      let unreadCount = 0;
+      let hiddenOlderCount = 0;
+
+      interface RankedSession {
+        readonly threadId: ThreadId;
+        readonly pinned: boolean;
+        readonly sortMs: number;
+        readonly sortAt: string;
+      }
+
+      const matching: RankedSession[] = [];
+
+      for (const row of rows) {
+        const isSettled = row.settled_override === "settled";
+        const isPinned = row.pinned_at !== null;
+        const isActive =
+          row.active_run_status === "preparing" ||
+          row.active_run_status === "queued" ||
+          row.active_run_status === "starting" ||
+          row.active_run_status === "running" ||
+          row.active_run_status === "waiting";
+        const lastVisitedMs = parseMs(row.last_visited_at);
+        const completedMs = parseMs(row.latest_run_completed_at);
+        const requestedMs = parseMs(row.latest_run_requested_at);
+        const updatedMs = parseMs(row.updated_at);
+        const createdMs = parseMs(row.created_at);
+        const snoozedUntilMs = parseMs(row.snoozed_until);
+        const wokeMs =
+          !isSettled &&
+          snoozedUntilMs !== null &&
+          snoozedUntilMs <= nowMs &&
+          (lastVisitedMs === null || lastVisitedMs < snoozedUntilMs)
+            ? snoozedUntilMs
+            : null;
+        const recencyMs = maxMs(completedMs, requestedMs, wokeMs) ?? updatedMs ?? createdMs ?? 0;
+
+        if (cutoffMs !== null && !isActive && !isPinned && recencyMs < cutoffMs) {
+          hiddenOlderCount += 1;
+          continue;
+        }
+
+        const hasUnseenFailure =
+          row.latest_run_status === "failed" &&
+          completedMs !== null &&
+          (lastVisitedMs === null || completedMs > lastVisitedMs);
+        const hasUnseenCompletion =
+          completedMs !== null &&
+          row.latest_run_status !== "interrupted" &&
+          row.latest_run_status !== "cancelled" &&
+          lastVisitedMs !== null &&
+          completedMs > lastVisitedMs;
+        const isAbnormal =
+          !isSettled &&
+          (row.has_pending_approval === 1 ||
+            row.has_pending_user_input === 1 ||
+            row.has_pending_guest_message === 1 ||
+            hasUnseenFailure ||
+            row.is_usage_limit === 1);
+        const isUnread = !isSettled && (hasUnseenCompletion || wokeMs !== null);
+
+        const category: "running" | "abnormal" | "unread" | "idle" = isAbnormal
+          ? "abnormal"
+          : isActive
+            ? "running"
+            : isUnread
+              ? "unread"
+              : "idle";
+
+        if (category === "running") activeCount += 1;
+        else if (category === "abnormal") abnormalCount += 1;
+        else if (category === "unread") unreadCount += 1;
+
+        if (statusFilter !== "all" && category !== statusFilter) {
+          continue;
+        }
+
+        const sortMs = maxMs(recencyMs, updatedMs, createdMs) ?? 0;
+        matching.push({
+          threadId: ThreadId.make(row.thread_id),
+          pinned: isPinned,
+          sortMs,
+          sortAt: DateTime.formatIso(DateTime.makeUnsafe(sortMs)),
+        });
+      }
+
+      matching.sort((left, right) => {
+        if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+        if (left.sortMs !== right.sortMs) return right.sortMs - left.sortMs;
+        return left.threadId < right.threadId ? -1 : left.threadId > right.threadId ? 1 : 0;
+      });
+
+      const totalCount = matching.length;
+      const cursor = query.cursor;
+      const afterCursor =
+        cursor === undefined
+          ? matching
+          : matching.filter((entry) => {
+              if (entry.pinned !== cursor.pinned) {
+                return cursor.pinned && !entry.pinned;
+              }
+              if (entry.sortAt !== cursor.sortAt) {
+                return entry.sortAt < cursor.sortAt;
+              }
+              return entry.threadId > cursor.threadId;
+            });
+
+      const page = afterCursor.slice(0, query.limit);
+      const hasMore = afterCursor.length > page.length;
+      const last = page.at(-1);
+      const nextCursor: OrchestrationV2ThreadSessionsCursor | null =
+        hasMore && last !== undefined
+          ? {
+              pinned: last.pinned,
+              sortAt: last.sortAt,
+              threadId: last.threadId,
+            }
+          : null;
+
+      return {
+        threadIds: page.map((entry) => entry.threadId),
+        nextCursor,
+        hasMore,
+        totalCount,
+        hiddenOlderCount,
+        counts: {
+          activeCount,
+          abnormalCount,
+          unreadCount,
+        },
+      } satisfies ThreadSessionsListing;
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
       sql
         .withTransaction(
@@ -9883,6 +10152,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       listActiveThreads: readOnReader(listActiveThreads),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
+      queryThreadSessions: readOnReader(queryThreadSessions),
       getThreadShell: readOnReader(getThreadShell),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

@@ -230,7 +230,7 @@ export function BotSchedulesTab({
         </Button>
         <Button size="xs" variant="outline" onClick={() => setShowCreate((prev) => !prev)}>
           <PlusIcon className="size-3.5" />
-          {t("New Bot Schedule", "新建 Bot 定时任务")}
+          {t("New AI App Schedule", "新建 AI 应用定时任务")}
         </Button>
       </div>
 
@@ -262,7 +262,10 @@ export function BotSchedulesTab({
               onChange={(e) => setProjectScopeMode(e.target.value as ScheduleProjectScopeMode)}
             >
               <option value="none">
-                {t("none (Bot only, no project fan-out)", "none（仅 Bot 执行，不拆分项目子任务）")}
+                {t(
+                  "none (AI App only, no project fan-out)",
+                  "none（仅当前 AI 应用执行，不拆分项目子任务）",
+                )}
               </option>
               <option value="explicit">
                 {t("explicit (Selected Projects)", "explicit（指定项目列表）")}
@@ -346,14 +349,14 @@ export function BotSchedulesTab({
           <div className="grid gap-2 @xl:col-span-2 @xl:grid-cols-2">
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2">
               <span className="font-medium text-foreground">
-                {t("Inherit Bot Memory", "动态继承 Bot 分层记忆")}
+                {t("Inherit AI App Memory", "动态继承 AI 应用分层记忆")}
               </span>
               <Switch size="sm" checked={inheritBotMemory} onCheckedChange={setInheritBotMemory} />
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-2">
               <span className="font-medium text-foreground">
-                {t("Inherit Bot Skills", "动态继承 Bot Skills")}
+                {t("Inherit AI App Skills", "动态继承 AI 应用 Skills")}
               </span>
               <Switch size="sm" checked={inheritBotSkills} onCheckedChange={setInheritBotSkills} />
             </div>
@@ -440,7 +443,7 @@ export function BotSchedulesTab({
       ) : showCreate && schedules.length === 0 ? null : schedules.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-border bg-background px-5 py-12 text-center leading-relaxed text-muted-foreground">
           <CalendarClockIcon className="size-10 rounded-xl bg-sky-500/10 p-2.5 text-sky-700 dark:text-sky-300" />
-          <p>{t("No schedules owned by this Bot yet.", "该 Bot 还没有配置专属定时任务。")}</p>
+          <p>{t("No schedules owned by this AI App yet.", "该 AI 应用还没有配置专属定时任务。")}</p>
         </div>
       ) : (
         <BotSettingsList items={schedules} className="space-y-2.5">

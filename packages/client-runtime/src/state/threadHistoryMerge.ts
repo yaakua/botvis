@@ -228,3 +228,63 @@ export function applyHistoryPageMeta(
 export function shouldShowLoadEarlierControl(history: ThreadHistoryMeta): boolean {
   return history.hasMoreHistory || history.error !== null;
 }
+
+export const AUTO_BACKFILL_MAX_LOADS = 2;
+const AUTO_BACKFILL_MIN_BLANK_PX = 80;
+
+/**
+ * Returns true when the loaded timeline rows already include at least one conversation
+ * message or turn boundary (rather than only trailing mid-turn work items).
+ */
+export function hasVisibleConversationAnchor(
+  rows: ReadonlyArray<{ readonly item: { readonly type: string } }>,
+): boolean {
+  return rows.some(
+    ({ item }) =>
+      item.type === "user_message" ||
+      item.type === "assistant_message" ||
+      item.type === "notification" ||
+      item.type === "proposed_plan",
+  );
+}
+
+/**
+ * Decides whether a mounted thread timeline should automatically fetch an earlier history page
+ * on initial entry: either when the initial bounded window cut off mid-turn (no visible message
+ * above active work) or when the rendered items leave noticeable empty space in the viewport.
+ */
+export function shouldAutoLoadEarlierHistory(input: {
+  readonly hasMoreHistory: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly canLoad: boolean;
+  readonly suppressed?: boolean;
+  readonly autoLoadCount: number;
+  readonly hasConversationAnchor: boolean;
+  readonly contentHeight: number | null;
+  readonly viewportHeight: number | null;
+  readonly maxAutoLoads?: number;
+}): boolean {
+  if (
+    !input.hasMoreHistory ||
+    input.loading ||
+    input.error !== null ||
+    !input.canLoad ||
+    input.suppressed === true
+  ) {
+    return false;
+  }
+  const maxAutoLoads = input.maxAutoLoads ?? AUTO_BACKFILL_MAX_LOADS;
+  if (input.autoLoadCount >= maxAutoLoads) {
+    return false;
+  }
+  if (!input.hasConversationAnchor) {
+    return true;
+  }
+  return (
+    input.contentHeight !== null &&
+    input.viewportHeight !== null &&
+    input.viewportHeight > 0 &&
+    input.viewportHeight - input.contentHeight > AUTO_BACKFILL_MIN_BLANK_PX
+  );
+}

@@ -50,7 +50,7 @@ it("/model clears only its trigger and opens the model picker", async () => {
   await act(async () => menu?.onSelect(model));
 
   expect(onOpenModelPicker).toHaveBeenCalledOnce();
-  expect(onChangeDraftMessage).toHaveBeenCalledWith("fix this ");
+  expect(onChangeDraftMessage).toHaveBeenCalledWith("fix this");
   act(() => root.unmount());
 });
 

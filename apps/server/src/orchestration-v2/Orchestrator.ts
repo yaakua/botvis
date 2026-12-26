@@ -191,6 +191,8 @@ import {
   type ProjectionRecords,
   type ProjectionCheckpointContext,
   type OlderSettledThreadsListing,
+  type ThreadSessionsListing,
+  type ThreadSessionsQuery,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
   type OlderSettledThreadsQuery,
@@ -540,6 +542,9 @@ export interface OrchestratorV2Shape {
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
   ) => Effect.Effect<OlderSettledThreadsListing, OrchestratorV2Error>;
+  readonly queryThreadSessions: (
+    query: ThreadSessionsQuery,
+  ) => Effect.Effect<ThreadSessionsListing, OrchestratorV2Error>;
   readonly readShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<
@@ -17446,6 +17451,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return projectionStore
         .listOlderSettledThreads(query)
         .pipe(Effect.mapError(shellProjectionError));
+    }),
+    queryThreadSessions: Effect.fn("OrchestratorV2.queryThreadSessions")(function (query) {
+      return projectionStore.queryThreadSessions(query).pipe(Effect.mapError(shellProjectionError));
     }),
     readShellSnapshot: Effect.fn("OrchestratorV2.readShellSnapshot")(function (options) {
       return projectionStore

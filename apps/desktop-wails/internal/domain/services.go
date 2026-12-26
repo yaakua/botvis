@@ -142,6 +142,7 @@ type CreateBotInput struct {
 	Capabilities        []string           `json:"capabilities,omitempty"`
 	AllowedRootGroupIDs []string           `json:"allowedRootGroupIds,omitempty"`
 	AllowedTags         []string           `json:"allowedTags,omitempty"`
+	UISurface           json.RawMessage    `json:"uiSurface,omitempty"`
 }
 
 type UpdateBotInput struct {
@@ -169,6 +170,7 @@ type UpdateBotInput struct {
 	Capabilities        []string           `json:"capabilities,omitempty"`
 	AllowedRootGroupIDs []string           `json:"allowedRootGroupIds,omitempty"`
 	AllowedTags         []string           `json:"allowedTags,omitempty"`
+	UISurface           json.RawMessage    `json:"uiSurface,omitempty"`
 }
 
 type BotManagedProjectsResult struct {

@@ -1,4 +1,5 @@
 import { useGT } from "gt-react-native";
+import type { ConsumptionSpeedTier } from "@t3tools/client-runtime/model-vendor";
 import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -6,8 +7,27 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 
+const RATE_BADGE_CONTAINER_BY_TIER: Readonly<Record<ConsumptionSpeedTier, string>> = {
+  free: "border-emerald-500/35 bg-adaptive-emerald-500-a12-a16",
+  low: "border-emerald-500/30 bg-adaptive-emerald-500-a12-a16",
+  normal: "border-border-subtle bg-subtle",
+  high: "border-warning-border bg-warning",
+  very_high: "border-danger-border bg-danger",
+  custom: "border-border-subtle bg-subtle/80",
+};
+
+const RATE_BADGE_TEXT_BY_TIER: Readonly<Record<ConsumptionSpeedTier, string>> = {
+  free: "text-adaptive-emerald-600-400",
+  low: "text-adaptive-emerald-600-400",
+  normal: "text-foreground-muted",
+  high: "text-warning-foreground",
+  very_high: "text-danger-foreground",
+  custom: "text-foreground-muted",
+};
+
 export type ModelRowProps = {
   readonly option: ModelOption;
+  readonly displayLabel?: string;
   readonly selected: boolean;
   readonly onPress: () => void;
   readonly isFavorite: boolean;
@@ -18,6 +38,8 @@ export type ModelRowProps = {
   readonly isFirst: boolean;
   readonly isLast: boolean;
   readonly leadingIcon?: ReactNode;
+  readonly rateBadge?: { readonly label: string; readonly tier: ConsumptionSpeedTier } | null;
+  readonly metaLine?: ReactNode;
   readonly compact?: boolean;
 };
 
@@ -50,6 +72,7 @@ export function ModelRowContent(
 ) {
   const gt = useGT();
   const compact = props.compact === true;
+  const labelText = props.displayLabel ?? props.option.label;
   return (
     <View
       style={
@@ -69,7 +92,7 @@ export function ModelRowContent(
       )}
     >
       <Pressable
-        accessibilityLabel={[props.option.label, props.option.subtitle].filter(Boolean).join(", ")}
+        accessibilityLabel={[labelText, props.option.subtitle].filter(Boolean).join(", ")}
         accessibilityRole="radio"
         accessibilityState={{
           checked: props.selected,
@@ -93,8 +116,15 @@ export function ModelRowContent(
               )}
               numberOfLines={props.labelNumberOfLines}
             >
-              {props.option.label}
+              {labelText}
             </Text>
+            {props.option.badge === "new" ? (
+              <View className="rounded border border-primary/35 bg-primary/15 px-1 py-px">
+                <Text className="text-3xs font-t3-bold uppercase text-primary">
+                  {gt("New", { $context: "badge on a newly added model" })}
+                </Text>
+              </View>
+            ) : null}
             {props.option.isDefault ? (
               <View className="rounded-md bg-subtle-strong px-1.5 py-0.5">
                 <Text className="text-3xs font-t3-bold text-foreground-muted">
@@ -120,7 +150,9 @@ export function ModelRowContent(
               </Text>
             ) : null}
           </View>
-          {props.option.subtitle ? (
+          {props.metaLine ? (
+            <View className="mt-0.5">{props.metaLine}</View>
+          ) : props.option.subtitle ? (
             <Text
               className={cn("text-foreground-muted", compact ? "text-2xs" : "text-xs")}
               numberOfLines={1}
@@ -129,6 +161,24 @@ export function ModelRowContent(
             </Text>
           ) : null}
         </View>
+        {props.rateBadge ? (
+          <View
+            className={cn(
+              "shrink-0 rounded border px-1.5 py-0.5",
+              RATE_BADGE_CONTAINER_BY_TIER[props.rateBadge.tier],
+            )}
+          >
+            <Text
+              className={cn(
+                "font-t3-medium tabular-nums",
+                RATE_BADGE_TEXT_BY_TIER[props.rateBadge.tier],
+              )}
+              style={{ fontSize: 10, lineHeight: 12 }}
+            >
+              {props.rateBadge.label}
+            </Text>
+          </View>
+        ) : null}
         {props.trailingSelection}
       </Pressable>
       {props.onToggleHidden ? (

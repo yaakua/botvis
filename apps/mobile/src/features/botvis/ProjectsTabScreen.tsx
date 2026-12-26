@@ -65,11 +65,13 @@ import {
   selectCoreProjectTags,
 } from "./projectIdentity";
 import {
+  applyLocalThreadVisits,
   buildProjectInlineSessionsSummary,
   resolveProjectSessionDotClassName,
   resolveProjectSessionTitlePresentation,
 } from "./projectSessions.logic";
 import {
+  useAllMobileThreadLastVisitedAt,
   useBotvisWorkspaceSnapshot,
   useEnsureBotvisProjects,
   usePrimaryBotvisEnvironment,
@@ -84,7 +86,6 @@ interface ProjectCardEntry extends ProjectSessionsSheetTarget {
   readonly inlineThreads: ReadonlyArray<EnvironmentThreadShell>;
   readonly abnormalCount: number;
   readonly unreadCount: number;
-  readonly hiddenPriorityCount: number;
   readonly hasMoreSessions: boolean;
   readonly latestThread: EnvironmentThreadShell | null;
   readonly latestUpdatedMs: number;
@@ -177,7 +178,6 @@ function buildProjectCardEntries(input: {
       abnormalCount: summary.abnormalCount,
       unreadCount: summary.unreadCount,
       priorityCount: summary.priorityCount,
-      hiddenPriorityCount: summary.hiddenPriorityCount,
       hasMoreSessions: summary.hasMoreSessions,
       tags,
       latestThread,
@@ -226,6 +226,8 @@ export function ProjectsTabScreen(
   const workspaceProjects = useProjects();
   const serverConfigs = useServerConfigs();
   const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
+  const effectiveThreads = applyLocalThreadVisits(allThreads, localVisitedAtByKey);
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
@@ -269,7 +271,7 @@ export function ProjectsTabScreen(
   const allEntries = buildProjectCardEntries({
     workspaceProjects,
     botvisProjects: snapshot.projects,
-    threads: allThreads,
+    threads: effectiveThreads,
     scratchRootsByEnv,
     primaryEnvId: primaryEnv.environmentId,
   });
@@ -938,13 +940,7 @@ export function ProjectsTabScreen(
           const pathTail = formatWorkspacePathTail(item.project.workspaceRoot);
           const subtitleParts = [pathTail, ...item.tags].filter((part) => part.length > 0);
           const compactSubtitle = subtitleParts.join(" · ");
-          const moreLabel =
-            item.hiddenPriorityCount > 0
-              ? t(
-                  `More (+${item.hiddenPriorityCount} active · ${item.threads.length})`,
-                  `查看全部（+${item.hiddenPriorityCount} 活跃 · 共 ${item.threads.length}）`,
-                )
-              : t(`View all`, `查看全部`);
+          const moreLabel = t("View all", "查看全部");
 
           return (
             <View className="mb-3 overflow-hidden rounded-[18px] border border-border-subtle bg-card">
@@ -1094,7 +1090,7 @@ export function ProjectsTabScreen(
                   </Text>
                   {item.threads.length > 0 ? (
                     <View className="flex-row items-center gap-1">
-                      <Text textRole="caption" className="font-t3-medium text-primary-text">
+                      <Text textRole="caption" className="font-t3-medium text-foreground-secondary">
                         {moreLabel}
                       </Text>
                       <SymbolView

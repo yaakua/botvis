@@ -48,11 +48,8 @@ export function workspaceTabOf(
   if (routeName === "DemoConversation") return "bots";
   if (routeName === "ScheduleDetail") return "schedules";
   if (routeName === "Thread") {
-    if (currentTab === "schedules") {
-      return "schedules";
-    }
-    if (currentTab === "threads") {
-      return "threads";
+    if (currentTab !== undefined) {
+      return currentTab;
     }
     const rawThreadId =
       params && typeof params === "object" && "threadId" in params
@@ -61,9 +58,6 @@ export function workspaceTabOf(
     const threadId = Array.isArray(rawThreadId) ? rawThreadId[0] : rawThreadId;
     if (typeof threadId === "string" && isBotConversationThreadId(threadId)) {
       return "bots";
-    }
-    if (currentTab === "projects") {
-      return "projects";
     }
   }
   return "threads";

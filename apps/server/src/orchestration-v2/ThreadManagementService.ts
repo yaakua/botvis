@@ -456,6 +456,7 @@ export interface ThreadManagementServiceShape {
   readonly listMemoryHistoryPage: Orchestrator.OrchestratorV2["Service"]["listMemoryHistoryPage"];
   readonly listActiveShellIndex: Orchestrator.OrchestratorV2["Service"]["listActiveShellIndex"];
   readonly listOlderSettledThreads: Orchestrator.OrchestratorV2["Service"]["listOlderSettledThreads"];
+  readonly queryThreadSessions: Orchestrator.OrchestratorV2["Service"]["queryThreadSessions"];
   readonly readShellSnapshot: (
     options?: Pick<ShellSnapshotOptions, "location" | "familyOf" | "worktreePath" | "threadIds">,
   ) => Effect.Effect<
@@ -1867,6 +1868,7 @@ const make = Effect.gen(function* () {
     listMemoryHistoryPage: orchestrator.listMemoryHistoryPage,
     listActiveShellIndex: orchestrator.listActiveShellIndex,
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
+    queryThreadSessions: orchestrator.queryThreadSessions,
     readShellSnapshot: orchestrator.readShellSnapshot,
     getThreadShell: orchestrator.getThreadShell,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(

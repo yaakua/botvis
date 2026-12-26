@@ -6,6 +6,7 @@ import {
   htmlRenderFrameHeight,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  isSameHtmlRenderDocumentUrl,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -74,8 +75,6 @@ function readOverflowMessage(data: string): Overflow | null {
   }
 }
 
-const withoutFragment = (url: string) => url.split("#", 1)[0];
-
 export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
@@ -139,8 +138,7 @@ export function HtmlRenderWebView(props: {
         nestedScrollEnabled={props.nested && overflow.y}
         overScrollMode={props.nested ? "never" : "always"}
         onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false ||
-          withoutFragment(request.url) === withoutFragment(props.uri)
+          request.isTopFrame === false || isSameHtmlRenderDocumentUrl(request.url, props.uri)
         }
         onOpenWindow={(event) => {
           const url = event.nativeEvent.targetUrl;

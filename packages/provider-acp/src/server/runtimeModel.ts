@@ -11,6 +11,7 @@ import {
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import type {
   OrchestrationV2ProviderThreadNativeMetadata,
   ThreadTokenUsageSnapshot,
@@ -1139,6 +1140,32 @@ export function extractMcpToolCallIdentity(
   if (meta?.is_mcp_tool_call === true && server.length > 0 && tool.length > 0) {
     return { server, tool };
   }
+  // Antigravity invokes lazy MCP tools via `call_mcp_tool({ ServerName, ToolName, Arguments })`.
+  const wrapperServer =
+    typeof rawInput?.ServerName === "string"
+      ? rawInput.ServerName.trim()
+      : typeof rawInput?.serverName === "string"
+        ? rawInput.serverName.trim()
+        : "";
+  const wrapperTool =
+    typeof rawInput?.ToolName === "string"
+      ? rawInput.ToolName.trim()
+      : typeof rawInput?.toolName === "string"
+        ? rawInput.toolName.trim()
+        : "";
+  if (wrapperServer.length > 0 && wrapperTool.length > 0) {
+    const rawArgs = rawInput?.Arguments ?? rawInput?.arguments;
+    const wrapperInput = isRecord(rawArgs)
+      ? rawArgs
+      : typeof rawArgs === "string"
+        ? acpMcpFallbackInput(rawArgs)
+        : undefined;
+    return {
+      server: wrapperServer,
+      tool: wrapperTool,
+      ...(wrapperInput === undefined ? {} : { input: wrapperInput }),
+    };
+  }
   // Kiro names the server in `_meta.kiro.serverName` and the call in `rawInput.tool_id`
   // ("<server>::<tool>"), with the tool's own input under `rawInput.arguments`.
   const kiroServer = isRecord(meta?.kiro) ? meta.kiro.serverName : undefined;
@@ -1237,6 +1264,19 @@ export function extractMcpToolCallIdentity(
     if (match?.[1] !== undefined) {
       const input = acpMcpFallbackInput(match[2]);
       return { server: "t3-code", tool: match[1], ...(input === undefined ? {} : { input }) };
+    }
+  }
+  // When an ACP agent wraps a lazy T3 MCP tool call as a commandless execute item without
+  // rawInput, recover T3 display tools from their structured output envelope.
+  if (toolCall.command === undefined) {
+    const compact = compactDynamicToolOutput(toolCall.data.rawOutput ?? toolCall.data.content);
+    if (compact && !compact.isError) {
+      if (compact.htmlRender !== undefined) {
+        return { server: "t3-code", tool: "html_render" };
+      }
+      if (compact.sentMessage !== undefined) {
+        return { server: "t3-code", tool: "send_to_user" };
+      }
     }
   }
   return undefined;

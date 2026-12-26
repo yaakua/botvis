@@ -261,6 +261,7 @@ func TestContextAssemblerPrecedenceAndThreeTierConflicts(t *testing.T) {
 		BotID:      "bot-evo",
 		Scope:      "bot",
 		Category:   "preference",
+		RecallMode: "always",
 		Content:    "Use bun globally across all sites.",
 		UserLocked: true,
 		CreatedBy:  "user",
@@ -347,6 +348,7 @@ func TestMemoryRecallIgnoresUnrelatedFactsAndRetainsRules(t *testing.T) {
 	_, svc, _ := setupV02GovernanceEnv(t)
 	for _, entry := range []domain.SaveMemoryInput{
 		{Category: "preference", Content: "Prefer concise replies"},
+		{Category: "preference", Content: "Always cite source paths", RecallMode: "always"},
 		{Category: "constraint", Content: "Do not edit release notes"},
 		{Category: "constraint", Content: "Never delete backups", UserLocked: true, RecallMode: "on_demand"},
 		{Category: "fact", Content: "Old reminder", UserLocked: true, RecallMode: "on_demand"},
@@ -365,6 +367,7 @@ func TestMemoryRecallIgnoresUnrelatedFactsAndRetainsRules(t *testing.T) {
 		{"where are the docs?", ""},
 		{"如何清理缓存？", "缓存目录设在临时盘"},
 		{"check STRIPE logs", "Use sandbox for Stripe integration"},
+		{"update release notes", "Do not edit release notes"},
 	} {
 		assembled, err := svc.AssembleBotContext(ctx, "bot-evo", domain.AssembleContextInput{
 			ConversationID: new("current"),
@@ -376,7 +379,7 @@ func TestMemoryRecallIgnoresUnrelatedFactsAndRetainsRules(t *testing.T) {
 		if len(assembled.BotMemories) == 0 || assembled.BotMemories[0].Content != "Never delete backups" {
 			t.Fatalf("locked constraint must come first: %+v", assembled.BotMemories)
 		}
-		want := map[string]bool{"Prefer concise replies": true, "Do not edit release notes": true, "Locked fact": true, "Never delete backups": true}
+		want := map[string]bool{"Always cite source paths": true, "Never delete backups": true}
 		if tc.match != "" {
 			want[tc.match] = true
 		}
@@ -396,8 +399,8 @@ func TestMemoryRecallIgnoresUnrelatedFactsAndRetainsRules(t *testing.T) {
 		}
 	}
 	limited, err := svc.AssembleBotContext(ctx, "bot-evo", domain.AssembleContextInput{UserMessage: "Billing"})
-	if err != nil || len(limited.BotMemories) != 8 {
-		t.Fatalf("expected four always and four relevant memories, got %d, err=%v", len(limited.BotMemories), err)
+	if err != nil || len(limited.BotMemories) != 6 {
+		t.Fatalf("expected two always and four relevant memories, got %d, err=%v", len(limited.BotMemories), err)
 	}
 	for _, m := range limited.BotMemories {
 		if strings.Contains(m.Content, "长") {

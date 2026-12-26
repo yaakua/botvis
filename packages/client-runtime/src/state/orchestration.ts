@@ -214,6 +214,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    queryThreadSessions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:query-thread-sessions",
+      tag: ORCHESTRATION_V2_WS_METHODS.queryThreadSessions,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;

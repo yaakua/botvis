@@ -20,6 +20,7 @@ const EMPTY_RECIPIENTS: ReadonlyArray<MobileComposerRecipient> = Object.freeze([
 export function useMobileBotvisComposerRecipients(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | string | null;
+  readonly currentBotId?: string | null | undefined;
   readonly currentProjectId?: string | null | undefined;
   readonly currentProjectWorkspaceRoot?: string | null | undefined;
   readonly includeRecipients?: boolean | undefined;
@@ -63,10 +64,17 @@ export function useMobileBotvisComposerRecipients(input: {
     const draftBotId = rawThreadId.startsWith("botvis:draft:")
       ? rawThreadId.slice("botvis:draft:".length).trim()
       : null;
-    const effectiveBotId = draftBotId || matchedConv?.botId || null;
+    const effectiveBotId = input.currentBotId || draftBotId || matchedConv?.botId || null;
     if (!effectiveBotId) return null;
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;
-  }, [includeRecipients, isBotMode, matchedConv?.botId, rawThreadId, snapshot.bots]);
+  }, [
+    includeRecipients,
+    input.currentBotId,
+    isBotMode,
+    matchedConv?.botId,
+    rawThreadId,
+    snapshot.bots,
+  ]);
 
   const { projects: managedProjects } = useBotManagedProjects(
     includeRecipients && isBotMode ? input.environmentId : null,

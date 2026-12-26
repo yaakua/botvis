@@ -5,12 +5,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildBotConversationsSummary,
   classifyBotConversation,
+  mergeBotvisConversations,
+  resolveActiveBotForThread,
   resolveBotConversationMetaTag,
   resolveBotConversationPreview,
   resolveBotConversationStatusTone,
   resolveBotConversationTitlePresentation,
 } from "./botConversations.logic";
-import type { Conversation } from "./types";
+import type { BotProfile, BotRosterItem, Conversation } from "./types";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const NOW = "2026-12-09T12:00:00.000Z";
@@ -237,5 +239,123 @@ describe("botConversations.logic", () => {
       "conv-main",
     ]);
     expect(summaryWhileViewingSilent.unreadCount).toBe(0);
+  });
+
+  it("resolves activeBot without falling back to bots[0] when conversation is outside snapshot", () => {
+    const firstBot: BotRosterItem = {
+      id: "bot-idea-vault",
+      name: "创意收藏夹",
+      enabled: true,
+      unread: 0,
+      needsAction: 0,
+      approvals: 0,
+      running: 0,
+      waiting: 0,
+      lastRunStatus: null,
+    };
+    const targetBot: BotRosterItem = {
+      id: "bot-ops",
+      name: "增长运营",
+      enabled: true,
+      unread: 1,
+      needsAction: 2,
+      approvals: 0,
+      running: 0,
+      waiting: 0,
+      lastRunStatus: "completed",
+    };
+    const contextOnlyBot: BotProfile = {
+      id: "bot-newly-created",
+      name: "新创建助手",
+      enabled: true,
+    };
+
+    // Never falls back to bots[0] ("创意收藏夹") when the conversation isn't in snapshot yet.
+    expect(
+      resolveActiveBotForThread({
+        isBotThread: true,
+        bots: [firstBot, targetBot],
+        activeBotConversation: null,
+        contextBot: null,
+      }),
+    ).toBeNull();
+
+    // Non-Bot threads always resolve to null even if bots exist.
+    expect(
+      resolveActiveBotForThread({
+        isBotThread: false,
+        bots: [firstBot, targetBot],
+        activeBotConversation: makeConversation("conv-1", { botId: targetBot.id }),
+        contextBot: targetBot,
+      }),
+    ).toBeNull();
+
+    // Resolves from matched conversation when present.
+    expect(
+      resolveActiveBotForThread({
+        isBotThread: true,
+        bots: [firstBot, targetBot],
+        activeBotConversation: makeConversation("conv-1", { botId: targetBot.id }),
+        contextBot: null,
+      }),
+    ).toBe(targetBot);
+
+    // Resolves full roster item via authoritative thread-context bot when conversation is missing from snapshot.
+    expect(
+      resolveActiveBotForThread({
+        isBotThread: true,
+        bots: [firstBot, targetBot],
+        activeBotConversation: null,
+        contextBot: { id: targetBot.id, name: targetBot.name, enabled: true },
+      }),
+    ).toBe(targetBot);
+
+    // Synthesizes a roster item from contextBot when the roster hasn't refreshed the new bot yet.
+    expect(
+      resolveActiveBotForThread({
+        isBotThread: true,
+        bots: [firstBot, targetBot],
+        activeBotConversation: null,
+        contextBot: contextOnlyBot,
+      }),
+    ).toMatchObject({
+      id: "bot-newly-created",
+      name: "新创建助手",
+      enabled: true,
+      needsAction: 0,
+      approvals: 0,
+    });
+  });
+
+  it("merges opened/known conversations with snapshot updates while preferring fresh server data", () => {
+    const olderOpened = makeConversation("conv-old", {
+      botId: "bot-ops",
+      title: "Older Bot Thread",
+      updatedAt: "2026-12-01T08:00:00.000Z",
+    });
+    const staleInKnown = makeConversation("conv-recent", {
+      botId: "bot-idea-vault",
+      title: "Stale Title",
+      updatedAt: "2026-12-09T10:00:00.000Z",
+    });
+    const freshInSnapshot = makeConversation("conv-recent", {
+      botId: "bot-idea-vault",
+      title: "Fresh Server Title",
+      updatedAt: "2026-12-09T11:30:00.000Z",
+    });
+    const newestInSnapshot = makeConversation("conv-newest", {
+      botId: "bot-default",
+      title: "Newest",
+      updatedAt: "2026-12-09T11:45:00.000Z",
+    });
+
+    const merged = mergeBotvisConversations(
+      [freshInSnapshot, newestInSnapshot],
+      [olderOpened, staleInKnown],
+    );
+
+    expect(merged.map((c) => c.id)).toEqual(["conv-newest", "conv-recent", "conv-old"]);
+    expect(merged.find((c) => c.id === "conv-recent")?.title).toBe("Fresh Server Title");
+    expect(merged.find((c) => c.id === "conv-old")?.botId).toBe("bot-ops");
   });
 });

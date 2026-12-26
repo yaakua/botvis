@@ -74,7 +74,7 @@ export function DemoFirstUseHero(props: {
   const highlights: ReadonlyArray<PreviewHighlight> = [
     {
       icon: "robot",
-      title: t("4 Sample Bots & Approvals", "4 个示例 Bot 与本地审批"),
+      title: t("4 Sample AI Apps & Approvals", "4 个示例 AI 应用与本地审批"),
       subtitle: t(
         "Inspect diffs, run quick prompts, and test approvals",
         "查看文件差异、快捷提问并体验审批确认",

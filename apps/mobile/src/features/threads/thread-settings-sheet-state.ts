@@ -1,11 +1,27 @@
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
+import {
+  formatModelPickerSourceLabel,
+  formatProviderAccountShortLabel,
+  modelPickerGroupKeyForProvider,
+  modelPickerGroupOrderWeight,
+  resolveProviderInstanceRelayMeta,
+  type ModelPickerRelayKind,
+} from "@t3tools/client-runtime/model-picker-relay";
+import {
+  inferModelVendor,
+  resolveConsumptionSpeed,
+  resolveRelayExecutionDriver,
+  type ModelVendorKey,
+} from "@t3tools/client-runtime/model-vendor";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   PROVIDER_DISPLAY_NAMES,
   ProviderInstanceId,
   defaultInstanceIdForDriver,
+  getTokenGateway,
   isProviderDriverKind,
+  type GetTokenGateway,
   type ModelSelection,
   type ProviderOptionDescriptor,
   type ServerConfig,
@@ -21,6 +37,8 @@ import {
 } from "../usage/accountQuotaSummary";
 
 export const FAVORITES_AGENT_KEY = "@favorites";
+
+export type ModelFamilyFilterKey = "all" | ModelVendorKey;
 
 export type AgentAccountEntry = {
   readonly group: ProviderGroup;
@@ -41,6 +59,8 @@ export type AgentGroup = {
   readonly driver: string;
   readonly label: string;
   readonly iconUrl: string | undefined;
+  readonly relayKind?: ModelPickerRelayKind | undefined;
+  readonly isCustomEndpointGroup?: boolean | undefined;
   readonly accounts: ReadonlyArray<AgentAccountEntry>;
 };
 
@@ -67,53 +87,17 @@ function resolveAcpRegistryAgentId(
 export function agentGroupKeyForProvider(input: {
   readonly driver: string;
   readonly providerKey: string;
+  readonly relayProvider?: string | undefined;
+  readonly isCustomEndpoint?: boolean | undefined;
   readonly acpRegistryAgentId?: string | undefined;
 }): string {
-  if (input.driver === "acpRegistry") {
-    return input.acpRegistryAgentId
-      ? `acp:${input.acpRegistryAgentId}`
-      : `instance:${input.providerKey}`;
-  }
-  if (input.driver === "openaiCompatible") {
-    return `instance:${input.providerKey}`;
-  }
-  return `driver:${input.driver}`;
-}
-
-function formatAccountShortLabel(input: {
-  readonly displayName: string;
-  readonly email?: string | undefined;
-  readonly groupLabel: string;
-  readonly providerKey: string;
-}): string {
-  const rawName = input.displayName.trim();
-  const email = input.email?.trim();
-  const normalizedGroup = input.groupLabel.trim();
-
-  if (rawName.toLowerCase() === normalizedGroup.toLowerCase()) {
-    return email || rawName;
-  }
-
-  if (
-    email &&
-    normalizedGroup.length > 0 &&
-    new RegExp(`^${escapeRegExp(normalizedGroup)}\\s*\\(\\.[^)]+\\)$`, "i").test(rawName)
-  ) {
-    return email;
-  }
-
-  if (normalizedGroup.length > 0) {
-    const prefixPattern = new RegExp(
-      `^${escapeRegExp(normalizedGroup)}\\s*[-·:\\u2013\\u2014]\\s*`,
-      "i",
-    );
-    const stripped = rawName.replace(prefixPattern, "").trim();
-    if (stripped.length > 0) {
-      return stripped;
-    }
-  }
-
-  return rawName || email || input.providerKey;
+  return modelPickerGroupKeyForProvider({
+    driverKind: input.driver,
+    instanceId: input.providerKey,
+    relayProvider: input.relayProvider,
+    isCustomEndpoint: input.isCustomEndpoint,
+    acpRegistryAgentId: input.acpRegistryAgentId,
+  });
 }
 
 function formatAccountSecondaryLabel(input: {
@@ -156,6 +140,8 @@ export function groupProviderGroupsByAgent(
     {
       driver: string;
       iconUrl: string | undefined;
+      relayKind: ModelPickerRelayKind | undefined;
+      isCustomEndpoint: boolean;
       groups: ProviderGroup[];
     }
   >();
@@ -165,19 +151,40 @@ export function groupProviderGroupsByAgent(
       (provider) => provider.instanceId === group.providerKey,
     );
     const driver = group.models[0]?.providerDriver ?? snapshot?.driver ?? group.providerKey;
+    const resolvedRelay = resolveProviderInstanceRelayMeta(
+      {
+        instanceId: ProviderInstanceId.make(group.providerKey),
+        driver: driver as ServerProvider["driver"],
+        ...(snapshot?.auth ? { auth: snapshot.auth } : {}),
+      },
+      config?.settings,
+    );
+    const relayProvider =
+      group.relayProvider ?? group.models[0]?.relayProvider ?? resolvedRelay.relayProvider;
+    const isCustomEndpoint =
+      relayProvider !== undefined ||
+      group.isCustomEndpoint === true ||
+      group.models[0]?.isCustomEndpoint === true ||
+      resolvedRelay.isCustomEndpoint;
     const key = agentGroupKeyForProvider({
       driver,
       providerKey: group.providerKey,
+      relayProvider,
+      isCustomEndpoint,
       acpRegistryAgentId: resolveAcpRegistryAgentId(config, group.providerKey),
     });
     const existing = buckets.get(key);
     if (existing) {
       existing.groups.push(group);
       existing.iconUrl ??= group.models[0]?.providerIconUrl ?? snapshot?.iconUrl;
+      existing.relayKind ??= relayProvider;
+      existing.isCustomEndpoint ||= isCustomEndpoint;
     } else {
       buckets.set(key, {
         driver,
         iconUrl: group.models[0]?.providerIconUrl ?? snapshot?.iconUrl,
+        relayKind: relayProvider,
+        isCustomEndpoint,
         groups: [group],
       });
     }
@@ -185,14 +192,28 @@ export function groupProviderGroupsByAgent(
 
   const result: AgentGroup[] = [];
   for (const [key, bucket] of buckets) {
+    const firstGroup = bucket.groups[0]!;
+    const relayKind =
+      key === "relay:botvis" ? "botvis" : key === "relay:gettoken" ? "gettoken" : bucket.relayKind;
+    const isCustomEndpointGroup =
+      relayKind === undefined &&
+      (bucket.driver === "openaiCompatible" || bucket.isCustomEndpoint === true);
     const driverLabel =
+      relayKind === undefined &&
+      !isCustomEndpointGroup &&
       bucket.driver !== "acpRegistry" &&
       bucket.driver !== "openaiCompatible" &&
       isProviderDriverKind(bucket.driver)
         ? PROVIDER_DISPLAY_NAMES[bucket.driver]
         : undefined;
-    const firstGroup = bucket.groups[0]!;
-    const label = bucket.groups.length > 1 && driverLabel ? driverLabel : firstGroup.providerLabel;
+    const label =
+      relayKind === "botvis"
+        ? "Botvis"
+        : relayKind === "gettoken"
+          ? "GetToken"
+          : bucket.groups.length > 1 && driverLabel
+            ? driverLabel
+            : firstGroup.providerLabel;
 
     const activeSelectionInBucket =
       activeModelSelection !== null &&
@@ -212,11 +233,11 @@ export function groupProviderGroupsByAgent(
         (provider) => provider.instanceId === group.providerKey,
       );
       const quota = summarizeMobileAccountQuota(snapshot, now, quotaModel);
-      const shortLabel = formatAccountShortLabel({
+      const shortLabel = formatProviderAccountShortLabel({
         displayName: group.providerLabel,
         email: snapshot?.auth.email,
         groupLabel: label,
-        providerKey: group.providerKey,
+        instanceId: group.providerKey,
       });
       const secondaryLabel = formatAccountSecondaryLabel({
         primaryLabel: shortLabel,
@@ -247,11 +268,15 @@ export function groupProviderGroupsByAgent(
       driver: bucket.driver,
       label,
       iconUrl: bucket.iconUrl,
+      ...(relayKind ? { relayKind } : {}),
+      ...(isCustomEndpointGroup ? { isCustomEndpointGroup: true } : {}),
       accounts,
     });
   }
 
-  return result;
+  return [...result].sort(
+    (left, right) => modelPickerGroupOrderWeight(left) - modelPickerGroupOrderWeight(right),
+  );
 }
 
 export function resolveActiveAgentKey(input: {
@@ -314,6 +339,8 @@ export function resolveActiveAccountForAgent(input: {
 export function agentSupportsAutoSwitch(agent: AgentGroup | null): boolean {
   return (
     agent !== null &&
+    agent.relayKind === undefined &&
+    agent.isCustomEndpointGroup !== true &&
     agent.accounts.length > 1 &&
     isProviderDriverKind(agent.driver) &&
     isAutoSwitchableDriver(agent.driver)
@@ -388,6 +415,233 @@ export function filterAgentAccounts(
   );
 }
 
+export function getTokenBaseModelForOption(option: ModelOption): string {
+  const slug = option.selection.model;
+  if (option.channelBaseModel) return option.channelBaseModel;
+  if (option.channelRouteKey && !slug.startsWith(`${option.channelRouteKey}/`)) {
+    return slug;
+  }
+  const slashIndex = slug.indexOf("/");
+  return slashIndex >= 0 ? slug.slice(slashIndex + 1) : slug;
+}
+
+export function getTokenRouteLabelForOption(option: ModelOption): string | undefined {
+  const slug = option.selection.model;
+  return (
+    option.channelLabel ??
+    option.channelRouteKey ??
+    (slug.includes("/") ? slug.slice(0, slug.indexOf("/")) : undefined)
+  );
+}
+
+export function formatRelayModelDisplayLabel(
+  option: ModelOption,
+  routeLabel?: string | undefined,
+): string {
+  const effectiveRoute = routeLabel?.trim() || undefined;
+  const suffix = effectiveRoute ? ` · ${effectiveRoute}` : "";
+  if (suffix && option.label.endsWith(suffix)) {
+    return option.label.slice(0, -suffix.length);
+  }
+  const slug = option.selection.model;
+  if (effectiveRoute && option.label === slug && slug.includes("/")) {
+    return slug.slice(slug.indexOf("/") + 1);
+  }
+  return option.label;
+}
+
+/**
+ * Merges multi-driver relay backends (Botvis / GetToken) into one unified deduplicated model list,
+ * matching PC's `ModelPickerContent`: Claude models route to Claude Code; all other models default
+ * to Codex. For GetToken, also groups multi-channel routes by base model.
+ */
+export function buildRelayCatalogModels(input: {
+  readonly agent: AgentGroup;
+  readonly activeModelSelection: ModelSelection | null;
+}): {
+  readonly models: ReadonlyArray<ModelOption>;
+  readonly channelsByBaseModel: ReadonlyMap<string, ReadonlyArray<ModelOption>>;
+} {
+  const rawModels = input.agent.accounts.flatMap((account) => account.group.models);
+  const bySlug = new Map<string, ModelOption>();
+
+  for (const candidate of rawModels) {
+    const key = candidate.selection.model.toLowerCase();
+    const existing = bySlug.get(key);
+    if (!existing) {
+      bySlug.set(key, candidate);
+      continue;
+    }
+    const preferredDriver = resolveRelayExecutionDriver(
+      candidate.selection.model,
+      candidate.vendor,
+    );
+    const candidateMatchesPreferred = candidate.providerDriver === preferredDriver;
+    const existingMatchesPreferred = existing.providerDriver === preferredDriver;
+    const candidateHasRate = resolveConsumptionSpeed(candidate) !== null;
+    const existingHasRate = resolveConsumptionSpeed(existing) !== null;
+    const candidateIsActive =
+      input.activeModelSelection?.instanceId === candidate.selection.instanceId;
+    const existingIsActive =
+      input.activeModelSelection?.instanceId === existing.selection.instanceId;
+
+    const preferCandidate =
+      (candidateMatchesPreferred && !existingMatchesPreferred) ||
+      (candidateMatchesPreferred === existingMatchesPreferred &&
+        ((candidateHasRate && !existingHasRate) ||
+          (candidateHasRate === existingHasRate && candidateIsActive && !existingIsActive)));
+    const winner = preferCandidate ? candidate : existing;
+    const donor = preferCandidate ? existing : candidate;
+
+    bySlug.set(key, {
+      ...winner,
+      ...(winner.vendor ? {} : donor.vendor ? { vendor: donor.vendor } : {}),
+      ...(winner.rateMultiplier !== undefined
+        ? {}
+        : donor.rateMultiplier !== undefined
+          ? { rateMultiplier: donor.rateMultiplier }
+          : {}),
+      ...(winner.rateDescription
+        ? {}
+        : donor.rateDescription
+          ? { rateDescription: donor.rateDescription }
+          : {}),
+      ...(winner.channelLabel
+        ? {}
+        : donor.channelLabel
+          ? { channelLabel: donor.channelLabel }
+          : {}),
+      ...(winner.channelRouteKey
+        ? {}
+        : donor.channelRouteKey
+          ? { channelRouteKey: donor.channelRouteKey }
+          : {}),
+      ...(winner.channelBaseModel
+        ? {}
+        : donor.channelBaseModel
+          ? { channelBaseModel: donor.channelBaseModel }
+          : {}),
+    });
+  }
+
+  let deduped = [...bySlug.values()];
+  const channelsByBaseModel = new Map<string, ModelOption[]>();
+
+  if (input.agent.relayKind === "gettoken") {
+    for (const item of deduped) {
+      const base = getTokenBaseModelForOption(item);
+      const routes = channelsByBaseModel.get(base);
+      if (routes) {
+        routes.push(item);
+      } else {
+        channelsByBaseModel.set(base, [item]);
+      }
+    }
+    deduped = Array.from(channelsByBaseModel, ([base, routes]) => {
+      const preferredDriver = resolveRelayExecutionDriver(base);
+      return (
+        routes.find(
+          (item) =>
+            input.activeModelSelection !== null &&
+            item.selection.instanceId === input.activeModelSelection.instanceId &&
+            item.selection.model === input.activeModelSelection.model,
+        ) ??
+        routes.find(
+          (item) => item.providerDriver === preferredDriver && item.selection.model === base,
+        ) ??
+        routes.find((item) => item.providerDriver === preferredDriver) ??
+        routes.find((item) => item.selection.model === base) ??
+        routes[0]!
+      );
+    });
+  }
+
+  return { models: deduped, channelsByBaseModel };
+}
+
+export function buildModelFamilyCounts(
+  models: ReadonlyArray<ModelOption>,
+): ReadonlyMap<ModelVendorKey, number> {
+  const counts = new Map<ModelVendorKey, number>();
+  for (const model of models) {
+    const vendor = inferModelVendor(model.selection.model, model.vendor);
+    counts.set(vendor, (counts.get(vendor) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function filterModelsByFamily(
+  models: ReadonlyArray<ModelOption>,
+  family: ModelFamilyFilterKey,
+): ReadonlyArray<ModelOption> {
+  if (family === "all") return models;
+  const filtered = models.filter(
+    (model) => inferModelVendor(model.selection.model, model.vendor) === family,
+  );
+  return filtered.length > 0 ? filtered : models;
+}
+
+export function formatMobileModelSourceLabel(input: {
+  readonly option: ModelOption;
+  readonly agentGroups: ReadonlyArray<AgentGroup>;
+  readonly config?: ServerConfig | null;
+}): string {
+  const snapshot = input.config?.providers.find(
+    (provider) => provider.instanceId === input.option.providerKey,
+  );
+  const matchingGroup = input.agentGroups.find((group) =>
+    group.accounts.some((account) => account.providerKey === input.option.providerKey),
+  );
+  return formatModelPickerSourceLabel({
+    driverKind: input.option.providerDriver,
+    displayName: input.option.providerLabel,
+    instanceId: input.option.providerKey,
+    email: snapshot?.auth.email,
+    relayProvider: input.option.relayProvider ?? matchingGroup?.relayKind,
+    isCustomEndpoint:
+      input.option.isCustomEndpoint ?? matchingGroup?.isCustomEndpointGroup ?? false,
+    hasMultipleAccountsInGroup: (matchingGroup?.accounts.length ?? 1) > 1,
+    channelLabel: input.option.channelLabel,
+    channelRouteKey: input.option.channelRouteKey,
+    subProvider: input.option.subtitle || undefined,
+    slug: input.option.selection.model,
+  });
+}
+
+export function resolveMobileGetTokenGatewayAccount(input: {
+  readonly agent: AgentGroup | null;
+  readonly config: ServerConfig | null | undefined;
+  readonly activeInstanceId?: ProviderInstanceId | null;
+}): {
+  readonly account: ProviderInstanceId | undefined;
+  readonly gateway: GetTokenGateway | undefined;
+  readonly mixed: boolean;
+} {
+  if (!input.agent || input.agent.relayKind !== "gettoken") {
+    return { account: undefined, gateway: undefined, mixed: false };
+  }
+  const gateways = new Map<ProviderInstanceId, GetTokenGateway>();
+  for (const account of input.agent.accounts) {
+    if (account.driver !== "codex" && account.driver !== "claudeAgent") continue;
+    const instanceId = ProviderInstanceId.make(account.providerKey);
+    const configured = input.config?.settings?.providerInstances[instanceId]?.config;
+    const snapshot = input.config?.providers.find((provider) => provider.instanceId === instanceId);
+    const url =
+      configured && typeof configured === "object" && "apiBaseUrl" in configured
+        ? configured.apiBaseUrl
+        : snapshot?.auth.endpoint;
+    const route = getTokenGateway(url);
+    if (route) gateways.set(instanceId, route);
+  }
+  const account =
+    input.activeInstanceId && gateways.has(input.activeInstanceId)
+      ? input.activeInstanceId
+      : gateways.keys().next().value;
+  const gateway = account ? gateways.get(account) : undefined;
+  const mixed = new Set(gateways.values()).size > 1;
+  return { account, gateway, mixed };
+}
+
 export type FooterOptionDescriptors = {
   readonly reasoningSelect: Extract<ProviderOptionDescriptor, { type: "select" }> | null;
   readonly booleanToggles: ReadonlyArray<Extract<ProviderOptionDescriptor, { type: "boolean" }>>;
@@ -460,6 +714,8 @@ export function modelMatchesCatalogQuery(input: {
     input.model.subtitle,
     input.model.selection.model,
     input.providerLabel,
+    input.model.relayProvider ?? "",
+    input.model.channelLabel ?? "",
   ].some((value) => value.toLocaleLowerCase().includes(query));
 }
 
@@ -546,11 +802,11 @@ export function resolveMobileComposerAccountDisplay(input: {
   const accountLabel =
     isAutoNumberedName && email
       ? email
-      : formatAccountShortLabel({
+      : formatProviderAccountShortLabel({
           displayName: resolvedName,
           email,
           groupLabel,
-          providerKey: String(provider.instanceId),
+          instanceId: String(provider.instanceId),
         });
 
   return {

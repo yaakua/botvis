@@ -725,6 +725,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       sourceRef: "manual",
       contentRef: "inline:bm_bun",
       content: "Use bun across all repositories now",
+      recallMode: "always",
       userLocked: true,
       createdBy: "user",
     });

@@ -29,7 +29,7 @@ function memoryScopeLabel(
     case "global":
       return t("Global", "全局");
     case "bot":
-      return t("Bot", "Bot");
+      return t("AI App", "AI 应用");
     case "skill":
       return t("Skill", "技能");
     default:

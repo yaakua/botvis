@@ -3221,7 +3221,7 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
         type: "string",
         enum: ["preference", "constraint", "fact", "lesson"],
         description:
-          "Memory category: short 'preference' or 'constraint' rules (<=240 chars) inline automatically; longer checklists/procedures/product-specific rules (>240 chars) and 'fact'/'lesson' entries load progressively via the summary/topic index and botvis_read_memory.",
+          "Memory category for classification and ranking. By default ('auto'), all categories inject only their concise summary into the progressive memory index and load full content on demand via botvis_read_memory.",
       },
       summary: {
         type: "string",
@@ -3233,7 +3233,7 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
         type: "string",
         enum: ["auto", "always", "on_demand"],
         description:
-          "Optional recall mode (defaults to 'auto'). Use 'on_demand' for long checklists, tool manuals, or product-specific rules; reserve 'always' for short standing guardrails (<=240 chars).",
+          "Optional recall mode (defaults to 'auto', which resolves to summary-only 'on_demand' progressive recall). Reserve 'always' strictly for rare, short standing guardrails (<=240 chars) that must inline full text on every turn.",
       },
       projectId: {
         type: "string",
@@ -5752,15 +5752,21 @@ const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
       description: "Optional search tags.",
     },
     demoVideo: STORE_DEMO_VIDEO_SCHEMA,
+    supportedLocales: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Target app languages for store visibility, e.g. ['zh'] for China-only, ['en'] for English-only, or ['zh', 'en'] for bilingual/multi-language. Defaults to the keys provided in i18n.",
+    },
     i18n: {
       type: "object",
       properties: {
         zh: STORE_LOCALIZED_COPY_SCHEMA,
         en: STORE_LOCALIZED_COPY_SCHEMA,
       },
-      required: ["zh", "en"],
-      additionalProperties: false,
-      description: "Required bilingual Chinese (zh) and English (en) store listing copy.",
+      additionalProperties: STORE_LOCALIZED_COPY_SCHEMA,
+      description:
+        "Localized store listing copy for each target language (single-language e.g. { zh } or { en }, or multi-language e.g. { zh, en }).",
     },
     extraOutboundDomains: {
       type: "array",
@@ -9021,13 +9027,24 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             : [];
           const version = typeof raw.version === "string" ? raw.version.trim() : "";
           const i18n = raw.i18n as BotStoreI18n | undefined;
-          if (botIds.length === 0 || !version || !i18n?.zh || !i18n?.en) {
+          const supportedLocales = Array.isArray(raw.supportedLocales)
+            ? raw.supportedLocales.filter(
+                (x): x is string => typeof x === "string" && x.trim().length > 0,
+              )
+            : undefined;
+          const hasAnyLocaleCopy = Boolean(
+            i18n &&
+            Object.values(i18n).some(
+              (entry) => entry && typeof entry.name === "string" && entry.name.trim().length > 0,
+            ),
+          );
+          if (botIds.length === 0 || !version || !i18n || !hasAnyLocaleCopy) {
             return new McpSchema.CallToolResult({
               isError: true,
               content: [
                 {
                   type: "text",
-                  text: "Fields 'botIds' (non-empty), 'version', and bilingual 'i18n' ({ zh, en }) are required.",
+                  text: "Fields 'botIds' (non-empty), 'version', and at least one locale entry in 'i18n' (e.g. { zh }, { en }, or { zh, en }) are required.",
                 },
               ],
             });
@@ -9042,6 +9059,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               category: typeof raw.category === "string" ? raw.category : undefined,
               avatar: typeof raw.avatar === "string" ? raw.avatar : undefined,
               changelog: typeof raw.changelog === "string" ? raw.changelog : undefined,
+              supportedLocales,
               highlights: Array.isArray(raw.highlights)
                 ? raw.highlights.filter((x): x is string => typeof x === "string")
                 : undefined,

@@ -1504,6 +1504,74 @@ describe("extractMcpToolCallIdentity", () => {
     });
   });
 
+  it("recovers T3 identity from Antigravity call_mcp_tool lazy wrapper inputs", () => {
+    const objectArgsCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "agy-mcp-1",
+      kind: "execute",
+      title: "Run call_mcp_tool",
+      status: "in_progress",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "html_render",
+        Arguments: { title: "Prototype", height: 730, path: "/tmp/proto.html" },
+      },
+    });
+    expect(extractMcpToolCallIdentity(objectArgsCall)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: { title: "Prototype", height: 730, path: "/tmp/proto.html" },
+    });
+
+    const stringArgsCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "agy-mcp-2",
+      kind: "execute",
+      title: "call_mcp_tool",
+      status: "in_progress",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "html_preview",
+        Arguments: JSON.stringify({ path: "/tmp/proto.html", width: 375 }),
+      },
+    });
+    expect(extractMcpToolCallIdentity(stringArgsCall)).toEqual({
+      server: "t3-code",
+      tool: "html_preview",
+      input: { path: "/tmp/proto.html", width: 375 },
+    });
+  });
+
+  it("recovers html_render identity from commandless execute output when rawInput is omitted", () => {
+    const htmlResult = JSON.stringify({
+      htmlRender: { attachmentId: "att-1-html", title: "Prototype", height: 730 },
+      message: "Shown to the reader above your reply.",
+    });
+    const commandlessCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "agy-mcp-3",
+      kind: "execute",
+      title: "Ran command",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: htmlResult } }],
+    });
+    expect(extractMcpToolCallIdentity(commandlessCall)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+    });
+
+    const realShellCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "shell-1",
+      kind: "execute",
+      title: "Run `echo html`",
+      status: "completed",
+      rawInput: { command: "echo html" },
+      content: [{ type: "content", content: { type: "text", text: htmlResult } }],
+    });
+    expect(extractMcpToolCallIdentity(realShellCall)).toBeUndefined();
+  });
+
   it("recovers T3 identity from Kiro's @-scoped titles", () => {
     for (const tool of ["html_render", "t3_thread_read", "delegate_task"]) {
       const toolCall = toolCallFromUpdate({

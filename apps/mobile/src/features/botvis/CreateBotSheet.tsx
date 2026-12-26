@@ -12,6 +12,8 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import { inferModelVendor } from "@t3tools/client-runtime/model-vendor";
+import { ModelVendorIcon } from "../../components/ModelVendorIcon";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -19,6 +21,10 @@ import { Button } from "../../components/ui/Button";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { buildModelOptions, groupByProvider, type ModelOption } from "../../lib/modelOptions";
+import {
+  buildRelayCatalogModels,
+  groupProviderGroupsByAgent,
+} from "../threads/thread-settings-sheet-state";
 import {
   applyProviderOptionSelection,
   resolveProviderOptionDescriptors,
@@ -134,6 +140,52 @@ function CreateBotSheetContent(props: {
     [serverConfig, modelSelection],
   );
   const providerGroups = useMemo(() => groupByProvider(modelOptions), [modelOptions]);
+  const orderedModelSections = useMemo(() => {
+    const sections: Array<{
+      readonly key: string;
+      readonly label: string;
+      readonly driver: string;
+      readonly iconUrl: string | undefined;
+      readonly relayKind: "botvis" | "gettoken" | undefined;
+      readonly useVendorIcon: boolean;
+      readonly models: ReadonlyArray<ModelOption>;
+    }> = [];
+    for (const agent of groupProviderGroupsByAgent(
+      providerGroups,
+      serverConfig,
+      undefined,
+      modelSelection,
+    )) {
+      if (agent.relayKind) {
+        const { models } = buildRelayCatalogModels({
+          agent,
+          activeModelSelection: modelSelection,
+        });
+        sections.push({
+          key: agent.key,
+          label: agent.label,
+          driver: agent.driver,
+          iconUrl: agent.iconUrl,
+          relayKind: agent.relayKind,
+          useVendorIcon: true,
+          models,
+        });
+      } else {
+        for (const account of agent.accounts) {
+          sections.push({
+            key: account.providerKey,
+            label: account.group.providerLabel,
+            driver: account.driver,
+            iconUrl: account.group.models[0]?.providerIconUrl,
+            relayKind: undefined,
+            useVendorIcon: agent.isCustomEndpointGroup === true,
+            models: account.group.models,
+          });
+        }
+      }
+    }
+    return sections;
+  }, [modelSelection, providerGroups, serverConfig]);
 
   const selectedModelOption: ModelOption | null = useMemo(() => {
     if (!modelSelection) return null;
@@ -254,7 +306,7 @@ function CreateBotSheetContent(props: {
       await props.onCreated(created, groupSelection);
       props.setSubmitting(false);
     } catch (error) {
-      setErrorMessage(resolveErrorMessage(error, t("Failed to create Bot", "创建 Bot 失败")));
+      setErrorMessage(resolveErrorMessage(error, t("Failed to create AI App", "创建 AI 应用失败")));
       props.setSubmitting(false);
     }
   };
@@ -268,7 +320,7 @@ function CreateBotSheetContent(props: {
         >
           <SheetHeader
             presentation="inline"
-            title={t("Create New Bot", "创建新 Bot")}
+            title={t("Create New AI App", "新建 AI 应用")}
             onClose={() => {
               if (!props.submitting) props.onClose();
             }}
@@ -328,7 +380,7 @@ function CreateBotSheetContent(props: {
                     setName(value);
                     if (errorMessage) setErrorMessage(null);
                   }}
-                  placeholder={t("Give your Bot a name", "给你的 Bot 起个名字")}
+                  placeholder={t("Give your AI App a name", "给你的 AI 应用起个名字")}
                   placeholderTextColor="#8e8e93"
                   editable={!props.submitting}
                   returnKeyType="done"
@@ -424,6 +476,7 @@ function CreateBotSheetContent(props: {
                   {selectedModelOption ? (
                     <ProviderIcon
                       provider={selectedModelOption.providerDriver}
+                      relayProvider={selectedModelOption.relayProvider}
                       iconUrl={selectedModelOption.providerIconUrl}
                       size={18}
                     />
@@ -489,7 +542,7 @@ function CreateBotSheetContent(props: {
                       ) : null}
                     </Pressable>
 
-                    {providerGroups.length === 0 ? (
+                    {orderedModelSections.length === 0 ? (
                       <View className="border-t border-border-subtle px-3.5 py-2.5">
                         <Text textRole="caption" className="text-foreground-muted">
                           {t(
@@ -499,22 +552,23 @@ function CreateBotSheetContent(props: {
                         </Text>
                       </View>
                     ) : (
-                      providerGroups.map((group) => (
-                        <View key={group.providerKey} className="border-t border-border-subtle">
+                      orderedModelSections.map((section) => (
+                        <View key={section.key} className="border-t border-border-subtle">
                           <View className="flex-row items-center gap-1.5 bg-subtle/40 px-3.5 py-1.5">
                             <ProviderIcon
-                              provider={group.models[0]?.providerDriver}
-                              iconUrl={group.models[0]?.providerIconUrl}
+                              provider={section.driver}
+                              relayProvider={section.relayKind}
+                              iconUrl={section.iconUrl}
                               size={13}
                             />
                             <Text
                               textRole="micro"
                               className="font-t3-semibold text-foreground-muted"
                             >
-                              {group.providerLabel}
+                              {section.label}
                             </Text>
                           </View>
-                          {group.models
+                          {section.models
                             .filter((opt) => !opt.isHidden && !opt.isUnavailable)
                             .map((opt) => {
                               const isPicked =
@@ -528,10 +582,17 @@ function CreateBotSheetContent(props: {
                                   accessibilityState={{ selected: isPicked }}
                                   onPress={() => handleSelectModelOption(opt)}
                                   className={cn(
-                                    "flex-row items-center justify-between border-t border-border-subtle/60 px-3.5 py-2.5 active:bg-subtle",
+                                    "flex-row items-center justify-between gap-2 border-t border-border-subtle/60 px-3.5 py-2.5 active:bg-subtle",
                                     isPicked && "bg-primary/10",
                                   )}
                                 >
+                                  {section.useVendorIcon ? (
+                                    <ModelVendorIcon
+                                      vendor={inferModelVendor(opt.selection.model, opt.vendor)}
+                                      fallbackLabel={opt.label}
+                                      size={14}
+                                    />
+                                  ) : null}
                                   <Text
                                     textRole="footnote"
                                     numberOfLines={1}
@@ -1066,7 +1127,9 @@ function CreateBotSheetContent(props: {
               <Button
                 tone="primary"
                 label={
-                  props.submitting ? t("Creating...", "创建中...") : t("Create Bot", "创建 Bot")
+                  props.submitting
+                    ? t("Creating...", "创建中...")
+                    : t("Create AI App", "创建 AI 应用")
                 }
                 disabled={!canSubmit}
                 onPress={() => void handleSubmit()}

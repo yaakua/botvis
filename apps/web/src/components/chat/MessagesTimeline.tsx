@@ -88,6 +88,7 @@ import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
+import { shouldAutoLoadEarlierHistory } from "@t3tools/client-runtime/state/threads";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
@@ -235,6 +236,9 @@ const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
 
 export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
+  readonly historyCursor?: string | null;
+  readonly canAutoLoad?: boolean;
+  readonly hasConversationAnchor?: boolean;
   readonly loading: boolean;
   readonly error: string | null;
   readonly onLoadEarlier: (throughEntryId?: string) => void;
@@ -1185,6 +1189,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
     );
     setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth, contentWidth));
   };
+  const latestMeasuredItemsHeightRef = useRef<{
+    readonly data: unknown;
+    readonly height: number;
+  } | null>(null);
+  const [measuredItemsHeight, setMeasuredItemsHeight] = useState<{
+    readonly identity: string;
+    readonly height: number | null;
+  }>({ identity: "", height: null });
+  const autoBackfillRef = useRef<{
+    identity: string;
+    count: number;
+    lastCursor: string | null;
+  }>({ identity: "", count: 0, lastCursor: null });
+  const triggerAutoLoadEarlier = useEffectEvent(() => {
+    historyControls?.onLoadEarlier();
+  });
+
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.
   const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
@@ -1192,6 +1213,30 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // frame the previous thread scheduled laid out the previous thread's rows.
     if (laidOutData === rows) {
       setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
+      const state = listRef.current?.getState();
+      const recorded = latestMeasuredItemsHeightRef.current;
+      let nextHeight = recorded && recorded.data === laidOutData ? recorded.height : null;
+      if ((nextHeight === null || nextHeight <= 0) && state && state.data.length > 0) {
+        const last = state.data.length - 1;
+        const firstPos = state.positionAtIndex(0);
+        const lastPos = state.positionAtIndex(last);
+        const lastSize = state.sizeAtIndex(last);
+        if (
+          firstPos !== undefined &&
+          lastPos !== undefined &&
+          lastSize !== undefined &&
+          lastPos + lastSize > firstPos
+        ) {
+          nextHeight = lastPos + lastSize - firstPos;
+        }
+      }
+      if (nextHeight !== null && nextHeight > 0) {
+        setMeasuredItemsHeight((current) =>
+          current.identity === listIdentityKey && current.height === nextHeight
+            ? current
+            : { identity: listIdentityKey, height: nextHeight },
+        );
+      }
     }
     growthReads.run();
   });
@@ -1446,9 +1491,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
         revealExpandedDisclosure();
       });
     };
-    const stopListeningToContentSize = list
-      ?.getState()
-      .listen("totalSize", () => scheduleContentSizeChanged());
+    const stopListeningToContentSize = list?.getState().listen("totalSize", (size) => {
+      if (typeof size === "number" && Number.isFinite(size) && size > 0) {
+        latestMeasuredItemsHeightRef.current = { data: list.getState().data, height: size };
+      }
+      scheduleContentSizeChanged();
+    });
     scheduleContentSizeChanged();
     return () => {
       stopListeningToContentSize?.();
@@ -1485,6 +1533,76 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rows,
     contentInsetEndAdjustment,
   });
+
+  const historyHasMore = historyControls?.hasMoreHistory ?? false;
+  const historyCursor = historyControls?.historyCursor ?? null;
+  const historyCanAutoLoad = historyControls?.canAutoLoad === true;
+  const historyHasConversationAnchor = historyControls?.hasConversationAnchor !== false;
+  const historyLoading = historyControls?.loading ?? false;
+  const historyError = historyControls?.error ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- automatically backfills earlier history when entering a thread mid-turn or with an underfilled viewport
+  useEffect(() => {
+    if (autoBackfillRef.current.identity !== listIdentityKey) {
+      autoBackfillRef.current = { identity: listIdentityKey, count: 0, lastCursor: null };
+    }
+    if (!historyHasMore) return;
+    const cursorKey = historyCursor ?? "__initial__";
+    if (autoBackfillRef.current.lastCursor === cursorKey) return;
+    const rawViewportHeight =
+      timelineViewportElement?.clientHeight ?? listRef.current?.getState().scrollLength ?? 0;
+    const visibleViewportHeight =
+      rawViewportHeight > 0
+        ? Math.max(0, rawViewportHeight - (anchoredEndSpace ? contentInsetEndAdjustment : 0))
+        : null;
+    const contentHeight =
+      findListReady &&
+      settlingListIdentity === null &&
+      measuredItemsHeight.identity === listIdentityKey &&
+      measuredItemsHeight.height !== null &&
+      measuredItemsHeight.height > 0
+        ? measuredItemsHeight.height
+        : null;
+    if (
+      !shouldAutoLoadEarlierHistory({
+        hasMoreHistory: historyHasMore,
+        loading: historyLoading,
+        error: historyError,
+        canLoad: historyCanAutoLoad,
+        suppressed: findActive || citationRequest !== null || restoringThreadPosition,
+        autoLoadCount: autoBackfillRef.current.count,
+        hasConversationAnchor: historyHasConversationAnchor,
+        contentHeight,
+        viewportHeight: visibleViewportHeight,
+      })
+    ) {
+      return;
+    }
+    autoBackfillRef.current = {
+      identity: listIdentityKey,
+      count: autoBackfillRef.current.count + 1,
+      lastCursor: cursorKey,
+    };
+    triggerAutoLoadEarlier();
+  }, [
+    anchoredEndSpace,
+    citationRequest,
+    contentInsetEndAdjustment,
+    findActive,
+    findListReady,
+    historyCanAutoLoad,
+    historyCursor,
+    historyError,
+    historyHasConversationAnchor,
+    historyHasMore,
+    historyLoading,
+    listIdentityKey,
+    listRef,
+    measuredItemsHeight.height,
+    measuredItemsHeight.identity,
+    restoringThreadPosition,
+    settlingListIdentity,
+    timelineViewportElement,
+  ]);
 
   useThreadFindNavigation({
     // Find reveals its match only after the opening restore settles; both

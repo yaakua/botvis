@@ -106,7 +106,7 @@ describe("partitionSidebarProjectThreads", () => {
       id: ThreadId.make(`thread-${index + 1}`),
     }));
 
-  it("hides threads beyond the preview limit while keeping the active route and selected threads visible", () => {
+  it("hides threads beyond the preview limit while keeping alwaysVisible, active route, and selected threads visible", () => {
     const threads = makeThreads(10);
 
     const collapsed = partitionSidebarProjectThreads({
@@ -114,6 +114,7 @@ describe("partitionSidebarProjectThreads", () => {
       showAll: false,
       routeThreadKey: `${envId}:thread-9`,
       selectedThreadKeys: new Set([`${envId}:thread-10`]),
+      alwaysVisible: (thread) => thread.id === "thread-7",
     });
 
     expect(collapsed.visibleThreads.map((t) => t.id)).toEqual([
@@ -121,10 +122,11 @@ describe("partitionSidebarProjectThreads", () => {
         { length: SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT },
         (_, idx) => `thread-${idx + 1}`,
       ),
+      "thread-7",
       "thread-9",
       "thread-10",
     ]);
-    expect(collapsed.hiddenCount).toBe(2);
+    expect(collapsed.hiddenCount).toBe(1);
 
     const expanded = partitionSidebarProjectThreads({
       threads,

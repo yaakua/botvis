@@ -28,6 +28,7 @@ import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { botvisMobileApi } from "./api";
+import { mergeBotvisConversations } from "./botConversations.logic";
 import {
   DEMO_BOTVIS_ENVIRONMENT_ID,
   DEMO_BOTVIS_ENVIRONMENT_LABEL,
@@ -249,7 +250,16 @@ const runReadsByEnv = new Map<EnvironmentId, Readonly<Record<string, TaskRunLoca
 const emptyRunReads: Readonly<Record<string, TaskRunLocalReadOverride>> = {};
 const threadVisitsByEnv = new Map<EnvironmentId, Readonly<Record<string, string>>>();
 const emptyThreadVisits: Readonly<Record<string, string>> = {};
+let allThreadVisitsSnapshot: Readonly<Record<string, string>> = emptyThreadVisits;
 const localReadListeners = new Set<() => void>();
+
+function rebuildAllThreadVisitsSnapshot(): void {
+  const merged: Record<string, string> = {};
+  for (const map of threadVisitsByEnv.values()) {
+    Object.assign(merged, map);
+  }
+  allThreadVisitsSnapshot = merged;
+}
 
 function notifyLocalReadListeners(): void {
   for (const listener of localReadListeners) {
@@ -293,6 +303,18 @@ export function useMobileThreadLastVisitedAtById(
   return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
 }
 
+export function getAllMobileThreadLastVisitedAt(): Readonly<Record<string, string>> {
+  return allThreadVisitsSnapshot;
+}
+
+export function useAllMobileThreadLastVisitedAt(): Readonly<Record<string, string>> {
+  return useSyncExternalStore(
+    subscribeLocalReadState,
+    getAllMobileThreadLastVisitedAt,
+    getAllMobileThreadLastVisitedAt,
+  );
+}
+
 export function markMobileThreadVisited(
   environmentId: EnvironmentId,
   threadId: string,
@@ -311,6 +333,7 @@ export function markMobileThreadVisited(
   delete next[key];
   next[key] = effectiveVisitedAt;
   threadVisitsByEnv.set(environmentId, trimMobileThreadVisits(next));
+  rebuildAllThreadVisitsSnapshot();
   notifyLocalReadListeners();
   return effectiveVisitedAt;
 }
@@ -322,6 +345,7 @@ export function clearMobileThreadVisited(environmentId: EnvironmentId, threadId:
   const next = { ...current };
   delete next[key];
   threadVisitsByEnv.set(environmentId, next);
+  rebuildAllThreadVisitsSnapshot();
   notifyLocalReadListeners();
 }
 
@@ -853,9 +877,70 @@ const EMPTY_SNAPSHOT_DATA: WorkspaceSnapshotData = {
   occurrences: [],
 };
 
+const MAX_KNOWN_CONVERSATIONS_PER_ENV = 120;
 const snapshotCacheByEnv = new Map<EnvironmentId, WorkspaceSnapshotData>();
+const knownConversationsByEnv = new Map<EnvironmentId, Map<string, Conversation>>();
 const snapshotCacheListeners = new Set<() => void>();
 let snapshotCacheVersion = 0;
+
+function recordKnownConversations(
+  environmentId: EnvironmentId,
+  conversations: ReadonlyArray<Conversation>,
+): void {
+  if (conversations.length === 0) return;
+  let known = knownConversationsByEnv.get(environmentId);
+  if (!known) {
+    known = new Map<string, Conversation>();
+    knownConversationsByEnv.set(environmentId, known);
+  }
+  for (const conv of conversations) {
+    known.delete(conv.id);
+    known.set(conv.id, conv);
+  }
+  while (known.size > MAX_KNOWN_CONVERSATIONS_PER_ENV) {
+    const oldestId = known.keys().next().value;
+    if (oldestId === undefined) break;
+    known.delete(oldestId);
+  }
+}
+
+function getKnownConversationsForEnv(environmentId: EnvironmentId): Conversation[] {
+  const known = knownConversationsByEnv.get(environmentId);
+  return known ? [...known.values()] : [];
+}
+
+function refreshKnownConversationsFromSnapshot(
+  environmentId: EnvironmentId,
+  snapshotConversations: ReadonlyArray<Conversation>,
+): void {
+  const known = knownConversationsByEnv.get(environmentId);
+  if (!known || known.size === 0) return;
+  for (const conv of snapshotConversations) {
+    if (known.has(conv.id)) {
+      known.set(conv.id, conv);
+    }
+  }
+}
+
+function upsertBotvisMobileConversations(
+  environmentId: EnvironmentId,
+  conversations: ReadonlyArray<Conversation>,
+): void {
+  if (conversations.length === 0) return;
+  recordKnownConversations(environmentId, conversations);
+  const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
+  const merged = mergeBotvisConversations(conversations, entry.data.conversations);
+  const nextSnapshot: WorkspaceSnapshotData = {
+    ...entry.data,
+    environmentId,
+    conversations: merged,
+  };
+  if (!isWorkspaceSnapshotDataEqual(entry.data, nextSnapshot)) {
+    entry.data = nextSnapshot;
+    publishWorkspaceSnapshotCache(nextSnapshot);
+    commitSharedEnvSnapshotEntry(entry);
+  }
+}
 
 function publishWorkspaceSnapshotCache(snapshot: WorkspaceSnapshotData): void {
   if (snapshot.environmentId === null) return;
@@ -1067,6 +1152,7 @@ registerBotvisWorkspaceCacheClearListener((environmentId) => {
       commitSharedEnvSnapshotEntry(entry);
     }
     snapshotCacheByEnv.clear();
+    knownConversationsByEnv.clear();
     managedProjectsCache.clear();
     sidebarPreferencesByEnv.clear();
     notifyManagedProjectsListeners();
@@ -1089,6 +1175,7 @@ registerBotvisWorkspaceCacheClearListener((environmentId) => {
     commitSharedEnvSnapshotEntry(entry);
   }
   snapshotCacheByEnv.delete(environmentId);
+  knownConversationsByEnv.delete(environmentId);
   const envPrefix = `${environmentId}:`;
   for (const key of managedProjectsCache.keys()) {
     if (key.startsWith(envPrefix)) {
@@ -1353,10 +1440,15 @@ function runSharedEnvSnapshotFetch(
               result.silentConversationIds.length > 0 || result.excludedSilent
                 ? result.silentConversationIds
                 : entry.data.silentConversationIds;
+            refreshKnownConversationsFromSnapshot(environmentId, result.conversations);
+            const mergedConversations = mergeBotvisConversations(
+              result.conversations,
+              getKnownConversationsForEnv(environmentId),
+            );
             const nextSnapshot: WorkspaceSnapshotData = {
               environmentId,
               bots: result.bots,
-              conversations: result.conversations,
+              conversations: mergedConversations,
               silentConversationIds: nextSilentConversationIds,
               projects: entry.data.projects,
               schedules: nextSchedules,
@@ -1370,7 +1462,7 @@ function runSharedEnvSnapshotFetch(
               if (!isBotvisDemoEnvironmentId(environmentId)) {
                 savePersistedBotvisWorkspaceCore(environmentId, {
                   bots: nextSnapshot.bots,
-                  conversations: nextSnapshot.conversations,
+                  conversations: result.conversations,
                   silentConversationIds: nextSnapshot.silentConversationIds,
                   schedules: nextSnapshot.schedules,
                   occurrences: nextSnapshot.occurrences,
@@ -2624,8 +2716,10 @@ async function performStartNewBotConversation(
     title: bot.name,
     scope: "bot",
   });
+  upsertBotvisMobileConversations(environmentId, [conversation]);
   const ensured = await botvisMobileApi.ensureConversationThread(environmentId, conversation.id);
   const threadId = decodeThreadId(ensured.threadId);
+  upsertBotvisMobileConversations(environmentId, [conversation]);
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
@@ -2720,6 +2814,7 @@ async function performOpenLatestOrCreateBotConversation(
     }
   }
 
+  upsertBotvisMobileConversations(environmentId, [conversation]);
   seedInitialDraftPrompt(environmentId, threadId, opts?.initialPrompt);
   startOpeningEnvironmentThread(environmentId, threadId);
   const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, bot.lastCompletedAt);
@@ -2745,6 +2840,7 @@ async function performOpenExistingConversation(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   opts?: OpenExistingConversationOptions,
 ): Promise<OpenExistingConversationResult> {
+  upsertBotvisMobileConversations(environmentId, [conversation]);
   const cachedThread = findCachedHostThreadForConversation({
     environmentId,
     conversationId: conversation.id,

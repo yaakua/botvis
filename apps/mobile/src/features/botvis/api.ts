@@ -1433,4 +1433,74 @@ export const botvisMobileApi = {
       },
     });
   },
+
+  async getAccountBalance(environmentId: EnvironmentId): Promise<{
+    readonly connected: boolean;
+    readonly balanceCredits: number | null;
+    readonly frozenCredits: number;
+    readonly spentTodayCredits: number;
+  } | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return null;
+    }
+    try {
+      const raw = await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/account/state`,
+        method: "GET",
+      });
+      return parseAccountBalanceSummary(raw);
+    } catch {
+      return null;
+    }
+  },
+
+  async refreshAccountWallet(environmentId: EnvironmentId): Promise<{
+    readonly connected: boolean;
+    readonly balanceCredits: number | null;
+    readonly frozenCredits: number;
+    readonly spentTodayCredits: number;
+  } | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return null;
+    }
+    try {
+      const raw = await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/account/wallet/refresh`,
+        method: "POST",
+      });
+      return parseAccountBalanceSummary(raw);
+    } catch {
+      return null;
+    }
+  },
 };
+
+function parseAccountBalanceSummary(raw: unknown): {
+  readonly connected: boolean;
+  readonly balanceCredits: number | null;
+  readonly frozenCredits: number;
+  readonly spentTodayCredits: number;
+} | null {
+  const root = asRecord(raw);
+  const account = asRecord(root.account);
+  if (typeof account.connected !== "boolean") return null;
+  const wallet = asRecord(account.wallet);
+  const balanceCredits =
+    typeof wallet.balanceCredits === "number" && Number.isFinite(wallet.balanceCredits)
+      ? wallet.balanceCredits
+      : null;
+  const frozenCredits =
+    typeof wallet.frozenCredits === "number" && Number.isFinite(wallet.frozenCredits)
+      ? wallet.frozenCredits
+      : 0;
+  const spentTodayCredits =
+    typeof wallet.spentTodayCredits === "number" && Number.isFinite(wallet.spentTodayCredits)
+      ? wallet.spentTodayCredits
+      : 0;
+  return {
+    connected: account.connected,
+    balanceCredits,
+    frozenCredits,
+    spentTodayCredits,
+  };
+}

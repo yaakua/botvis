@@ -1,4 +1,5 @@
 import type { DataModel, DataBindings } from "./data-hub.ts";
+import type { BotUiSurfaceConfig, ManagedSystem } from "./os-platform.ts";
 import type {
   BotCapabilityModelOverrides,
   BotMemoryCategory,
@@ -144,6 +145,27 @@ export interface BotPackMemberSpec {
   readonly suggestedTags?: ReadonlyArray<string> | undefined;
   readonly permissionMode?: PermissionMode | undefined;
   readonly guardrails?: Partial<BotPackGuardrailDefaults> | undefined;
+  readonly uiSurface?: BotUiSurfaceConfig | null | undefined;
+}
+
+export interface BotPackCloudEmbeddedSystemSpec {
+  readonly slug: string;
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly version?: string | undefined;
+  readonly stack?: "botvis-golden-v1" | "custom" | undefined;
+  readonly distributionMode?: "forkable_source" | "managed_prebuilt" | undefined;
+  readonly healthPath?: string | undefined;
+  readonly mcpPath?: string | undefined;
+  readonly startCommand?: string | undefined;
+  readonly buildCommand?: string | undefined;
+  readonly schemaName?: string | undefined;
+  readonly embeddable?: boolean | undefined;
+  readonly autoStart?: boolean | undefined;
+  readonly lanExposed?: boolean | undefined;
+  readonly ownerLogicalKey?: string | undefined;
+  readonly archiveBase64?: string | undefined;
+  readonly archiveUrl?: string | undefined;
 }
 
 export interface BotPackTopologyEdge {
@@ -167,6 +189,7 @@ export interface BotPackSecurityAuditSummary {
 
 export interface BotPackManifestV2 {
   readonly dataModels?: DataModel[] | undefined;
+  readonly embeddedSystems?: ReadonlyArray<BotPackCloudEmbeddedSystemSpec> | undefined;
   readonly schemaVersion: 2;
   readonly slug: string;
   readonly name: string;
@@ -190,6 +213,7 @@ export interface BotPackManifestV2 {
   readonly topology?: ReadonlyArray<BotPackTopologyEdge> | undefined;
   readonly migrations?: ReadonlyArray<BotPackMigrationHook> | undefined;
   readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly supportedLocales?: ReadonlyArray<string> | undefined;
   readonly i18n?: BotStoreI18n | undefined;
   readonly tags?: ReadonlyArray<string> | undefined;
   readonly securityAudit?: BotPackSecurityAuditSummary | undefined;
@@ -333,6 +357,7 @@ export interface BotPackInstallInput {
   readonly allowIncompatibleOs?: boolean | undefined;
   readonly slotBindings?: Readonly<Record<string, BotPackCapabilitySlotBinding>> | undefined;
   readonly locale?: "zh" | "en" | undefined;
+  readonly autoBindDataModels?: boolean | undefined;
   readonly protectionMode?: BotPackProtectionMode | undefined;
   readonly publisherType?: BotPackPublisherType | undefined;
   readonly licenseType?: string | undefined;
@@ -345,6 +370,7 @@ export interface BotPackInstallResult {
   readonly createdScheduleCount: number;
   readonly createdWebhookCount: number;
   readonly createdQuickCommandCount: number;
+  readonly installedSystems?: ReadonlyArray<ManagedSystem> | undefined;
   readonly warnings: ReadonlyArray<string>;
 }
 
@@ -524,12 +550,15 @@ export interface BotPackSanitizePreviewInput {
   readonly highlights?: ReadonlyArray<string> | undefined;
   readonly tags?: ReadonlyArray<string> | undefined;
   readonly demoVideo?: BotTemplateDemoVideo | undefined;
+  readonly supportedLocales?: ReadonlyArray<string> | undefined;
   readonly i18n?: BotStoreI18n | undefined;
   readonly dependencies?: ReadonlyArray<BotTemplateDependency> | undefined;
   readonly os?: ReadonlyArray<BotPackOsTarget> | undefined;
   readonly includeSchedules?: boolean | undefined;
   readonly includeQuickCommands?: boolean | undefined;
   readonly includeSkills?: boolean | undefined;
+  readonly includeManagedSystems?: boolean | undefined;
+  readonly dataModels?: DataModel[] | undefined;
 }
 
 export interface BotPackSanitizePreviewResult {

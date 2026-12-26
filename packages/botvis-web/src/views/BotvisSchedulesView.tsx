@@ -1596,7 +1596,10 @@ export function BotvisSchedulesContent({
                   size="compact"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={t("Search name, bot, or prompt...", "搜索任务名称、Bot 或指令...")}
+                  placeholder={t(
+                    "Search name, AI App, or prompt...",
+                    "搜索任务名称、AI 应用或指令...",
+                  )}
                   className="pl-8"
                 />
               </div>
@@ -1616,11 +1619,11 @@ export function BotvisSchedulesContent({
                       <SelectValue>
                         {activeFilterBotName
                           ? t(`Bot: ${activeFilterBotName}`, `当前 Bot：${activeFilterBotName}`)
-                          : t("All Bots", "全部 Bot")}
+                          : t("All AI Apps", "全部 AI 应用")}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
-                      <SelectItem value="__all__">{t("All Bots", "全部 Bot")}</SelectItem>
+                      <SelectItem value="__all__">{t("All AI Apps", "全部 AI 应用")}</SelectItem>
                       {bots.map((bot) => (
                         <SelectItem key={bot.id} value={bot.id}>
                           {bot.name}

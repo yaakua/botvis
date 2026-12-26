@@ -1750,17 +1750,13 @@ export function BotsTabScreen(
     }
     if (openingSessionId !== null) return;
     const fallbackMessage = t("Request failed", "请求失败");
-    const isScheduleSession = item.sourceKind === "schedule" || item.isScheduled;
     setOpeningSessionId(item.id);
     try {
       void Haptics.selectionAsync();
       const target = await resolveSessionNavigationTarget(item, readContext);
       if (target) {
-        if (isScheduleSession) {
-          selectTab("schedules");
-        } else if (item.sourceKind === "project") {
-          selectTab("projects");
-        }
+        // Keep the user on the Bots tab so navigating back returns here
+        // instead of dropping them into the Sessions or Schedules tab.
         navigateToThread(target.environmentId, target.threadId);
       }
     } catch (error) {
@@ -1989,7 +1985,7 @@ export function BotsTabScreen(
             items: [
               {
                 id: "bots-filter:all",
-                title: t("All Bots", "全部 Bot"),
+                title: t("All AI Apps", "全部 AI 应用"),
                 selected: !unreadFilterOnly,
                 onPress: () => setBotvisUnreadFilterOnly(false),
               },
@@ -2003,7 +1999,7 @@ export function BotsTabScreen(
                 ? [
                     {
                       id: "bots-action:create-bot",
-                      title: t("Create Bot", "创建 Bot"),
+                      title: t("Create AI App", "创建 AI 应用"),
                       icon: "plus" as const,
                       onPress: handleOpenCreateBot,
                     },
@@ -2164,7 +2160,7 @@ export function BotsTabScreen(
                         tone="primary"
                         icon="plus"
                         accessibilityLabel={t("Create Bot", "创建 Bot")}
-                        label={t("New Bot", "新建 Bot")}
+                        label={t("New AI App", "新建 AI 应用")}
                         disabled={!canCreateBot}
                         onPress={handleOpenCreateBot}
                         haptics={false}

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  SESSION_TIME_RANGE_OPTIONS,
+  type SessionTimeRange,
+} from "@t3tools/client-runtime/state/session-query";
+import {
   ArrowUpRightIcon,
   CalendarClockIcon,
   CheckCheckIcon,
@@ -55,6 +59,28 @@ export interface BotAllSessionsDialogProps {
   readonly onSelectSession: (item: AllBotSessionItem) => void;
   readonly onMarkAllRead?: (() => void) | undefined;
   readonly onViewMore: () => void;
+  readonly timeRange?: SessionTimeRange | undefined;
+  readonly onTimeRangeChange?: ((range: SessionTimeRange) => void) | undefined;
+  readonly loadingSessions?: boolean | undefined;
+  readonly loadingMoreSessions?: boolean | undefined;
+  readonly hasMoreSessions?: boolean | undefined;
+  readonly loadedSessionCount?: number | undefined;
+  readonly totalSessionCount?: number | undefined;
+  readonly hiddenOlderSessionCount?: number | undefined;
+  readonly onLoadMoreSessions?: (() => void) | undefined;
+}
+
+function pcTimeRangeLabel(range: SessionTimeRange, t: (en: string, zh: string) => string): string {
+  switch (range) {
+    case "1d":
+      return t("1d", "近 1 天");
+    case "3d":
+      return t("3d", "近 3 天");
+    case "7d":
+      return t("7d", "近 7 天");
+    case "all":
+      return t("All", "全部");
+  }
 }
 
 type SourceFilter = "all" | AllSessionSourceKind;
@@ -334,6 +360,15 @@ export function BotAllSessionsDialog({
   onSelectSession,
   onMarkAllRead,
   onViewMore,
+  timeRange,
+  onTimeRangeChange,
+  loadingSessions,
+  loadingMoreSessions,
+  hasMoreSessions,
+  loadedSessionCount,
+  totalSessionCount,
+  hiddenOlderSessionCount,
+  onLoadMoreSessions,
 }: BotAllSessionsDialogProps) {
   const api = useBotvisApi();
   const t = useBotvisText();
@@ -447,54 +482,88 @@ export function BotAllSessionsDialog({
               "汇总 Bot、项目与定时任务的待处理、未读和进行中会话，以及最近 7 条已读会话。",
             )}
           </DialogDescription>
-          {activeSourceTypesCount > 1 ? (
-            <div
-              className="flex flex-wrap items-center gap-1.5 pt-2"
-              data-botvis-all-sessions-filters=""
-            >
-              {(
-                [
-                  { id: "all", label: t("All", "全部"), count: model.items.length },
-                  { id: "bot", label: t("Bots", "Bot"), count: model.sourceCounts.bot },
-                  {
-                    id: "project",
-                    label: t("Projects", "项目"),
-                    count: model.sourceCounts.project,
-                  },
-                  {
-                    id: "schedule",
-                    label: t("Scheduled", "定时任务"),
-                    count: model.sourceCounts.schedule,
-                  },
-                ] as const
-              )
-                .filter((tab) => tab.id === "all" || tab.count > 0)
-                .map((tab) => {
-                  const selected = sourceFilter === tab.id;
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            {activeSourceTypesCount > 1 ? (
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                data-botvis-all-sessions-filters=""
+              >
+                {(
+                  [
+                    { id: "all", label: t("All", "全部"), count: model.items.length },
+                    { id: "bot", label: t("AI Apps", "AI 应用"), count: model.sourceCounts.bot },
+                    {
+                      id: "project",
+                      label: t("Projects", "项目"),
+                      count: model.sourceCounts.project,
+                    },
+                    {
+                      id: "schedule",
+                      label: t("Scheduled", "定时任务"),
+                      count: model.sourceCounts.schedule,
+                    },
+                  ] as const
+                )
+                  .filter((tab) => tab.id === "all" || tab.count > 0)
+                  .map((tab) => {
+                    const selected = sourceFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setSourceFilter(tab.id)}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          selected
+                            ? "bg-foreground text-background"
+                            : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="font-mono text-[10px] tabular-nums opacity-75">
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+            ) : (
+              <div />
+            )}
+
+            {timeRange && onTimeRangeChange ? (
+              <div
+                className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 p-0.5"
+                data-botvis-all-sessions-time-range=""
+              >
+                <ClockIcon className="ml-1.5 size-3 text-muted-foreground" />
+                {SESSION_TIME_RANGE_OPTIONS.map((option) => {
+                  const selected = timeRange === option.value;
                   return (
                     <button
-                      key={tab.id}
+                      key={option.value}
                       type="button"
-                      onClick={() => setSourceFilter(tab.id)}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      onClick={() => onTimeRangeChange(option.value)}
+                      className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
                         selected
                           ? "bg-foreground text-background"
-                          : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      <span>{tab.label}</span>
-                      <span className="font-mono text-[10px] tabular-nums opacity-75">
-                        {tab.count}
-                      </span>
+                      {pcTimeRangeLabel(option.value, t)}
                     </button>
                   );
                 })}
-            </div>
-          ) : null}
+              </div>
+            ) : null}
+          </div>
         </DialogHeader>
 
         <DialogPanel className="max-h-[60vh] space-y-4 overflow-y-auto pt-2">
-          {totalVisible === 0 ? (
+          {loadingSessions && totalVisible === 0 ? (
+            <div className="py-12 text-center text-xs text-muted-foreground">
+              {t("Loading sessions…", "正在加载会话…")}
+            </div>
+          ) : totalVisible === 0 ? (
             <div className="py-12 text-center text-xs text-muted-foreground">
               {t("No recent sessions right now.", "当前暂无正在对话或执行中的会话。")}
             </div>
@@ -544,21 +613,47 @@ export function BotAllSessionsDialog({
                 t={t}
                 onSelectSession={onSelectSession}
               />
+
+              {hasMoreSessions && onLoadMoreSessions ? (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingMoreSessions}
+                    onClick={onLoadMoreSessions}
+                  >
+                    {loadingMoreSessions
+                      ? t("Loading more…", "加载更多中…")
+                      : loadedSessionCount !== undefined && totalSessionCount !== undefined
+                        ? t(
+                            `Load more (${loadedSessionCount}/${totalSessionCount})`,
+                            `加载更多（${loadedSessionCount}/${totalSessionCount}）`,
+                          )
+                        : t("Load more", "加载更多")}
+                  </Button>
+                </div>
+              ) : null}
             </>
           )}
         </DialogPanel>
 
         <DialogFooter className="items-center justify-between sm:justify-between">
           <div className="text-[11px] text-muted-foreground">
-            {model.hiddenReadCount > 0
+            {(hiddenOlderSessionCount ?? 0) > 0
               ? t(
-                  `${model.hiddenReadCount} older read sessions hidden by default`,
-                  `其余 ${model.hiddenReadCount} 条较早的已读会话已默认隐藏`,
+                  `${hiddenOlderSessionCount} older sessions outside time range`,
+                  `已隐藏时间范围外 ${hiddenOlderSessionCount} 条较早会话`,
                 )
-              : t(
-                  "Click any session to jump directly into its conversation.",
-                  "点击任意会话即可直接跳转查看。",
-                )}
+              : model.hiddenReadCount > 0
+                ? t(
+                    `${model.hiddenReadCount} older read sessions hidden by default`,
+                    `其余 ${model.hiddenReadCount} 条较早的已读会话已默认隐藏`,
+                  )
+                : t(
+                    "Click any session to jump directly into its conversation.",
+                    "点击任意会话即可直接跳转查看。",
+                  )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {model.unreadOnlyCount > 0 && onMarkAllRead ? (
@@ -592,7 +687,21 @@ export function BotAllSessionsDialog({
 
 export function BotAllSessionsDialogHost() {
   const { allSessionsDialogOpen } = useBotvisStore();
-  const { model, markAllRead, selectSession, viewMore } = useAllUnifiedSessions("dialog");
+  const {
+    model,
+    markAllRead,
+    selectSession,
+    viewMore,
+    timeRange,
+    setTimeRange,
+    loadingSessions,
+    loadingMoreSessions,
+    hasMoreSessions,
+    loadedSessionCount,
+    totalSessionCount,
+    hiddenOlderSessionCount,
+    loadMoreSessions,
+  } = useAllUnifiedSessions("dialog", { dialogOpen: allSessionsDialogOpen });
 
   return (
     <BotAllSessionsDialog
@@ -610,6 +719,15 @@ export function BotAllSessionsDialogHost() {
       }}
       onMarkAllRead={() => void markAllRead()}
       onViewMore={viewMore}
+      timeRange={timeRange}
+      onTimeRangeChange={setTimeRange}
+      loadingSessions={loadingSessions}
+      loadingMoreSessions={loadingMoreSessions}
+      hasMoreSessions={hasMoreSessions}
+      loadedSessionCount={loadedSessionCount}
+      totalSessionCount={totalSessionCount}
+      hiddenOlderSessionCount={hiddenOlderSessionCount}
+      onLoadMoreSessions={loadMoreSessions}
     />
   );
 }

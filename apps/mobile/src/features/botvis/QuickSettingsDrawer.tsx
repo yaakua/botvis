@@ -292,7 +292,7 @@ function QuickSettingsDrawerContent(props: {
     MobileWorkspacePrimaryTab,
     { readonly icon: AppSymbolName; readonly label: string }
   > = {
-    bots: { icon: "robot", label: t("Bots", "机器人") },
+    bots: { icon: "robot", label: t("AI Apps", "AI 应用") },
     threads: { icon: "folder", label: t("Projects & Sessions", "项目与会话") },
     schedules: { icon: "calendar.badge.clock", label: t("Schedules", "定时任务") },
   };

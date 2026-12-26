@@ -874,7 +874,7 @@ export function BotSchedulesPanelContent({
 
         {totalScheduleCount === 0 ? (
           <div className="rounded-lg border border-dashed border-border/80 px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
-            {t("No scheduled tasks linked to this Bot.", "该 Bot 暂无关联定时任务。")}
+            {t("No scheduled tasks linked to this AI App.", "该 AI 应用暂无关联定时任务。")}
           </div>
         ) : (
           <div className="space-y-2">

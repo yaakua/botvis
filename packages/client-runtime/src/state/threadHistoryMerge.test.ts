@@ -4,8 +4,11 @@ import * as DateTime from "effect/DateTime";
 
 import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
+  AUTO_BACKFILL_MAX_LOADS,
+  hasVisibleConversationAnchor,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
+  shouldAutoLoadEarlierHistory,
 } from "./threadHistoryMerge.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { derivePendingThreadRequests } from "./threadRequests.ts";
@@ -562,5 +565,63 @@ describe("threadHistoryMerge", () => {
       { partialTimeline: true },
     );
     expect(hidden?.visibleTurnItems.map((entry) => String(entry.sourceItemId))).toEqual(["item-5"]);
+  });
+
+  it("detects visible conversation anchors and auto-backfills mid-turn cutoffs or underfilled viewports", () => {
+    expect(hasVisibleConversationAnchor([])).toBe(false);
+    expect(hasVisibleConversationAnchor([row(0), row(1)])).toBe(false);
+    expect(
+      hasVisibleConversationAnchor([
+        row(0),
+        {
+          ...row(1),
+          item: { ...row(1).item, type: "user_message" } as never,
+        },
+      ]),
+    ).toBe(true);
+    expect(
+      hasVisibleConversationAnchor([
+        {
+          ...row(1),
+          item: { ...row(1).item, type: "assistant_message" } as never,
+        },
+      ]),
+    ).toBe(true);
+
+    const base = {
+      hasMoreHistory: true,
+      loading: false,
+      error: null,
+      canLoad: true,
+      autoLoadCount: 0,
+      hasConversationAnchor: true,
+      contentHeight: 200,
+      viewportHeight: 640,
+    };
+
+    // Mid-turn cutoff (only work rows / active working indicator) triggers immediately even before layout measurement.
+    expect(
+      shouldAutoLoadEarlierHistory({
+        ...base,
+        hasConversationAnchor: false,
+        contentHeight: null,
+        viewportHeight: null,
+      }),
+    ).toBe(true);
+
+    // Viewport underfill (blank space above) triggers backfill; filled viewport does not.
+    expect(shouldAutoLoadEarlierHistory(base)).toBe(true);
+    expect(shouldAutoLoadEarlierHistory({ ...base, contentHeight: 600 })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, contentHeight: null })).toBe(false);
+
+    // Guard rails: disconnected, loading, errored, suppressed, no more history, or cap reached.
+    expect(shouldAutoLoadEarlierHistory({ ...base, hasMoreHistory: false })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, loading: true })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, error: "Network error" })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, canLoad: false })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, suppressed: true })).toBe(false);
+    expect(shouldAutoLoadEarlierHistory({ ...base, autoLoadCount: AUTO_BACKFILL_MAX_LOADS })).toBe(
+      false,
+    );
   });
 });

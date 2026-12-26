@@ -686,13 +686,13 @@ describe("@botvis/execution: Projections, Schedules, Governance, Backup/Restore"
     expect(summaries.find((item) => item.id === inline.id)?.contentRef).not.toContain(
       "excluded tail",
     );
-    for (const entry of [fact, demand]) {
+    for (const entry of [fact, preference, demand]) {
       expect(summaries.find((item) => item.id === entry.id)).toEqual({
         ...entry,
         content: content.slice(0, 96),
       });
     }
-    for (const entry of [preference, pinned, locked]) {
+    for (const entry of [pinned, locked]) {
       expect(summaries.find((item) => item.id === entry.id)).toEqual(entry);
     }
     expect(

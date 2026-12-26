@@ -1,6 +1,7 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { partitionProjectPreviewThreads } from "@t3tools/client-runtime/state/session-query";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -1396,30 +1397,27 @@ export function partitionSidebarProjectThreads<
   readonly showAll: boolean;
   readonly routeThreadKey: string | null;
   readonly selectedThreadKeys?: ReadonlySet<string> | undefined;
+  readonly alwaysVisible?: ((thread: TThread) => boolean) | undefined;
   readonly limit?: number;
 }): {
   readonly visibleThreads: readonly TThread[];
   readonly hiddenCount: number;
 } {
-  const limit = input.limit ?? SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT;
-  if (input.showAll || input.threads.length <= limit) {
-    return { visibleThreads: input.threads, hiddenCount: 0 };
-  }
-  const visibleThreads = input.threads.filter((thread, index) => {
-    if (index < limit) return true;
-    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    if (input.routeThreadKey !== null && key === input.routeThreadKey) {
-      return true;
-    }
-    if (input.selectedThreadKeys?.has(key)) {
-      return true;
-    }
-    return false;
+  return partitionProjectPreviewThreads({
+    threads: input.threads,
+    showAll: input.showAll,
+    previewLimit: input.limit ?? SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
+    alwaysVisible: (thread) => {
+      if (input.alwaysVisible?.(thread)) {
+        return true;
+      }
+      const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+      if (input.routeThreadKey !== null && key === input.routeThreadKey) {
+        return true;
+      }
+      return input.selectedThreadKeys?.has(key) ?? false;
+    },
   });
-  return {
-    visibleThreads,
-    hiddenCount: Math.max(0, input.threads.length - visibleThreads.length),
-  };
 }
 
 export function partitionSidebarProjectFolders<

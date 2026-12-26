@@ -4665,7 +4665,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           } else if (mcpIdentity !== undefined) {
             const toolName = `${mcpIdentity.server}.${mcpIdentity.tool}`;
             const input =
-              mcpIdentity.input ?? unknownRecord(rawInputRecord?.arguments) ?? rawInputRecord ?? {};
+              mcpIdentity.input ??
+              unknownRecord(rawInputRecord?.arguments) ??
+              unknownRecord(rawInputRecord?.Arguments) ??
+              rawInputRecord ??
+              {};
             let output = rawOutput === undefined ? undefined : acpMcpToolCallOutput(rawOutput);
             const isHtmlRender = resolveT3McpToolId(toolName) === HTML_RENDER_TOOL_NAME;
             const isError =

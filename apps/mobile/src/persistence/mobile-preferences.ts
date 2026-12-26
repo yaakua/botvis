@@ -192,6 +192,7 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly sessionsViewMode?: "sessions" | "projects";
+  readonly sessionsTimeRange?: "1d" | "3d" | "7d" | "all";
   readonly threadListFilters?: ThreadListFilters;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
@@ -280,6 +281,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     sessionsViewMode?: "sessions" | "projects";
+    sessionsTimeRange?: "1d" | "3d" | "7d" | "all";
     threadListFilters?: ThreadListFilters;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
@@ -437,6 +439,14 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (parsed.sessionsViewMode === "sessions" || parsed.sessionsViewMode === "projects") {
     preferences.sessionsViewMode = parsed.sessionsViewMode;
+  }
+  if (
+    parsed.sessionsTimeRange === "1d" ||
+    parsed.sessionsTimeRange === "3d" ||
+    parsed.sessionsTimeRange === "7d" ||
+    parsed.sessionsTimeRange === "all"
+  ) {
+    preferences.sessionsTimeRange = parsed.sessionsTimeRange;
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;

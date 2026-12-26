@@ -1418,7 +1418,7 @@ function BotvisHubViewContent() {
         <BotvisPortfolioContent embedded />
       ) : (loading || !botsLoaded) && bots.length === 0 ? (
         <div className="mx-auto my-12 text-center text-xs text-muted-foreground">
-          {t("Loading Bot workspace...", "正在加载 Bot 工作台...")}
+          {t("Loading AI App workspace...", "正在加载 AI 应用工作台...")}
         </div>
       ) : !activeBot ? (
         <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-3">
@@ -1712,7 +1712,7 @@ function BotvisHubViewContent() {
                     setBotvisSettingsOpen(true);
                   }}
                 >
-                  {t("Back to Bot files", "返回 Bot 文件")}
+                  {t("Back to App files", "返回应用文件")}
                 </Button>
                 <Button size="xs" variant="ghost" onClick={() => clearHighlightedAssetMessage()}>
                   {t("Dismiss", "关闭")}

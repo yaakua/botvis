@@ -76,4 +76,28 @@ describe("botStorePrompts.logic", () => {
     expect(updatePrompt).toContain("Linked local Bot(s): Ops Bot (bot_ops)");
     expect(updatePrompt).toContain("botvis_store_submit");
   });
+
+  it("embeds single-language targetLocales instructions when publishing a market-specific app", () => {
+    const zhOnly = buildBotStoreAssistantPrompt({
+      mode: "publish",
+      locale: "zh",
+      selectedBots: [{ id: "bot_cn", name: "小红书助手" }],
+      targetLocales: ["zh"],
+    });
+    expect(zhOnly).toContain("supportedLocales: ['zh']");
+    expect(zhOnly).toContain("仅中文（中国市场");
+    expect(zhOnly).toContain("1600×640");
+    expect(zhOnly).toContain("严禁在图里塞密密麻麻的小字");
+
+    const enOnly = buildBotStoreAssistantPrompt({
+      mode: "publish",
+      locale: "en",
+      selectedBots: [{ id: "bot_en", name: "Global Growth App" }],
+      targetLocales: ["en"],
+    });
+    expect(enOnly).toContain("supportedLocales: ['en']");
+    expect(enOnly).toContain("English only");
+    expect(enOnly).toContain("1600×640");
+    expect(enOnly).toContain("NEVER cram dense tiny text");
+  });
 });

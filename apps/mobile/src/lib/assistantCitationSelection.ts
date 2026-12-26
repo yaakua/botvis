@@ -4,6 +4,10 @@ import {
   splitCodexArtifactTemplateMarkdown,
   renderCodexInlineDirectivesAsMarkdown,
 } from "@t3tools/shared/codexMarkdownDirectives";
+import {
+  splitHtmlRenderMarkdown,
+  type HtmlRenderMarkdownSegment,
+} from "@t3tools/shared/htmlRender";
 import { splitMarkdownDetails } from "./markdownDetails";
 import {
   markdownReferenceDefinitions,
@@ -69,20 +73,32 @@ function citationSegments(
   return splitMarkdownDetails(markdown).flatMap((block, index) => {
     if (block.kind === "details")
       return citationSegments(block.body, `${path}${index}/`, definitions);
-    return splitCodexArtifactTemplateMarkdown(block.markdown).flatMap((segment, segmentIndex) =>
-      segment.kind === "markdown"
-        ? [
-            {
-              path: `${path}${index}:${segmentIndex}`,
-              text: citationText(
-                renderCodexInlineDirectivesAsMarkdown(
-                  withReferenceDefinitions(segment.markdown, definitions),
+    return splitCodexArtifactTemplateMarkdown(block.markdown)
+      .flatMap<
+        | Extract<
+            ReturnType<typeof splitCodexArtifactTemplateMarkdown>[number],
+            { readonly kind: "artifact-template" }
+          >
+        | HtmlRenderMarkdownSegment
+      >((segment) =>
+        segment.kind === "artifact-template"
+          ? [segment]
+          : splitHtmlRenderMarkdown(segment.markdown),
+      )
+      .flatMap((segment, segmentIndex) =>
+        segment.kind === "markdown"
+          ? [
+              {
+                path: `${path}${index}:${segmentIndex}`,
+                text: citationText(
+                  renderCodexInlineDirectivesAsMarkdown(
+                    withReferenceDefinitions(segment.markdown, definitions),
+                  ),
                 ),
-              ),
-            },
-          ]
-        : [],
-    );
+              },
+            ]
+          : [],
+      );
   });
 }
 

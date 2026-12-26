@@ -2,18 +2,39 @@ import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { Menu } from "../../components/ui/Menu";
 import { StatusPill } from "../../components/StatusPill";
 import { ActionPillButton } from "../botvis/ActionPillButton";
+import {
+  BatchPendingSessionsSheet,
+  type PendingBatchAction,
+  type PendingBatchActionResult,
+} from "../botvis/BatchPendingSessionsSheet";
 import { SessionsViewModeToggle } from "../botvis/SessionsViewModeToggle";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import {
+  SESSION_TIME_RANGE_OPTIONS,
+  applyLocalThreadVisits,
+  buildMarkUnreadThreadsReadPlan,
+  collectPendingBatchTargets,
   filterThreadsBySessionStatus,
+  filterThreadsBySessionTimeRange,
+  resolveSessionTimeRange,
+  resolveThreadMarkReadTimestamp,
   summarizeSessionStatusCounts,
   toggleSessionStatusFilter,
+  type PendingBatchTarget,
   type SessionStatusFilter,
+  type SessionTimeRange,
 } from "../botvis/projectSessions.logic";
-import { useBotvisThreadBotMap } from "../botvis/state";
+import {
+  markMobileThreadVisited,
+  useAllMobileThreadLastVisitedAt,
+  useBotvisThreadBotMap,
+} from "../botvis/state";
+import { useSessionsTimeRange } from "../botvis/use-sessions-time-range";
 import type { SessionsViewMode } from "../botvis/use-sessions-view-mode";
 import { useBarOverlap, useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -31,7 +52,12 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProjectId,
+  type SidebarProjectGroupingMode,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   use,
@@ -44,6 +70,7 @@ import {
 } from "react";
 import {
   Platform,
+  Pressable,
   ScrollView,
   useWindowDimensions,
   View,
@@ -77,6 +104,11 @@ import { useWorkspaceListEmptyTopInset } from "../layout/workspace/workspace-lis
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useServerConfigs } from "../../state/entities";
 import { useThreadSearch } from "../../state/queries";
+import { readEnvironmentScope } from "../../state/session";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { clearComposerDraft } from "../../state/use-composer-drafts";
+import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
 import { useThreadListV2 } from "../threads/useThreadListV2";
@@ -124,6 +156,7 @@ import {
 import { ThreadListFilters } from "./ThreadListFilters";
 import { buildProjectFilterOptions } from "./projectFilterSheet.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
+import { useDynamicSessionQuery } from "./useDynamicSessionQuery";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -182,6 +215,58 @@ const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
 // swipe-row-activation), so render further ahead: a fast fling then reaches
 // rows that are already built instead of rows still being rebuilt.
 const THREAD_LIST_V2_DRAW_DISTANCE = 1_000;
+
+function timeRangeShortLabel(
+  range: SessionTimeRange,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (range) {
+    case "1d":
+      return t("1d", "近1天");
+    case "3d":
+      return t("3d", "近3天");
+    case "7d":
+      return t("7d", "近7天");
+    case "all":
+      return t("All time", "全部");
+  }
+}
+
+function timeRangeMenuTitle(
+  range: SessionTimeRange,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (range) {
+    case "1d":
+      return t("Last 1 day", "最近 1 天");
+    case "3d":
+      return t("Last 3 days", "最近 3 天");
+    case "7d":
+      return t("Last 7 days", "最近 7 天");
+    case "all":
+      return t("All time", "全部时间");
+  }
+}
+
+async function runWithConcurrency<T>(
+  items: ReadonlyArray<T>,
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0;
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      const item = items[current];
+      if (item !== undefined) {
+        await worker(item);
+      }
+    }
+  };
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker());
+  await Promise.all(workers);
+}
 
 function HomeTopContentSpacer() {
   return <View className="h-1.5" />;
@@ -419,15 +504,35 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
+  const { timeRange, setTimeRange } = useSessionsTimeRange();
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
+  const effectiveThreads = useMemo(
+    () => applyLocalThreadVisits(props.threads, localVisitedAtByKey),
+    [props.threads, localVisitedAtByKey],
+  );
+  const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const resolvePendingRequestsCommand = useAtomCommand(threadEnvironment.resolvePendingRequests, {
+    reportFailure: false,
+  });
+  const settleThreadCommand = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
+  const archiveThreadCommand = useAtomCommand(threadEnvironment.archive, { reportFailure: false });
+  const deleteThreadCommand = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>(null);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [batchPendingOpen, setBatchPendingOpen] = useState(false);
+  const [serverPendingThreads, setServerPendingThreads] =
+    useState<ReadonlyArray<EnvironmentThreadShell> | null>(null);
+  const [loadingBatchPending, setLoadingBatchPending] = useState(false);
+  const [optimisticUnreadCleared, setOptimisticUnreadCleared] = useState(false);
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${statusFilter ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${timeRange}:${statusFilter ?? "all"}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
     setSettledVisibleCount(THREAD_LIST_V2_SETTLED_INITIAL_COUNT);
+    setOptimisticUnreadCleared(false);
   }
   const showMoreSettled = () =>
     setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT);
@@ -441,7 +546,7 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
-  const now = useThreadListNow(props.threads);
+  const now = useThreadListNow(effectiveThreads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
     providersByEnvironmentId,
@@ -457,9 +562,90 @@ export function HomeScreen(props: HomeScreenProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+
+  const supportedSessionQueryEnvironmentIds = useMemo(() => {
+    const supported = new Set<EnvironmentId>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      if (
+        config.threadSessionQuery === true ||
+        config.environment?.capabilities?.threadSessionQuery === true
+      ) {
+        supported.add(envId);
+      }
+    }
+    return supported;
+  }, [serverConfigs]);
+
+  const projectIdsByEnv = useMemo(() => {
+    const map = new Map<EnvironmentId, ReadonlyArray<ProjectId> | undefined>();
+    if (v2ScopedProjectGroup === null) {
+      for (const envId of searchEnvironmentIds) {
+        map.set(envId, undefined);
+      }
+      return map;
+    }
+    const grouped = new Map<EnvironmentId, ProjectId[]>();
+    for (const ref of v2ScopedProjectGroup.projectRefs) {
+      const list = grouped.get(ref.environmentId);
+      if (list) list.push(ref.projectId);
+      else grouped.set(ref.environmentId, [ref.projectId]);
+    }
+    for (const envId of searchEnvironmentIds) {
+      map.set(envId, grouped.get(envId) ?? []);
+    }
+    return map;
+  }, [searchEnvironmentIds, v2ScopedProjectGroup]);
+
+  const dynamicSessionQuery = useDynamicSessionQuery({
+    enabled: props.visible && !hasSearchQuery,
+    environmentIds: searchEnvironmentIds,
+    supportedEnvironmentIds: supportedSessionQueryEnvironmentIds,
+    projectIdsByEnv,
+    timeRange,
+    statusFilter,
+    liveThreads: props.threads,
+    localVisitedAtByKey,
+  });
+  const useServerSessions = !hasSearchQuery && dynamicSessionQuery.serverBacked;
+
+  const liveThreadCountRef = useRef(props.threads.length);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-query server page when threads are added/archived/deleted
+  useEffect(() => {
+    if (liveThreadCountRef.current !== props.threads.length) {
+      liveThreadCountRef.current = props.threads.length;
+      if (useServerSessions) {
+        dynamicSessionQuery.refresh();
+      }
+    }
+  }, [dynamicSessionQuery, props.threads.length, useServerSessions]);
+
+  const timeRangeFilteredAll = useMemo(
+    () =>
+      filterThreadsBySessionTimeRange(effectiveThreads, timeRange, {
+        now,
+        bypass: hasSearchQuery,
+      }),
+    [effectiveThreads, timeRange, now, hasSearchQuery],
+  );
   const statusFilteredThreads = useMemo(
-    () => filterThreadsBySessionStatus(props.threads, statusFilter, { now }),
-    [props.threads, statusFilter, now],
+    () =>
+      useServerSessions
+        ? filterThreadsBySessionStatus(dynamicSessionQuery.threads, statusFilter, {
+            now,
+            settlementEnvironmentIds,
+          })
+        : filterThreadsBySessionStatus(timeRangeFilteredAll.threads, statusFilter, {
+            now,
+            settlementEnvironmentIds,
+          }),
+    [
+      useServerSessions,
+      dynamicSessionQuery.threads,
+      timeRangeFilteredAll.threads,
+      statusFilter,
+      now,
+      settlementEnvironmentIds,
+    ],
   );
   const {
     layout: threadListV2Layout,
@@ -679,7 +865,7 @@ export function HomeScreen(props: HomeScreenProps) {
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
-  const scopedThreadsForSummary = useMemo(() => {
+  const scopedThreadsBeforeTimeRange = useMemo(() => {
     const projectRefKeys =
       v2ScopedProjectGroup === null
         ? null
@@ -688,8 +874,8 @@ export function HomeScreen(props: HomeScreenProps) {
               scopedProjectKey(ref.environmentId, ref.projectId),
             ),
           );
-    return props.threads.filter((thread) => {
-      if (thread.archivedAt !== null) return false;
+    return effectiveThreads.filter((thread) => {
+      if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
       if (
         props.selectedEnvironmentId !== null &&
         thread.environmentId !== props.selectedEnvironmentId
@@ -704,11 +890,240 @@ export function HomeScreen(props: HomeScreenProps) {
       }
       return true;
     });
-  }, [props.selectedEnvironmentId, props.threads, v2ScopedProjectGroup]);
-  const sessionStatusSummary = useMemo(
-    () => summarizeSessionStatusCounts(scopedThreadsForSummary, { now }),
-    [scopedThreadsForSummary, now],
+  }, [effectiveThreads, props.selectedEnvironmentId, v2ScopedProjectGroup]);
+  const scopedTimeRangeResult = useMemo(
+    () =>
+      filterThreadsBySessionTimeRange(scopedThreadsBeforeTimeRange, timeRange, {
+        now,
+        bypass: hasSearchQuery,
+      }),
+    [scopedThreadsBeforeTimeRange, timeRange, now, hasSearchQuery],
   );
+  const scopedThreadsForSummary = scopedTimeRangeResult.threads;
+  const hiddenOlderSessionCount =
+    useServerSessions && dynamicSessionQuery.hasLoaded
+      ? dynamicSessionQuery.hiddenOlderCount
+      : scopedTimeRangeResult.hiddenOlderCount;
+  const localSessionStatusSummary = useMemo(
+    () =>
+      summarizeSessionStatusCounts(scopedThreadsForSummary, {
+        now,
+        settlementEnvironmentIds,
+      }),
+    [scopedThreadsForSummary, now, settlementEnvironmentIds],
+  );
+  const sessionStatusSummary =
+    useServerSessions && dynamicSessionQuery.hasLoaded
+      ? {
+          activeCount: dynamicSessionQuery.counts.activeCount,
+          abnormalCount: dynamicSessionQuery.counts.abnormalCount,
+          unreadCount: optimisticUnreadCleared ? 0 : dynamicSessionQuery.counts.unreadCount,
+        }
+      : localSessionStatusSummary;
+  const pendingBatchTargets = useMemo(() => {
+    const sourceThreads =
+      useServerSessions && serverPendingThreads !== null
+        ? applyLocalThreadVisits(serverPendingThreads, localVisitedAtByKey)
+        : scopedThreadsForSummary;
+    return collectPendingBatchTargets(sourceThreads, {
+      now,
+      settlementEnvironmentIds,
+    });
+  }, [
+    useServerSessions,
+    serverPendingThreads,
+    localVisitedAtByKey,
+    scopedThreadsForSummary,
+    now,
+    settlementEnvironmentIds,
+  ]);
+  const loadServerPendingTargets = async () => {
+    if (!useServerSessions) return;
+    setLoadingBatchPending(true);
+    const fetched = await dynamicSessionQuery.fetchAllByStatus("abnormal").catch(() => null);
+    if (fetched !== null) {
+      setServerPendingThreads(fetched);
+    }
+    setLoadingBatchPending(false);
+  };
+  const handleOpenBatchPending = () => {
+    void Haptics.selectionAsync().catch(() => {});
+    setBatchPendingOpen(true);
+    if (useServerSessions) {
+      void loadServerPendingTargets();
+    }
+  };
+  const handleMarkAllUnreadRead = async () => {
+    if (markingAllRead) return;
+    const loadedSource = useServerSessions ? dynamicSessionQuery.threads : scopedThreadsForSummary;
+    const loadedPlan = buildMarkUnreadThreadsReadPlan(loadedSource, {
+      now,
+      settlementEnvironmentIds,
+    });
+
+    if (!useServerSessions && loadedPlan.length === 0) return;
+    if (useServerSessions && sessionStatusSummary.unreadCount === 0 && loadedPlan.length === 0) {
+      return;
+    }
+
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setOptimisticUnreadCleared(true);
+    for (const target of loadedPlan) {
+      markMobileThreadVisited(target.environmentId, String(target.threadId), target.visitedAt);
+    }
+
+    setMarkingAllRead(true);
+    const serverUnread = useServerSessions
+      ? await dynamicSessionQuery.fetchAllByStatus("unread").catch(() => null)
+      : null;
+    const fullPlan =
+      serverUnread !== null
+        ? buildMarkUnreadThreadsReadPlan(serverUnread, {
+            now,
+            settlementEnvironmentIds,
+          })
+        : loadedPlan;
+    for (const target of fullPlan) {
+      markMobileThreadVisited(target.environmentId, String(target.threadId), target.visitedAt);
+    }
+    await runWithConcurrency(fullPlan, 6, async (target) => {
+      if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
+      await visitThreadCommand({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          visitedAt: target.visitedAt,
+        },
+      });
+    }).catch(() => undefined);
+    if (useServerSessions) {
+      dynamicSessionQuery.refresh();
+    }
+    setMarkingAllRead(false);
+  };
+  const handleExecuteBatchPendingAction = async (
+    action: PendingBatchAction,
+    targets: ReadonlyArray<PendingBatchTarget>,
+  ): Promise<PendingBatchActionResult> => {
+    let succeeded = 0;
+    let skipped = 0;
+    let failed = 0;
+    const archivedEnvs = new Set<EnvironmentId>();
+
+    await runWithConcurrency(targets, 4, async (target) => {
+      const { thread } = target;
+      if (!readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope)) {
+        failed += 1;
+        return;
+      }
+
+      if (action === "approve" || action === "decline") {
+        const result = await resolvePendingRequestsCommand({
+          environmentId: thread.environmentId,
+          input: {
+            threadId: thread.id,
+            approvalDecision: action === "approve" ? "accept" : "decline",
+          },
+        });
+        if (result._tag === "Failure") {
+          failed += 1;
+        } else if (result.value.resolvedCount > 0) {
+          succeeded += 1;
+        } else {
+          skipped += 1;
+        }
+        return;
+      }
+
+      if (action === "dismiss_input") {
+        const result = await resolvePendingRequestsCommand({
+          environmentId: thread.environmentId,
+          input: {
+            threadId: thread.id,
+            dismissUserInputs: true,
+          },
+        });
+        if (result._tag === "Failure") {
+          failed += 1;
+        } else if (result.value.resolvedCount > 0) {
+          succeeded += 1;
+        } else {
+          skipped += 1;
+        }
+        return;
+      }
+
+      if (action === "mark_seen") {
+        const visitedAt = resolveThreadMarkReadTimestamp(thread, { now });
+        markMobileThreadVisited(thread.environmentId, String(thread.id), visitedAt);
+        const result = await visitThreadCommand({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id, visitedAt },
+        });
+        if (result._tag === "Success") succeeded += 1;
+        else failed += 1;
+        return;
+      }
+
+      if (action === "settle") {
+        const visitedAt = resolveThreadMarkReadTimestamp(thread, { now });
+        markMobileThreadVisited(thread.environmentId, String(thread.id), visitedAt);
+        const result = await settleThreadCommand({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id },
+        });
+        if (result._tag === "Success") {
+          void visitThreadCommand({
+            environmentId: thread.environmentId,
+            input: { threadId: thread.id, visitedAt },
+          });
+          succeeded += 1;
+        } else {
+          failed += 1;
+        }
+        return;
+      }
+
+      if (action === "archive") {
+        const result = await archiveThreadCommand({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id },
+        });
+        if (result._tag === "Success") {
+          archivedEnvs.add(thread.environmentId);
+          succeeded += 1;
+        } else {
+          failed += 1;
+        }
+        return;
+      }
+
+      if (action === "delete") {
+        const result = await deleteThreadCommand({
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id },
+        });
+        if (result._tag === "Success") {
+          clearComposerDraft(scopedThreadKey(thread.environmentId, thread.id));
+          archivedEnvs.add(thread.environmentId);
+          succeeded += 1;
+        } else {
+          failed += 1;
+        }
+      }
+    });
+
+    for (const envId of archivedEnvs) {
+      refreshArchivedThreadsForEnvironment(envId);
+    }
+
+    if (useServerSessions) {
+      dynamicSessionQuery.refresh();
+      void loadServerPendingTargets();
+    }
+
+    return { succeeded, skipped, failed };
+  };
   const projectFilterOptions = useMemo(() => {
     const scratchRootsByEnv = new Map<string, string | undefined>();
     for (const [envId, config] of serverConfigs.entries()) {
@@ -717,18 +1132,18 @@ export function HomeScreen(props: HomeScreenProps) {
     const sortedScopes = pickableProjectGroups(
       sortHomeProjectScopes({
         scopes: projectScopes,
-        threads: props.threads,
+        threads: timeRangeFilteredAll.threads,
         pendingTasks: [],
         projectSortOrder: "updated_at",
       }),
     );
     return buildProjectFilterOptions({
       scopes: sortedScopes,
-      threads: props.threads,
+      threads: timeRangeFilteredAll.threads,
       scratchRootsByEnv,
       now,
     });
-  }, [now, projectScopes, props.threads, serverConfigs]);
+  }, [now, projectScopes, timeRangeFilteredAll.threads, serverConfigs]);
 
   if (!hasAnyThreads) {
     return (
@@ -783,62 +1198,132 @@ export function HomeScreen(props: HomeScreenProps) {
     void Haptics.selectionAsync().catch(() => {});
     setStatusFilter((current) => toggleSessionStatusFilter(current, target));
   };
-  const statusFilterPills =
-    statusFilter !== null ||
-    sessionStatusSummary.abnormalCount > 0 ||
-    sessionStatusSummary.activeCount > 0 ||
-    sessionStatusSummary.unreadCount > 0 ? (
-      <View className="mt-2 flex-row flex-wrap items-center gap-2 px-3.5">
-        {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
-          <StatusPill
-            size="compact"
-            dotClassName="bg-adaptive-amber-700-400"
-            label={t(
-              `Alert ${sessionStatusSummary.abnormalCount}`,
-              `待处理 ${sessionStatusSummary.abnormalCount}`,
-            )}
-            pillClassName="bg-adaptive-amber-500-a12-a16"
-            textClassName="text-adaptive-amber-700-300"
-            selected={statusFilter === "abnormal"}
-            selectedClassName="border border-adaptive-amber-700-400"
-            accessibilityHint={t("Filter sessions needing attention", "切换仅看待处理会话")}
-            onPress={() => handleToggleStatusFilter("abnormal")}
-          />
-        ) : null}
-        {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
-          <StatusPill
-            size="compact"
-            dotClassName="bg-adaptive-sky-600-400"
-            label={t(
-              `Running ${sessionStatusSummary.activeCount}`,
-              `运行中 ${sessionStatusSummary.activeCount}`,
-            )}
-            pillClassName="bg-adaptive-sky-500-a12-a16"
-            textClassName="text-adaptive-sky-700-300"
-            selected={statusFilter === "running"}
-            selectedClassName="border border-adaptive-sky-600-400"
-            accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
-            onPress={() => handleToggleStatusFilter("running")}
-          />
-        ) : null}
-        {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
-          <StatusPill
-            size="compact"
-            dotClassName="bg-adaptive-emerald-600-400"
-            label={t(
-              `Unread ${sessionStatusSummary.unreadCount}`,
-              `未读 ${sessionStatusSummary.unreadCount}`,
-            )}
-            pillClassName="bg-adaptive-emerald-500-a12-a16"
-            textClassName="text-adaptive-emerald-700-300"
-            selected={statusFilter === "unread"}
-            selectedClassName="border border-adaptive-emerald-600-400"
-            accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
-            onPress={() => handleToggleStatusFilter("unread")}
-          />
-        ) : null}
-      </View>
-    ) : null;
+  const statusFilterPills = (
+    <View className="mt-2 flex-row flex-wrap items-center gap-1.5 px-3.5">
+      <Menu
+        title={t("Session time range", "会话显示范围")}
+        actions={SESSION_TIME_RANGE_OPTIONS.map((option) => ({
+          id: option.value,
+          title: timeRangeMenuTitle(option.value, t),
+          state: timeRange === option.value ? "on" : "off",
+        }))}
+        onPressAction={({ nativeEvent }) => {
+          void Haptics.selectionAsync().catch(() => {});
+          setTimeRange(resolveSessionTimeRange(nativeEvent.event));
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("Filter sessions by time range", "切换会话显示时间范围")}
+          hitSlop={6}
+          className={cn(
+            "flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
+            timeRange !== "all" ? "border-border bg-subtle" : "border-border-subtle bg-card",
+          )}
+        >
+          <SymbolView name="clock" size={11} tintColorClassName="accent-icon-muted" />
+          <Text className="font-t3-medium text-2xs text-foreground-secondary">
+            {timeRangeShortLabel(timeRange, t)}
+          </Text>
+          <SymbolView name="chevron.down" size={9} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      </Menu>
+
+      {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-amber-700-400"
+          label={t(
+            `Alert ${sessionStatusSummary.abnormalCount}`,
+            `待处理 ${sessionStatusSummary.abnormalCount}`,
+          )}
+          pillClassName="bg-adaptive-amber-500-a12-a16"
+          textClassName="text-adaptive-amber-700-300"
+          selected={statusFilter === "abnormal"}
+          selectedClassName="border border-adaptive-amber-700-400"
+          accessibilityHint={t("Filter sessions needing attention", "切换仅看待处理会话")}
+          onPress={() => handleToggleStatusFilter("abnormal")}
+        />
+      ) : null}
+      {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-sky-600-400"
+          label={t(
+            `Running ${sessionStatusSummary.activeCount}`,
+            `运行中 ${sessionStatusSummary.activeCount}`,
+          )}
+          pillClassName="bg-adaptive-sky-500-a12-a16"
+          textClassName="text-adaptive-sky-700-300"
+          selected={statusFilter === "running"}
+          selectedClassName="border border-adaptive-sky-600-400"
+          accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
+          onPress={() => handleToggleStatusFilter("running")}
+        />
+      ) : null}
+      {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-emerald-600-400"
+          label={t(
+            `Unread ${sessionStatusSummary.unreadCount}`,
+            `未读 ${sessionStatusSummary.unreadCount}`,
+          )}
+          pillClassName="bg-adaptive-emerald-500-a12-a16"
+          textClassName="text-adaptive-emerald-700-300"
+          selected={statusFilter === "unread"}
+          selectedClassName="border border-adaptive-emerald-600-400"
+          accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
+          onPress={() => handleToggleStatusFilter("unread")}
+        />
+      ) : null}
+
+      {sessionStatusSummary.unreadCount > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t(
+            `Mark ${sessionStatusSummary.unreadCount} unread sessions as read`,
+            `一键已读（${sessionStatusSummary.unreadCount} 条未读）`,
+          )}
+          accessibilityState={{ disabled: markingAllRead, busy: markingAllRead }}
+          disabled={markingAllRead}
+          hitSlop={6}
+          onPress={() => void handleMarkAllUnreadRead()}
+          className={cn(
+            "flex-row items-center gap-1 rounded-full border border-emerald-500/35 bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5 active:opacity-75",
+            markingAllRead && "opacity-60",
+          )}
+        >
+          <SymbolView name="checkmark.circle" size={11} tintColorClassName="accent-icon" />
+          <Text className="font-t3-semibold text-2xs text-adaptive-emerald-700-300">
+            {t("Mark all read", "一键已读")}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {sessionStatusSummary.abnormalCount > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t(
+            `Batch handle ${sessionStatusSummary.abnormalCount} pending sessions`,
+            `批量处理 ${sessionStatusSummary.abnormalCount} 条待处理会话`,
+          )}
+          hitSlop={6}
+          onPress={handleOpenBatchPending}
+          className="flex-row items-center gap-1 rounded-full border border-amber-500/35 bg-adaptive-amber-500-a12-a16 px-2.5 py-0.5 active:opacity-75"
+        >
+          <SymbolView name="slider.horizontal.3" size={11} tintColorClassName="accent-icon" />
+          <Text className="font-t3-semibold text-2xs text-adaptive-amber-700-300">
+            {t("Batch handle", "批量处理")}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {useServerSessions && dynamicSessionQuery.loading ? (
+        <AppActivityIndicator colorClassName="accent-icon-muted" />
+      ) : null}
+    </View>
+  );
   // Fixed filter & status toolbar pinned below the top header; only the session list below scrolls.
   const fixedFilterHeader = hasFixedFilterBar ? (
     <View
@@ -923,7 +1408,14 @@ export function HomeScreen(props: HomeScreenProps) {
   ) : null;
 
   const v2ListEmpty =
-    hasSearchQuery && threadSearch.isPending ? (
+    useServerSessions && dynamicSessionQuery.loading && !dynamicSessionQuery.hasLoaded ? (
+      <View className="items-center gap-2 py-12">
+        <AppActivityIndicator colorClassName="accent-icon-muted" />
+        <Text textRole="caption" className="text-foreground-muted">
+          {t("Loading sessions…", "正在加载会话…")}
+        </Text>
+      </View>
+    ) : hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
         title={gt("Searching thread messages…")}
         detail={gt('Looking for "{query}" in messages.', { query: props.searchQuery })}
@@ -960,6 +1452,23 @@ export function HomeScreen(props: HomeScreenProps) {
         onAction={() => setStatusFilter(null)}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : hiddenOlderSessionCount > 0 ? (
+      <EmptyState
+        title={t(
+          `No sessions in ${timeRangeMenuTitle(timeRange, t).toLowerCase()}`,
+          `${timeRangeMenuTitle(timeRange, t)}暂无会话`,
+        )}
+        detail={t(
+          `${hiddenOlderSessionCount} older sessions are hidden by the time filter.`,
+          `已隐藏 ${hiddenOlderSessionCount} 条更早的历史会话。`,
+        )}
+        actionLabel={t("Show all time", "查看全部时间")}
+        onAction={() => {
+          void Haptics.selectionAsync().catch(() => {});
+          setTimeRange("all");
+        }}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
         title={gt("No threads in {name}", { name: v2ScopedProjectGroup.title })}
@@ -980,6 +1489,95 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
+  const batchPendingSheet = (
+    <BatchPendingSessionsSheet
+      visible={batchPendingOpen}
+      loading={loadingBatchPending}
+      targets={pendingBatchTargets}
+      projectByKey={projectByKey}
+      threadBotByKey={threadBotByKey}
+      onClose={() => {
+        setBatchPendingOpen(false);
+        setServerPendingThreads(null);
+      }}
+      onOpenThread={selectThread}
+      onExecuteBatchAction={handleExecuteBatchPendingAction}
+    />
+  );
+
+  const showServerLoadMore = useServerSessions && dynamicSessionQuery.hasMore;
+  const listFooter =
+    showServerLoadMore ||
+    (settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0) ||
+    (!hasSearchQuery && hiddenOlderSessionCount > 0) ? (
+      <View>
+        {showServerLoadMore ? (
+          <View className="items-center px-4 pt-3 pb-1">
+            <Pressable
+              accessibilityRole="button"
+              disabled={dynamicSessionQuery.loadingMore}
+              hitSlop={6}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                dynamicSessionQuery.loadMore();
+              }}
+              className={cn(
+                "flex-row items-center gap-1.5 rounded-full border border-border bg-subtle px-3.5 py-1.5 active:opacity-75",
+                dynamicSessionQuery.loadingMore && "opacity-60",
+              )}
+            >
+              {dynamicSessionQuery.loadingMore ? (
+                <AppActivityIndicator colorClassName="accent-icon-muted" />
+              ) : null}
+              <Text textRole="caption" className="font-t3-medium text-foreground">
+                {dynamicSessionQuery.loadingMore
+                  ? t("Loading more…", "加载更多中…")
+                  : t(
+                      `Load more (${dynamicSessionQuery.threads.length}/${dynamicSessionQuery.totalCount})`,
+                      `加载更多（${dynamicSessionQuery.threads.length}/${dynamicSessionQuery.totalCount}）`,
+                    )}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
+          <ThreadListV2ShowMoreRow
+            hiddenCount={threadListV2Layout.hiddenSettledCount}
+            {...(olderSettledShelf.loading
+              ? { state: "loading" as const }
+              : olderSettledShelf.failed
+                ? { state: "failed" as const }
+                : {})}
+            onPress={() => {
+              olderSettledShelf.retry();
+              showMoreSettled();
+            }}
+          />
+        ) : null}
+        {!hasSearchQuery && hiddenOlderSessionCount > 0 ? (
+          <View className="items-center px-4 pt-3 pb-2">
+            <Pressable
+              accessibilityRole="button"
+              hitSlop={6}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                setTimeRange("all");
+              }}
+              className="flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-card px-3 py-1.5 active:opacity-75"
+            >
+              <SymbolView name="clock" size={11} tintColorClassName="accent-icon-muted" />
+              <Text textRole="micro" className="text-foreground-muted">
+                {t(
+                  `${hiddenOlderSessionCount} older sessions hidden · Show all`,
+                  `已隐藏 ${hiddenOlderSessionCount} 条较早会话 · 查看全部`,
+                )}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    ) : null;
+
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
@@ -990,6 +1588,7 @@ export function HomeScreen(props: HomeScreenProps) {
         >
           {v2ListEmpty}
         </View>
+        {batchPendingSheet}
       </ScreenContent>
     );
   }
@@ -1022,23 +1621,18 @@ export function HomeScreen(props: HomeScreenProps) {
                 recycleItems
                 extraData={v2ExtraData}
                 ListHeaderComponent={listHeader}
-                ListFooterComponent={
-                  settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
-                    <ThreadListV2ShowMoreRow
-                      hiddenCount={threadListV2Layout.hiddenSettledCount}
-                      {...(olderSettledShelf.loading
-                        ? { state: "loading" as const }
-                        : olderSettledShelf.failed
-                          ? { state: "failed" as const }
-                          : {})}
-                      onPress={() => {
-                        olderSettledShelf.retry();
-                        showMoreSettled();
-                      }}
-                    />
-                  ) : null
-                }
+                ListFooterComponent={listFooter}
                 ListEmptyComponent={v2ListEmpty}
+                onEndReached={() => {
+                  if (
+                    useServerSessions &&
+                    dynamicSessionQuery.hasMore &&
+                    !dynamicSessionQuery.loadingMore
+                  ) {
+                    dynamicSessionQuery.loadMore();
+                  }
+                }}
+                onEndReachedThreshold={0.4}
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
                 contentInsetAdjustmentBehavior="never"
@@ -1071,6 +1665,7 @@ export function HomeScreen(props: HomeScreenProps) {
             </GestureDetector>
           </SwipeableScrollGateProvider>
         </View>
+        {batchPendingSheet}
       </ScreenContent>
     </View>
   );

@@ -429,7 +429,6 @@ const MEMORY_SUMMARY_COLUMNS = `
   created_by, user_locked, status,
   supersedes_memory_id, created_at, updated_at,
   CASE WHEN (user_locked = 1 AND category = 'constraint') OR recall_mode = 'always'
-    OR (recall_mode = 'auto' AND (user_locked = 1 OR category IN ('constraint', 'preference')))
     THEN content ELSE substr(content, 1, 96) END AS content`;
 
 function rowToMemory(row: Record<string, unknown>): BotMemoryEntry {

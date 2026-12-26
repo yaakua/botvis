@@ -630,6 +630,15 @@ export function sanitizeUpdatePlanForClient(plan: BotPackUpdatePlan): BotPackUpd
   };
 }
 
+function redactEmbeddedSystemsForClient(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  return raw.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    const { archiveBase64: _droppedArchive, ...rest } = entry as Record<string, unknown>;
+    return rest;
+  });
+}
+
 function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<string, unknown> {
   const next: Record<string, unknown> = { ...payload };
   if ("instructions" in next) {
@@ -639,6 +648,9 @@ function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<s
     next.bots = (next.bots as BotPackMemberSpec[]).map((member) =>
       member && typeof member === "object" ? redactMemberSpecForClient(member) : member,
     );
+  }
+  if (Array.isArray(next.embeddedSystems)) {
+    next.embeddedSystems = redactEmbeddedSystemsForClient(next.embeddedSystems);
   }
   if (next.manifest && typeof next.manifest === "object" && !Array.isArray(next.manifest)) {
     const manifestObj = next.manifest as Record<string, unknown>;
@@ -650,6 +662,9 @@ function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<s
               member && typeof member === "object" ? redactMemberSpecForClient(member) : member,
             ),
           }
+        : {}),
+      ...(Array.isArray(manifestObj.embeddedSystems)
+        ? { embeddedSystems: redactEmbeddedSystemsForClient(manifestObj.embeddedSystems) }
         : {}),
     };
   }

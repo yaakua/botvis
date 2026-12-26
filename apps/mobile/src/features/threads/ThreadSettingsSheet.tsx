@@ -16,14 +16,37 @@ import {
 } from "@t3tools/shared/serverSettings";
 import type {
   EnvironmentId,
+  GetTokenBalance,
+  GetTokenChannelStats,
+  GetTokenChannelStatsItem,
+  GetTokenGateway,
   ModelSelection,
   ProjectId,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
   RuntimeMode,
+  ServerConfig,
   ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  extractGetTokenTtft,
+  findGetTokenChannelStatsItem,
+  formatGetTokenMonitorMs,
+  getGetTokenTtftSeverity,
+  isGetTokenSnapshotStale,
+  sortGetTokenModelsByHealth,
+  summarizeGetTokenHealth,
+  type GetTokenLatencySeverity,
+  type GetTokenMonitorTone,
+} from "@t3tools/client-runtime/gettoken-monitor";
+import type { ModelPickerRelayKind } from "@t3tools/client-runtime/model-picker-relay";
+import {
+  inferModelVendor,
+  resolveConsumptionSpeed,
+  sortModelsByConsumptionSpeed,
+  type ModelVendorKey,
+} from "@t3tools/client-runtime/model-vendor";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
@@ -44,7 +67,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { Keyboard, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { ROW_MIN_HEIGHT } from "../../components/ui/listMetrics";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, {
@@ -57,7 +81,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { ProviderIcon } from "../../components/ProviderIcon";
+import { ModelVendorIcon } from "../../components/ModelVendorIcon";
+import { BotvisIcon, GetTokenIcon, ProviderIcon } from "../../components/ProviderIcon";
+import { botvisMobileApi } from "../botvis/api";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
 import { useReduceMotionEnabled } from "../../lib/appState";
@@ -118,8 +144,15 @@ import {
 import {
   FAVORITES_AGENT_KEY,
   agentSupportsAutoSwitch,
+  buildModelFamilyCounts,
+  buildRelayCatalogModels,
   favoritesFirst,
   filterAgentAccounts,
+  filterModelsByFamily,
+  formatMobileModelSourceLabel,
+  formatRelayModelDisplayLabel,
+  getTokenBaseModelForOption,
+  getTokenRouteLabelForOption,
   groupProviderGroupsByAgent,
   modelFavoriteKey,
   modelMatchesCatalogQuery,
@@ -128,10 +161,12 @@ import {
   resolveActiveAgentKey,
   resolveAutoSwitchAccountForAgent,
   resolveImmediateModelSelection,
+  resolveMobileGetTokenGatewayAccount,
   resolveTargetModelForAccountSwitch,
   splitFooterOptionDescriptors,
   type AgentAccountEntry,
   type AgentGroup,
+  type ModelFamilyFilterKey,
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
@@ -165,7 +200,24 @@ const POPOVER_ELEVATION_STYLE = Platform.select({
 type FooterPopoverState =
   | { readonly kind: "runtime" }
   | { readonly kind: "descriptor"; readonly id: string }
+  | { readonly kind: "gettokenGateway" }
   | null;
+
+type MobileSortMode = "default" | "speed" | "health";
+
+type MobileGetTokenMonitorState = {
+  readonly stats: GetTokenChannelStats | null;
+  readonly checkedAtMs: number;
+  readonly loading: boolean;
+  readonly error: boolean;
+};
+
+type MobileBotvisBalanceState = {
+  readonly connected: boolean;
+  readonly balanceCredits: number | null;
+  readonly frozenCredits: number;
+  readonly spentTodayCredits: number;
+} | null;
 
 type ThreadSettingsSessionProps = {
   readonly environmentId: EnvironmentId | null;
@@ -198,12 +250,32 @@ export type ExistingThreadSettingsRouteParams = {
 
 type ThreadSettingsSessionValue = {
   readonly environmentId: EnvironmentId | null;
+  readonly config: ServerConfig | undefined;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly agentGroups: ReadonlyArray<AgentGroup>;
   readonly activeAgentKey: string | null;
   readonly activeAgent: AgentGroup | null;
   readonly activeAccount: AgentAccountEntry | null;
+  readonly relayCatalog: {
+    readonly models: ReadonlyArray<ModelOption>;
+    readonly channelsByBaseModel: ReadonlyMap<string, ReadonlyArray<ModelOption>>;
+  } | null;
+  readonly familyByRelay: Readonly<Record<ModelPickerRelayKind, ModelFamilyFilterKey>>;
+  readonly setFamilyForRelay: (relay: ModelPickerRelayKind, family: ModelFamilyFilterKey) => void;
+  readonly sortMode: MobileSortMode;
+  readonly setSortMode: (mode: MobileSortMode) => void;
+  readonly expandedChannelBaseModel: string;
+  readonly setExpandedChannelBaseModel: (baseModel: string) => void;
+  readonly getTokenGatewayInfo: {
+    readonly account: ProviderInstanceId | undefined;
+    readonly gateway: GetTokenGateway | undefined;
+    readonly mixed: boolean;
+  };
+  readonly getTokenMonitor: MobileGetTokenMonitorState;
+  readonly canReadGetTokenBalance: boolean;
+  readonly canEditGetTokenGateway: boolean;
+  readonly setGetTokenGateway: (gateway: GetTokenGateway) => Promise<void>;
   readonly autoSwitchEnabled: boolean;
   readonly canWriteSettings: boolean;
   readonly canRefreshQuota: boolean;
@@ -233,6 +305,8 @@ type ThreadSettingsSessionValue = {
   readonly reportedModelSelection: ModelSelection | null;
   readonly providerExpansionOverrides: ReadonlySet<string>;
   readonly searchQuery: string;
+  readonly searchFocused: boolean;
+  readonly setSearchFocused: (focused: boolean) => void;
   readonly showLegacy: boolean;
   readonly applyOptionChange: (id: string, value: string | boolean) => void;
   readonly isApplied: (option: ModelOption) => boolean;
@@ -413,7 +487,13 @@ function ThreadSettingsSessionProvider(
   const [selectedAccountByAgent, setSelectedAccountByAgent] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
+  const [familyByRelay, setFamilyByRelay] = useState<
+    Readonly<Record<ModelPickerRelayKind, ModelFamilyFilterKey>>
+  >({ botvis: "all", gettoken: "all" });
+  const [sortMode, setSortMode] = useState<MobileSortMode>("default");
+  const [expandedChannelBaseModel, setExpandedChannelBaseModel] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [accountDropdownOpen, setAccountDropdownOpenState] = useState(
     () => props.initialOpenAccountSwitcher === true,
   );
@@ -467,6 +547,130 @@ function ThreadSettingsSessionProvider(
     : null;
   const activeAgentAutoSelected =
     props.environmentId !== null && agentSupportsAutoSwitch(activeAgent) && autoSwitchEnabled;
+
+  const relayCatalog =
+    activeAgent?.relayKind !== undefined
+      ? buildRelayCatalogModels({
+          agent: activeAgent,
+          activeModelSelection: displayedModelSelection,
+        })
+      : null;
+
+  const getTokenGatewayInfo = resolveMobileGetTokenGatewayAccount({
+    agent: activeAgent,
+    config,
+    activeInstanceId: displayedModelSelection?.instanceId ?? null,
+  });
+
+  const canReadGetTokenBalance = useAtomValue(
+    serverEnvironment.getTokenBalance.permissionAtom(props.environmentId),
+  );
+  const canReadGetTokenChannelStats = useAtomValue(
+    serverEnvironment.getTokenChannelStats.permissionAtom(props.environmentId),
+  );
+  const canMutateProviderInstance = useAtomValue(
+    serverEnvironment.mutateProviderInstance.permissionAtom(props.environmentId),
+  );
+  const canEditGetTokenGateway = canReadGetTokenBalance && canMutateProviderInstance;
+  const mutateProviderInstance = useAtomCommand(serverEnvironment.mutateProviderInstance, {
+    reportFailure: false,
+  });
+  const readGetTokenChannelStats = useAtomCommand(serverEnvironment.getTokenChannelStats, {
+    reportFailure: false,
+  });
+
+  const getTokenMonitorEnabled =
+    activeAgent?.relayKind === "gettoken" &&
+    props.environmentId !== null &&
+    getTokenGatewayInfo.account !== undefined &&
+    canReadGetTokenChannelStats;
+  const [getTokenMonitor, setGetTokenMonitor] = useState<MobileGetTokenMonitorState>(() => ({
+    stats: null,
+    checkedAtMs: Date.now(),
+    loading: false,
+    error: false,
+  }));
+  const getTokenMonitorScope =
+    getTokenMonitorEnabled && props.environmentId && getTokenGatewayInfo.account
+      ? `${props.environmentId}:${getTokenGatewayInfo.account}:${getTokenGatewayInfo.gateway ?? "custom"}`
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads GetToken 30-minute channel health stats while the GetToken tab is active
+  useEffect(() => {
+    if (!getTokenMonitorScope || !props.environmentId || !getTokenGatewayInfo.account) {
+      return;
+    }
+    const environmentId = props.environmentId;
+    const instanceId = getTokenGatewayInfo.account;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadStats = async () => {
+      setGetTokenMonitor((prev) => ({
+        ...prev,
+        loading: prev.stats === null,
+        error: false,
+      }));
+      const result = await readGetTokenChannelStats(
+        { environmentId, input: { instanceId } },
+        { signal: controller.signal },
+      );
+      if (cancelled || controller.signal.aborted) return;
+      const nowMs = Date.now();
+      if (result._tag === "Success" && result.value !== null) {
+        setGetTokenMonitor({
+          stats: result.value,
+          checkedAtMs: nowMs,
+          loading: false,
+          error: false,
+        });
+      } else {
+        setGetTokenMonitor((prev) => ({
+          ...prev,
+          checkedAtMs: nowMs,
+          loading: false,
+          error: true,
+        }));
+      }
+    };
+
+    void loadStats();
+    const timer = setInterval(() => {
+      void loadStats();
+    }, 30_000);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [
+    getTokenGatewayInfo.account,
+    getTokenMonitorScope,
+    props.environmentId,
+    readGetTokenChannelStats,
+  ]);
+
+  const setFamilyForRelay = (relay: ModelPickerRelayKind, family: ModelFamilyFilterKey) => {
+    void Haptics.selectionAsync();
+    setExpandedChannelBaseModel("");
+    setFamilyByRelay((previous) => ({ ...previous, [relay]: family }));
+  };
+
+  const setGetTokenGateway = async (gateway: GetTokenGateway) => {
+    if (!props.environmentId) return;
+    if (!getTokenGatewayInfo.mixed && gateway === getTokenGatewayInfo.gateway) return;
+    const result = await mutateProviderInstance({
+      environmentId: props.environmentId,
+      input: {
+        patch: {},
+        providerInstanceMutation: { operation: "setGetTokenGateway", gateway },
+      },
+    });
+    if (result._tag === "Failure") {
+      Dialog.alert(gt("Could not change network route"), gt("Please try again."));
+    }
+  };
 
   const isApplied = (option: ModelOption) =>
     option.selection.instanceId === props.selectedModel?.instanceId &&
@@ -549,13 +753,17 @@ function ThreadSettingsSessionProvider(
 
   const selectAgent = (agentKey: string) => {
     void Haptics.selectionAsync();
+    Keyboard.dismiss();
     setSearchQuery("");
+    setSearchFocused(false);
+    setExpandedChannelBaseModel("");
     setAccountDropdownOpen(false);
     setFooterPopover(null);
     setSelectedAgentKey(agentKey);
   };
 
   const switchAccountSelection = (agentKey: string, providerKey: string) => {
+    Keyboard.dismiss();
     setSelectedAccountByAgent((current) => {
       if (current.get(agentKey) === providerKey) return current;
       const next = new Map(current);
@@ -631,12 +839,25 @@ function ThreadSettingsSessionProvider(
 
   const value = {
     environmentId,
+    config,
     providerInstanceId: props.providerInstanceId,
     providerGroups,
     agentGroups,
     activeAgentKey,
     activeAgent,
     activeAccount,
+    relayCatalog,
+    familyByRelay,
+    setFamilyForRelay,
+    sortMode,
+    setSortMode,
+    expandedChannelBaseModel,
+    setExpandedChannelBaseModel,
+    getTokenGatewayInfo,
+    getTokenMonitor,
+    canReadGetTokenBalance,
+    canEditGetTokenGateway,
+    setGetTokenGateway,
     autoSwitchEnabled,
     canWriteSettings,
     canRefreshQuota,
@@ -665,6 +886,8 @@ function ThreadSettingsSessionProvider(
     favoritesLoaded,
     providerExpansionOverrides,
     searchQuery,
+    searchFocused,
+    setSearchFocused,
     showLegacy: showLegacyToggle,
     applyOptionChange,
     isApplied,
@@ -724,9 +947,24 @@ type ThreadSettingsCatalogItem =
       readonly kind: "model";
       readonly key: string;
       readonly option: ModelOption;
+      readonly displayLabel?: string;
       readonly showProviderIcon: boolean;
+      readonly useVendorIcon?: boolean;
+      readonly executionDriver?: string;
+      readonly routeLabel?: string;
+      readonly channelBaseModel?: string;
+      readonly channelCount?: number;
+      readonly channelsExpanded?: boolean;
+      readonly showGetTokenMonitor?: boolean;
       readonly isFirst: boolean;
       readonly isLast: boolean;
+    }
+  | {
+      readonly kind: "channel";
+      readonly key: string;
+      readonly option: ModelOption;
+      readonly routeLabel: string;
+      readonly selected: boolean;
     }
   | {
       readonly kind: "legacyToggle";
@@ -747,6 +985,423 @@ type ThreadSettingsCatalogItem =
       readonly kind: "empty";
       readonly key: "empty";
     };
+
+const GETTOKEN_HEALTH_TONE_CLASS: Readonly<Record<GetTokenMonitorTone, string>> = {
+  good: "text-adaptive-emerald-600-400",
+  warn: "text-warning-foreground",
+  bad: "text-danger-foreground",
+  idle: "text-foreground-muted",
+};
+
+const GETTOKEN_LATENCY_TONE_CLASS: Readonly<Record<GetTokenLatencySeverity, string>> = {
+  good: "text-foreground-muted",
+  warn: "text-warning-foreground",
+  slow: "text-warning-foreground",
+  critical: "font-t3-semibold text-danger-foreground",
+};
+
+function MobileGetTokenMonitorBadge(props: {
+  readonly monitor: MobileGetTokenMonitorState;
+  readonly item: GetTokenChannelStatsItem | null;
+}) {
+  const gt = useGT();
+  const stale = isGetTokenSnapshotStale(props.monitor.stats, props.monitor.checkedAtMs);
+  const summary = summarizeGetTokenHealth(props.item, {
+    loading: props.monitor.loading,
+    error: props.monitor.error,
+    stale,
+  });
+  const ttft = extractGetTokenTtft(props.item);
+  const showLatency = summary.valid && summary.total > 0 && ttft !== null;
+
+  const compactLabel =
+    summary.statusKey === "loading"
+      ? "…"
+      : summary.statusKey === "unavailable"
+        ? gt("N/A")
+        : summary.statusKey === "no_data"
+          ? null
+          : summary.statusKey === "partial"
+            ? gt("Partial")
+            : summary.statusKey === "no_calls"
+              ? gt("Idle")
+              : summary.rateText;
+
+  if (compactLabel === null && !showLatency) {
+    return null;
+  }
+
+  return (
+    <View className="shrink-0 flex-row items-center gap-1.5">
+      {compactLabel !== null ? (
+        <Text
+          className={cn("font-t3-semibold tabular-nums", GETTOKEN_HEALTH_TONE_CLASS[summary.tone])}
+          style={{ fontSize: 10, lineHeight: 13 }}
+        >
+          {compactLabel}
+        </Text>
+      ) : null}
+      {showLatency ? (
+        <View className="flex-row items-center gap-0.5">
+          <SymbolView
+            name="clock"
+            size={9}
+            tintColorClassName="accent-icon-subtle"
+            type="monochrome"
+          />
+          <Text
+            className={cn(
+              "tabular-nums",
+              ttft.ms === null
+                ? "text-foreground-muted"
+                : GETTOKEN_LATENCY_TONE_CLASS[getGetTokenTtftSeverity(ttft.ms)],
+            )}
+            style={{ fontSize: 10, lineHeight: 13 }}
+          >
+            {formatGetTokenMonitorMs(ttft.ms)}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function BotvisRelayCreditsBar(props: { readonly environmentId: EnvironmentId | null }) {
+  const gt = useGT();
+  const [balanceState, setBalanceState] = useState<{
+    readonly environmentId: EnvironmentId | null;
+    readonly balance: MobileBotvisBalanceState;
+    readonly loaded: boolean;
+  }>({ environmentId: null, balance: null, loaded: false });
+  const [refreshing, setRefreshing] = useState(false);
+  const mountedRef = useRef(true);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Botvis credits summary when the Botvis relay tab is shown
+  useEffect(() => {
+    mountedRef.current = true;
+    const environmentId = props.environmentId;
+    if (!environmentId) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+    let cancelled = false;
+    void botvisMobileApi.getAccountBalance(environmentId).then((result) => {
+      if (cancelled || !mountedRef.current) return;
+      setBalanceState({ environmentId, balance: result, loaded: true });
+    });
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+    };
+  }, [props.environmentId]);
+
+  const matchesEnv =
+    props.environmentId !== null && balanceState.environmentId === props.environmentId;
+  const loaded = props.environmentId === null ? true : matchesEnv && balanceState.loaded;
+  const balance = matchesEnv ? balanceState.balance : null;
+
+  const handleRefresh = () => {
+    const environmentId = props.environmentId;
+    if (!environmentId || refreshing) return;
+    setRefreshing(true);
+    void Haptics.selectionAsync();
+    void botvisMobileApi.refreshAccountWallet(environmentId).then((result) => {
+      if (!mountedRef.current) return;
+      setBalanceState((prev) => ({
+        environmentId,
+        balance: result ?? (prev.environmentId === environmentId ? prev.balance : null),
+        loaded: true,
+      }));
+      setRefreshing(false);
+    });
+  };
+
+  if (!loaded && !balance) {
+    return (
+      <View className="flex-row items-center justify-between rounded-lg border border-border-subtle bg-card/75 px-2.5 py-1.5">
+        <Text className="text-2xs text-foreground-muted">{gt("Available credits")}</Text>
+        <Text className="text-2xs text-foreground-muted">{gt("Syncing…")}</Text>
+      </View>
+    );
+  }
+
+  if (balance && !balance.connected) {
+    return (
+      <View className="flex-row items-center justify-between rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1.5">
+        <Text className="min-w-0 flex-1 text-2xs font-t3-medium text-primary" numberOfLines={1}>
+          {gt("Sign in to Botvis to view credits")}
+        </Text>
+      </View>
+    );
+  }
+
+  const credits = balance?.balanceCredits ?? null;
+  const isLow = credits !== null && credits <= 0;
+
+  return (
+    <View className="flex-row items-center justify-between gap-2 rounded-lg border border-border-subtle bg-card/75 px-2.5 py-1.5">
+      <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+        {gt("Available credits")}
+      </Text>
+      <View className="flex-row items-center gap-1.5">
+        <Text
+          className={cn(
+            "text-xs font-t3-semibold tabular-nums",
+            credits === null
+              ? "text-foreground-muted"
+              : isLow
+                ? "text-danger-foreground"
+                : "text-foreground",
+          )}
+        >
+          {credits !== null ? credits.toLocaleString() : gt("Unavailable")}
+        </Text>
+        {props.environmentId ? (
+          <Pressable
+            accessibilityLabel={gt("Refresh credits")}
+            accessibilityRole="button"
+            disabled={refreshing}
+            onPress={handleRefresh}
+            className={cn(
+              "h-6 w-6 items-center justify-center rounded active:bg-subtle",
+              refreshing && "opacity-45",
+            )}
+          >
+            <SymbolView
+              name="arrow.clockwise"
+              size={11}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+            />
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function GetTokenGatewayBar() {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const readBalance = useAtomCommand(serverEnvironment.getTokenBalance, { reportFailure: false });
+  const { account, gateway, mixed } = session.getTokenGatewayInfo;
+  const balanceScope =
+    session.environmentId && account && session.canReadGetTokenBalance
+      ? `${session.environmentId}:${account}:${gateway ?? "custom"}`
+      : null;
+  const [balanceState, setBalanceState] = useState<{
+    readonly scope: string | null;
+    readonly value: GetTokenBalance | null;
+  }>({ scope: null, value: null });
+  const [refreshing, setRefreshing] = useState(false);
+  const requestRef = useRef<AbortController | null>(null);
+
+  const fetchBalance = useEffectEvent(async (scope: string, manual: boolean) => {
+    if (!session.environmentId || !account || !session.canReadGetTokenBalance) return;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const result = await readBalance(
+      { environmentId: session.environmentId, input: { instanceId: account } },
+      { signal: controller.signal },
+    );
+    if (controller.signal.aborted) return;
+    setBalanceState({ scope, value: result._tag === "Success" ? result.value : null });
+    if (manual) setRefreshing(false);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches GetToken balance when the GetToken tab, account, or gateway changes
+  useEffect(() => {
+    if (!balanceScope || !session.environmentId || !account || !session.canReadGetTokenBalance) {
+      return;
+    }
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    void readBalance(
+      { environmentId: session.environmentId, input: { instanceId: account } },
+      { signal: controller.signal },
+    ).then((result) => {
+      if (controller.signal.aborted) return;
+      setBalanceState({
+        scope: balanceScope,
+        value: result._tag === "Success" ? result.value : null,
+      });
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [account, balanceScope, readBalance, session.canReadGetTokenBalance, session.environmentId]);
+
+  const balance = balanceScope && balanceState.scope === balanceScope ? balanceState.value : null;
+  const pending = refreshing || (balanceScope !== null && balanceState.scope !== balanceScope);
+
+  const gatewayLabels: Record<GetTokenGateway, string> = {
+    cn: gt("China preferred"),
+    backup: gt("China backup"),
+    global: gt("Global"),
+  };
+  const routeText = mixed ? gt("Mixed") : gateway ? gatewayLabels[gateway] : gt("Custom");
+  const balanceLabel =
+    balance?.kind === "subscription"
+      ? gt("Plan remaining")
+      : balance?.kind === "key"
+        ? gt("Key remaining")
+        : balance?.kind === "remaining"
+          ? gt("Remaining")
+          : gt("Balance");
+  const amountText = balance
+    ? `$${balance.remaining.toFixed(2)}`
+    : pending
+      ? "…"
+      : gt("Unavailable");
+
+  return (
+    <View className="flex-row items-center justify-between gap-1.5 rounded-lg border border-border-subtle bg-card/75 px-2 py-1">
+      <Pressable
+        accessibilityLabel={`${gt("Network route")}: ${routeText}`}
+        accessibilityRole="button"
+        disabled={!gateway || !session.canEditGetTokenGateway}
+        onPress={() => {
+          if (!gateway || !session.canEditGetTokenGateway) return;
+          void Haptics.selectionAsync();
+          session.setFooterPopover(
+            session.footerPopover?.kind === "gettokenGateway" ? null : { kind: "gettokenGateway" },
+          );
+        }}
+        className="min-w-0 flex-1 flex-row items-center gap-1 rounded px-1 py-1 active:bg-subtle"
+      >
+        <SymbolView
+          name="point.3.connected.trianglepath.dotted"
+          size={11}
+          tintColorClassName="accent-icon-subtle"
+          type="monochrome"
+        />
+        <Text className="min-w-0 shrink text-2xs font-t3-medium text-foreground" numberOfLines={1}>
+          {routeText}
+        </Text>
+        {gateway && session.canEditGetTokenGateway ? (
+          <SymbolView
+            name="chevron.down"
+            size={9}
+            tintColorClassName="accent-icon-subtle"
+            type="monochrome"
+          />
+        ) : null}
+      </Pressable>
+
+      {account && session.canReadGetTokenBalance ? (
+        <View className="shrink-0 flex-row items-center gap-1">
+          <Text className="text-3xs text-foreground-muted">{balanceLabel}</Text>
+          <Text className="text-2xs font-t3-semibold text-foreground tabular-nums">
+            {amountText}
+          </Text>
+          <Pressable
+            accessibilityLabel={gt("Refresh balance")}
+            accessibilityRole="button"
+            disabled={pending}
+            onPress={() => {
+              if (!balanceScope) return;
+              void Haptics.selectionAsync();
+              setRefreshing(true);
+              void fetchBalance(balanceScope, true);
+            }}
+            className={cn(
+              "h-6 w-6 items-center justify-center rounded active:bg-subtle",
+              pending && "opacity-45",
+            )}
+          >
+            <SymbolView
+              name="arrow.clockwise"
+              size={10}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+            />
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ModelFamilyFilterBar(props: {
+  readonly relay: ModelPickerRelayKind;
+  readonly counts: ReadonlyMap<ModelVendorKey, number>;
+  readonly total: number;
+  readonly value: ModelFamilyFilterKey;
+}) {
+  const gt = useGT();
+  const session = useThreadSettingsSession();
+  const labels: Record<ModelFamilyFilterKey, string> = {
+    all: gt("All"),
+    openai: "GPT",
+    anthropic: "Claude",
+    google: "Gemini",
+    deepseek: "DeepSeek",
+    zhipu: gt("GLM"),
+    moonshot: "Kimi",
+    minimax: "MiniMax",
+    qwen: "Qwen",
+    tencent: gt("Hunyuan"),
+    xai: "Grok",
+    meta: "Llama",
+    mistral: "Mistral",
+    bytedance: gt("Doubao"),
+    unknown: gt("Other"),
+  };
+  const families = (Object.keys(labels) as ModelFamilyFilterKey[]).filter(
+    (key) => key === "all" || props.counts.has(key),
+  );
+  const countOf = (key: ModelFamilyFilterKey) =>
+    key === "all" ? props.total : (props.counts.get(key) ?? 0);
+
+  return (
+    <ScrollView
+      horizontal
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 6, gap: 6 }}
+      className="shrink-0 border-b border-border-subtle bg-subtle/30"
+    >
+      {families.map((key) => {
+        const active = props.value === key;
+        return (
+          <Pressable
+            key={key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            onPress={() => session.setFamilyForRelay(props.relay, key)}
+            className={cn(
+              "h-7 flex-row items-center gap-1.5 rounded-full border px-2.5 active:opacity-75",
+              active ? "border-primary/40 bg-primary/12" : "border-border-subtle bg-card",
+            )}
+          >
+            {key !== "all" && key !== "unknown" ? <ModelVendorIcon vendor={key} size={12} /> : null}
+            <Text
+              className={cn(
+                "text-2xs",
+                active ? "font-t3-semibold text-primary" : "font-t3-medium text-foreground-muted",
+              )}
+              numberOfLines={1}
+            >
+              {labels[key]}
+            </Text>
+            <Text
+              className={cn(
+                "text-3xs tabular-nums",
+                active ? "text-primary/80" : "text-foreground-muted/80",
+              )}
+            >
+              {countOf(key)}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
 
 function accountStatusDotClass(account: AgentAccountEntry): string {
   if (account.status === "error" || account.status === "disabled") return "bg-foreground-muted/40";
@@ -817,6 +1472,7 @@ function ProviderIconRail() {
           const containsActiveModel =
             displayedInstanceId !== null &&
             agent.accounts.some((account) => account.providerKey === displayedInstanceId);
+          const showAccountCountBadge = !agent.relayKind && agent.accounts.length > 1;
           return (
             <View key={agent.key} className="relative w-full items-center">
               {selected ? (
@@ -824,9 +1480,7 @@ function ProviderIconRail() {
               ) : null}
               <Pressable
                 accessibilityLabel={
-                  agent.accounts.length > 1
-                    ? `${agent.label}, ${agent.accounts.length}`
-                    : agent.label
+                  showAccountCountBadge ? `${agent.label}, ${agent.accounts.length}` : agent.label
                 }
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}
@@ -836,11 +1490,34 @@ function ProviderIconRail() {
                   selected && "border border-border-subtle bg-card",
                 )}
               >
-                <ProviderIcon iconUrl={agent.iconUrl} provider={agent.driver} size={20} />
+                {agent.isCustomEndpointGroup ? (
+                  <View className="h-6 w-6 items-center justify-center rounded-md border border-border bg-card">
+                    <Text
+                      className="font-t3-semibold text-foreground"
+                      style={{ fontSize: 9, lineHeight: 11 }}
+                      numberOfLines={1}
+                    >
+                      {agent.label
+                        .trim()
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map((part) => Array.from(part)[0] ?? "")
+                        .join("")
+                        .toUpperCase() || "API"}
+                    </Text>
+                  </View>
+                ) : (
+                  <ProviderIcon
+                    iconUrl={agent.iconUrl}
+                    provider={agent.driver}
+                    relayProvider={agent.relayKind}
+                    size={agent.relayKind === "botvis" ? 22 : 20}
+                  />
+                )}
                 {containsActiveModel && !selected ? (
                   <View className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
                 ) : null}
-                {agent.accounts.length > 1 ? (
+                {showAccountCountBadge ? (
                   <View className="absolute bottom-1 right-1 min-w-[14px] items-center justify-center rounded-full bg-grouped-card px-1">
                     <Text
                       className="font-t3-bold text-foreground-muted tabular-nums"
@@ -892,7 +1569,7 @@ function RightPaneHeader() {
   const refreshingQuotaRef = useRef(false);
 
   const isSearching = session.searchQuery.trim().length > 0;
-  if (isSearching) {
+  if (isSearching || session.searchFocused) {
     return null;
   }
 
@@ -909,6 +1586,127 @@ function RightPaneHeader() {
   const account = session.activeAccount;
   if (!agent || !account) {
     return null;
+  }
+
+  const relayKind = agent.relayKind;
+  const relayModels = relayKind ? (session.relayCatalog?.models ?? []) : account.group.models;
+  const hasAnySpeedInfo = relayModels.some((model) => resolveConsumptionSpeed(model) !== null);
+  const showRelayHeader =
+    relayKind !== undefined || (agent.isCustomEndpointGroup === true && hasAnySpeedInfo);
+
+  if (showRelayHeader) {
+    const familyCounts = relayKind ? buildModelFamilyCounts(relayModels) : null;
+    const requestedFamily = relayKind ? session.familyByRelay[relayKind] : "all";
+    const activeFamily: ModelFamilyFilterKey =
+      familyCounts &&
+      familyCounts.size > 1 &&
+      (requestedFamily === "all" || familyCounts.has(requestedFamily))
+        ? requestedFamily
+        : "all";
+    const canSortHealth = relayKind === "gettoken" && session.getTokenMonitor.stats !== null;
+    const effectiveSortMode =
+      session.sortMode === "health" && !canSortHealth ? "default" : session.sortMode;
+
+    return (
+      <View className="shrink-0">
+        <View className="gap-2 border-b border-border-subtle px-3 py-2">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+              {relayKind === "botvis" ? (
+                <BotvisIcon size={16} />
+              ) : relayKind === "gettoken" ? (
+                <GetTokenIcon size={15} />
+              ) : null}
+              <Text
+                className="min-w-0 shrink text-sm font-t3-semibold text-foreground"
+                numberOfLines={1}
+              >
+                {agent.label}
+              </Text>
+              <Text className="shrink-0 text-2xs text-foreground-muted tabular-nums">
+                {gt("{count, plural, one {{count} model} other {{count} models}}", {
+                  count: relayModels.length,
+                })}
+              </Text>
+            </View>
+            <View className="shrink-0 flex-row items-center gap-1">
+              {canSortHealth ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: effectiveSortMode === "health" }}
+                  accessibilityLabel={gt("Sort by 30-minute success rate first")}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    session.setSortMode(effectiveSortMode === "health" ? "default" : "health");
+                  }}
+                  className={cn(
+                    "h-7 flex-row items-center gap-1 rounded-md border px-2 active:opacity-75",
+                    effectiveSortMode === "health"
+                      ? "border-emerald-500/40 bg-adaptive-emerald-500-a12-a16"
+                      : "border-border-subtle bg-card",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-3xs font-t3-semibold",
+                      effectiveSortMode === "health"
+                        ? "text-adaptive-emerald-600-400"
+                        : "text-foreground-muted",
+                    )}
+                  >
+                    {gt("Health")}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {hasAnySpeedInfo ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: effectiveSortMode === "speed" }}
+                  accessibilityLabel={gt("Sort by lowest consumption rate first")}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    session.setSortMode(effectiveSortMode === "speed" ? "default" : "speed");
+                  }}
+                  className={cn(
+                    "h-7 flex-row items-center gap-1 rounded-md border px-2 active:opacity-75",
+                    effectiveSortMode === "speed"
+                      ? "border-emerald-500/40 bg-adaptive-emerald-500-a12-a16"
+                      : "border-border-subtle bg-card",
+                  )}
+                >
+                  <Text
+                    className={cn(
+                      "text-3xs font-t3-semibold",
+                      effectiveSortMode === "speed"
+                        ? "text-adaptive-emerald-600-400"
+                        : "text-foreground-muted",
+                    )}
+                  >
+                    {gt("Rate")}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+          {relayKind === "botvis" ? (
+            <BotvisRelayCreditsBar environmentId={session.environmentId} />
+          ) : null}
+          {relayKind === "gettoken" && session.environmentId !== null ? (
+            <GetTokenGatewayBar />
+          ) : null}
+        </View>
+        {relayKind && familyCounts && familyCounts.size > 1 ? (
+          <ModelFamilyFilterBar
+            relay={relayKind}
+            counts={familyCounts}
+            total={relayModels.length}
+            value={activeFamily}
+          />
+        ) : null}
+      </View>
+    );
   }
 
   const isMultiAccount = agent.accounts.length > 1;
@@ -1032,7 +1830,7 @@ function InlineAccountDropdown() {
   const session = useThreadSettingsSession();
   const agent = session.activeAgent;
 
-  if (!session.accountDropdownOpen || !agent || agent.accounts.length <= 1) {
+  if (!session.accountDropdownOpen || !agent || agent.relayKind || agent.accounts.length <= 1) {
     return null;
   }
 
@@ -1043,16 +1841,19 @@ function InlineAccountDropdown() {
   const hasFilterQuery = session.accountFilterQuery.trim().length > 0;
 
   return (
-    <View className="absolute inset-0 z-30">
+    <View className="absolute inset-0 z-30 px-2 py-1.5">
       <Pressable
         accessibilityLabel={gt("Close")}
         accessibilityRole="button"
-        onPress={() => session.setAccountDropdownOpen(false)}
+        onPress={() => {
+          Keyboard.dismiss();
+          session.setAccountDropdownOpen(false);
+        }}
         className="absolute inset-0 bg-foreground/15"
       />
       <View
-        className="mx-2 mt-1.5 overflow-hidden rounded-2xl border border-border bg-sheet-solid"
-        style={[POPOVER_ELEVATION_STYLE, { maxHeight: 264 }]}
+        className="overflow-hidden rounded-2xl border border-border bg-sheet-solid"
+        style={[POPOVER_ELEVATION_STYLE, { maxHeight: "100%" }]}
       >
         {showFilter ? (
           <View className="border-b border-border-subtle px-2.5 py-2">
@@ -1176,10 +1977,11 @@ function InlineSearchInput() {
   const gt = useGT();
   const session = useThreadSettingsSession();
   const hasQuery = session.searchQuery.length > 0;
+  const showCancel = session.searchFocused || hasQuery;
 
   return (
-    <View className="shrink-0 border-b border-border-subtle px-2.5 py-1.5">
-      <View className="h-9 flex-row items-center gap-2 rounded-xl bg-input px-2.5">
+    <View className="shrink-0 flex-row items-center gap-1.5 border-b border-border-subtle px-2.5 py-1.5">
+      <View className="h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-xl bg-input px-2.5">
         <SymbolView
           name="magnifyingglass"
           size={13}
@@ -1188,12 +1990,20 @@ function InlineSearchInput() {
         />
         <TextInput
           value={session.searchQuery}
+          onFocus={() => {
+            if (session.accountDropdownOpen) {
+              session.setAccountDropdownOpen(false);
+            }
+            session.setSearchFocused(true);
+          }}
+          onBlur={() => session.setSearchFocused(false)}
           onChangeText={(text) => {
             if (session.accountDropdownOpen) {
               session.setAccountDropdownOpen(false);
             }
             session.setSearchQuery(text);
           }}
+          onSubmitEditing={() => Keyboard.dismiss()}
           placeholder={gt("Find a model")}
           placeholderTextColorClassName="accent-placeholder"
           autoCapitalize="none"
@@ -1218,6 +2028,21 @@ function InlineSearchInput() {
           </Pressable>
         ) : null}
       </View>
+      {showCancel ? (
+        <Pressable
+          accessibilityLabel={gt("Cancel")}
+          accessibilityRole="button"
+          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          onPress={() => {
+            session.setSearchQuery("");
+            session.setSearchFocused(false);
+            Keyboard.dismiss();
+          }}
+          className="h-9 shrink-0 items-center justify-center rounded-lg px-2 active:bg-subtle"
+        >
+          <Text className="text-xs font-t3-medium text-foreground-muted">{gt("Cancel")}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -1345,22 +2170,36 @@ function buildCompactCatalogItems(
   session: ThreadSettingsSessionValue,
   resolve: MessageResolver,
   locale: string,
+  gt: ReturnType<typeof useGT>,
 ): ReadonlyArray<ThreadSettingsCatalogItem> {
   const isSearching = session.searchQuery.trim().length > 0;
 
   if (isSearching) {
-    const matchingModels = favoritesFirst(
-      session.providerGroups.flatMap((group) =>
-        group.models.filter((model) =>
+    const searchableModels = session.agentGroups.flatMap((agent) => {
+      if (agent.relayKind) {
+        const { models } = buildRelayCatalogModels({
+          agent,
+          activeModelSelection: session.displayedModelSelection,
+        });
+        return models.filter((model) =>
           modelMatchesCatalogQuery({
             model,
-            providerLabel: group.providerLabel,
+            providerLabel: agent.label,
+            query: session.searchQuery,
+          }),
+        );
+      }
+      return agent.accounts.flatMap((account) =>
+        account.group.models.filter((model) =>
+          modelMatchesCatalogQuery({
+            model,
+            providerLabel: account.group.providerLabel,
             query: session.searchQuery,
           }),
         ),
-      ),
-      session.favoriteKeys,
-    );
+      );
+    });
+    const matchingModels = favoritesFirst(searchableModels, session.favoriteKeys);
     const notices = session.providerGroups.flatMap((group) => {
       const notice = group.updateRequired
         ? formatProviderUpdateRequiredNotice(
@@ -1378,7 +2217,24 @@ function buildCompactCatalogItems(
       return [{ kind: "empty", key: "empty" }];
     }
     return [
-      ...modelItems(matchingModels, { showProviderIcon: true, showProviderSubtitle: true }),
+      ...matchingModels.map((option, index) => {
+        const sourceLabel = formatMobileModelSourceLabel({
+          option,
+          agentGroups: session.agentGroups,
+          config: session.config,
+        });
+        const routeLabel =
+          option.relayProvider === "gettoken" ? getTokenRouteLabelForOption(option) : undefined;
+        return {
+          kind: "model" as const,
+          key: `model:${option.key}`,
+          option: { ...option, subtitle: sourceLabel || option.providerLabel },
+          displayLabel: formatRelayModelDisplayLabel(option, routeLabel),
+          showProviderIcon: true,
+          isFirst: index === 0,
+          isLast: index === matchingModels.length - 1,
+        };
+      }),
       ...notices,
     ];
   }
@@ -1390,12 +2246,134 @@ function buildCompactCatalogItems(
     if (favoriteModels.length === 0) {
       return [{ kind: "empty", key: "empty" }];
     }
-    return modelItems(favoriteModels, { showProviderIcon: true, showProviderSubtitle: true });
+    return favoriteModels.map((option, index) => {
+      const sourceLabel = formatMobileModelSourceLabel({
+        option,
+        agentGroups: session.agentGroups,
+        config: session.config,
+      });
+      const routeLabel =
+        option.relayProvider === "gettoken" ? getTokenRouteLabelForOption(option) : undefined;
+      return {
+        kind: "model" as const,
+        key: `model:${option.key}`,
+        option: { ...option, subtitle: sourceLabel || option.providerLabel },
+        displayLabel: formatRelayModelDisplayLabel(option, routeLabel),
+        showProviderIcon: true,
+        isFirst: index === 0,
+        isLast: index === favoriteModels.length - 1,
+      };
+    });
   }
 
+  const activeAgent = session.activeAgent;
   const activeAccount = session.activeAccount;
-  if (!activeAccount) {
+  if (!activeAgent || !activeAccount) {
     return [{ kind: "empty", key: "empty" }];
+  }
+
+  const relayKind = activeAgent.relayKind;
+  if (relayKind !== undefined && session.relayCatalog !== null) {
+    const allRelayModels = session.relayCatalog.models;
+    const requestedFamily = session.familyByRelay[relayKind];
+    const familyFiltered = filterModelsByFamily(allRelayModels, requestedFamily);
+    const legacyCount = familyFiltered.filter(
+      (model) =>
+        model.isLegacy && !session.isApplied(model) && !session.favoriteKeys.has(model.key),
+    ).length;
+    const includeLegacy = session.manageHidden || session.showLegacy;
+    const visibleRelayModels = includeLegacy
+      ? familyFiltered
+      : familyFiltered.filter(
+          (model) =>
+            !model.isLegacy || session.isApplied(model) || session.favoriteKeys.has(model.key),
+        );
+    const canSortHealth = relayKind === "gettoken" && session.getTokenMonitor.stats !== null;
+    const effectiveSortMode =
+      session.sortMode === "health" && !canSortHealth ? "default" : session.sortMode;
+    let orderedModels = favoritesFirst(visibleRelayModels, session.favoriteKeys);
+    if (effectiveSortMode === "speed") {
+      orderedModels = sortModelsByConsumptionSpeed(orderedModels);
+    } else if (effectiveSortMode === "health" && session.getTokenMonitor.stats) {
+      const stats = session.getTokenMonitor.stats;
+      orderedModels = sortGetTokenModelsByHealth(orderedModels, (model) =>
+        findGetTokenChannelStatsItem(stats, {
+          slug: model.selection.model,
+          channelRouteKey: model.channelRouteKey,
+          channelBaseModel: model.channelBaseModel,
+        }),
+      );
+    }
+
+    const showGetTokenMonitor =
+      relayKind === "gettoken" &&
+      session.environmentId !== null &&
+      session.getTokenGatewayInfo.account !== undefined;
+    const items: ThreadSettingsCatalogItem[] = [];
+    for (const [index, option] of orderedModels.entries()) {
+      const baseModel = getTokenBaseModelForOption(option);
+      const channels =
+        relayKind === "gettoken"
+          ? (session.relayCatalog.channelsByBaseModel.get(baseModel) ?? [])
+          : [];
+      const routeLabel =
+        relayKind === "gettoken"
+          ? (getTokenRouteLabelForOption(option) ?? gt("Default"))
+          : undefined;
+      const expanded =
+        relayKind === "gettoken" &&
+        channels.length > 1 &&
+        session.expandedChannelBaseModel === baseModel;
+      items.push({
+        kind: "model",
+        key: `model:${option.key}`,
+        option,
+        displayLabel: formatRelayModelDisplayLabel(option, routeLabel),
+        showProviderIcon: false,
+        useVendorIcon: true,
+        executionDriver: option.providerDriver,
+        ...(routeLabel ? { routeLabel } : {}),
+        ...(channels.length > 1
+          ? { channelBaseModel: baseModel, channelCount: channels.length }
+          : {}),
+        channelsExpanded: expanded,
+        showGetTokenMonitor,
+        isFirst: index === 0,
+        isLast: index === orderedModels.length - 1,
+      });
+      if (expanded) {
+        for (const route of channels) {
+          items.push({
+            kind: "channel",
+            key: `channel:${route.key}`,
+            option: route,
+            routeLabel: getTokenRouteLabelForOption(route) ?? gt("Default"),
+            selected: route.key === option.key,
+          });
+        }
+      }
+    }
+
+    if (!session.manageHidden && legacyCount > 0) {
+      items.push({
+        kind: "legacyToggle",
+        key: `legacy:${activeAgent.key}`,
+        expanded: session.showLegacy,
+        hiddenLegacyCount: legacyCount,
+      });
+    }
+
+    const updateNotices = activeAgent.accounts.flatMap((account) => {
+      const notice = account.group.updateRequired
+        ? formatProviderUpdateRequiredNotice(account.group.updateRequired, "", resolve, locale)
+        : null;
+      return notice
+        ? [{ kind: "notice" as const, key: `notice:${account.providerKey}`, text: notice }]
+        : [];
+    });
+    items.push(...updateNotices);
+
+    return items.length === 0 ? [{ kind: "empty", key: "empty" }] : items;
   }
 
   const group = activeAccount.group;
@@ -1409,7 +2387,10 @@ function buildCompactCatalogItems(
         (model) =>
           !model.isLegacy || session.isApplied(model) || session.favoriteKeys.has(model.key),
       );
-  const orderedModels = favoritesFirst(filteredModels, session.favoriteKeys);
+  let orderedModels = favoritesFirst(filteredModels, session.favoriteKeys);
+  if (activeAgent.isCustomEndpointGroup === true && session.sortMode === "speed") {
+    orderedModels = sortModelsByConsumptionSpeed(orderedModels);
+  }
   const updateRequiredNotice = group.updateRequired
     ? formatProviderUpdateRequiredNotice(group.updateRequired, "", resolve, locale)
     : null;
@@ -1417,7 +2398,15 @@ function buildCompactCatalogItems(
   const listBody =
     orderedModels.length > 0
       ? (subProviderCatalogItems(session, group, orderedModels) ??
-        modelItems(orderedModels, { showProviderIcon: false, showProviderSubtitle: false }))
+        orderedModels.map((option, index) => ({
+          kind: "model" as const,
+          key: `model:${option.key}`,
+          option,
+          showProviderIcon: false,
+          useVendorIcon: activeAgent.isCustomEndpointGroup === true,
+          isFirst: index === 0,
+          isLast: index === orderedModels.length - 1,
+        })))
       : [];
 
   const items: ThreadSettingsCatalogItem[] = [
@@ -1513,10 +2502,13 @@ function ModelListPane() {
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
   const hasActiveSearch = session.searchQuery.trim().length > 0;
+  const activeRelayFamily = session.activeAgent?.relayKind
+    ? session.familyByRelay[session.activeAgent.relayKind]
+    : "all";
   const listDataKey = hasActiveSearch
     ? "search"
-    : `${session.activeAgentKey ?? "none"}:${session.activeAccount?.providerKey ?? "none"}`;
-  const listItems = buildCompactCatalogItems(session, m, locale);
+    : `${session.activeAgentKey ?? "none"}:${session.activeAccount?.providerKey ?? "none"}:${activeRelayFamily}:${session.sortMode}`;
+  const listItems = buildCompactCatalogItems(session, m, locale, gt);
 
   const renderItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
     const item = itemProps.item;
@@ -1524,7 +2516,110 @@ function ModelListPane() {
 
     if (item.kind === "subProvider") {
       content = <SubProviderSectionHeader item={item} />;
+    } else if (item.kind === "channel") {
+      const rate = resolveConsumptionSpeed(item.option);
+      const statsItem = findGetTokenChannelStatsItem(session.getTokenMonitor.stats, {
+        slug: item.option.selection.model,
+        channelRouteKey: item.option.channelRouteKey,
+        channelBaseModel: item.option.channelBaseModel,
+      });
+      content = (
+        <Pressable
+          accessibilityRole="radio"
+          accessibilityState={{ checked: item.selected }}
+          onPress={() => session.selectModel(item.option)}
+          className="ml-6 mr-2 my-0.5 min-h-9 flex-row items-center gap-2 rounded-lg border-l-2 border-border-subtle bg-subtle/40 px-2.5 py-1.5 active:bg-subtle"
+        >
+          <View className="w-3.5 items-center justify-center">
+            {item.selected ? (
+              <SymbolView
+                name="checkmark"
+                size={12}
+                tintColorClassName="accent-primary"
+                type="monochrome"
+              />
+            ) : null}
+          </View>
+          <Text className="min-w-0 flex-1 text-xs font-t3-medium text-foreground" numberOfLines={1}>
+            {item.routeLabel}
+          </Text>
+          {rate ? (
+            <Text className="shrink-0 text-3xs font-t3-medium text-foreground-muted tabular-nums">
+              {rate.label}
+            </Text>
+          ) : null}
+          {session.getTokenGatewayInfo.account ? (
+            <MobileGetTokenMonitorBadge monitor={session.getTokenMonitor} item={statsItem} />
+          ) : null}
+        </Pressable>
+      );
     } else if (item.kind === "model") {
+      const rate = resolveConsumptionSpeed(item.option);
+      const executionAgentLabel =
+        item.executionDriver === "claudeAgent"
+          ? "Claude"
+          : item.executionDriver === "codex"
+            ? "Codex"
+            : null;
+      const statsItem = item.showGetTokenMonitor
+        ? findGetTokenChannelStatsItem(session.getTokenMonitor.stats, {
+            slug: item.option.selection.model,
+            channelRouteKey: item.option.channelRouteKey,
+            channelBaseModel: item.option.channelBaseModel,
+          })
+        : null;
+      const hasMetaLine =
+        Boolean(executionAgentLabel) || Boolean(item.routeLabel) || item.showGetTokenMonitor;
+      const metaLine = hasMetaLine ? (
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="min-w-0 flex-1 flex-row items-center gap-1">
+            {executionAgentLabel && item.executionDriver ? (
+              <View className="shrink-0 flex-row items-center gap-1">
+                <ProviderIcon provider={item.executionDriver} size={10} />
+                <Text className="text-3xs text-foreground-muted" numberOfLines={1}>
+                  {executionAgentLabel}
+                </Text>
+              </View>
+            ) : null}
+            {item.channelCount && item.channelCount > 1 && item.channelBaseModel ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: item.channelsExpanded === true }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                onPress={(event) => {
+                  event.stopPropagation();
+                  void Haptics.selectionAsync();
+                  session.setExpandedChannelBaseModel(
+                    item.channelsExpanded ? "" : item.channelBaseModel!,
+                  );
+                }}
+                className="min-w-0 shrink flex-row items-center gap-0.5 rounded bg-subtle px-1.5 py-0.5 active:opacity-75"
+              >
+                <Text
+                  className="min-w-0 shrink text-3xs font-t3-medium text-foreground"
+                  numberOfLines={1}
+                >
+                  {item.routeLabel}
+                </Text>
+                <SymbolView
+                  name={item.channelsExpanded ? "chevron.up" : "chevron.down"}
+                  size={9}
+                  tintColorClassName="accent-icon-subtle"
+                  type="monochrome"
+                />
+              </Pressable>
+            ) : item.routeLabel ? (
+              <Text className="min-w-0 shrink text-3xs text-foreground-muted" numberOfLines={1}>
+                · {item.routeLabel}
+              </Text>
+            ) : null}
+          </View>
+          {item.showGetTokenMonitor ? (
+            <MobileGetTokenMonitorBadge monitor={session.getTokenMonitor} item={statsItem} />
+          ) : null}
+        </View>
+      ) : undefined;
+
       content = (
         <ModelRow
           compact
@@ -1540,11 +2635,21 @@ function ModelListPane() {
               : undefined
           }
           hiddenUpdatePending={session.pendingHiddenKeys.has(item.option.key)}
+          displayLabel={item.displayLabel}
+          rateBadge={rate}
+          metaLine={metaLine}
           leadingIcon={
-            item.showProviderIcon ? (
+            item.useVendorIcon ? (
+              <ModelVendorIcon
+                vendor={inferModelVendor(item.option.selection.model, item.option.vendor)}
+                fallbackLabel={item.displayLabel ?? item.option.label}
+                size={16}
+              />
+            ) : item.showProviderIcon ? (
               <ProviderIcon
                 iconUrl={item.option.providerIconUrl}
                 provider={item.option.providerDriver}
+                relayProvider={item.option.relayProvider}
                 size={15}
               />
             ) : undefined
@@ -1617,7 +2722,11 @@ function ModelListPane() {
       data={listItems}
       dataKey={listDataKey}
       estimatedItemSize={ROW_MIN_HEIGHT.control}
-      extraData={animationsReady}
+      extraData={{
+        animationsReady,
+        expandedChannelBaseModel: session.expandedChannelBaseModel,
+        getTokenMonitor: session.getTokenMonitor,
+      }}
       getItemType={(item) => item.kind}
       itemLayoutAnimation={THREAD_SETTINGS_CATALOG_LAYOUT_TRANSITION}
       keyExtractor={(item) => item.key}
@@ -1898,7 +3007,9 @@ function FooterOptionPopover() {
   const title =
     popover.kind === "runtime"
       ? gt("Runtime", { $context: "agent permission mode setting" })
-      : (activeDescriptor?.label ?? gt("Option"));
+      : popover.kind === "gettokenGateway"
+        ? gt("Network route")
+        : (activeDescriptor?.label ?? gt("Option"));
 
   const rows =
     popover.kind === "runtime"
@@ -1914,25 +3025,46 @@ function FooterOptionPopover() {
             session.setFooterPopover(null);
           },
         }))
-      : activeDescriptor?.type === "select"
-        ? selectableChoices(activeDescriptor).map((choice) => ({
-            id: choice.id,
-            label: choice.label,
-            description: choice.description,
+      : popover.kind === "gettokenGateway"
+        ? (
+            [
+              { id: "cn" as const, label: gt("China preferred") },
+              { id: "backup" as const, label: gt("China backup") },
+              { id: "global" as const, label: gt("Global") },
+            ] as const
+          ).map((route) => ({
+            id: route.id,
+            label: route.label,
+            description: undefined,
             disabled: false,
             selected:
-              choice.id ===
-              getProviderOptionCurrentValue(
-                activeDescriptor,
-                session.displayedModelSelection,
-                session.reportedModelSelection,
-              ),
+              !session.getTokenGatewayInfo.mixed &&
+              session.getTokenGatewayInfo.gateway === route.id,
             onPress: () => {
-              session.applyOptionChange(activeDescriptor.id, choice.id);
+              void Haptics.selectionAsync();
               session.setFooterPopover(null);
+              void session.setGetTokenGateway(route.id);
             },
           }))
-        : [];
+        : activeDescriptor?.type === "select"
+          ? selectableChoices(activeDescriptor).map((choice) => ({
+              id: choice.id,
+              label: choice.label,
+              description: choice.description,
+              disabled: false,
+              selected:
+                choice.id ===
+                getProviderOptionCurrentValue(
+                  activeDescriptor,
+                  session.displayedModelSelection,
+                  session.reportedModelSelection,
+                ),
+              onPress: () => {
+                session.applyOptionChange(activeDescriptor.id, choice.id);
+                session.setFooterPopover(null);
+              },
+            }))
+          : [];
 
   if (rows.length === 0) return null;
 
@@ -1946,7 +3078,7 @@ function FooterOptionPopover() {
       />
       <View
         className="mx-3 mb-2 overflow-hidden rounded-2xl border border-border bg-sheet-solid"
-        style={[POPOVER_ELEVATION_STYLE, { maxHeight: 248 }]}
+        style={[POPOVER_ELEVATION_STYLE, { maxHeight: "82%" }]}
       >
         <View className="border-b border-border-subtle px-3.5 py-2">
           <Text className="text-xs font-t3-semibold text-foreground-muted">{title}</Text>
@@ -1972,6 +3104,7 @@ function FooterOptionPopover() {
 
 function ThreadSettingsCompactSheet() {
   const session = useThreadSettingsSession();
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const showRail =
     session.agentGroups.length > 1 ||
     session.favoriteKeys.size > 0 ||
@@ -1981,7 +3114,12 @@ function ThreadSettingsCompactSheet() {
     // Without collapsable={false}, Android formSheet layout can collapse the flex list wrapper.
     // The right pane renders first in a reversed row so sheet nested-scroll discovery binds to
     // ModelListPane instead of the narrow left ProviderIconRail ScrollView.
-    <View collapsable={false} className="flex-1 bg-sheet pt-5">
+    <KeyboardAvoidingView
+      automaticOffset
+      behavior="padding"
+      collapsable={false}
+      className="flex-1 bg-sheet pt-5"
+    >
       <View
         collapsable={false}
         className="relative min-h-0 flex-1 flex-row-reverse overflow-hidden"
@@ -1997,8 +3135,8 @@ function ThreadSettingsCompactSheet() {
         {showRail ? <ProviderIconRail /> : null}
         <FooterOptionPopover />
       </View>
-      <DockedOptionsFooter />
-    </View>
+      {keyboardVisible ? null : <DockedOptionsFooter />}
+    </KeyboardAvoidingView>
   );
 }
 

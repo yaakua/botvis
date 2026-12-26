@@ -1,0 +1,177 @@
+import { MODEL_VENDOR_LABELS, type ModelVendorKey } from "@t3tools/client-runtime/model-vendor";
+import { View } from "react-native";
+import { Circle, Path, Rect, Svg } from "react-native-svg";
+import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
+import { ProviderIcon } from "./ProviderIcon";
+import { AppText as Text } from "./ui/AppText";
+
+export function ModelVendorIcon(props: {
+  readonly vendor: ModelVendorKey;
+  readonly fallbackLabel?: string | undefined;
+  readonly size?: number;
+}) {
+  const { themeAppearance } = useAppearancePreferences();
+  const isDarkMode = themeAppearance === "dark";
+  const size = props.size ?? 16;
+  const mono = isDarkMode ? "#e5e5e5" : "#171717";
+
+  if (props.vendor === "openai") {
+    return <ProviderIcon provider="codex" size={size} />;
+  }
+
+  if (props.vendor === "anthropic") {
+    return <ProviderIcon provider="claudeAgent" size={size} />;
+  }
+
+  if (props.vendor === "google") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+          d="M12 2.2c.5 4.8 4.4 8.7 9.8 9.8-5.4 1.1-9.3 5-9.8 9.8-.5-4.8-4.4-8.7-9.8-9.8 5.4-1.1 9.3-5 9.8-9.8Z"
+          fill="#4285F4"
+        />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "deepseek") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx={12} cy={12} r={9.5} fill="#4D6BFE" fillOpacity={0.14} />
+        <Path
+          d="M6.4 13.4c1.2-3.4 4.1-5.6 7.5-5.6 1.5 0 2.8.4 3.8 1.2-.8.3-1.5.8-2 1.5.9-.1 1.7.1 2.4.5-1.1 3.3-3.9 5.5-7.2 5.5-1.7 0-3.2-.6-4.5-1.6-.2-.2-.2-.4 0-.6.3-.3.6-.5 1-.7-.4-.1-.7-.1-1-.2Z"
+          fill="#4D6BFE"
+        />
+        <Circle cx={13.5} cy={11.2} r={0.9} fill="#FFFFFF" />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "minimax") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Rect x={2.5} y={2.5} width={19} height={19} rx={5.5} fill="#E84B5F" fillOpacity={0.14} />
+        <Path
+          d="M6.2 15.5V9.3c0-.9 1.1-1.3 1.7-.7l3.3 3.6c.4.4 1.2.4 1.6 0l3.3-3.6c.6-.6 1.7-.2 1.7.7v6.2"
+          stroke="#E84B5F"
+          strokeWidth={2.1}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "zhipu") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Rect x={2.5} y={2.5} width={19} height={19} rx={5.5} fill="#3B82F6" fillOpacity={0.14} />
+        <Path
+          d="M7.5 8.5h9l-9 7h9"
+          stroke="#2563EB"
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "qwen") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+          d="M12 2.8 19.8 7.3v9.4L12 21.2l-7.8-4.5V7.3L12 2.8Z"
+          fill="#615CED"
+          fillOpacity={0.16}
+          stroke="#615CED"
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+        />
+        <Circle cx={12} cy={12} r={2.7} fill="#615CED" />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "moonshot") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path d="M15.8 4.4a8.2 8.2 0 1 0 3.8 13.7A7.1 7.1 0 0 1 15.8 4.4Z" fill="#0EA5E9" />
+        <Circle cx={17.2} cy={7.6} r={1.4} fill="#38BDF8" />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "tencent") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path d="M3 12a9 9 0 0 1 18 0c-1.5-4-6.5-4-9 0s-7.5 4-9 0Z" fill="#2885FF" />
+        <Path d="M21 12a9 9 0 0 1-18 0c1.5 4 6.5 4 9 0s7.5-4 9 0Z" fill="#00BBBD" />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "xai") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+          fill={mono}
+          d="M5.2 4.5h3.1l4.4 6.2 4.4-6.2H20l-5.8 8 5.9 7H17l-4.6-5.9-4.5 5.9H4.8l6-7.6-5.6-7.4Z"
+        />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "meta") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+          d="M6.7 15.6c-1.7 0-2.7-1.4-2.7-3.4 0-2.6 1.5-4.7 3.3-4.7 1.6 0 2.9 1.6 4.7 4.7 1.8 3.1 3.1 3.4 4.7 3.4 1.8 0 3.3-1.4 3.3-3.4 0-2.5-1.5-4.7-3.3-4.7-1.6 0-2.9 1.6-4.7 4.7-1.8 3.1-3.1 3.4-5.3 3.4Z"
+          stroke="#0668E1"
+          strokeWidth={2}
+          strokeLinecap="round"
+        />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "mistral") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Rect x={4} y={6} width={3.5} height={3.5} fill="#F7931A" />
+        <Rect x={16.5} y={6} width={3.5} height={3.5} fill="#F7931A" />
+        <Rect x={4} y={10.2} width={16} height={3.5} fill="#FF7000" />
+        <Rect x={4} y={14.5} width={3.5} height={3.5} fill="#FA500F" />
+        <Rect x={10.25} y={14.5} width={3.5} height={3.5} fill="#FA500F" />
+        <Rect x={16.5} y={14.5} width={3.5} height={3.5} fill="#FA500F" />
+      </Svg>
+    );
+  }
+
+  if (props.vendor === "bytedance") {
+    return (
+      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Rect x={4.5} y={7.5} width={3.2} height={9} rx={1.6} fill="#325AB4" />
+        <Rect x={10.4} y={5} width={3.2} height={14} rx={1.6} fill="#00C4D4" />
+        <Rect x={16.3} y={9} width={3.2} height={7.5} rx={1.6} fill="#325AB4" />
+      </Svg>
+    );
+  }
+
+  const initial = (props.fallbackLabel?.trim() || MODEL_VENDOR_LABELS.unknown)
+    .slice(0, 1)
+    .toUpperCase();
+  return (
+    <View
+      style={{ width: size, height: size }}
+      className="items-center justify-center rounded border border-border-subtle bg-subtle"
+    >
+      <Text
+        className="font-t3-semibold text-foreground-muted"
+        style={{ fontSize: Math.max(8, Math.round(size * 0.56)), lineHeight: size - 2 }}
+      >
+        {initial}
+      </Text>
+    </View>
+  );
+}

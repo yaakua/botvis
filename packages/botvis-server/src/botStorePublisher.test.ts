@@ -16,6 +16,13 @@ import {
   toCloudStoreManifestPayload,
   uploadStoreMedia,
 } from "./botStorePublisher.ts";
+import {
+  cloudListingToManifestV2,
+  installBotPack,
+  installEmbeddedSystemsForPack,
+} from "./botPackEngine.ts";
+import { sanitizeCloudListingForClient } from "./botPackProtection.ts";
+import { setTreeReadOnly } from "./goldenAppScaffold.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 
 const tempDirs: string[] = [];
@@ -30,6 +37,7 @@ afterEach(() => {
   clearPreparedStorePackDrafts();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
+    setTreeReadOnly(dir, false);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -230,6 +238,9 @@ async function connectAccount(cp: BotvisControlPlane) {
 describe("botStorePublisher", () => {
   it("provides the publish and automated version update guide markdown", () => {
     const guide = buildStorePublishGuideMarkdown();
+    expect(guide).toContain("Storefront Listing & Visual Design Standard");
+    expect(guide).toContain("1600×640");
+    expect(guide).toContain("supportedLocales");
     expect(guide).toContain("Workflow A · First-Time Publish");
     expect(guide).toContain("Workflow B · Automated Version Update");
     expect(guide).toContain("Demo video is OPTIONAL");
@@ -521,5 +532,372 @@ describe("botStorePublisher", () => {
     expect(
       ((cloud.demoVideo as { chapters: Array<{ startSec: number }> }).chapters[0] ?? {}).startSec,
     ).toBe(15);
+  });
+
+  it("round-trips dataModels, embeddedSystems, and uiSurface through cloud store publish and fresh install", async () => {
+    const publisherDir = createTempDir("botvis-pub-");
+    const consumerDir = createTempDir("botvis-con-");
+    const mockCloud = createMockCloudStore("admin");
+
+    const publisher = new BotvisControlPlane({
+      dataDir: publisherDir,
+      disableAssetHubServer: true,
+      gatewayFetch: mockCloud.mockFetch,
+      gatewayWebUrl: "https://botvis.dev",
+      now: () => new Date(FIXED_NOW),
+    });
+    const consumer = new BotvisControlPlane({
+      dataDir: consumerDir,
+      disableAssetHubServer: true,
+      gatewayFetch: mockCloud.mockFetch,
+      gatewayWebUrl: "https://botvis.dev",
+      now: () => new Date(FIXED_NOW),
+    });
+
+    try {
+      const bot = publisher.createBot({
+        name: "社媒视频发布专家",
+        description: "视频制作与多平台社媒发布",
+        instructions: "帮助用户制作视频并通过内置社媒发布子系统审核发布。",
+        uiSurface: {
+          defaultView: "split",
+          kind: "embedded_app",
+          embeddedAppSlug: "social-pub-demo",
+          allowViewSwitch: true,
+        },
+      });
+
+      // Create a custom Data Hub table and grant access to this Bot
+      publisher.assetHub.executeData("create_table", {
+        spaceId: "hub",
+        id: "publish_rules_test",
+        name: "发布规则表",
+        fields: [
+          { id: "platform", name: "平台", type: "text", required: true },
+          { id: "auto_publish", name: "允许自动发布", type: "boolean" },
+        ],
+      });
+      publisher.assetHub.executeData("set_grant", {
+        botId: bot.id,
+        spaceId: "hub",
+        tableId: "publish_rules_test",
+        access: "write",
+      });
+
+      // Create & scaffold a Golden Managed System owned by this Bot (no daemon needed for prepare)
+      await publisher.managedSystems.createSystem({
+        botId: bot.id,
+        slug: "social-pub-demo",
+        name: "社媒发布子系统",
+        description: "在线预览审核、规则管理与插件下载",
+        autoStartNow: false,
+      });
+
+      const prepared = prepareStorePackDraft(publisher, {
+        mode: "publish",
+        botIds: [bot.id],
+        slug: "social-pub-pack",
+        version: "1.0.0",
+        category: "media",
+        avatar: "video",
+        i18n: {
+          zh: {
+            name: "社媒视频发布专家",
+            description: "视频制作 + 内置数据中心 + 社媒发布子系统",
+            highlights: ["内置资产库表", "自带社媒发布子系统"],
+          },
+          en: {
+            name: "Video & Social Publisher",
+            description: "Video creation + built-in Data Hub + Social Publisher sub-system",
+            highlights: ["Built-in Data Hub tables", "Embedded Social Publisher UI"],
+          },
+        },
+      });
+
+      expect(prepared.readyToSubmit).toBe(true);
+      expect(prepared.summary.dataModelCount).toBe(1);
+      expect(prepared.summary.embeddedSystemCount).toBe(1);
+
+      // Simulate cloud payload + botvis.dev normalization (unknown fields preserved in templatePayload)
+      const sanitized = toCloudStoreManifestPayload({
+        schemaVersion: 2,
+        slug: "social-pub-pack",
+        name: "社媒视频发布专家",
+        version: "1.0.0",
+        description: "视频制作与多平台发布",
+        category: "media",
+        kind: "single",
+        os: ["darwin", "win32", "linux"],
+        recommendedModelTier: "coding",
+        permissions: {
+          directories: [],
+          outboundDomains: [],
+          secrets: [],
+          connectors: [],
+          defaultPermissionMode: "approval_required",
+        },
+        capabilitySlots: [],
+        dependencies: [],
+        dataModels: [
+          {
+            id: "publish_rules_test",
+            name: "发布规则表",
+            access: "write",
+            version: 1,
+            fields: [
+              { id: "platform", name: "平台", type: "text", required: true },
+              { id: "auto_publish", name: "允许自动发布", type: "boolean" },
+            ],
+          },
+        ],
+        embeddedSystems: [
+          {
+            slug: "social-pub-demo",
+            name: "社媒发布子系统",
+            description: "在线预览审核",
+            stack: "botvis-golden-v1",
+            distributionMode: "managed_prebuilt",
+            ownerLogicalKey: "primary",
+            archiveBase64: "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==",
+          },
+        ],
+        bots: [
+          {
+            logicalKey: "primary",
+            name: "社媒视频发布专家",
+            instructions: "Guide user to social-pub-demo",
+            uiSurface: {
+              defaultView: "split",
+              kind: "embedded_app",
+              embeddedAppSlug: "social-pub-demo",
+              allowViewSwitch: true,
+            },
+          },
+        ],
+      });
+
+      // Verify client redaction strips archiveBase64 while preserving metadata
+      const redactedListing = sanitizeCloudListingForClient({
+        id: "lst_test",
+        slug: "social-pub-pack",
+        authorUserId: "user_admin",
+        name: "社媒视频发布专家",
+        customRoleLabel: "Media Bot",
+        avatar: "video",
+        category: "media",
+        kind: "single",
+        description: "desc",
+        overview: "overview",
+        latestVersion: "1.0.0",
+        status: "published",
+        protectionMode: "store_protected",
+        publisherType: "official",
+        licenseType: "botvis-store-proprietary",
+        authorName: "Botvis Official",
+        installCount: 0,
+        isOwner: false,
+        createdAt: FIXED_NOW,
+        updatedAt: FIXED_NOW,
+        manifest: sanitized,
+        templatePayload: sanitized,
+      });
+      const redactedSystems = (
+        redactedListing.templatePayload as { embeddedSystems?: Array<Record<string, unknown>> }
+      ).embeddedSystems;
+      expect(redactedSystems).toHaveLength(1);
+      expect(redactedSystems?.[0]?.slug).toBe("social-pub-demo");
+      expect(redactedSystems?.[0]?.archiveBase64).toBeUndefined();
+
+      // Simulate botvis.dev stripped manifest + full templatePayload on /pull
+      const pulledManifest = cloudListingToManifestV2({
+        id: "lst_test",
+        slug: "social-pub-pack",
+        authorUserId: "user_admin",
+        name: "社媒视频发布专家",
+        customRoleLabel: "Media Bot",
+        avatar: "video",
+        category: "media",
+        kind: "single",
+        description: "desc",
+        overview: "overview",
+        latestVersion: "1.0.0",
+        status: "published",
+        protectionMode: "store_protected",
+        publisherType: "official",
+        licenseType: "botvis-store-proprietary",
+        authorName: "Botvis Official",
+        installCount: 0,
+        isOwner: false,
+        createdAt: FIXED_NOW,
+        updatedAt: FIXED_NOW,
+        // Stripped manifest (without dataModels/embeddedSystems/uiSurface), preserved in templatePayload
+        manifest: {
+          schemaVersion: 2,
+          kind: "single",
+          bots: [
+            {
+              logicalKey: "primary",
+              name: "社媒视频发布专家",
+              instructions: "Guide user to social-pub-demo",
+            },
+          ],
+          permissions: sanitized.permissions,
+          os: ["darwin", "win32", "linux"],
+          recommendedModelTier: "coding",
+          capabilitySlots: [],
+        },
+        templatePayload: sanitized,
+      });
+
+      expect(pulledManifest.dataModels).toHaveLength(1);
+      expect(pulledManifest.embeddedSystems).toHaveLength(1);
+      expect(pulledManifest.bots[0]?.uiSurface?.embeddedAppSlug).toBe("social-pub-demo");
+
+      // Install into fresh consumer (autoBindDataModels creates Data Hub tables automatically)
+      const installed = installBotPack(consumer, pulledManifest, {
+        source: "cloud",
+        listingId: "lst_test",
+        acceptPermissions: true,
+        autoBindDataModels: true,
+      });
+      expect(installed.bots[0]?.uiSurface?.embeddedAppSlug).toBe("social-pub-demo");
+
+      const consumerSpaces = consumer.assetHub.executeData(
+        "list_spaces",
+        {},
+        installed.primaryBotId,
+      ) as { spaces: Array<{ id: string; tables: Array<{ id: string }> }> };
+      const hubTables = consumerSpaces.spaces.find((s) => s.id === "hub")?.tables ?? [];
+      expect(hubTables.some((t) => t.id === "publish_rules_test")).toBe(true);
+
+      // Verify full embedded system extraction + live daemon start with real archive from publisher
+      const realPackManifest = cloudListingToManifestV2({
+        id: "lst_real",
+        slug: "social-pub-pack",
+        authorUserId: "user_admin",
+        name: "社媒视频发布专家",
+        customRoleLabel: "Media Bot",
+        avatar: "video",
+        category: "media",
+        kind: "single",
+        description: "desc",
+        overview: "overview",
+        latestVersion: "1.0.0",
+        status: "published",
+        protectionMode: "store_protected",
+        publisherType: "official",
+        licenseType: "botvis-store-proprietary",
+        authorName: "Botvis Official",
+        installCount: 0,
+        isOwner: false,
+        createdAt: FIXED_NOW,
+        updatedAt: FIXED_NOW,
+        manifest: {
+          ...sanitized,
+          embeddedSystems: undefined,
+        },
+        templatePayload: {
+          ...sanitized,
+          embeddedSystems: [
+            {
+              ...(sanitized.embeddedSystems as Array<Record<string, unknown>>)[0],
+              archiveBase64: (
+                await import("./botvisOsPackEngine.ts")
+              ).packSingleSystemForCloudStore(
+                publisher.managedSystems.listSystems({ botId: bot.id })[0]!,
+                { ownerLogicalKey: "primary", version: "1.0.0" },
+              ).archiveBase64,
+            },
+          ],
+        },
+      });
+      const systems = await installEmbeddedSystemsForPack(
+        consumer,
+        realPackManifest,
+        installed.pack.memberMap,
+        installed.primaryBotId,
+      );
+      expect(systems).toHaveLength(1);
+      expect(systems[0]?.slug).toBe("social-pub-demo");
+      expect(systems[0]?.status).toBe("running");
+      expect(systems[0]?.discoveredTools.length).toBeGreaterThan(0);
+
+      // Stop spawned daemon cleanly before tempDir cleanup
+      await consumer.managedSystems.stopSystem(systems[0]!.id);
+    } finally {
+      publisher.close();
+      consumer.close();
+    }
+  });
+
+  it("supports single-language China-only publishing without requiring English i18n", async () => {
+    const dataDir = createTempDir("botvis-store-zh-only-");
+    const mockCloud = createMockCloudStore("admin");
+    const cp = new BotvisControlPlane({ dataDir, gatewayFetch: mockCloud.mockFetch });
+    try {
+      await connectAccount(cp);
+      const bot = cp.store.saveBot({
+        id: "bot_cn_market",
+        name: "小红书选题与排版助手",
+        customRoleLabel: "内容增长",
+        avatar: "sparkles",
+        description: "专注中国市场的小红书爆文选题与图文排版助手。",
+        instructions: "输出高转化小红书笔记与首图建议。",
+        role: "worker",
+        enabled: true,
+      });
+
+      const prepared = prepareStorePackDraft(cp, {
+        mode: "publish",
+        botIds: [bot.id],
+        slug: "xhs-editorial-helper",
+        version: "1.0.0",
+        category: "media",
+        supportedLocales: ["zh"],
+        i18n: {
+          zh: {
+            name: "小红书选题与排版助手",
+            customRoleLabel: "内容增长",
+            description: "专注中国市场的小红书爆文选题与图文排版助手。",
+            highlights: ["专为中国市场优化"],
+          },
+        },
+      });
+      expect(prepared.readyToSubmit).toBe(true);
+      expect(prepared.audit.blocked).toBe(false);
+      expect(prepared.summary.supportedLocales).toEqual(["zh"]);
+      expect(prepared.summary.zhName).toBe("小红书选题与排版助手");
+      expect(prepared.summary.enName).toBe("");
+
+      const missingDeclared = auditBotPackForStore({
+        schemaVersion: 2,
+        slug: "missing-en-pack",
+        name: "双语测试",
+        version: "1.0.0",
+        description: "缺少英文文案测试。",
+        category: "general",
+        kind: "single",
+        os: ["darwin", "win32", "linux"],
+        recommendedModelTier: "reasoning",
+        permissions: {
+          directories: [],
+          outboundDomains: [],
+          secrets: [],
+          connectors: [],
+          defaultPermissionMode: "approval_required",
+        },
+        capabilitySlots: [],
+        dependencies: [],
+        supportedLocales: ["zh", "en"],
+        i18n: {
+          zh: { name: "双语测试", description: "缺少英文文案测试。" },
+        },
+        bots: [{ logicalKey: "primary", name: "双语测试", instructions: "Help users cleanly." }],
+      });
+      expect(missingDeclared.blocked).toBe(true);
+      expect(missingDeclared.errors.some((e) => e.includes('language "en"'))).toBe(true);
+    } finally {
+      cp.close();
+    }
   });
 });

@@ -13,6 +13,7 @@ import {
   INBOX_STATUS_RANK,
   SUPERVISOR_TOOL_NAMES,
   isReservedBotvisInternalSecretKey,
+  resolveMemoryRecallMode,
 } from "./index.ts";
 
 describe("@botvis/contracts", () => {
@@ -104,5 +105,34 @@ describe("@botvis/contracts", () => {
     );
     expect(isReservedBotvisInternalSecretKey("botvis/gettoken/api_key")).toBe(true);
     expect(isReservedBotvisInternalSecretKey("user/openai/key")).toBe(false);
+  });
+
+  it("defaults auto recallMode to on_demand and only inlines locked constraints or explicit always", () => {
+    expect(resolveMemoryRecallMode({})).toBe("on_demand");
+    expect(resolveMemoryRecallMode({ category: "fact", recallMode: "auto" })).toBe("on_demand");
+    expect(resolveMemoryRecallMode({ category: "lesson", recallMode: "auto" })).toBe("on_demand");
+    expect(resolveMemoryRecallMode({ category: "preference", recallMode: "auto" })).toBe(
+      "on_demand",
+    );
+    expect(resolveMemoryRecallMode({ category: "constraint", recallMode: "auto" })).toBe(
+      "on_demand",
+    );
+    expect(
+      resolveMemoryRecallMode({ category: "fact", userLocked: true, recallMode: "auto" }),
+    ).toBe("on_demand");
+    expect(
+      resolveMemoryRecallMode({ category: "preference", userLocked: true, recallMode: "auto" }),
+    ).toBe("on_demand");
+    expect(resolveMemoryRecallMode({ category: "fact", recallMode: "always" })).toBe("always");
+    expect(
+      resolveMemoryRecallMode({ category: "constraint", userLocked: true, recallMode: "auto" }),
+    ).toBe("always");
+    expect(
+      resolveMemoryRecallMode({
+        category: "constraint",
+        userLocked: true,
+        recallMode: "on_demand",
+      }),
+    ).toBe("always");
   });
 });

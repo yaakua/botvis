@@ -98,7 +98,7 @@ func validateBotAvatar(avatar *string) error {
 const botSelectCols = `id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
 	project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json,
 	policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
-	tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at`
+	tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, ui_surface_json, created_at, updated_at`
 
 // Service implements domain.RouterService backed by store.Store and optional domain.DiscoveryService.
 type Service struct {
@@ -228,6 +228,7 @@ func (s *Service) CreateBot(ctx context.Context, input domain.CreateBotInput) (d
 		Capabilities:        nonNilSlice(input.Capabilities),
 		AllowedRootGroupIDs: nonNilSlice(input.AllowedRootGroupIDs),
 		AllowedTags:         nonNilSlice(input.AllowedTags),
+		UISurface:           normalizeUISurfaceRaw(input.UISurface),
 	}
 
 	saved, err := s.SaveBot(ctx, bot)
@@ -349,6 +350,9 @@ func (s *Service) UpdateBot(ctx context.Context, botID string, input domain.Upda
 	}
 	if input.AllowedTags != nil {
 		updated.AllowedTags = nonNilSlice(input.AllowedTags)
+	}
+	if len(input.UISurface) > 0 {
+		updated.UISurface = normalizeUISurfaceRaw(input.UISurface)
 	}
 
 	if input.ChatIntro == nil && input.StarterPrompts == nil && botResponsibilityChanged(*existing, updated) {
@@ -515,14 +519,22 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 		}
 	}
 
+	uiSurfaceArg := any(nil)
+	if normalized := normalizeUISurfaceRaw(bot.UISurface); len(normalized) > 0 {
+		bot.UISurface = normalized
+		uiSurfaceArg = string(normalized)
+	} else {
+		bot.UISurface = nil
+	}
+
 	_, err := s.st.DB().ExecContext(
 		ctx,
 		`INSERT INTO bots (
 			id, name, role, enabled, avatar, description, instructions, chat_intro, starter_prompts, custom_role_label,
 			project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json,
 			policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags,
-			tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, ui_surface_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -552,6 +564,7 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 			permission_mode = excluded.permission_mode,
 			trigger_statuses = excluded.trigger_statuses,
 			fallback_bot_id = excluded.fallback_bot_id,
+			ui_surface_json = excluded.ui_surface_json,
 			updated_at = excluded.updated_at`,
 		bot.ID,
 		bot.Name,
@@ -582,6 +595,7 @@ func (s *Service) SaveBot(ctx context.Context, bot domain.BotProfile) (domain.Bo
 		nullStringArg(bot.PermissionMode),
 		mustMarshalStrings(bot.TriggerStatuses),
 		nullPtrArg(bot.FallbackBotID),
+		uiSurfaceArg,
 		bot.CreatedAt,
 		bot.UpdatedAt,
 	)
@@ -2537,17 +2551,25 @@ func normalizeStarterPrompts(in []domain.BotStarterPrompt) []domain.BotStarterPr
 	return out
 }
 
+func normalizeUISurfaceRaw(raw json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || !json.Valid([]byte(trimmed)) {
+		return nil
+	}
+	return json.RawMessage(trimmed)
+}
+
 func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	var b domain.BotProfile
 	var enabledInt int
-	var avatar, desc, instructions, chatIntro, customRole, defInstanceID, defProvider, defModel, policyRef, provider, model, permMode, fallback sql.NullString
+	var avatar, desc, instructions, chatIntro, customRole, defInstanceID, defProvider, defModel, policyRef, provider, model, permMode, fallback, uiSurfaceRaw sql.NullString
 	var starterPromptsRaw, scopeRaw, skillIDsRaw, memPolicyRaw, defModelOptsRaw, tagsRaw, capsRaw, allowedGroupsRaw, allowedTagsRaw, whitelistRaw, skillsRaw, triggerRaw string
 	if err := row.Scan(
 		&b.ID, &b.Name, &b.Role, &enabledInt, &avatar, &desc, &instructions, &chatIntro, &starterPromptsRaw, &customRole,
 		&scopeRaw, &skillIDsRaw, &memPolicyRaw, &defInstanceID, &defProvider, &defModel, &defModelOptsRaw,
 		&policyRef, &tagsRaw, &capsRaw,
 		&provider, &model, &allowedGroupsRaw, &allowedTagsRaw, &whitelistRaw, &skillsRaw,
-		&permMode, &triggerRaw, &fallback, &b.CreatedAt, &b.UpdatedAt,
+		&permMode, &triggerRaw, &fallback, &uiSurfaceRaw, &b.CreatedAt, &b.UpdatedAt,
 	); err != nil {
 		return domain.BotProfile{}, err
 	}
@@ -2608,6 +2630,9 @@ func scanBotRow(row rowScanner) (domain.BotProfile, error) {
 	}
 	b.TriggerStatuses = parseStrings(triggerRaw)
 	b.FallbackBotID = nullStrPtr(fallback)
+	if uiSurfaceRaw.Valid {
+		b.UISurface = normalizeUISurfaceRaw(json.RawMessage(uiSurfaceRaw.String))
+	}
 	return b, nil
 }
 

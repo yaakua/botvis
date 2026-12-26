@@ -729,7 +729,7 @@ function MentionPickerModalContent(props: {
               }}
               options={[
                 { value: "projects", label: t("Projects", "项目") },
-                { value: "bots", label: t("Bots", "Bot") },
+                { value: "bots", label: t("AI Apps", "AI 应用") },
                 { value: "computers", label: t("Computers", "远程电脑") },
                 { value: "schedules", label: t("Schedules", "定时") },
               ]}

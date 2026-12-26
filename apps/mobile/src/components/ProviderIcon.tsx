@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { Defs, LinearGradient, Path, Stop, Svg } from "react-native-svg";
+import { Defs, G, LinearGradient, Path, Rect, Stop, Svg } from "react-native-svg";
 import { View } from "react-native";
 import {
   normalizeProviderAccentColor,
@@ -15,9 +15,76 @@ import { getProviderClient, openRouterIcon } from "@t3tools/client-runtime/provi
 
 type ProviderIconProps = {
   readonly provider: string | null | undefined;
+  readonly relayProvider?: string | null | undefined;
   readonly iconUrl?: string | null | undefined;
   readonly size?: number;
 };
+
+export function BotvisIcon(props: { readonly size?: number }) {
+  const size = props.size ?? 16;
+  const gradientId = useId();
+  return (
+    <Svg width={size} height={size} viewBox="0 0 32 32" fill="none">
+      <Defs>
+        <LinearGradient
+          id={gradientId}
+          x1="16"
+          y1="1"
+          x2="16"
+          y2="31"
+          gradientUnits="userSpaceOnUse"
+        >
+          <Stop offset="0%" stopColor="#F8F5EE" />
+          <Stop offset="100%" stopColor="#F1ECE2" />
+        </LinearGradient>
+      </Defs>
+      <Rect
+        x={1}
+        y={1}
+        width={30}
+        height={30}
+        rx={7.5}
+        fill={`url(#${gradientId})`}
+        stroke="#E2DACB"
+        strokeWidth={1}
+      />
+      <Rect x={10.58} y={18.63} width={2.78} height={6.09} rx={1.39} fill="#F8A52A" />
+      <Rect x={14.8} y={18.44} width={2.78} height={7.91} rx={1.39} fill="#EF6548" />
+      <Rect x={19.02} y={17.6} width={2.78} height={6.09} rx={1.39} fill="#D03B1C" />
+      <G rotation={-8.2} originX={16.03} originY={12.23}>
+        <Path
+          d="M 7.13 13.66 C 7.13 8.60 11.03 5.19 16.03 5.19 C 21.03 5.19 24.94 8.60 24.94 13.66 C 24.94 15.73 21.13 17.23 16.03 17.23 C 10.94 17.23 7.13 15.73 7.13 13.66 Z"
+          fill="#ED9821"
+        />
+        <Path
+          d="M 7.13 12.85 C 7.13 8.16 11.03 5.19 16.03 5.19 C 21.03 5.19 24.94 8.16 24.94 12.85 C 24.94 14.48 21.13 15.60 16.03 15.60 C 10.94 15.60 7.13 14.48 7.13 12.85 Z"
+          fill="#CE3A1C"
+        />
+        <Rect x={13.66} y={10.26} width={1.44} height={2.81} rx={0.72} fill="#171719" />
+        <Rect x={16.91} y={10.19} width={1.44} height={2.81} rx={0.72} fill="#171719" />
+      </G>
+    </Svg>
+  );
+}
+
+export function GetTokenIcon(props: { readonly size?: number; readonly color?: string }) {
+  const { themeAppearance } = useAppearancePreferences();
+  const isDarkMode = themeAppearance === "dark";
+  const size = props.size ?? 16;
+  const fill = props.color ?? (isDarkMode ? "#e5e5e5" : "#171717");
+  return (
+    <Svg width={size} height={size} viewBox="0 0 335.85 313.55" fill="none">
+      <Path
+        fill={fill}
+        d="M228.39,19.91c-9.99,16.63-19.91,33.15-29.98,49.92-2.37-1.15-4.6-2.34-6.91-3.35-63.82-27.81-121.6,14.61-133.56,69.07-11.22,51.05,19.63,104.08,68.78,117.22,35.08,9.37,65.24-.75,90.75-25.54,14.77-14.35,24-32.4,27.42-50.94,0-.04.09-.48.1-.52h.48c.16,0,.32,0,.47,0h57.26c-.89,5.32-1.4,10.27-2.57,15.04-10.79,43.9-35.65,83.07-76.25,104.71-48.3,25.74-107.84,24.06-153.78-6.05C33.57,265.21,8.01,225.31,1.87,181.43-5.8,126.58,10.07,79.1,50.42,40.68,75.53,16.77,105.85,3.45,140.43.58c30.33-2.51,59.15,3.09,85.93,18,.62.35,1.2.78,2.03,1.34Z"
+      />
+      <Path
+        fill={fill}
+        d="M278.89,155.54c-1.53-40.35-18.8-72.19-50.76-96.8,9.78-16.06,19.58-32.16,29.39-48.27,48.8,31.03,78.59,90.91,78.33,145.08h-56.96Z"
+      />
+    </Svg>
+  );
+}
 
 function AcpRegistryFallbackIcon(props: { readonly color: string; readonly size: number }) {
   return (
@@ -74,6 +141,13 @@ export function ProviderIcon(props: ProviderIconProps) {
   const gradientId = useId();
   const size = props.size ?? 16;
   const mono = isDarkMode ? "#e5e5e5" : "#171717";
+
+  if (props.relayProvider === "botvis") {
+    return <BotvisIcon size={size} />;
+  }
+  if (props.relayProvider === "gettoken") {
+    return <GetTokenIcon size={size} color={mono} />;
+  }
 
   if (props.provider?.trim().toLowerCase() === "antigravity") {
     return (
@@ -170,6 +244,7 @@ export function providerInstanceNameLabel(props: {
 export function ProviderInstanceIcon(props: {
   readonly iconUrl?: string | null;
   readonly provider: string | null | undefined;
+  readonly relayProvider?: string | null | undefined;
   readonly size?: number;
   readonly displayName: string;
   readonly accentColor?: string;
@@ -177,12 +252,18 @@ export function ProviderInstanceIcon(props: {
   readonly surfaceColor?: string;
 }) {
   const accentColor = normalizeProviderAccentColor(props.accentColor);
+  const isRelay = props.relayProvider === "botvis" || props.relayProvider === "gettoken";
   return (
     <View style={{ position: "relative" }}>
-      <View style={{ opacity: 0.6 }}>
-        <ProviderIcon iconUrl={props.iconUrl} provider={props.provider} size={props.size} />
+      <View style={isRelay ? undefined : { opacity: 0.6 }}>
+        <ProviderIcon
+          iconUrl={props.iconUrl}
+          provider={props.provider}
+          relayProvider={props.relayProvider}
+          size={props.size}
+        />
       </View>
-      {props.showBadge ? (
+      {props.showBadge && !isRelay ? (
         // An absolute badge alone is capped at icon width and clips initials.
         <View
           pointerEvents="none"

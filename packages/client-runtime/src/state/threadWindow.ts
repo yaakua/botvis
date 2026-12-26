@@ -50,13 +50,14 @@ export const BACKGROUND_OPEN_THREAD_WINDOW: ThreadOpenWindowPolicy = {
 export const CACHED_THREAD_WINDOW: ThreadWindowBudget = { maxRows: 300, maxBytes: 1024 * 1024 };
 
 /**
- * Tighter defaults for mobile clients: load only the most recent few turns first so long threads
- * open quickly over mobile networks and stay light to decode, cache, and lay out.
+ * Tighter defaults for mobile clients: load the most recent turns first so long threads open
+ * quickly over mobile networks while still keeping a typical active turn (with its user prompt
+ * and tool outputs) intact without cutting off mid-turn.
  */
 export const MOBILE_BOUNDED_SNAPSHOT_WINDOW: BoundedThreadSnapshotWindowOptions = {
-  maxUserTurns: 3,
-  maxTurnItems: 40,
-  maxEncodedBytes: 128 * 1024,
+  maxUserTurns: 4,
+  maxTurnItems: 80,
+  maxEncodedBytes: 384 * 1024,
 } as const;
 
 export const MOBILE_CACHED_THREAD_WINDOW: ThreadWindowBudget = {

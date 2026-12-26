@@ -4127,6 +4127,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadLinkMetadata: "orchestration.getThreadLinkMetadata",
   getWorktreeThreadIds: "orchestration.getWorktreeThreadIds",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
+  queryThreadSessions: "orchestration.queryThreadSessions",
   getThreadProjection: "orchestration.getThreadProjection",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
@@ -4348,6 +4349,55 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 });
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
+
+export const OrchestrationV2SessionTimeRange = Schema.Literals(["1d", "3d", "7d", "all"]);
+export type OrchestrationV2SessionTimeRange = typeof OrchestrationV2SessionTimeRange.Type;
+
+export const OrchestrationV2SessionStatusFilter = Schema.Literals([
+  "all",
+  "abnormal",
+  "running",
+  "unread",
+]);
+export type OrchestrationV2SessionStatusFilter = typeof OrchestrationV2SessionStatusFilter.Type;
+
+/** Keyset cursor for paginated session queries: pinned desc, sortAt desc, threadId asc. */
+export const OrchestrationV2ThreadSessionsCursor = Schema.Struct({
+  pinned: Schema.Boolean,
+  sortAt: IsoDateTime,
+  threadId: ThreadId,
+});
+export type OrchestrationV2ThreadSessionsCursor = typeof OrchestrationV2ThreadSessionsCursor.Type;
+
+export const OrchestrationV2QueryThreadSessionsInput = Schema.Struct({
+  timeRange: Schema.optionalKey(OrchestrationV2SessionTimeRange),
+  status: Schema.optionalKey(OrchestrationV2SessionStatusFilter),
+  /** Every project when absent. */
+  projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  cursor: Schema.optionalKey(OrchestrationV2ThreadSessionsCursor),
+  limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+});
+export type OrchestrationV2QueryThreadSessionsInput =
+  typeof OrchestrationV2QueryThreadSessionsInput.Type;
+
+export const OrchestrationV2ThreadSessionCounts = Schema.Struct({
+  activeCount: NonNegativeInt,
+  abnormalCount: NonNegativeInt,
+  unreadCount: NonNegativeInt,
+});
+export type OrchestrationV2ThreadSessionCounts = typeof OrchestrationV2ThreadSessionCounts.Type;
+
+export const OrchestrationV2QueryThreadSessionsResult = Schema.Struct({
+  snapshotSequence: NonNegativeInt,
+  threads: Schema.Array(OrchestrationV2ThreadShell),
+  nextCursor: Schema.NullOr(OrchestrationV2ThreadSessionsCursor),
+  hasMore: Schema.Boolean,
+  totalCount: NonNegativeInt,
+  hiddenOlderCount: NonNegativeInt,
+  counts: OrchestrationV2ThreadSessionCounts,
+});
+export type OrchestrationV2QueryThreadSessionsResult =
+  typeof OrchestrationV2QueryThreadSessionsResult.Type;
 
 /** Active threads on a worktree path, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
@@ -4897,6 +4947,10 @@ export const OrchestrationV2RpcSchemas = {
   getOlderSettledThreads: {
     input: OrchestrationV2GetOlderSettledThreadsInput,
     output: OrchestrationV2OlderSettledThreadsPage,
+  },
+  queryThreadSessions: {
+    input: OrchestrationV2QueryThreadSessionsInput,
+    output: OrchestrationV2QueryThreadSessionsResult,
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

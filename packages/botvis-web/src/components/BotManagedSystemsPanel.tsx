@@ -574,7 +574,7 @@ export function BotManagedSystemsPanel({
             variant={scopeFilter === "bot" ? "secondary" : "ghost"}
             onClick={() => setScopeFilter("bot")}
           >
-            {t("This Bot", "当前 Bot")}
+            {t("This AI App", "当前 AI 应用")}
           </Button>
           <Button
             type="button"
@@ -802,7 +802,7 @@ export function BotManagedSystemsPanel({
 
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-muted-foreground">
-                {t("Cross-Bot MCP Access", "跨 Bot MCP 调用权限")}
+                {t("Cross-App MCP Access", "跨 AI 应用 MCP 调用权限")}
               </label>
               <select
                 value={newMcpPolicy}
@@ -810,9 +810,11 @@ export function BotManagedSystemsPanel({
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
               >
                 <option value="workspace">
-                  {t("All Bots in Workspace (Default)", "工作区内所有 Bot 可调用（默认）")}
+                  {t("All AI Apps in Workspace (Default)", "工作区内所有 AI 应用可调用（默认）")}
                 </option>
-                <option value="owner_only">{t("Only Owner Bot", "仅当前创建 Bot 可调用")}</option>
+                <option value="owner_only">
+                  {t("Only Owner AI App", "仅当前所属 AI 应用可调用")}
+                </option>
               </select>
             </div>
 

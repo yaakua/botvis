@@ -83,7 +83,7 @@ describe("buildBotvisCommandPaletteItems", () => {
     const botItems = items.filter((item) => item.groupId === "botvis:bots");
     expect(botItems).toHaveLength(2);
     expect(botItems[0]?.showInRoot).toBe(true);
-    expect(botItems[0]?.groupLabel).toBe("Bot");
+    expect(botItems[0]?.groupLabel).toBe("AI 应用");
 
     const convItems = items.filter((item) => item.groupId === "botvis:conversations");
     expect(convItems).toHaveLength(1);

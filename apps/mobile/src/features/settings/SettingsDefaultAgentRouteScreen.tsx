@@ -10,6 +10,8 @@ import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { T, useGT } from "gt-react-native";
 
+import { inferModelVendor } from "@t3tools/client-runtime/model-vendor";
+import { ModelVendorIcon } from "../../components/ModelVendorIcon";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -20,6 +22,10 @@ import {
   groupByProvider,
   isModelSelectionUnavailable,
 } from "../../lib/modelOptions";
+import {
+  buildRelayCatalogModels,
+  groupProviderGroupsByAgent,
+} from "../threads/thread-settings-sheet-state";
 import {
   applyProviderOptionSelection,
   resolveProviderOptionDescriptors,
@@ -114,6 +120,33 @@ export function SettingsDefaultAgentRouteScreen() {
     representativeProjectId,
   );
   const providerGroups = groupByProvider(modelOptions);
+  const orderedSections = groupProviderGroupsByAgent(
+    providerGroups,
+    representativeConfig,
+    undefined,
+    currentSelection,
+  ).flatMap((agent) => {
+    if (agent.relayKind) {
+      const { models } = buildRelayCatalogModels({
+        agent,
+        activeModelSelection: currentSelection,
+      });
+      return [
+        {
+          key: agent.key,
+          title: agent.label,
+          useVendorIcon: true,
+          models,
+        },
+      ];
+    }
+    return agent.accounts.map((account) => ({
+      key: account.providerKey,
+      title: account.group.providerLabel,
+      useVendorIcon: agent.isCustomEndpointGroup === true,
+      models: account.group.models,
+    }));
+  });
 
   const selectedOption = currentSelection
     ? (modelOptions.find(
@@ -278,16 +311,16 @@ export function SettingsDefaultAgentRouteScreen() {
                 )
               : null}
 
-            {providerGroups.length === 0 ? (
+            {orderedSections.length === 0 ? (
               <SettingsSection>
                 <Text className="p-4 text-sm text-foreground-muted">
                   <T>No available agents found on this environment.</T>
                 </Text>
               </SettingsSection>
             ) : (
-              providerGroups.map((group) => (
-                <SettingsSection key={group.providerKey} title={group.providerLabel}>
-                  {group.models.map((option, index) => {
+              orderedSections.map((section) => (
+                <SettingsSection key={section.key} title={section.title}>
+                  {section.models.map((option, index) => {
                     const selected =
                       !isMixed &&
                       currentSelection !== null &&
@@ -298,11 +331,20 @@ export function SettingsDefaultAgentRouteScreen() {
                       <SettingsChoiceRow
                         key={option.key}
                         leading={
-                          <ProviderIcon
-                            iconUrl={option.providerIconUrl}
-                            provider={option.providerDriver}
-                            size={18}
-                          />
+                          section.useVendorIcon ? (
+                            <ModelVendorIcon
+                              vendor={inferModelVendor(option.selection.model, option.vendor)}
+                              fallbackLabel={option.label}
+                              size={18}
+                            />
+                          ) : (
+                            <ProviderIcon
+                              iconUrl={option.providerIconUrl}
+                              provider={option.providerDriver}
+                              relayProvider={option.relayProvider}
+                              size={18}
+                            />
+                          )
                         }
                         label={option.label}
                         description={unavailable ? gt("Unavailable") : option.subtitle || undefined}

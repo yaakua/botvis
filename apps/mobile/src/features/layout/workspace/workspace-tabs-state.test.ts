@@ -7,6 +7,7 @@ import {
   workspaceTabsReducer,
   shouldRestoreNativeSearch,
   workspaceTabForNativeSlot,
+  workspaceTabOf,
   resolveWorkspaceTabOrder,
   workspaceSearchBottomClearance,
   workspaceDockBottomClearance,
@@ -61,6 +62,16 @@ describe("workspace root navigation", () => {
     expect(workspaceUsesColumns("threads")).toBe(true);
     expect(workspaceUsesColumns("schedules")).toBe(true);
     expect(workspaceUsesColumns("schedules", true)).toBe(true);
+  });
+
+  it("keeps the originating workspace tab when opening any thread so Back returns to it", () => {
+    expect(workspaceTabOf("Thread", { threadId: "project-thread-1" }, "bots")).toBe("bots");
+    expect(workspaceTabOf("Thread", { threadId: "botvis:conv:conv-1" }, "threads")).toBe("threads");
+    expect(workspaceTabOf("Thread", { threadId: "project-thread-1" }, "schedules")).toBe(
+      "schedules",
+    );
+    expect(workspaceTabOf("Thread", { threadId: "botvis:conv:conv-1" })).toBe("bots");
+    expect(workspaceTabOf("Thread", { threadId: "project-thread-1" })).toBe("threads");
   });
 
   it("keeps the registered defaults while customization is unavailable", () => {
@@ -246,6 +257,12 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("../../botvis/BotsHeaderControls", () => ({ BotsHeaderControls: () => null }));
 vi.mock("../../botvis/QuickSettingsDrawer", () => ({ QuickSettingsDrawer: () => null }));
+vi.mock("../../botvis/state", () => ({
+  useBotvisMobileAppearance: () => ({
+    viewSwitcherEnabled: true,
+    viewSwitcherMode: "tabs",
+  }),
+}));
 vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));

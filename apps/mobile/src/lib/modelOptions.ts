@@ -21,9 +21,14 @@ import {
 import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
+  isSelectableChatModelSlug,
 } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import {
+  resolveProviderInstanceRelayMeta,
+  type ModelPickerRelayKind,
+} from "@t3tools/client-runtime/model-picker-relay";
 
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
 function disallowedProviderText(organization: string | undefined, label: string): string {
@@ -44,6 +49,15 @@ export type ModelOption = {
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly providerDriver: string;
+  readonly relayProvider?: ModelPickerRelayKind | undefined;
+  readonly isCustomEndpoint?: boolean | undefined;
+  readonly badge?: "new" | undefined;
+  readonly vendor?: string | undefined;
+  readonly rateMultiplier?: number | undefined;
+  readonly rateDescription?: string | undefined;
+  readonly channelRouteKey?: string | undefined;
+  readonly channelBaseModel?: string | undefined;
+  readonly channelLabel?: string | undefined;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly providerIconUrl?: string | undefined;
   readonly providerBadge?: {
@@ -70,6 +84,8 @@ type ProviderUpdateRequired = Pick<
 export type ProviderGroup = {
   readonly providerKey: string;
   readonly providerLabel: string;
+  readonly relayProvider?: ModelPickerRelayKind | undefined;
+  readonly isCustomEndpoint?: boolean | undefined;
   readonly models: ReadonlyArray<ModelOption>;
   readonly updateRequired?: ProviderUpdateRequired;
   readonly subProviders?: ModelOption["providerSubProviders"];
@@ -399,6 +415,7 @@ export function buildModelOptions(
 
     const providerLabel = providerDisplayLabel(provider);
     const providerBadge = providerBadgeFor(provider.instanceId);
+    const relayMeta = resolveProviderInstanceRelayMeta(provider, config?.settings);
     const updateRequired = provider.updateRequiredModels?.length
       ? { driver: provider.driver, updateRequiredModels: provider.updateRequiredModels }
       : undefined;
@@ -406,7 +423,9 @@ export function buildModelOptions(
     const hiddenModels = new Set(preferences?.hiddenModels ?? []);
     const order = new Map((preferences?.modelOrder ?? []).map((slug, index) => [slug, index]));
     const models = provider.models.filter(
-      (model) => includeHidden || model.isCustom || !hiddenModels.has(model.slug),
+      (model) =>
+        isSelectableChatModelSlug(model.slug) &&
+        (includeHidden || model.isCustom || !hiddenModels.has(model.slug)),
     );
     if (order.size > 0)
       models.sort((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity));
@@ -421,6 +440,15 @@ export function buildModelOptions(
         providerKey: provider.instanceId,
         providerLabel,
         providerDriver: provider.driver,
+        ...(relayMeta.relayProvider ? { relayProvider: relayMeta.relayProvider } : {}),
+        ...(relayMeta.isCustomEndpoint ? { isCustomEndpoint: true } : {}),
+        ...(model.badge ? { badge: model.badge } : {}),
+        ...(model.vendor ? { vendor: model.vendor } : {}),
+        ...(model.rateMultiplier !== undefined ? { rateMultiplier: model.rateMultiplier } : {}),
+        ...(model.rateDescription ? { rateDescription: model.rateDescription } : {}),
+        ...(model.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
+        ...(model.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
+        ...(model.channelLabel ? { channelLabel: model.channelLabel } : {}),
         providerBadge,
         ...(provider.supportedRuntimeModes === undefined
           ? {}
@@ -483,6 +511,14 @@ export function buildModelOptions(
       const shortName = model
         ? resolveModelShortName(model, isProviderDriverKind(providerDriver) ? providerDriver : null)
         : undefined;
+      const relayMeta = resolveProviderInstanceRelayMeta(
+        {
+          instanceId: fallbackModelSelection.instanceId,
+          driver: providerDriver as T3ServerConfig["providers"][number]["driver"],
+          ...(provider?.auth ? { auth: provider.auth } : {}),
+        },
+        config?.settings,
+      );
       options.set(key, {
         key,
         label: model?.name ?? fallbackModelSelection.model,
@@ -491,6 +527,15 @@ export function buildModelOptions(
         providerKey: fallbackModelSelection.instanceId,
         providerLabel,
         providerDriver,
+        ...(relayMeta.relayProvider ? { relayProvider: relayMeta.relayProvider } : {}),
+        ...(relayMeta.isCustomEndpoint ? { isCustomEndpoint: true } : {}),
+        ...(model?.badge ? { badge: model.badge } : {}),
+        ...(model?.vendor ? { vendor: model.vendor } : {}),
+        ...(model?.rateMultiplier !== undefined ? { rateMultiplier: model.rateMultiplier } : {}),
+        ...(model?.rateDescription ? { rateDescription: model.rateDescription } : {}),
+        ...(model?.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
+        ...(model?.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
+        ...(model?.channelLabel ? { channelLabel: model.channelLabel } : {}),
         providerBadge: providerBadgeFor(fallbackModelSelection.instanceId),
         isDefault: false,
         isLegacy: model?.isLegacy === true,
@@ -513,6 +558,8 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     string,
     {
       providerLabel: string;
+      relayProvider: ModelPickerRelayKind | undefined;
+      isCustomEndpoint: boolean;
       models: ModelOption[];
       updateRequired: ProviderUpdateRequired | undefined;
       subProviders: ModelOption["providerSubProviders"];
@@ -522,11 +569,15 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
     const existing = groups.get(option.providerKey);
     if (existing) {
       existing.models.push(option);
+      existing.relayProvider ??= option.relayProvider;
+      existing.isCustomEndpoint ||= option.isCustomEndpoint === true;
       existing.updateRequired ??= option.providerUpdateRequired;
       existing.subProviders ??= option.providerSubProviders;
     } else {
       groups.set(option.providerKey, {
         providerLabel: option.providerLabel,
+        relayProvider: option.relayProvider,
+        isCustomEndpoint: option.isCustomEndpoint === true,
         models: [option],
         updateRequired: option.providerUpdateRequired,
         subProviders: option.providerSubProviders,
@@ -537,6 +588,8 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
   return [...groups.entries()].map(([providerKey, group]) => ({
     providerKey,
     providerLabel: group.providerLabel,
+    ...(group.relayProvider ? { relayProvider: group.relayProvider } : {}),
+    ...(group.isCustomEndpoint ? { isCustomEndpoint: true } : {}),
     models: group.models,
     ...(group.updateRequired ? { updateRequired: group.updateRequired } : {}),
     ...(group.subProviders ? { subProviders: group.subProviders } : {}),

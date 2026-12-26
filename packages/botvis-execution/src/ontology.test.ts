@@ -243,11 +243,12 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     // BotContextAssembler honors inheritGlobalMemory & shareProjectMemory
     const assembler = new BotContextAssembler(store.governance, store.ontology);
     const idle = assembler.assemble({ bot: botB, projectId: "proj_api", userMessage: "Hello" });
+    expect(idle.globalMemories).toEqual([]);
     expect(idle.projectMemories).toEqual([]);
     const ctxB = assembler.assemble({
       bot: botB,
       projectId: "proj_api",
-      userMessage: "Check Redis",
+      userMessage: "Check Redis in TypeScript",
     });
     expect(ctxB.globalMemories.map((m) => m.id)).toEqual([globalMem.id]);
     expect(ctxB.projectMemories.map((m) => m.id)).toEqual([projMemByA.id]);
@@ -255,7 +256,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     const ctxIsolated = assembler.assemble({
       bot: botIsolated,
       projectId: "proj_api",
-      userMessage: "Check Redis",
+      userMessage: "Check Redis in TypeScript",
     });
     expect(ctxIsolated.globalMemories).toHaveLength(0);
     expect(ctxIsolated.projectMemories).toHaveLength(0);
@@ -1024,7 +1025,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       expect(mLongAlways?.summary).toContain("重点项目白名单");
       expect(mLongAlways?.linkedEntityIds).toContain(projEnt.id);
 
-      expect(mLongAutoPref?.recallMode).toBe("on_demand");
+      expect(mLongAutoPref?.recallMode).toBe("auto");
       expect(mShort?.recallMode).toBe("auto");
       expect(mLocked?.recallMode).toBe("auto");
 
@@ -1036,8 +1037,9 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
         allowedProjectIds: new Set([proj.id]),
       });
       expect(turn.permanentOverflow).toBe(false);
-      expect(turn.stableText).toContain(shortRule);
+      expect(turn.stableText).not.toContain(shortRule);
       expect(turn.stableText).toContain(lockedLong.trim());
+      expect(turn.dynamicText).toContain("录屏规则");
       expect(turn.dynamicText).toContain("mem_long_always");
       expect(turn.dynamicText).not.toContain("翻越AI 详细规则与说明。".repeat(10));
     } finally {

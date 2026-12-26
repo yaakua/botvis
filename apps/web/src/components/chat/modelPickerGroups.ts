@@ -4,6 +4,13 @@ import {
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
+  formatModelPickerSourceLabel as formatSharedModelPickerSourceLabel,
+  formatProviderAccountShortLabel,
+  modelPickerGroupKeyForProvider,
+  modelPickerGroupOrderWeight,
+  type ModelPickerRelayKind,
+} from "@t3tools/client-runtime/model-picker-relay";
+import {
   isAutoSwitchableDriver,
   summarizeProviderAccountQuota,
   type ProviderAccountQuotaSummary,
@@ -12,7 +19,7 @@ import { isModelUnavailableOnProvider } from "@t3tools/shared/usageLimits";
 
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
 
-export type ModelPickerRelayKind = "botvis" | "gettoken";
+export type { ModelPickerRelayKind };
 
 export interface ModelPickerProviderGroup {
   readonly key: string;
@@ -30,21 +37,13 @@ export interface ModelPickerProviderGroup {
  * Botvis / GetToken logo), and other custom API endpoints stay separate from native drivers.
  */
 export function modelPickerGroupKey(entry: ProviderInstanceEntry): string {
-  if (entry.relayProvider === "botvis") {
-    return "relay:botvis";
-  }
-  if (entry.relayProvider === "gettoken") {
-    return "relay:gettoken";
-  }
-  if (entry.driverKind === "acpRegistry") {
-    return entry.acpRegistryAgentId
-      ? `acp:${entry.acpRegistryAgentId}`
-      : `instance:${entry.instanceId}`;
-  }
-  if (entry.driverKind === "openaiCompatible" || entry.isCustomEndpoint) {
-    return `instance:${entry.instanceId}`;
-  }
-  return `driver:${entry.driverKind}`;
+  return modelPickerGroupKeyForProvider({
+    driverKind: entry.driverKind,
+    instanceId: String(entry.instanceId),
+    relayProvider: entry.relayProvider,
+    isCustomEndpoint: entry.isCustomEndpoint,
+    acpRegistryAgentId: entry.acpRegistryAgentId,
+  });
 }
 
 export function groupModelPickerInstances(
@@ -107,13 +106,9 @@ export function groupModelPickerInstances(
     });
   }
   // Surface our own Botvis relay right after Favorites, followed by GetToken, then native/custom entries.
-  const orderWeight = (group: ModelPickerProviderGroup) => {
-    if (group.relayKind === "botvis") return 0;
-    if (group.relayKind === "gettoken") return 1;
-    if (group.isCustomEndpointGroup) return 3;
-    return 2;
-  };
-  return groups.toSorted((left, right) => orderWeight(left) - orderWeight(right));
+  return groups.toSorted(
+    (left, right) => modelPickerGroupOrderWeight(left) - modelPickerGroupOrderWeight(right),
+  );
 }
 
 export function isModelPickerEntrySelectable(
@@ -252,34 +247,12 @@ function escapeRegExp(value: string): string {
  * inside that provider's account switcher, falling back to email or displayName.
  */
 export function formatAccountShortLabel(entry: ProviderInstanceEntry, groupLabel: string): string {
-  const rawName = entry.displayName.trim();
-  const email = entry.snapshot.auth.email?.trim();
-  const normalizedGroup = groupLabel.trim();
-
-  if (rawName.toLowerCase() === normalizedGroup.toLowerCase()) {
-    return email || rawName;
-  }
-
-  if (
-    email &&
-    normalizedGroup.length > 0 &&
-    new RegExp(`^${escapeRegExp(normalizedGroup)}\\s*\\(\\.[^)]+\\)$`, "i").test(rawName)
-  ) {
-    return email;
-  }
-
-  if (normalizedGroup.length > 0) {
-    const prefixPattern = new RegExp(
-      `^${escapeRegExp(normalizedGroup)}\\s*[-·:\\u2013\\u2014]\\s*`,
-      "i",
-    );
-    const stripped = rawName.replace(prefixPattern, "").trim();
-    if (stripped.length > 0) {
-      return stripped;
-    }
-  }
-
-  return rawName || email || String(entry.instanceId);
+  return formatProviderAccountShortLabel({
+    displayName: entry.displayName,
+    email: entry.snapshot.auth.email,
+    groupLabel,
+    instanceId: String(entry.instanceId),
+  });
 }
 
 export function formatAccountSecondaryLabel(
@@ -388,14 +361,6 @@ export function formatQuotaWindowTag(quota: ProviderAccountQuotaSummary): string
   }
 }
 
-function pushUniqueSourcePart(parts: string[], raw: string | null | undefined): void {
-  const trimmed = raw?.trim();
-  if (!trimmed) return;
-  const lower = trimmed.toLowerCase();
-  if (parts.some((existing) => existing.toLowerCase() === lower)) return;
-  parts.push(trimmed);
-}
-
 /**
  * Formats a concise agent / provider / account / channel subtitle for cross-agent views
  * (such as Favorites and global model search) so identically named models can be told apart.
@@ -408,59 +373,17 @@ export function formatModelPickerSourceLabel(input: {
   readonly subProvider?: string | undefined;
   readonly slug?: string | undefined;
 }): string {
-  const { entry } = input;
-  const parts: string[] = [];
-  const driverLabel =
-    entry.driverKind !== "acpRegistry" && entry.driverKind !== "openaiCompatible"
-      ? PROVIDER_DISPLAY_NAMES[entry.driverKind]
-      : undefined;
-  const slugRoute =
-    entry.relayProvider === "gettoken" && input.slug?.includes("/")
-      ? input.slug.slice(0, input.slug.indexOf("/"))
-      : undefined;
-  const channel = input.channelLabel?.trim() || input.channelRouteKey?.trim() || slugRoute?.trim();
-
-  if (entry.relayProvider === "botvis") {
-    pushUniqueSourcePart(parts, "Botvis");
-    pushUniqueSourcePart(parts, driverLabel);
-    pushUniqueSourcePart(parts, input.subProvider);
-    return parts.join(" · ");
-  }
-
-  if (entry.relayProvider === "gettoken") {
-    pushUniqueSourcePart(parts, "GetToken");
-    pushUniqueSourcePart(parts, driverLabel);
-    pushUniqueSourcePart(parts, channel);
-    pushUniqueSourcePart(parts, input.subProvider);
-    return parts.join(" · ");
-  }
-
-  if (entry.driverKind === "openaiCompatible" || entry.isCustomEndpoint === true) {
-    const displayName = entry.displayName.trim();
-    pushUniqueSourcePart(parts, displayName);
-    if (driverLabel && !displayName.toLowerCase().includes(driverLabel.toLowerCase())) {
-      pushUniqueSourcePart(parts, driverLabel);
-    }
-    pushUniqueSourcePart(parts, channel);
-    pushUniqueSourcePart(parts, input.subProvider);
-    return parts.join(" · ");
-  }
-
-  if (entry.driverKind === "acpRegistry") {
-    pushUniqueSourcePart(parts, entry.displayName);
-    pushUniqueSourcePart(parts, channel);
-    pushUniqueSourcePart(parts, input.subProvider);
-    return parts.join(" · ");
-  }
-
-  const groupLabel = driverLabel ?? entry.displayName.trim();
-  pushUniqueSourcePart(parts, groupLabel);
-  const shortAccount = formatAccountShortLabel(entry, groupLabel);
-  const hasCustomDisplayName = entry.displayName.trim().toLowerCase() !== groupLabel.toLowerCase();
-  if (input.hasMultipleAccountsInGroup || hasCustomDisplayName) {
-    pushUniqueSourcePart(parts, shortAccount);
-  }
-  pushUniqueSourcePart(parts, channel);
-  pushUniqueSourcePart(parts, input.subProvider);
-  return parts.join(" · ");
+  return formatSharedModelPickerSourceLabel({
+    driverKind: input.entry.driverKind,
+    displayName: input.entry.displayName,
+    instanceId: String(input.entry.instanceId),
+    email: input.entry.snapshot.auth.email,
+    relayProvider: input.entry.relayProvider,
+    isCustomEndpoint: input.entry.isCustomEndpoint,
+    hasMultipleAccountsInGroup: input.hasMultipleAccountsInGroup,
+    channelLabel: input.channelLabel,
+    channelRouteKey: input.channelRouteKey,
+    subProvider: input.subProvider,
+    slug: input.slug,
+  });
 }

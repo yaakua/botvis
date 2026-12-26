@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
+  BotPackCloudEmbeddedSystemSpec,
   BotPackEmbeddedSystemManifest,
   BotPackInstallPipelineStep,
   OsBotPackInstallResult,
@@ -618,4 +619,218 @@ export async function installBotPack(
     systems: installedSystems,
     pipelines,
   };
+}
+
+/**
+ * Packages a single ManagedSystem's prebuilt runtime (`dist/`, `migrations/`, `botvis-app.json`)
+ * into a compact base64 ZIP for Cloud Bot Store `embeddedSystems` distribution.
+ */
+export function packSingleSystemForCloudStore(
+  sys: ManagedSystem,
+  options?: {
+    readonly ownerLogicalKey?: string | undefined;
+    readonly version?: string | undefined;
+  },
+): BotPackCloudEmbeddedSystemSpec {
+  const version = options?.version?.trim() || "1.0.0";
+  const repoDir = resolveRepoDir(sys.rootDir);
+  const runtimeDir = resolveRuntimeDir(sys.rootDir);
+  const distSourceDir = NodeFS.existsSync(runtimeDir) ? runtimeDir : repoDir;
+  const appManifest = {
+    ...readAppManifestFromDir(NodeFS.existsSync(repoDir) ? repoDir : distSourceDir, sys),
+    version,
+    distributionMode: "managed_prebuilt" as const,
+    lanExposed: false,
+  };
+
+  const entries: ZipArchiveEntry[] = [];
+  const sysBase = `systems/${sys.slug}`;
+  entries.push({
+    name: `${sysBase}/botvis-app.json`,
+    data: Buffer.from(`${JSON.stringify(appManifest, null, 2)}\n`, "utf8"),
+  });
+  collectDirectoryFiles(distSourceDir, `${sysBase}/dist`, entries);
+
+  const migSourceDir = NodeFS.existsSync(NodePath.join(repoDir, "migrations"))
+    ? NodePath.join(repoDir, "migrations")
+    : NodePath.join(distSourceDir, "migrations");
+  let migCount = 0;
+  if (NodeFS.existsSync(migSourceDir)) {
+    const sqlFiles = NodeFS.readdirSync(migSourceDir)
+      .filter((f) => f.toLowerCase().endsWith(".sql"))
+      .sort((a, b) => a.localeCompare(b));
+    for (const sqlFile of sqlFiles) {
+      entries.push({
+        name: `${sysBase}/migrations/${sqlFile}`,
+        data: NodeFS.readFileSync(NodePath.join(migSourceDir, sqlFile)),
+      });
+      migCount += 1;
+    }
+  }
+  if (migCount === 0) {
+    entries.push({
+      name: `${sysBase}/migrations/001_init.sql`,
+      data: Buffer.from(defaultInitMigrationSql(sys.slug), "utf8"),
+    });
+  }
+
+  const archiveBuffer = createZipBuffer(entries);
+  return {
+    slug: sys.slug,
+    name: sys.name,
+    ...(sys.description ? { description: sys.description } : {}),
+    version,
+    stack: appManifest.stack,
+    distributionMode: "managed_prebuilt",
+    healthPath: appManifest.healthPath,
+    mcpPath: appManifest.mcpPath,
+    startCommand: appManifest.startCommand,
+    buildCommand: appManifest.buildCommand,
+    schemaName: schemaNameForSlug(sys.slug),
+    embeddable: appManifest.embeddable !== false,
+    autoStart: appManifest.autoStart !== false,
+    lanExposed: false,
+    ...(options?.ownerLogicalKey ? { ownerLogicalKey: options.ownerLogicalKey } : {}),
+    archiveBase64: archiveBuffer.toString("base64"),
+  };
+}
+
+/**
+ * Installs (or updates) a Cloud Bot Store `embeddedSystems` entry onto the local machine
+ * using the deterministic 5-step OS Pack pipeline: isolated schema -> migrations -> port/env ->
+ * read-only `releases/current/` -> detached daemon start & `/health` + `/mcp` probe.
+ */
+export async function installCloudEmbeddedSystem(
+  cp: BotvisControlPlane,
+  botId: string,
+  spec: BotPackCloudEmbeddedSystemSpec,
+  options?: { readonly autoStartNow?: boolean | undefined },
+): Promise<ManagedSystem | null> {
+  const rawBase64 = spec.archiveBase64?.trim();
+  if (!rawBase64) return null;
+
+  const entries = parseZipBuffer(Buffer.from(rawBase64, "base64"));
+  const slug = normalizeAppSlug(spec.slug);
+  const rootDir = NodePath.join(cp.managedSystems.appsBaseDir, slug);
+  const releasesDir = NodePath.join(rootDir, "releases");
+  const dataDir = NodePath.join(rootDir, ".data");
+  NodeFS.mkdirSync(releasesDir, { recursive: true });
+  NodeFS.mkdirSync(dataDir, { recursive: true });
+
+  const provisionedDb = cp.businessDb.provisionSchema({ slug, botId });
+
+  const migPrefix = `systems/${spec.slug}/migrations/`;
+  const migrations: Array<{ fileName: string; sql: string }> = [];
+  for (const [entryPath, data] of entries.entries()) {
+    if (!entryPath.startsWith(migPrefix) || !entryPath.toLowerCase().endsWith(".sql")) continue;
+    const fileName = entryPath.slice(migPrefix.length);
+    if (!fileName || fileName.includes("/")) continue;
+    migrations.push({ fileName, sql: data.toString("utf8") });
+  }
+  if (migrations.length > 0) {
+    cp.businessDb.applyMigrations(slug, migrations, {});
+  }
+
+  const existingRow = cp.store.osPlatform.getManagedSystemBySlug(slug);
+  const allocatedPort = existingRow?.port ?? (await cp.managedSystems.allocatePort());
+  const mcpTokenKey = `botvis/apps/${slug}/mcp-token`;
+  if (!cp.vault.getSecretMetadata(mcpTokenKey)) {
+    cp.vault.upsertSecret({
+      key: mcpTokenKey,
+      label: `Managed System MCP Token (${slug})`,
+      value: `bvmcp_${NodeCrypto.randomBytes(24).toString("base64url")}`,
+      kind: "token",
+      scope: "global",
+      botId,
+      actor: "bot-store-installer",
+      overwrite: true,
+    });
+  }
+
+  const distPrefix = `systems/${spec.slug}/dist/`;
+  const releaseId = `rel_${Date.now().toString(36)}_${NodeCrypto.randomUUID().slice(0, 6)}`;
+  const releaseDir = NodePath.join(releasesDir, releaseId);
+  const distCount = writeEntriesWithPrefix(entries, distPrefix, releaseDir);
+  if (distCount === 0) {
+    throw new ValidationError(`Cloud embedded system "${slug}" is missing dist/ artifacts`);
+  }
+  const appManifestEntry = entries.get(`systems/${spec.slug}/botvis-app.json`);
+  let parsedAppManifest: Partial<BotvisAppManifest> = {};
+  if (appManifestEntry) {
+    NodeFS.writeFileSync(NodePath.join(releaseDir, "botvis-app.json"), appManifestEntry);
+    try {
+      parsedAppManifest = JSON.parse(
+        appManifestEntry.toString("utf8"),
+      ) as Partial<BotvisAppManifest>;
+    } catch {
+      // Fall back to spec fields.
+    }
+  }
+
+  const healthPath = parsedAppManifest.healthPath || spec.healthPath || "/health";
+  const mcpPath = parsedAppManifest.mcpPath || spec.mcpPath || "/mcp";
+  const startCommand =
+    parsedAppManifest.startCommand || spec.startCommand || "node runtime/boot.mjs";
+  const buildCommand = parsedAppManifest.buildCommand || spec.buildCommand || "npm run build";
+  const stack = (parsedAppManifest.stack || spec.stack || GOLDEN_STACK_ID) as
+    | "botvis-golden-v1"
+    | "custom";
+
+  const releaseMeta: ManagedSystemReleaseMetadata = {
+    releaseId,
+    commitSha: "",
+    releasedAt: cp.nowDate().toISOString(),
+    previousReleaseId: null,
+    slug,
+    healthPath,
+    upstreamVersion: spec.version || "1.0.0",
+    distributionMode: "managed_prebuilt",
+  };
+  NodeFS.writeFileSync(
+    NodePath.join(releaseDir, RELEASE_METADATA_FILE),
+    `${JSON.stringify(releaseMeta, null, 2)}\n`,
+    "utf8",
+  );
+  setTreeReadOnly(releaseDir, true);
+  switchCurrentReleaseSlot(releasesDir, releaseId);
+
+  const savedRow = cp.store.osPlatform.saveManagedSystem({
+    ...(existingRow ? { id: existingRow.id } : {}),
+    botId,
+    slug,
+    name: spec.name || parsedAppManifest.name || slug,
+    description: spec.description ?? parsedAppManifest.description ?? null,
+    stack,
+    rootDir,
+    schemaName: provisionedDb.record.schemaName,
+    databaseSecretKey: provisionedDb.secretKey,
+    mcpTokenSecretKey: mcpTokenKey,
+    buildCommand,
+    startCommand,
+    healthPath,
+    mcpPath,
+    port: allocatedPort,
+    status: existingRow?.status ?? "stopped",
+    reattached: false,
+    embeddable: spec.embeddable !== false,
+    autoStart: spec.autoStart !== false,
+    lanExposed: false,
+    mcpAccessPolicy: "workspace",
+    mcpAllowedBotIds: [],
+    proxyBasePath: `/api/extensions/botvis.core/apps/${slug}`,
+    distributionMode: "managed_prebuilt",
+    upstreamVersion: spec.version || "1.0.0",
+    detachedFromUpstream: false,
+  });
+  cp.store.osPlatform.saveBusinessDbSchema({
+    ...provisionedDb.record,
+    appId: savedRow.id,
+  });
+
+  if (options?.autoStartNow === false) {
+    return cp.managedSystems.getSystem(savedRow.id) ?? null;
+  }
+  return existingRow?.pid
+    ? await cp.managedSystems.restartSystem(savedRow.id)
+    : await cp.managedSystems.startSystem(savedRow.id);
 }

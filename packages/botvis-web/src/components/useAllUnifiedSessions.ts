@@ -1,13 +1,29 @@
-import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { minuteTick } from "@t3tools/client-runtime/clock";
+import {
+  DEFAULT_SESSION_PAGE_SIZE,
+  DEFAULT_SESSION_TIME_RANGE,
+  appendSessionQueryPage,
+  overlayLiveSessionShells,
+  presentQueriedThreadSessions,
+  resolveSessionTimeRange,
+  sessionTimeRangeDays,
+  type SessionTimeRange,
+} from "@t3tools/client-runtime/state/session-query";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type EnvironmentId,
+  type OrchestrationV2ThreadSessionsCursor,
+} from "@t3tools/contracts";
 
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { requestSidebarProjectLocate, setSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
-import { useProjects, useThreadShells } from "~/state/entities";
+import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
+import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { environmentThreads, threadEnvironment } from "~/state/threads";
@@ -75,7 +91,23 @@ function parseActiveThreadKeyFromPathname(pathname: string): string | null {
   }
 }
 
-export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
+const ALL_SESSIONS_TIME_RANGE_STORAGE_KEY = "botvis.allSessions.timeRange";
+
+function readStoredAllSessionsTimeRange(): SessionTimeRange {
+  if (typeof window === "undefined") return DEFAULT_SESSION_TIME_RANGE;
+  try {
+    return resolveSessionTimeRange(
+      window.localStorage.getItem(ALL_SESSIONS_TIME_RANGE_STORAGE_KEY),
+    );
+  } catch {
+    return DEFAULT_SESSION_TIME_RANGE;
+  }
+}
+
+export function useAllUnifiedSessions(
+  source: "sidebar" | "dialog",
+  options?: { readonly dialogOpen?: boolean },
+) {
   const selection = useRef(0);
   const api = useBotvisApi();
   const navigate = useNavigate();
@@ -83,6 +115,7 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
   const locale = useBotvisLocale();
   const t = useBotvisText();
   const activeEnvironmentId = useBotvisEnvironmentId();
+  const serverConfigs = useServerConfigs();
 
   const { localBotReadState, selectedBotId, selectedConversationByBot, workspaceMode } =
     useBotvisStore();
@@ -93,7 +126,7 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
     livePreviewByThreadKey,
   } = useLiveBotRoster();
   const allThreads = useThreadShells(true);
-  const threads = allThreads.length > 0 ? allThreads : activeEnvThreads;
+  const liveThreads = allThreads.length > 0 ? allThreads : activeEnvThreads;
   const projects = useProjects();
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
@@ -102,6 +135,159 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
     reportFailure: false,
   });
+  const queryThreadSessionsCommand = useAtomCommand(orchestrationEnvironment.queryThreadSessions, {
+    reportFailure: false,
+  });
+
+  const [timeRange, setTimeRangeState] = useState<SessionTimeRange>(readStoredAllSessionsTimeRange);
+  const setTimeRange = useCallback((nextRange: SessionTimeRange) => {
+    setTimeRangeState(nextRange);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(ALL_SESSIONS_TIME_RANGE_STORAGE_KEY, nextRange);
+      } catch {
+        // Ignore storage write failures in private contexts.
+      }
+    }
+  }, []);
+
+  const dialogOpen = source === "dialog" && options?.dialogOpen !== false;
+  const activeEnvServerConfig = activeEnvironmentId
+    ? serverConfigs.get(activeEnvironmentId)
+    : undefined;
+  const serverQuerySupported =
+    activeEnvironmentId !== null &&
+    (activeEnvServerConfig?.threadSessionQuery === true ||
+      activeEnvServerConfig?.environment?.capabilities?.threadSessionQuery === true);
+
+  const [serverPageState, setServerPageState] = useState<{
+    readonly key: string;
+    readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+    readonly nextCursor: OrchestrationV2ThreadSessionsCursor | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number;
+    readonly hiddenOlderCount: number;
+  } | null>(null);
+  const [settledRequestKey, setSettledRequestKey] = useState<string | null>(null);
+  const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
+  const [queryNonce, setQueryNonce] = useState(0);
+  const querySeqRef = useRef(0);
+  const queryKey = `${activeEnvironmentId ?? "none"}:${timeRange}`;
+  const activeRequestKey = `${queryKey}#${queryNonce}`;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dynamically queries bounded session pages from the server when dialog opens or timeRange changes
+  useEffect(() => {
+    if (!dialogOpen || !serverQuerySupported || activeEnvironmentId === null) {
+      return;
+    }
+    const seq = querySeqRef.current + 1;
+    querySeqRef.current = seq;
+    const targetRequestKey = activeRequestKey;
+
+    void queryThreadSessionsCommand({
+      environmentId: activeEnvironmentId,
+      input: {
+        timeRange,
+        status: "all",
+        limit: DEFAULT_SESSION_PAGE_SIZE,
+      },
+    }).then((result) => {
+      if (querySeqRef.current !== seq) return;
+      if (result._tag === "Success") {
+        const presented = presentQueriedThreadSessions(activeEnvironmentId, result.value.threads);
+        setServerPageState({
+          key: queryKey,
+          threads: presented,
+          nextCursor: result.value.nextCursor,
+          hasMore: result.value.hasMore,
+          totalCount: result.value.totalCount,
+          hiddenOlderCount: result.value.hiddenOlderCount,
+        });
+      }
+      setSettledRequestKey(targetRequestKey);
+      setLoadingMoreSessions(false);
+    });
+  }, [
+    activeEnvironmentId,
+    activeRequestKey,
+    dialogOpen,
+    queryKey,
+    queryThreadSessionsCommand,
+    serverQuerySupported,
+    timeRange,
+  ]);
+  const loadingSessions =
+    dialogOpen && serverQuerySupported && settledRequestKey !== activeRequestKey;
+
+  const activeServerPage =
+    dialogOpen && serverQuerySupported && serverPageState?.key === queryKey
+      ? serverPageState
+      : null;
+
+  const loadMoreSessions = useCallback(() => {
+    if (
+      !dialogOpen ||
+      !serverQuerySupported ||
+      activeEnvironmentId === null ||
+      activeServerPage === null ||
+      !activeServerPage.hasMore ||
+      activeServerPage.nextCursor === null ||
+      loadingMoreSessions
+    ) {
+      return;
+    }
+    const seq = querySeqRef.current;
+    const targetKey = activeServerPage.key;
+    const cursor = activeServerPage.nextCursor;
+    setLoadingMoreSessions(true);
+    void queryThreadSessionsCommand({
+      environmentId: activeEnvironmentId,
+      input: {
+        timeRange,
+        status: "all",
+        cursor,
+        limit: DEFAULT_SESSION_PAGE_SIZE,
+      },
+    }).then((result) => {
+      if (querySeqRef.current !== seq) return;
+      if (result._tag === "Success") {
+        const presented = presentQueriedThreadSessions(activeEnvironmentId, result.value.threads);
+        setServerPageState((prev) => {
+          if (prev === null || prev.key !== targetKey) return prev;
+          return {
+            ...prev,
+            threads: appendSessionQueryPage(prev.threads, presented),
+            nextCursor: result.value.nextCursor,
+            hasMore: result.value.hasMore,
+            totalCount: result.value.totalCount,
+            hiddenOlderCount: result.value.hiddenOlderCount,
+          };
+        });
+      }
+      setLoadingMoreSessions(false);
+    });
+  }, [
+    activeEnvironmentId,
+    activeServerPage,
+    dialogOpen,
+    loadingMoreSessions,
+    queryThreadSessionsCommand,
+    serverQuerySupported,
+    timeRange,
+  ]);
+
+  const liveByKey = useMemo(() => {
+    const map = new Map<string, EnvironmentThreadShell>();
+    for (const thread of liveThreads) {
+      map.set(`${thread.environmentId}:${thread.id}`, thread);
+    }
+    return map;
+  }, [liveThreads]);
+
+  const threads = useMemo(() => {
+    if (activeServerPage === null) return liveThreads;
+    return overlayLiveSessionShells(activeServerPage.threads, liveByKey);
+  }, [activeServerPage, liveByKey, liveThreads]);
 
   const hostTasksQuery = useEnvironmentQuery(
     activeEnvironmentId
@@ -190,6 +376,7 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
         localBotReadState,
         activeConversationId,
         activeThreadKey,
+        ...(source === "dialog" ? { recentWindowDays: sessionTimeRangeDays(timeRange) } : {}),
       }),
     [
       activeConversationId,
@@ -202,9 +389,11 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
       localRunReadState,
       peekedReplyByThreadKey,
       projects,
+      source,
       taskRunsModel.allRuns,
       threadLastVisitedAtById,
       threads,
+      timeRange,
     ],
   );
 
@@ -274,8 +463,12 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
       }
     }
 
+    if (source === "dialog" && serverQuerySupported) {
+      setQueryNonce((value) => value + 1);
+    }
+
     return plan.count;
-  }, [api, model.unreadItems, threads, visitThreadMutation]);
+  }, [api, model.unreadItems, serverQuerySupported, source, threads, visitThreadMutation]);
 
   const selectSession = useCallback(
     async (item: AllBotSessionItem) => {
@@ -415,5 +608,14 @@ export function useAllUnifiedSessions(source: "sidebar" | "dialog") {
     markAllRead,
     selectSession,
     viewMore,
+    timeRange,
+    setTimeRange,
+    loadingSessions: dialogOpen && serverQuerySupported && loadingSessions,
+    loadingMoreSessions,
+    hasMoreSessions: activeServerPage?.hasMore ?? false,
+    loadedSessionCount: activeServerPage?.threads.length ?? threads.length,
+    totalSessionCount: activeServerPage?.totalCount ?? model.items.length,
+    hiddenOlderSessionCount: activeServerPage?.hiddenOlderCount ?? 0,
+    loadMoreSessions,
   };
 }

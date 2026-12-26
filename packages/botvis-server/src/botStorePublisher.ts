@@ -13,6 +13,7 @@ import type {
   BotTemplateDemoChapter,
   BotTemplateDemoVideo,
   CloudBotStoreListing,
+  DataModel,
   LocalBotStoreLink,
 } from "@botvis/contracts";
 import { getSecretExpirationInfo } from "@botvis/execution";
@@ -243,9 +244,47 @@ function toCloudDemoVideo(demo?: BotTemplateDemoVideo): Record<string, unknown> 
   };
 }
 
-function toCloudI18n(i18n?: BotStoreI18n): Record<string, unknown> | undefined {
+function normalizeStoreLocaleCode(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase().replace(/_/gu, "-");
+  if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (lower === "pt-br") return "pt-BR";
+  return lower.split("-")[0] ?? lower;
+}
+
+function normalizeDeclaredLocales(
+  supportedLocales?: ReadonlyArray<string>,
+  i18n?: BotStoreI18n,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (code: string) => {
+    const normalized = normalizeStoreLocaleCode(code);
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    out.push(normalized);
+  };
+  for (const loc of supportedLocales ?? []) {
+    push(loc);
+  }
+  if (out.length === 0 && i18n) {
+    for (const [key, val] of Object.entries(i18n)) {
+      if (val && (val.name?.trim() || val.description?.trim())) {
+        push(key);
+      }
+    }
+  }
+  return out;
+}
+
+function toCloudI18n(
+  i18n?: BotStoreI18n,
+  supportedLocales?: ReadonlyArray<string>,
+): Record<string, unknown> | undefined {
   if (!i18n) return undefined;
-  const mapLoc = (loc: BotStoreI18n["zh"]) => {
+  const mapLoc = (loc: NonNullable<BotStoreI18n[string]>) => {
     const demoVideo = toCloudDemoVideo(loc.demoVideo);
     return {
       name: loc.name.trim(),
@@ -258,10 +297,15 @@ function toCloudI18n(i18n?: BotStoreI18n): Record<string, unknown> | undefined {
       ...(loc.capabilityLabels ? { capabilityLabels: loc.capabilityLabels } : {}),
     };
   };
-  return {
-    en: mapLoc(i18n.en),
-    zh: mapLoc(i18n.zh),
-  };
+  const declared = normalizeDeclaredLocales(supportedLocales, i18n);
+  const out: Record<string, unknown> = {};
+  for (const locKey of declared) {
+    const entry = i18n[locKey];
+    if (entry && (entry.name?.trim() || entry.description?.trim())) {
+      out[locKey] = mapLoc(entry);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -317,6 +361,7 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
     })),
     capabilitySlots: [...(member.capabilitySlotKeys ?? member.linkedCapabilities ?? [])],
     connectorRefs: [],
+    ...(member.uiSurface ? { uiSurface: member.uiSurface } : {}),
   }));
 
   const isCluster = bots.length > 1;
@@ -367,13 +412,20 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
   };
 
   const demoVideo = toCloudDemoVideo(manifest.demoVideo);
-  const i18n = toCloudI18n(manifest.i18n);
+  const declaredLocales = normalizeDeclaredLocales(manifest.supportedLocales, manifest.i18n);
+  const i18n = toCloudI18n(manifest.i18n, declaredLocales);
   const tags = [
     ...new Set([...(manifest.tags ?? []), ...manifest.bots.flatMap((b) => b.suggestedTags ?? [])]),
   ]
     .map((t) => t.trim())
     .filter(Boolean)
     .slice(0, 25);
+
+  const memberUiSurfaces = Object.fromEntries(
+    manifest.bots
+      .filter((member) => Boolean(member.uiSurface))
+      .map((member) => [member.logicalKey, member.uiSurface]),
+  );
 
   return {
     schemaVersion: 2,
@@ -388,8 +440,16 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
     os: manifest.os.length > 0 ? [...manifest.os] : ["darwin", "win32", "linux"],
     recommendedModelTier: manifest.recommendedModelTier,
     capabilitySlots,
+    ...(manifest.dataModels && manifest.dataModels.length > 0
+      ? { dataModels: manifest.dataModels }
+      : {}),
+    ...(manifest.embeddedSystems && manifest.embeddedSystems.length > 0
+      ? { embeddedSystems: manifest.embeddedSystems }
+      : {}),
+    ...(Object.keys(memberUiSurfaces).length > 0 ? { memberUiSurfaces } : {}),
     ...(demoVideo ? { demoVideo } : {}),
     highlights: (manifest.highlights ?? []).map((h) => h.trim()).filter(Boolean),
+    ...(declaredLocales.length > 0 ? { supportedLocales: declaredLocales } : {}),
     ...(i18n ? { i18n } : {}),
     tags,
   };
@@ -417,11 +477,20 @@ export function auditBotPackForStore(manifest: BotPackManifestV2): StorePackAudi
   if (!manifest.description.trim()) {
     errors.push("Pack description is required.");
   }
-  if (!manifest.i18n?.zh?.name?.trim() || !manifest.i18n?.zh?.description?.trim()) {
-    errors.push("Chinese i18n (i18n.zh.name and i18n.zh.description) is required.");
-  }
-  if (!manifest.i18n?.en?.name?.trim() || !manifest.i18n?.en?.description?.trim()) {
-    errors.push("English i18n (i18n.en.name and i18n.en.description) is required.");
+  const declaredLocales = normalizeDeclaredLocales(manifest.supportedLocales, manifest.i18n);
+  if (declaredLocales.length === 0) {
+    errors.push(
+      "At least one target language must be provided in supportedLocales / i18n (e.g. ['zh'] for China-only, ['en'] for English-only, or ['zh', 'en'] for bilingual).",
+    );
+  } else {
+    for (const loc of declaredLocales) {
+      const entry = manifest.i18n?.[loc];
+      if (!entry?.name?.trim() || !entry?.description?.trim()) {
+        errors.push(
+          `Localized copy for declared language "${loc}" (i18n.${loc}.name and i18n.${loc}.description) is required.`,
+        );
+      }
+    }
   }
   if (!manifest.highlights || manifest.highlights.length === 0) {
     warnings.push("Adding 3–5 highlights improves store card clarity.");
@@ -526,33 +595,55 @@ export function auditBotPackForStore(manifest: BotPackManifestV2): StorePackAudi
  */
 export function buildStorePublishGuideMarkdown(): string {
   return [
-    "# Botvis Bot Store · AI-Assisted Publishing & Version Update Guide",
+    "# Botvis AI App Store · Publishing, Visual Design & Version Update Standard",
     "",
-    "You have built-in end-to-end tools to prepare, sanitize, package, attach optional media, and submit a user's local Bot (or multi-Bot Cluster) to the Botvis Cloud Bot Store, both for **first-time publishing** and **automated version updates**.",
+    "You have built-in end-to-end tools to prepare, sanitize, package, design/attach visuals, and submit a user's local AI App (single Bot or multi-Bot Suite) to the Botvis AI App Store, both for **first-time publishing** and **automated version updates**.",
     "",
-    "## Core Principles",
-    "1. **Zero manual form filling for the user**: Inspect the local Bot(s), draft all bilingual (ZH + EN) metadata, highlights, starter prompts, walkthrough chapters, and release changelog automatically, then let the user confirm in one compact `botvis_ask_form` card.",
+    "## Storefront Listing & Visual Design Standard (AI 应用商店上架规范 · 必须遵守)",
+    "1. **App Store Brand Naming & Tone (品牌命名与文案口吻)**:",
+    "   - **Name (`name`)**: Give the AI App a crisp, memorable App Store brand name (Chinese: **2–6 chars**, e.g. `影匠`; English: **1–2 words**, e.g. `ClipCraft`). Avoid verbose sentence-like titles such as `全链路多平台自动视频制作系统工具Bot`.",
+    "   - **Subtitle (`customRoleLabel`)**: One short scannable tagline (Chinese: **8–16 chars**; English: **3–6 words**), e.g. `4K 全平台视频制作与质感封面工作室`.",
+    "   - **User-Facing Terminology**: In Chinese UI copy, refer to products as **「AI 应用 / 应用 / 多角色套件」** instead of technical jargon like `Bot` or `机器人`.",
+    "   - **App Icon (`avatar`)**: Prefer a clean, high-contrast, squircle-friendly custom SVG data URL (`data:image/svg+xml;base64,...`, `128×128`, centered bold symbol, zero tiny text) or a clear built-in icon (`sparkles` | `video` | `store` | `image` | `code` | `rocket` | `search` | `file-text` | `shield-check` | `globe`). Note: keep `templatePayload.bots[].avatar` as a short built-in icon token if targeting legacy servers while setting top-level listing `avatar` to the custom icon.",
+    "2. **Low-Density HD Local Close-Up Banner (`demoVideo.posterUrl`)**:",
+    "   - **Canvas Ratio**: Use **`1600×640` (2.5:1 wide banner)** tailored for the storefront card's compact `h-[184px]` top strip, and compress to **JPEG/WebP (~150–250 KB)** for instant storefront loading.",
+    "   - **Strict Anti-Clutter Rule (严禁图内密密麻麻小字)**: NEVER cram a full shrunk-down app window, dense bullet lists, or tiny unreadable text into the banner image. On a 184px-tall card, tiny text has zero value and hurts visual clarity.",
+    "   - **Recommended 2-Zone Composition**:",
+    "     - **Left 45% (Headline Focus)**: Maximum **2 bold high-contrast headline lines** (large display typography, >=64px at 1600×640) + **1 short subline** (>=28px). Nothing else.",
+    "     - **Right 55% (HD Local Close-Up)**: A **zoomed-in HD local close-up** of the app's single most recognizable core capability (e.g. a real cropped studio output frame, safe-zone check overlay, data table card, or workflow timeline) so users grasp the core value at a glance.",
+    "   - **Leave Safe Corner Padding**: Avoid putting key content in the top-left (`Official / Certified Dev` badge) or bottom-right (`Watch Demo / Preview` pill) corners.",
+    "3. **Text & Image Separation (`highlights` as Native UI Text)**:",
+    "   - Put concrete capability bullets in `highlights` (3–4 punchy items, <=24 Chinese chars or <=12 English words each, **no** internal `kebab-case-skill:` prefixes). The storefront renders `highlights` as crisp native HTML text right below the banner.",
+    "4. **Target Market & Language Policy (`supportedLocales` + `i18n`)**:",
+    "   - Ask or confirm the target market before drafting copy:",
+    "     - **China-only / Chinese market**: `supportedLocales: ['zh']` with `i18n.zh` only (do NOT fabricate filler English copy).",
+    "     - **Global English-only market**: `supportedLocales: ['en']` with `i18n.en` only.",
+    "     - **Global Bilingual / Multi-language**: `supportedLocales: ['zh', 'en']` (or add `ja`, `ko`, etc.) with authentic localized copy for every declared locale.",
+    "   - The AI App Store filters by the user's current active software language by default, so accurate `supportedLocales` directly controls storefront visibility.",
+    "",
+    "## Core Publishing Principles",
+    "1. **Zero manual form filling for the user**: Inspect the local AI App(s), draft metadata, `highlights`, `starterPrompts`, walkthrough `chapters`, and release changelog for the declared `supportedLocales` automatically, then let the user confirm in one compact `botvis_ask_form` card.",
     "2. **Demo video is OPTIONAL (3-tier graceful media policy)**:",
     "   - **Tier 1 (On-demand Video)**: Only produce/attach a demo video (`demoVideo.url`) if the user provides a local recording/URL or explicitly asks to render/generate one.",
-    "   - **Tier 2 (Default Lightweight Visual)**: If no video is provided, prepare a clean cover/screenshot poster (`demoVideo.posterUrl`), either from a user screenshot, `botvis_store_render_assets`, or `botvis_generate_image`, plus bilingual structured walkthrough `chapters`.",
-    "   - **Tier 3 (Pure Text Fallback)**: If no media upload is available or user prefers pure text, omit `url`/`posterUrl` and provide rich bilingual `overview`, `highlights`, `starterPrompts`, and `demoVideo.chapters` (store UI cleanly shows '暂无演示视频 / No demo video yet'). Never block submission waiting for a video.",
+    "   - **Tier 2 (Default Lightweight Visual)**: If no video is provided, prepare a clean **`1600×640` low-density HD local close-up banner** (`demoVideo.posterUrl`) following the visual spec above (from a zoomed real screenshot, `botvis_store_render_assets`, or `botvis_generate_image`), plus structured walkthrough `chapters`.",
+    "   - **Tier 3 (Pure Text Fallback)**: If no media upload is available or user prefers pure text, omit `url`/`posterUrl` and provide rich `overview`, `highlights`, `starterPrompts`, and `demoVideo.chapters` (store UI cleanly shows '暂无演示视频 / No demo video yet'). Never block submission waiting for a video.",
     "3. **Cloud Media Hosting (R2 & ImgTo.link)**:",
     "   - To host a local poster/screenshot/video, call `botvis_store_upload_media` (tries Bot Store cloud upload -> Cloudflare R2 from Secret Vault/env -> ImgTo.link API).",
     "   - If an `imgto-link` MCP server is connected in this session (e.g. `upload_image`), you may also upload cover/screenshot images directly via `imgto-link` and pass the returned `https://` URL into `demoVideo.posterUrl`.",
-    "4. **Store Protection & Privacy**: Protected store-installed Bots (`protectionMode: store_protected`) cannot be re-published. Always run `botvis_store_prepare_pack` so personal paths, secrets, emails, and private project names are sanitized and security-audited before submission.",
+    "4. **Store Protection & Privacy**: Protected store-installed AI Apps (`protectionMode: store_protected`) cannot be re-published. Always run `botvis_store_prepare_pack` so personal paths, secrets, emails, and private project names are sanitized and security-audited before submission.",
     "",
     "## Workflow A · First-Time Publish (首次上架)",
-    "1. Call `botvis_store_status` to verify account login, role (`admin` = instant Official publish; `developer` = admin review; `user` = must apply at `applyUrl` first), and list exportable local Bots.",
-    "2. If the user hasn't specified which Bot(s) to publish, ask them via `botvis_ask_form` (supporting single Bot or multi-Bot Cluster selection).",
+    "1. Call `botvis_store_status` to verify account login, role (`admin` = instant Official publish; `developer` = admin review; `user` = must apply at `applyUrl` first), and list exportable local AI Apps.",
+    "2. If the user hasn't specified which AI App(s) to publish, ask them via `botvis_ask_form` (supporting single App or multi-role Suite selection).",
     "3. Call `botvis_store_inspect_bot` with `botIds` to read full instructions, skills, schedules, quick commands, capability slots, and managed systems.",
-    "4. Draft the complete listing package:",
-    "   - `slug` (lowercase `a-z0-9-_`, 2–64 chars), `version` (`1.0.0`), `category` (`media` | `ecommerce` | `engineering` | `general`), `avatar` (`sparkles` | `video` | `store` | `image` | `code` | `rocket` | `search` | `file-text` | `shield-check` | `globe`).",
-    "   - Complete **Chinese + English `i18n`** (`name`, `customRoleLabel`, `description`, `overview`, 3–5 `highlights`, 3–4 `starterPrompts`, and bilingual `demoVideo.chapters`).",
-    "   - Ask the user via `botvis_ask_form` to review the drafted title/slug/category/version/copy and choose demo media preference: (a) auto-generate cover poster + walkthrough steps (Recommended), (b) attach my own screenshot/video or render a short demo video, (c) pure text walkthrough only.",
+    "4. Draft the complete listing package following the **Storefront Listing & Visual Design Standard** above:",
+    "   - `slug` (lowercase `a-z0-9-_`, 2–64 chars), `version` (`1.0.0`), `category` (`media` | `ecommerce` | `engineering` | `general`), concise brand `name`, short `customRoleLabel`, and squircle-friendly `avatar`.",
+    "   - **Target languages (`supportedLocales` + `i18n`)**: Confirm single-language (e.g. `['zh']` for China-only or `['en']` for English-only) vs multi-language (`['zh', 'en']`, etc.). Provide complete `name`, `customRoleLabel`, `description`, `overview`, 3–4 clean `highlights` (no `skill-slug:` prefixes), 3–4 `starterPrompts`, and `demoVideo.chapters` for every declared locale.",
+    "   - Ask the user via `botvis_ask_form` to review the drafted name/slug/category/version/target languages/copy and choose demo media preference: (a) generate/upload a clean `1600×640` low-density HD local close-up banner + walkthrough steps (Recommended), (b) attach my own screenshot/video or render a short demo video, (c) pure text walkthrough only.",
     "5. If visual media is chosen:",
-    "   - Generate cover (via `botvis_store_render_assets` or `botvis_generate_image`) and optionally render video (`renderVideo: true` in `botvis_store_render_assets`), then upload via `botvis_store_upload_media` (or `imgto-link` MCP `upload_image` for images).",
+    "   - Produce a low-density `1600×640` banner (via zoomed real screenshot composition, `botvis_store_render_assets`, or `botvis_generate_image`), compress to JPEG/WebP (~150–250 KB), and upload via `botvis_store_upload_media` (or `imgto-link` MCP `upload_image` for images).",
     "   - If upload is unavailable, gracefully proceed with Tier 3 pure text walkthrough and inform the user.",
-    "6. Call `botvis_store_prepare_pack` (`mode: 'publish'`) to run sanitization + local security preflight. Review any `findings` or `audit.errors`; fix undeclared domains or risky phrases if flagged.",
+    "6. Call `botvis_store_prepare_pack` (`mode: 'publish'`, including `supportedLocales`) to run sanitization + local security preflight. Review any `findings` or `audit.errors`; fix undeclared domains or risky phrases if flagged.",
     "7. Call `botvis_store_submit` (`draftId`, `mode: 'publish'`). Report the live/review status, sanitization summary, public store URL, and `botvis://store/install/<slug>` deep link.",
     "",
     "## Workflow B · Automated Version Update (发新版 / 自动版本升级)",
@@ -1042,6 +1133,7 @@ export interface PrepareStorePackInput {
   readonly category?: string | undefined;
   readonly avatar?: string | undefined;
   readonly changelog?: string | undefined;
+  readonly supportedLocales?: ReadonlyArray<string> | undefined;
   readonly i18n: BotStoreI18n;
   readonly highlights?: ReadonlyArray<string> | undefined;
   readonly tags?: ReadonlyArray<string> | undefined;
@@ -1050,28 +1142,50 @@ export interface PrepareStorePackInput {
   readonly includeSkills?: boolean | undefined;
   readonly includeSchedules?: boolean | undefined;
   readonly includeQuickCommands?: boolean | undefined;
+  readonly includeManagedSystems?: boolean | undefined;
+  readonly dataModels?: DataModel[] | undefined;
 }
 
 export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStorePackInput) {
   pruneExpiredDrafts();
   assertBotsExportable(cp, input.botIds);
 
-  const zh = input.i18n.zh;
+  const declaredLocales = normalizeDeclaredLocales(input.supportedLocales, input.i18n);
+  const filteredI18n: Record<string, NonNullable<BotStoreI18n[string]>> = {};
+  for (const locKey of declaredLocales) {
+    const entry = input.i18n[locKey];
+    if (entry) {
+      filteredI18n[locKey] = entry;
+    }
+  }
+  const primaryLoc =
+    filteredI18n.zh ??
+    filteredI18n.en ??
+    Object.values(filteredI18n)[0] ??
+    input.i18n.zh ??
+    input.i18n.en ??
+    Object.values(input.i18n).find((v): v is NonNullable<BotStoreI18n[string]> => Boolean(v));
+  if (!primaryLoc) {
+    throw new Error("At least one locale entry in i18n (e.g. zh or en) is required.");
+  }
+
   const effectiveSlug = (input.cloudSlug || input.slug || "").trim().toLowerCase() || undefined;
+  const fallbackHighlights =
+    Object.values(filteredI18n).find((loc) => (loc.highlights?.length ?? 0) > 0)?.highlights ?? [];
   const mergedHighlights =
     input.highlights && input.highlights.length > 0
       ? [...input.highlights]
-      : [...(zh.highlights ?? input.i18n.en.highlights ?? [])];
+      : [...(primaryLoc.highlights ?? fallbackHighlights)];
 
   const sanitizeInput: BotPackSanitizePreviewInput = {
     botIds: input.botIds,
     slug: effectiveSlug,
-    name: zh.name.trim(),
-    customRoleLabel: zh.customRoleLabel?.trim() || undefined,
+    name: primaryLoc.name.trim(),
+    customRoleLabel: primaryLoc.customRoleLabel?.trim() || undefined,
     avatar: input.avatar?.trim() || undefined,
     category: input.category?.trim() || "general",
-    description: zh.description.trim(),
-    overview: zh.overview?.trim() || zh.description.trim(),
+    description: primaryLoc.description.trim(),
+    overview: primaryLoc.overview?.trim() || primaryLoc.description.trim(),
     version: input.version.trim(),
     changelog:
       input.changelog?.trim() ||
@@ -1079,10 +1193,13 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     highlights: mergedHighlights,
     tags: input.tags,
     demoVideo: input.demoVideo,
-    i18n: input.i18n,
+    supportedLocales: declaredLocales,
+    i18n: filteredI18n,
     includeSkills: input.includeSkills,
     includeSchedules: input.includeSchedules,
     includeQuickCommands: input.includeQuickCommands,
+    includeManagedSystems: input.includeManagedSystems,
+    dataModels: input.dataModels,
   };
 
   const sanitized = buildSanitizedBotPack(cp, sanitizeInput);
@@ -1130,12 +1247,15 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     sanitizeFindings: sanitized.findings.slice(0, 30),
     audit,
     summary: {
-      zhName: manifest.i18n?.zh.name ?? manifest.name,
-      enName: manifest.i18n?.en.name ?? "",
+      supportedLocales: normalizeDeclaredLocales(manifest.supportedLocales, manifest.i18n),
+      zhName: manifest.i18n?.zh?.name ?? "",
+      enName: manifest.i18n?.en?.name ?? "",
       memberCount: manifest.bots.length,
       skillCount: manifest.bots.reduce((sum, b) => sum + (b.skills?.length ?? 0), 0),
       scheduleCount: manifest.bots.reduce((sum, b) => sum + (b.schedules?.length ?? 0), 0),
       quickCommandCount: manifest.bots.reduce((sum, b) => sum + (b.quickCommands?.length ?? 0), 0),
+      dataModelCount: manifest.dataModels?.length ?? 0,
+      embeddedSystemCount: manifest.embeddedSystems?.length ?? 0,
       hasDemoVideoUrl: Boolean(manifest.demoVideo?.url?.trim()),
       hasPosterUrl: Boolean(manifest.demoVideo?.posterUrl?.trim()),
       chapterCount: manifest.demoVideo?.chapters?.length ?? 0,
@@ -1187,84 +1307,82 @@ function buildCoverSvg(input: {
   readonly chapters: ReadonlyArray<BotTemplateDemoChapter>;
 }): string {
   const palette = CATEGORY_ACCENTS[input.category] ?? CATEGORY_ACCENTS.general!;
-  const titleLines = wrapTextLines(input.title, 26, 2);
-  const descLines = wrapTextLines(input.description, 44, 3);
-  const bullets = (
+  // Low-density 1600x640 (2.5:1) storefront banner:
+  // Left 45%: bold 2-line display headline + 1 crisp short subtitle (zero dense tiny text).
+  // Right 55%: zoomed-in studio focus frame showing core capability visually.
+  const titleLines = wrapTextLines(input.title, 11, 2);
+  const shortTagline = (input.subtitle || input.description || "Botvis AI App")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 26);
+  const focalItems = (
     input.highlights.length > 0
-      ? input.highlights
-      : input.chapters.map((c) => `${c.timeLabel} · ${c.title}`)
-  ).slice(0, 4);
+      ? input.highlights.map((h) => h.replace(/^[a-z0-9]+(?:-[a-z0-9]+)+[:：]\s*/iu, ""))
+      : input.chapters.map((c) => c.title)
+  )
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .slice(0, 2);
 
   const titleSvg = titleLines
     .map(
       (line, idx) =>
-        `<text x="72" y="${210 + idx * 62}" fill="#F8FAFC" font-size="50" font-weight="700" font-family="PingFang SC, SF Pro Display, Inter, system-ui, sans-serif">${escapeXml(line)}</text>`,
+        `<text x="76" y="${268 + idx * 92}" fill="${idx === 1 ? "url(#accent)" : "#FFFFFF"}" font-size="74" font-weight="800" font-family="PingFang SC, SF Pro Display, Inter, system-ui, sans-serif">${escapeXml(line)}</text>`,
     )
     .join("\n");
 
-  const descYStart = 210 + titleLines.length * 62 + 24;
-  const descSvg = descLines
-    .map(
-      (line, idx) =>
-        `<text x="72" y="${descYStart + idx * 34}" fill="#CBD5E1" font-size="24" font-weight="400" font-family="PingFang SC, SF Pro Text, Inter, system-ui, sans-serif">${escapeXml(line)}</text>`,
-    )
-    .join("\n");
-
-  const bulletsSvg = bullets
+  const subY = 268 + Math.max(1, titleLines.length) * 92 + 12;
+  const pillsSvg = focalItems
     .map((item, idx) => {
-      const y = 178 + idx * 108;
-      const truncated = item.length > 26 ? `${item.slice(0, 25)}…` : item;
+      const label = item.length > 14 ? `${item.slice(0, 13)}…` : item;
+      const y = 262 + idx * 96;
       return `
-      <rect x="760" y="${y}" width="448" height="86" rx="18" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-      <circle cx="798" cy="${y + 43}" r="14" fill="url(#accent)"/>
-      <text x="798" y="${y + 49}" text-anchor="middle" fill="#0B0F19" font-size="16" font-weight="700" font-family="SF Mono, monospace">${idx + 1}</text>
-      <text x="828" y="${y + 50}" fill="#F1F5F9" font-size="21" font-weight="600" font-family="PingFang SC, SF Pro Text, Inter, system-ui, sans-serif">${escapeXml(truncated)}</text>
+      <rect x="862" y="${y}" width="600" height="74" rx="22" fill="rgba(255,255,255,0.09)" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+      <circle cx="904" cy="${y + 37}" r="11" fill="url(#accent)"/>
+      <text x="934" y="${y + 47}" fill="#F8FAFC" font-size="30" font-weight="700" font-family="PingFang SC, SF Pro Display, Inter, system-ui, sans-serif">${escapeXml(label)}</text>
       `;
     })
     .join("\n");
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0B0F19"/>
-      <stop offset="55%" stop-color="#111827"/>
-      <stop offset="100%" stop-color="#1E1B2E"/>
+      <stop offset="0%" stop-color="#090D1C"/>
+      <stop offset="55%" stop-color="#11172E"/>
+      <stop offset="100%" stop-color="#1A1636"/>
     </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="${palette.start}"/>
       <stop offset="100%" stop-color="${palette.end}"/>
     </linearGradient>
-    <radialGradient id="glow" cx="80%" cy="20%" r="55%">
-      <stop offset="0%" stop-color="${palette.start}" stop-opacity="0.28"/>
+    <radialGradient id="glow" cx="82%" cy="22%" r="52%">
+      <stop offset="0%" stop-color="${palette.start}" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="${palette.start}" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="1280" height="720" fill="url(#bg)"/>
-  <rect width="1280" height="720" fill="url(#glow)"/>
-  <rect x="32" y="32" width="1216" height="656" rx="32" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="2"/>
+  <rect width="1600" height="640" fill="url(#bg)"/>
+  <rect width="1600" height="640" fill="url(#glow)"/>
 
-  <rect x="72" y="76" width="210" height="40" rx="20" fill="url(#accent)"/>
-  <text x="177" y="102" text-anchor="middle" fill="#0B0F19" font-size="16" font-weight="800" letter-spacing="1.2" font-family="SF Pro Display, Inter, system-ui, sans-serif">${escapeXml(palette.label)}</text>
-  <rect x="298" y="76" width="112" height="40" rx="20" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.16)"/>
-  <text x="354" y="102" text-anchor="middle" fill="#E2E8F0" font-size="16" font-weight="600" font-family="SF Mono, monospace">v${escapeXml(input.version)}</text>
-
-  <text x="72" y="152" fill="${palette.start}" font-size="22" font-weight="600" font-family="PingFang SC, SF Pro Text, Inter, system-ui, sans-serif">${escapeXml(input.subtitle || "Botvis Store Bot Pack")}</text>
   ${titleSvg}
-  ${descSvg}
+  <text x="76" y="${subY}" fill="#CBD5E1" font-size="32" font-weight="500" font-family="PingFang SC, SF Pro Text, Inter, system-ui, sans-serif">${escapeXml(shortTagline)}</text>
 
-  <text x="760" y="148" fill="#94A3B8" font-size="18" font-weight="700" letter-spacing="1.4" font-family="SF Pro Display, Inter, system-ui, sans-serif">KEY CAPABILITIES</text>
-  ${bulletsSvg}
+  <rect x="812" y="64" width="736" height="512" rx="36" fill="rgba(255,255,255,0.06)" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+  <rect x="862" y="122" width="240" height="52" rx="26" fill="url(#accent)"/>
+  <text x="982" y="156" text-anchor="middle" fill="#0B0F19" font-size="22" font-weight="800" letter-spacing="1.2" font-family="SF Pro Display, Inter, system-ui, sans-serif">${escapeXml(palette.label)}</text>
+  <rect x="1122" y="122" width="128" height="52" rx="26" fill="rgba(255,255,255,0.10)" stroke="rgba(255,255,255,0.18)"/>
+  <text x="1186" y="156" text-anchor="middle" fill="#F8FAFC" font-size="22" font-weight="700" font-family="SF Mono, monospace">v${escapeXml(input.version)}</text>
 
-  <line x1="72" y1="612" x2="1208" y2="612" stroke="rgba(255,255,255,0.10)" stroke-width="1.5"/>
-  <text x="72" y="654" fill="#94A3B8" font-size="20" font-weight="600" font-family="SF Pro Display, Inter, system-ui, sans-serif">Botvis Bot Store · botvis.dev</text>
-  <text x="1208" y="654" text-anchor="end" fill="#64748B" font-size="18" font-family="SF Mono, monospace">One-Click Install · Encrypted Store Pack</text>
+  ${pillsSvg}
+
+  <rect x="862" y="486" width="600" height="22" rx="11" fill="rgba(255,255,255,0.08)"/>
+  <rect x="862" y="486" width="320" height="22" rx="11" fill="url(#accent)"/>
 </svg>`;
 }
 
 async function convertSvgToPng(svgPath: string, pngPath: string): Promise<boolean> {
   const candidates: Array<{ cmd: string; args: string[] }> = [
-    { cmd: "rsvg-convert", args: ["-w", "1280", "-h", "720", "-o", pngPath, svgPath] },
+    { cmd: "rsvg-convert", args: ["-w", "1600", "-h", "640", "-o", pngPath, svgPath] },
     { cmd: "sips", args: ["-s", "format", "png", svgPath, "--out", pngPath] },
     { cmd: "ffmpeg", args: ["-y", "-i", svgPath, "-frames:v", "1", pngPath] },
   ];

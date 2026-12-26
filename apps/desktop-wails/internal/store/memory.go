@@ -81,9 +81,7 @@ func RecallMemories(ctx context.Context, db interface {
 }, input domain.AssembleContextInput) ([]domain.BotMemoryEntry, error) {
 	const priority = `CASE
 		WHEN user_locked = 1 AND category = 'constraint' THEN 4
-		WHEN recall_mode = 'on_demand' THEN 1
-		WHEN user_locked = 1 OR category = 'constraint' THEN 3
-		WHEN recall_mode = 'always' OR category = 'preference' THEN 2
+		WHEN recall_mode = 'always' THEN 2
 		ELSE 1 END`
 	terms := recallTerms(input.UserMessage)
 	score := "0"

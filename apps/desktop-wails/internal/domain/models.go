@@ -216,6 +216,7 @@ type BotProfile struct {
 	PermissionMode      string             `json:"permissionMode,omitempty"`
 	TriggerStatuses     []string           `json:"triggerStatuses,omitempty"`
 	FallbackBotID       *string            `json:"fallbackBotId,omitempty"`
+	UISurface           json.RawMessage    `json:"uiSurface,omitempty"`
 	CreatedAt           string             `json:"createdAt,omitempty"`
 	UpdatedAt           string             `json:"updatedAt,omitempty"`
 }

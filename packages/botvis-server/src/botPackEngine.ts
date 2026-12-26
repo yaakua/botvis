@@ -15,6 +15,7 @@ import {
   type BotPackCapabilitySlotCandidate,
   type BotPackCapabilitySlotProbe,
   type BotPackCapabilitySlotSpec,
+  type BotPackCloudEmbeddedSystemSpec,
   type BotPackInstallInput,
   type BotPackInstallResult,
   type BotPackLockRecord,
@@ -43,6 +44,9 @@ import {
   type BotPackUninstallResult,
   type BotPackUpdateApplyInput,
   type BotPackUpdateApplyResult,
+  type BotUiSurfaceConfig,
+  type DataModel,
+  type ManagedSystem,
   type BotPackUpdatePlan,
   type BotProfile,
   type BotStarterPrompt,
@@ -73,6 +77,7 @@ import {
   type ProtectedMemberSkillRecord,
   type ProtectedPackPayload,
 } from "./botPackProtection.ts";
+import { installCloudEmbeddedSystem } from "./botvisOsPackEngine.ts";
 import { inferModelTier, modelTierRank } from "./botPackSanitizer.ts";
 import { getFeishuConnectorConfig } from "./feishuSync.ts";
 import {
@@ -690,6 +695,17 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       ? rawV2Record.tags.filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
       : [];
 
+    const rawMemberUiSurfaces =
+      payload.memberUiSurfaces &&
+      typeof payload.memberUiSurfaces === "object" &&
+      !Array.isArray(payload.memberUiSurfaces)
+        ? (payload.memberUiSurfaces as Record<string, BotUiSurfaceConfig>)
+        : rawV2Record.memberUiSurfaces &&
+            typeof rawV2Record.memberUiSurfaces === "object" &&
+            !Array.isArray(rawV2Record.memberUiSurfaces)
+          ? (rawV2Record.memberUiSurfaces as Record<string, BotUiSurfaceConfig>)
+          : {};
+
     const normalizedBots: BotPackMemberSpec[] = (
       rawV2Record.bots as Array<Record<string, unknown>>
     ).map((m, idx) => {
@@ -766,6 +782,11 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
         permissionMode: normalizeStorePermissionMode(
           (m.permissionMode ?? m.defaultPermissionMode) as PermissionMode | undefined,
         ),
+        ...(m.uiSurface && typeof m.uiSurface === "object"
+          ? { uiSurface: m.uiSurface as BotUiSurfaceConfig }
+          : rawMemberUiSurfaces[logicalKey]
+            ? { uiSurface: rawMemberUiSurfaces[logicalKey] }
+            : {}),
         guardrails: {
           ...DEFAULT_BOT_PACK_GUARDRAILS,
           ...(m.guardrails && typeof m.guardrails === "object"
@@ -780,6 +801,26 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       : Array.isArray(payload.highlights)
         ? payload.highlights.filter((x): x is string => typeof x === "string")
         : undefined;
+
+    const resolvedDataModels = Array.isArray(rawV2.dataModels)
+      ? rawV2.dataModels
+      : Array.isArray(payload.dataModels)
+        ? (payload.dataModels as DataModel[])
+        : undefined;
+    const rawEmbeddedSystems = Array.isArray(rawV2Record.embeddedSystems)
+      ? rawV2Record.embeddedSystems
+      : Array.isArray(payload.embeddedSystems)
+        ? payload.embeddedSystems
+        : undefined;
+    const resolvedEmbeddedSystems = Array.isArray(rawEmbeddedSystems)
+      ? (rawEmbeddedSystems.filter((item): item is BotPackCloudEmbeddedSystemSpec =>
+          Boolean(
+            item &&
+            typeof item === "object" &&
+            typeof (item as Record<string, unknown>).slug === "string",
+          ),
+        ) as BotPackCloudEmbeddedSystemSpec[])
+      : undefined;
 
     return {
       schemaVersion: 2,
@@ -810,7 +851,10 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       capabilitySlots,
       dependencies: Array.isArray(rawV2.dependencies) ? rawV2.dependencies : [],
       bots: normalizedBots,
-      dataModels: rawV2.dataModels,
+      dataModels: resolvedDataModels,
+      ...(resolvedEmbeddedSystems && resolvedEmbeddedSystems.length > 0
+        ? { embeddedSystems: resolvedEmbeddedSystems }
+        : {}),
       topology: normalizeCloudTopology(rawV2Record.topology),
       migrations: rawV2.migrations,
       demoVideo: normalizeCloudDemoVideo(rawV2Record.demoVideo),
@@ -1300,19 +1344,26 @@ function bindPackData(
   cp: BotvisControlPlane,
   manifest: BotPackManifestV2,
   botId: string,
-  options: Pick<BotPackInstallInput, "acceptedDataModels" | "dataBindings">,
+  options: Pick<BotPackInstallInput, "acceptedDataModels" | "dataBindings" | "autoBindDataModels">,
   confirm: boolean,
 ) {
   const models = manifest.dataModels;
   if (models === undefined || (Array.isArray(models) && !models.length)) return {};
-  if (!Array.isArray(models) || !NodeUtil.isDeepStrictEqual(models, options.acceptedDataModels)) {
+  const effectiveAcceptedModels =
+    options.acceptedDataModels ?? (options.autoBindDataModels ? models : undefined);
+  const effectiveBindings =
+    options.dataBindings ??
+    (options.autoBindDataModels
+      ? Object.fromEntries(models.map((m) => [m.id, { spaceId: "hub" }] as const))
+      : undefined);
+  if (!Array.isArray(models) || !NodeUtil.isDeepStrictEqual(models, effectiveAcceptedModels)) {
     throw new ValidationError("Review and accept the current Data Hub models before installation.");
   }
-  if (!options.dataBindings || models.some((m) => !Object.hasOwn(options.dataBindings!, m.id))) {
+  if (!effectiveBindings || models.some((m) => !Object.hasOwn(effectiveBindings, m.id))) {
     throw new ValidationError("Choose a destination for each Data Hub model.");
   }
   const result = applyDataModels(
-    { models, botId, bindings: options.dataBindings, confirm },
+    { models, botId, bindings: effectiveBindings, confirm },
     (action, args) => cp.assetHub.executeData(action, args),
   );
   return { dataBindings: result.bindings, dataBotId: botId, dataModels: models };
@@ -1513,6 +1564,7 @@ export function installBotPack(
       ],
       enabled: true,
       autoOnboard: false,
+      ...(member.uiSurface ? { uiSurface: member.uiSurface } : {}),
       locale: options.locale,
     });
     createdBots.push(createdBot);
@@ -1766,6 +1818,46 @@ export function installBotPack(
     createdQuickCommandCount: quickCommandIds.length,
     warnings,
   };
+}
+
+/**
+ * Installs & starts any `embeddedSystems` declared in a BotPackManifestV2 after
+ * `installBotPack` creates the local Bot(s), binding each system to its owning Bot
+ * and defaulting `uiSurface` to split-screen embedded app view when unset.
+ */
+export async function installEmbeddedSystemsForPack(
+  cp: BotvisControlPlane,
+  manifest: BotPackManifestV2,
+  memberMap: Readonly<Record<string, BotPackMemberLockEntry>>,
+  fallbackPrimaryBotId: string,
+): Promise<ManagedSystem[]> {
+  const specs = manifest.embeddedSystems ?? [];
+  if (specs.length === 0) return [];
+  const installed: ManagedSystem[] = [];
+  for (const spec of specs) {
+    if (!spec.archiveBase64?.trim()) continue;
+    const ownerBotId =
+      (spec.ownerLogicalKey ? memberMap[spec.ownerLogicalKey]?.botId : undefined) ??
+      fallbackPrimaryBotId;
+    const system = await installCloudEmbeddedSystem(cp, ownerBotId, spec, {
+      autoStartNow: spec.autoStart !== false,
+    });
+    if (system) {
+      installed.push(system);
+      const ownerBot = cp.store.getBot(ownerBotId);
+      if (ownerBot && !ownerBot.uiSurface) {
+        cp.updateBot(ownerBotId, {
+          uiSurface: {
+            defaultView: "split",
+            kind: "embedded_app",
+            embeddedAppSlug: system.slug,
+            allowViewSwitch: true,
+          },
+        });
+      }
+    }
+  }
+  return installed;
 }
 
 /**

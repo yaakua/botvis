@@ -854,7 +854,7 @@ export function buildSidebarPanelContextMenuItems(
     },
     {
       id: "new-bot",
-      label: t("New Bot", "新建 Bot"),
+      label: t("New AI App", "新建 AI 应用"),
       icon: "bot",
     },
   ];
@@ -924,7 +924,7 @@ export function buildBotContextMenuItems(input: {
           }
         : {
             id: "pin",
-            label: t("Pin Bot", "置顶 Bot"),
+            label: t("Pin AI App", "置顶 AI 应用"),
             icon: "pin",
           },
     );
@@ -966,7 +966,7 @@ export function buildBotContextMenuItems(input: {
   items.push(
     {
       id: "settings",
-      label: t("Bot Settings", "Bot 设置"),
+      label: t("AI App Settings", "AI 应用设置"),
       icon: "settings",
       separatorBefore: true,
     },
@@ -1000,7 +1000,7 @@ export function buildBotContextMenuItems(input: {
   if (!isDefaultBot) {
     items.push({
       id: "delete",
-      label: t("Delete Bot", "删除 Bot"),
+      label: t("Delete AI App", "删除 AI 应用"),
       icon: "trash",
       destructive: true,
       separatorBefore: true,

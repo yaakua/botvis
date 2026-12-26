@@ -115,6 +115,7 @@ import {
 } from "../../state/threads";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
+  hasVisibleConversationAnchor,
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
@@ -139,6 +140,7 @@ import { ThreadHeader } from "./ThreadHeader";
 import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
+import { resolveActiveBotForThread } from "../botvis/botConversations.logic";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
 import {
   BotPendingTaskDetailSheet,
@@ -283,12 +285,11 @@ function OpeningThreadLoadingScreen(props: {
   const botConversationId =
     directConvId ?? (matchedConversation?.botId ? matchedConversation.id : null);
   const isBotThread = environmentId !== null && botConversationId !== null;
-  const activeBot =
-    matchedConversation !== null
-      ? (botWorkspace.bots.find((item) => item.id === matchedConversation.botId) ?? null)
-      : isBotThread
-        ? (botWorkspace.bots[0] ?? null)
-        : null;
+  const activeBot = resolveActiveBotForThread({
+    isBotThread,
+    bots: botWorkspace.bots,
+    activeBotConversation: matchedConversation,
+  });
   const openBotConversation = useOpenBotConversation(environmentId);
   const creatingNewBotConversation =
     isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
@@ -343,10 +344,12 @@ function OpeningThreadLoadingScreen(props: {
               void handleCreateNewBotConversation();
             }
           : undefined,
-        onOpenBotConversations: () => {
-          setBotConversationsFastClose(false);
-          setBotConversationsVisible(true);
-        },
+        onOpenBotConversations: activeBot
+          ? () => {
+              setBotConversationsFastClose(false);
+              setBotConversationsVisible(true);
+            }
+          : undefined,
       })
     : [];
 
@@ -716,10 +719,6 @@ function ThreadRouteContent(
     (fallbackLineageConvId
       ? (botWorkspace.conversations.find((item) => item.id === fallbackLineageConvId) ?? null)
       : null);
-  const activeBot =
-    activeBotConversation !== null
-      ? (botWorkspace.bots.find((item) => item.id === activeBotConversation.botId) ?? null)
-      : (botWorkspace.bots[0] ?? null);
   const handleOpenBotThreadById = (nextThreadId: ThreadId) => {
     if (!selectedThread || !navigation.isFocused()) return;
     startOpeningEnvironmentThread(selectedThread.environmentId, nextThreadId);
@@ -739,18 +738,6 @@ function ThreadRouteContent(
       return;
     }
     replaceThread();
-  };
-  const creatingNewBotConversation =
-    isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
-  const handleCreateNewBotConversation = () => {
-    if (!activeBot || !selectedThread || openBotConversation.openingBotId === activeBot.id) return;
-    cancelOpeningEnvironmentThread();
-    return runBotConversationAction(() => openBotConversation.startNewBotConversation(activeBot), {
-      canNavigate: () => navigation.isFocused(),
-      onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
-      errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
-      fallbackError: tBotvis("Request failed", "请求失败"),
-    });
   };
   const handleOpenPendingTaskSession = async (target: BotPendingTaskSessionTarget) => {
     if (!selectedThread) return;
@@ -833,6 +820,25 @@ function ThreadRouteContent(
     isWorking: composer.activeWorkStartedAt !== null,
     syncSignal: threadContextSyncSignal,
   });
+
+  const activeBot = resolveActiveBotForThread({
+    isBotThread,
+    bots: botWorkspace.bots,
+    activeBotConversation,
+    contextBot: botvisThreadContext.context?.bot ?? null,
+  });
+  const creatingNewBotConversation =
+    isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
+  const handleCreateNewBotConversation = () => {
+    if (!activeBot || !selectedThread || openBotConversation.openingBotId === activeBot.id) return;
+    cancelOpeningEnvironmentThread();
+    return runBotConversationAction(() => openBotConversation.startNewBotConversation(activeBot), {
+      canNavigate: () => navigation.isFocused(),
+      onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+      errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
+      fallbackError: tBotvis("Request failed", "请求失败"),
+    });
+  };
 
   const effectiveBotvisProjects = useMemo(() => {
     const contextProject = botvisThreadContext.context?.project;
@@ -1086,6 +1092,11 @@ function ThreadRouteContent(
     }
     return {
       hasMoreHistory: history.hasMoreHistory,
+      historyCursor: history.historyCursor,
+      canAutoLoad: selectedThreadDetailState.status === "live",
+      hasConversationAnchor:
+        selectedThreadDetail !== null &&
+        hasVisibleConversationAnchor(selectedThreadDetail.visibleTurnItems),
       loading: history.loading,
       error: history.error === null ? null : threadErrorText(history.error, m),
       onLoadEarlier: () => {
@@ -1694,7 +1705,7 @@ function ThreadRouteContent(
                 }
                 creatingNewBotConversation={creatingNewBotConversation}
                 onOpenBotConversations={
-                  isBotThread
+                  isBotThread && activeBot
                     ? () => {
                         setBotConversationsFastClose(false);
                         setBotConversationsVisible(true);
@@ -1794,6 +1805,8 @@ function ThreadRouteContent(
           onResumeQueue={composer.canResume ? handleResumeQueue : null}
           onSendMessage={composer.onSendMessage}
           offersSideChat={composer.sideChatUnavailableReason === null}
+          botId={isBotThread ? (activeBot?.id ?? null) : null}
+          botConversationId={botConversationId}
           botPreselectProjects={firstRouteParam(props.route.params?.preselectProjects) ?? undefined}
           botMentionPicker={firstRouteParam(props.route.params?.mentionPicker) ?? undefined}
           renderAssistantMessageFooter={

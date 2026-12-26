@@ -188,7 +188,7 @@ export function buildBotvisCommandPaletteItems(
     items.push({
       id: `botvis:bot:${bot.id}`,
       groupId: "botvis:bots",
-      groupLabel: t("Bots", "Bot"),
+      groupLabel: t("AI Apps", "AI 应用"),
       showInRoot: index < ROOT_BOT_LIMIT,
       title: bot.name,
       ...(description ? { description } : {}),
@@ -265,11 +265,11 @@ export function buildBotvisCommandPaletteItems(
     if (!title) continue;
     const ownerBotId = conv.botId ?? DEFAULT_BOT_ID;
     const ownerBot = botById.get(ownerBotId);
-    const botLabel = ownerBot?.name ?? t("Bot", "Bot");
+    const botLabel = ownerBot?.name ?? t("AI App", "AI 应用");
     items.push({
       id: `botvis:conversation:${conv.id}`,
       groupId: "botvis:conversations",
-      groupLabel: t("Bot Conversations", "Bot 会话"),
+      groupLabel: t("AI App Conversations", "AI 应用会话"),
       title,
       description: botLabel,
       searchTerms: [
@@ -299,7 +299,7 @@ export function buildBotvisCommandPaletteItems(
     if (!name) continue;
     const ownerBot = botById.get(schedule.botId);
     const descParts = [
-      ownerBot?.name ?? t("Bot", "Bot"),
+      ownerBot?.name ?? t("AI App", "AI 应用"),
       schedule.cron,
       ...(schedule.enabled ? [] : [t("Paused", "已暂停")]),
     ].filter((part) => part.length > 0);
@@ -337,8 +337,8 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:action:new-bot",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("New Bot", "新建 Bot"),
-      description: t("Create a new Bot workspace", "创建一个新的 Bot"),
+      title: t("New AI App", "新建 AI 应用"),
+      description: t("Create a new AI App workspace", "创建一个新的 AI 应用"),
       searchTerms: ["new bot", "create bot", "add bot", "新建 bot", "创建 bot", "机器人"],
       icon: <PlusIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
@@ -380,12 +380,24 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:page:bot-store",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Open Bot Store", "打开 Bot 商城"),
+      title: t("Open AI App Store", "打开 AI 应用商店"),
       description: t(
-        "Browse official & certified Bots, clusters, and publish your own",
-        "浏览官方与认证开发者 Bot、协同集群，或上架自建 Bot",
+        "Browse official & certified AI apps and suites, or publish your own",
+        "浏览官方与认证开发者 AI 应用与多角色套件，或上架自建应用",
       ),
-      searchTerms: ["store", "bot store", "marketplace", "商城", "bot 商城", "商店", "市场"],
+      searchTerms: [
+        "store",
+        "app store",
+        "ai apps",
+        "bot store",
+        "marketplace",
+        "ai 应用",
+        "应用商店",
+        "商城",
+        "bot 商城",
+        "商店",
+        "市场",
+      ],
       icon: <StoreIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {
         await navigate({ to: "/$", params: { _splat: "bot-store" } });
@@ -395,7 +407,7 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:action:publish-bot-store",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Publish Bot to Store (/publish-bot)", "上架 Bot 到云端商城 (/publish-bot)"),
+      title: t("Publish AI App to Store (/publish-bot)", "上架 AI 应用到商店 (/publish-bot)"),
       description: t(
         "Start /publish-bot in chat to sanitize, draft bilingual copy, and submit",
         "在对话中触发 /publish-bot，由 Botvis 自动脱敏、生成双语文案并提审上架",
@@ -434,7 +446,10 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:action:update-bot-store",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Update Published Bot Version (/update-bot)", "更新已上架 Bot 版本 (/update-bot)"),
+      title: t(
+        "Update Published AI App Version (/update-bot)",
+        "更新已上架 AI 应用版本 (/update-bot)",
+      ),
       description: t(
         "Start /update-bot in chat to diff changes, bump SemVer, and submit",
         "在对话中触发 /update-bot，自动对比线上差异、推荐版本号并提交新版",

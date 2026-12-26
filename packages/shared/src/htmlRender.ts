@@ -29,6 +29,146 @@ export function htmlRenderMarkdown(reference: HtmlRenderReference): string {
   return `\`\`\`${HTML_RENDER_MARKDOWN_LANGUAGE}\n${JSON.stringify(reference)}\n\`\`\``;
 }
 
+export type HtmlRenderMarkdownSegment =
+  | {
+      readonly kind: "markdown";
+      readonly markdown: string;
+      readonly sourceOffset: number;
+    }
+  | {
+      readonly kind: "html-render";
+      readonly render: HtmlRenderReference;
+      readonly sourceOffset: number;
+    };
+
+function parseHtmlRenderFenceBody(body: string): HtmlRenderReference | undefined {
+  try {
+    return readHtmlRenderReference(JSON.parse(body));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Splits closed fenced `html-render` JSON blocks out of markdown so clients that do not
+ * intercept code blocks inside their markdown renderer (such as mobile) can render them inline.
+ */
+export function splitHtmlRenderMarkdown(
+  markdown: string,
+): ReadonlyArray<HtmlRenderMarkdownSegment> {
+  if (!markdown.includes(HTML_RENDER_MARKDOWN_LANGUAGE)) {
+    return [{ kind: "markdown", markdown, sourceOffset: 0 }];
+  }
+
+  const segments: HtmlRenderMarkdownSegment[] = [];
+  let cursor = 0;
+  let lineStart = 0;
+  let activeFence: {
+    readonly char: "`" | "~";
+    readonly length: number;
+    readonly isHtmlRender: boolean;
+    readonly blockStart: number;
+    readonly bodyStart: number;
+  } | null = null;
+
+  const pushMarkdown = (start: number, end: number) => {
+    if (end <= start) return;
+    const text = markdown.slice(start, end);
+    const previous = segments.at(-1);
+    if (
+      previous?.kind === "markdown" &&
+      previous.sourceOffset + previous.markdown.length === start
+    ) {
+      segments[segments.length - 1] = {
+        kind: "markdown",
+        markdown: previous.markdown + text,
+        sourceOffset: previous.sourceOffset,
+      };
+      return;
+    }
+    segments.push({ kind: "markdown", markdown: text, sourceOffset: start });
+  };
+
+  while (lineStart <= markdown.length) {
+    const newlineIdx = markdown.indexOf("\n", lineStart);
+    const lineEnd = newlineIdx === -1 ? markdown.length : newlineIdx;
+    const nextLineStart = newlineIdx === -1 ? markdown.length + 1 : newlineIdx + 1;
+    const rawLine = markdown.slice(lineStart, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+
+    if (activeFence === null) {
+      const openMatch = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+      if (openMatch?.[1]) {
+        const marker = openMatch[1];
+        const char = marker[0] as "`" | "~";
+        const info = (openMatch[2] ?? "").trim();
+        // CommonMark forbids backticks in backtick fence info strings.
+        if (char !== "`" || !info.includes("`")) {
+          const lang = info.split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+          activeFence = {
+            char,
+            length: marker.length,
+            isHtmlRender: lang === HTML_RENDER_MARKDOWN_LANGUAGE,
+            blockStart: lineStart,
+            bodyStart: Math.min(nextLineStart, markdown.length),
+          };
+        }
+      }
+    } else {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch?.[1] &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        if (activeFence.isHtmlRender) {
+          const body = markdown.slice(activeFence.bodyStart, lineStart);
+          const render = parseHtmlRenderFenceBody(body);
+          if (render !== undefined) {
+            pushMarkdown(cursor, activeFence.blockStart);
+            segments.push({
+              kind: "html-render",
+              render,
+              sourceOffset: activeFence.blockStart,
+            });
+            cursor = lineEnd;
+          }
+        }
+        activeFence = null;
+      }
+    }
+
+    lineStart = nextLineStart;
+  }
+
+  pushMarkdown(cursor, markdown.length);
+  return segments.length > 0 ? segments : [{ kind: "markdown", markdown, sourceOffset: 0 }];
+}
+
+function normalizeHtmlRenderUrlWithoutFragment(url: string): string {
+  const withoutFragment = url.split("#", 1)[0] ?? url;
+  try {
+    const parsed = new URL(withoutFragment);
+    // Mobile WebViews can normalize or decode percent-encoded UTF-8 filenames (e.g. CJK titles).
+    let decodedPathname = parsed.pathname;
+    try {
+      decodedPathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      // Keep original pathname if it contains invalid percent escapes.
+    }
+    return `${parsed.origin}${decodedPathname}${parsed.search}`;
+  } catch {
+    return withoutFragment;
+  }
+}
+
+export function isSameHtmlRenderDocumentUrl(candidateUrl: string, documentUrl: string): boolean {
+  return (
+    normalizeHtmlRenderUrlWithoutFragment(candidateUrl) ===
+    normalizeHtmlRenderUrlWithoutFragment(documentUrl)
+  );
+}
+
 export const HTML_RENDER_MEASURE_WIDTHS = [320, 375, 430, 520, 640, 728, 860, 1000, 1144] as const;
 
 export const HTML_RENDER_COLUMN_WIDTH = 728;

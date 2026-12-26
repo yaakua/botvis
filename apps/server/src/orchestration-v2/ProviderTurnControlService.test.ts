@@ -144,6 +144,7 @@ function layerProjectionStore(
       listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
       listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
+      queryThreadSessions: () => Effect.die("unused queryThreadSessions"),
       readShellSnapshot: () => Effect.die("unused readShellSnapshot"),
       getThreadShell: () => Effect.die("unused getThreadShell"),
       getThreadTitles: () => Effect.die("unused getThreadTitles"),
@@ -461,7 +462,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     assert.equal(steered.length, 1);
     assert.equal(
       steered[0]!.message.text,
-      '[Up.computer: the agent in Up.computer thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
+      '[Botvis: the agent in Botvis thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
     );
     assert.deepEqual("appContext" in steered[0]! ? steered[0].appContext : undefined, [
       { key: "mcp_app_turn-item_call-1", text: "Pressed: blue" },

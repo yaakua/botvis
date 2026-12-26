@@ -921,4 +921,90 @@ describe("synchronized mobile model visibility", () => {
       });
     });
   });
+
+  it("extracts relay/custom metadata, rate/channel fields, and filters non-chat models", () => {
+    const config = {
+      providers: [
+        {
+          instanceId: "codex_botvis_official",
+          driver: "codex",
+          displayName: "Botvis 官方默认",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com/v1" },
+          models: [
+            {
+              slug: "gpt-5.4",
+              name: "GPT-5.4",
+              vendor: "openai",
+              rateMultiplier: 0.4,
+              rateDescription: "0.4x",
+              badge: "new",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "text-embedding-3-large",
+              name: "text-embedding-3-large",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        },
+        {
+          instanceId: "codex_gettoken",
+          driver: "codex",
+          displayName: "GetToken",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated", endpoint: "https://api.clawto.link/v1" },
+          models: [
+            {
+              slug: "fast/claude-sonnet-4-6",
+              name: "Claude Sonnet 4.6 · Fast",
+              channelRouteKey: "fast",
+              channelBaseModel: "claude-sonnet-4-6",
+              channelLabel: "Fast",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          codex_botvis_official: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          codex_gettoken: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        },
+      },
+    } as unknown as ServerConfig;
+
+    const options = buildModelOptions(config, null, undefined, null);
+    expect(options.map((o) => o.key)).toEqual([
+      "codex_botvis_official:gpt-5.4",
+      "codex_gettoken:fast/claude-sonnet-4-6",
+    ]);
+    expect(options[0]).toMatchObject({
+      relayProvider: "botvis",
+      isCustomEndpoint: true,
+      vendor: "openai",
+      rateMultiplier: 0.4,
+      rateDescription: "0.4x",
+      badge: "new",
+    });
+    expect(options[1]).toMatchObject({
+      relayProvider: "gettoken",
+      isCustomEndpoint: true,
+      channelRouteKey: "fast",
+      channelBaseModel: "claude-sonnet-4-6",
+      channelLabel: "Fast",
+    });
+    expect(
+      groupByProvider(options).map((g) => ({ key: g.providerKey, relay: g.relayProvider })),
+    ).toEqual([
+      { key: "codex_botvis_official", relay: "botvis" },
+      { key: "codex_gettoken", relay: "gettoken" },
+    ]);
+  });
 });

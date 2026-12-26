@@ -912,7 +912,7 @@ export function BotvisAssetsContent({
             )}
             <span className="min-w-0 truncate font-medium">
               {botFilter === "all"
-                ? t("All Bots", "全部 Bot")
+                ? t("All AI Apps", "全部 AI 应用")
                 : (activeFilterBot?.name ?? botNameById.get(botFilter) ?? botFilter)}
             </span>
             <ChevronDownIcon className="ml-auto size-3.5 shrink-0 opacity-70" />
@@ -1537,7 +1537,7 @@ export function BotvisAssetsContent({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-semibold text-foreground">
-                          {t("All Bots", "全部 Bot")}
+                          {t("All AI Apps", "全部 AI 应用")}
                         </div>
                         <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
                           {t(`${bots.length} Bots`, `共 ${bots.length} 个 Bot`)}
@@ -1600,7 +1600,7 @@ export function BotvisAssetsContent({
             <DialogFooter>
               {botFilter !== "all" ? (
                 <Button size="sm" variant="outline" onClick={() => handleSelectBotFilter("all")}>
-                  {t("Show All Bots", "切换回全部 Bot")}
+                  {t("Show All AI Apps", "切换回全部 AI 应用")}
                 </Button>
               ) : null}
               <Button size="sm" variant="ghost" onClick={() => setBotPickerOpen(false)}>

@@ -129,6 +129,7 @@ import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
   codexFeedbackMessage,
   deriveWorkspaceMutationId,
+  hasVisibleConversationAnchor,
   shouldShowLoadEarlierControl,
   type CodexFeedbackSubmission,
 } from "@t3tools/client-runtime/state/threads";
@@ -678,6 +679,9 @@ export default function ChatView(props: ChatViewProps) {
     }
     return {
       hasMoreHistory: serverThreadHistory.hasMoreHistory,
+      historyCursor: serverThreadHistory.historyCursor,
+      canAutoLoad: threadStatus === "live",
+      hasConversationAnchor: hasVisibleConversationAnchor(serverVisibleTurnItems),
       loading: serverThreadHistory.loading,
       error: serverThreadHistory.error,
       onLoadEarlier: (throughEntryId) => {

@@ -645,7 +645,7 @@ export function RecentSessionsHistorySheet(props: {
   const filterTabs = (
     [
       { id: "all", label: t("All", "全部"), count: model.items.length },
-      { id: "bot", label: t("Bots", "Bot"), count: model.sourceCounts.bot },
+      { id: "bot", label: t("AI Apps", "AI 应用"), count: model.sourceCounts.bot },
       { id: "project", label: t("Projects", "项目"), count: model.sourceCounts.project },
       { id: "schedule", label: t("Scheduled", "定时任务"), count: model.sourceCounts.schedule },
     ] as const

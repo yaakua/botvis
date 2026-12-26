@@ -240,7 +240,10 @@ export function MemoryProposalDialog({
                 {isGlobal ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
                     <GlobeIcon className="size-3" />
-                    {t("Visible across all Bots and projects", "全局生效，所有 Bot 与项目共享")}
+                    {t(
+                      "Visible across all AI Apps and projects",
+                      "全局生效，所有 AI 应用与项目共享",
+                    )}
                   </span>
                 ) : null}
               </div>

@@ -171,16 +171,12 @@ export function saveBotvisMemory(
   const sourceRef = `mcp:chat:${caller.threadId ?? caller.conversationId ?? "unknown"}`;
 
   // Prevent AI agents from bloating always-loaded context with long procedures or checklists.
-  // Long non-locked entries stay visible in the progressive summary/topic index and are read on demand.
+  // Default ("auto") already resolves to summary-only progressive recall; fold oversized explicit "always" writes too.
   const resolveBotWriteRecallMode = (
-    effectiveCat: BotMemoryCategory,
     existingRecall?: BotMemoryRecallMode,
   ): { mode: BotMemoryRecallMode | undefined; foldedNote?: string } => {
     const candidate = requestedRecallMode ?? existingRecall ?? "auto";
-    const effectivelyAlways =
-      candidate === "always" ||
-      (candidate === "auto" && (effectiveCat === "constraint" || effectiveCat === "preference"));
-    if (content.length > MAX_INLINE_ALWAYS_CHARS && effectivelyAlways) {
+    if (content.length > MAX_INLINE_ALWAYS_CHARS && candidate === "always") {
       return {
         mode: "on_demand",
         foldedNote: `Saved as on_demand because content exceeds ${MAX_INLINE_ALWAYS_CHARS} chars; its summary stays visible in the progressive memory index and can be read in full via botvis_read_memory.`,
@@ -236,10 +232,7 @@ export function saveBotvisMemory(
         throw error;
       }
     }
-    const { mode: updateRecallMode, foldedNote } = resolveBotWriteRecallMode(
-      effectiveUpdateCategory,
-      existing.recallMode,
-    );
+    const { mode: updateRecallMode, foldedNote } = resolveBotWriteRecallMode(existing.recallMode);
     try {
       const updated = cp.store.governance.updateBotMemory(
         memoryId,
@@ -452,7 +445,7 @@ export function saveBotvisMemory(
     }
   }
 
-  const { mode: saveRecallMode, foldedNote } = resolveBotWriteRecallMode(effectiveCategory);
+  const { mode: saveRecallMode, foldedNote } = resolveBotWriteRecallMode();
   try {
     const saved = cp.store.governance.saveBotMemory({
       botId: targetBotId,

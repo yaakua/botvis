@@ -10,7 +10,9 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
+  ProviderSessionId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -45,6 +47,7 @@ import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFix
 import {
   archiveThread,
   interruptThreadTurn,
+  resolveThreadPendingRequests,
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
@@ -865,5 +868,99 @@ describe("V2 environment commands", () => {
         },
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "resolves live pending approvals and dismissible user inputs while skipping non-resumable requests",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const liveApprovalId = RuntimeRequestId.make("req-approval-live");
+        const staleApprovalId = RuntimeRequestId.make("req-approval-stale");
+        const dismissibleInputId = RuntimeRequestId.make("req-input-message");
+        const liveInputId = RuntimeRequestId.make("req-input-live");
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          projection: {
+            ...v2Projection,
+            runtimeRequests: [
+              {
+                id: liveApprovalId,
+                nodeId: NodeId.make("node-1"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("ps-1"),
+                },
+                createdAt: v2Now,
+                resolvedAt: null,
+              },
+              {
+                id: staleApprovalId,
+                nodeId: NodeId.make("node-1"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "file-change",
+                status: "pending",
+                responseCapability: { type: "not_resumable", reason: "session_ended" },
+                createdAt: v2Now,
+                resolvedAt: null,
+              },
+              {
+                id: dismissibleInputId,
+                nodeId: NodeId.make("node-1"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: { type: "message" },
+                createdAt: v2Now,
+                resolvedAt: null,
+              },
+              {
+                id: liveInputId,
+                nodeId: NodeId.make("node-1"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("ps-1"),
+                },
+                createdAt: v2Now,
+                resolvedAt: null,
+              },
+            ],
+          },
+        });
+
+        const result = yield* resolveThreadPendingRequests({
+          threadId: v2ThreadId,
+          approvalDecision: "accept",
+          dismissUserInputs: true,
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        expect(result).toEqual({ resolvedCount: 2, skippedCount: 2 });
+        expect(commands).toEqual([
+          {
+            type: "runtime-request.respond",
+            commandId: expect.any(String),
+            threadId: v2ThreadId,
+            requestId: liveApprovalId,
+            decision: "accept",
+          },
+          {
+            type: "thread.user-input.dismiss",
+            commandId: expect.any(String),
+            threadId: v2ThreadId,
+            requestId: dismissibleInputId,
+          },
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 });

@@ -467,7 +467,7 @@ export function IncomingShareTargetScreen({
                   >
                     <AppActivityIndicator colorClassName="accent-icon-muted" />
                     <Text className="text-xs text-foreground-muted">
-                      {t("Loading Bots...", "正在加载 Bot 列表...")}
+                      {t("Loading AI Apps...", "正在加载 AI 应用列表...")}
                     </Text>
                   </View>
                 ) : visibleBots.length === 0 ? (

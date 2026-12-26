@@ -31,7 +31,9 @@ import {
 } from "../../state/use-composer-drafts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
+  buildLeadingSlashCommandEdit,
   detectComposerTrigger,
+  inlineTriggerRemovalRange,
   replaceTextRange,
   serializeComposerFileLink,
   type ComposerTrigger,
@@ -73,8 +75,13 @@ import {
   withoutBotvisInternalThreads,
   type MobileComposerRecipient,
 } from "../botvis/composerRecipients.logic";
-import type { ComposerCommandItem } from "./ComposerCommandPopover";
-import { matchesSlashSkillQuery } from "./composerSlashSkillSearch";
+import type { ComposerCommandItem } from "./ComposerCommandSheet";
+import {
+  applyStandaloneSlashPaletteItem,
+  rankMobileSlashCommandItems,
+  type SlashMenuItem,
+} from "./composerSlashCommandSearch";
+import { useBotvisMobileText } from "../botvis/i18n";
 
 const EMPTY_RECIPIENTS: ReadonlyArray<MobileComposerRecipient> = [];
 
@@ -123,43 +130,78 @@ export function buildComposerSlashCommandItems(
     /** T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live. */
     readonly offersFreshSession?: boolean;
     readonly offersSideChat?: boolean;
+    readonly isBotMode?: boolean;
+    readonly translateBotvis?: (en: string, zh: string) => string;
     readonly selectedProviderStatus: Pick<ServerProvider, "driver" | "slashCommands"> | null;
   },
   resolve: MessageResolver = m,
-): ComposerCommandItem[] {
-  const query = input.query.toLowerCase();
-  const items: ComposerCommandItem[] = "model".includes(query)
-    ? [
-        {
-          id: "cmd:model",
-          type: "slash-command",
-          command: "model",
-          label: "/model",
-          description: resolve(msg("Switch model")),
-        },
-      ]
-    : [];
+): SlashMenuItem[] {
+  const tBotvis = input.translateBotvis ?? ((en: string) => en);
+  const builtInItems: SlashMenuItem[] = [
+    {
+      id: "cmd:model",
+      type: "slash-command",
+      command: "model",
+      label: "/model",
+      description: resolve(msg("Switch model")),
+    },
+    {
+      id: "cmd:fleet",
+      type: "slash-command",
+      command: "fleet",
+      label: "/fleet",
+      description: input.isBotMode
+        ? tBotvis(
+            "Run 2–6 agents in parallel across projects with Fleet Board tracking",
+            "自动拆分任务并由 2–6 个智能体并行协作，在 Fleet 看板追踪进度",
+          )
+        : tBotvis(
+            "Run 2–6 agents in isolated worktrees and merge verified edits locally",
+            "在当前项目启动 2–6 个智能体并行隔离开发，验证后自动合并回本地分支",
+          ),
+    },
+    {
+      id: "cmd:publish-bot",
+      type: "slash-command",
+      command: "publish-bot",
+      label: "/publish-bot",
+      description: tBotvis(
+        "Publish a local AI App or suite to Botvis Store with auto-sanitization",
+        "一键脱敏、生成双语文案并将本地 AI 应用或套件上架到 Botvis AI 应用商店",
+      ),
+    },
+    {
+      id: "cmd:update-bot",
+      type: "slash-command",
+      command: "update-bot",
+      label: "/update-bot",
+      description: tBotvis(
+        "Diff local AI App changes against live version, bump SemVer, and publish update",
+        "自动对比已上架 AI 应用的改动、推荐版本号并提交商店新版更新",
+      ),
+    },
+  ];
 
-  // Providers expand commands only at the start of a message. T3 commands
-  // change local state and do not have this restriction, except `/clear`.
-  if (!input.atMessageStart) return items;
   if (input.offersSideChat) {
-    for (const [command, description] of [
-      ["side", resolve(msg("Ask a side question in a new side chat"))],
-      ["btw", resolve(msg("Same as /side"))],
-    ] as const) {
-      if (!command.includes(query)) continue;
-      items.push({
-        id: `cmd:${command}`,
+    builtInItems.push(
+      {
+        id: "cmd:side",
         type: "slash-command",
-        command,
-        label: `/${command}`,
-        description,
-      });
-    }
+        command: "side",
+        label: "/side",
+        description: resolve(msg("Ask a side question in a new side chat")),
+      },
+      {
+        id: "cmd:btw",
+        type: "slash-command",
+        command: "btw",
+        label: "/btw",
+        description: resolve(msg("Same as /side")),
+      },
+    );
   }
-  if (input.offersFreshSession && "clear".includes(query)) {
-    items.push({
+  if (input.offersFreshSession) {
+    builtInItems.push({
       id: "cmd:clear",
       type: "slash-command",
       command: "clear",
@@ -167,8 +209,13 @@ export function buildComposerSlashCommandItems(
       description: resolve(msg("Start a fresh session")),
     });
   }
+
+  const providerItems: SlashMenuItem[] = [];
   for (const command of input.selectedProviderStatus?.slashCommands ?? []) {
-    if (!command.name.toLowerCase().includes(query)) continue;
+    const normalized = command.name.trim().toLowerCase();
+    if (normalized === "fleet" || normalized === "publish-bot" || normalized === "update-bot") {
+      continue;
+    }
     if (command.name === "clear" && input.offersFreshSession) continue;
     if (command.name === "compact" && !input.hasCompactableConversation) continue;
     if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
@@ -181,7 +228,7 @@ export function buildComposerSlashCommandItems(
     ) {
       continue;
     }
-    items.push({
+    providerItems.push({
       id: `pcmd:${command.name}`,
       type: "provider-slash-command",
       command,
@@ -189,7 +236,8 @@ export function buildComposerSlashCommandItems(
       description: command.description ?? "",
     });
   }
-  return items;
+
+  return rankMobileSlashCommandItems([...builtInItems, ...providerItems], input.query);
 }
 
 export function buildComposerModelItems(
@@ -241,15 +289,22 @@ export function resolveComposerCommandSelection(input: {
   readonly item: ComposerCommandItem;
 }): { readonly text: string; readonly cursor: number } {
   const { draftMessage, trigger, item } = input;
+  if (item.type === "slash-command" || item.type === "provider-slash-command") {
+    const commandName = item.type === "slash-command" ? item.command : item.command.name;
+    const edit = buildLeadingSlashCommandEdit(
+      draftMessage,
+      trigger.rangeStart,
+      trigger.rangeEnd,
+      commandName,
+    );
+    const result = replaceTextRange(draftMessage, edit.rangeStart, edit.rangeEnd, edit.replacement);
+    return { text: result.text, cursor: edit.cursor };
+  }
   let replacement = "";
   if (item.type === "path") {
     replacement = `${serializeComposerFileLink(item.path)} `;
   } else if (item.type === "skill") {
     replacement = `$${item.skill.name} `;
-  } else if (item.type === "slash-command") {
-    replacement = `/${item.command} `;
-  } else if (item.type === "provider-slash-command") {
-    replacement = `/${item.command.name} `;
   } else if (item.type === "model") {
     replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
   } else if (item.type === "recipient") {
@@ -282,6 +337,8 @@ export function useComposerCommandMenu({
   modelProviders,
   onFreshSession,
   offersSideChat = false,
+  isBotMode = false,
+  activeTriggerOverride = null,
   recipients = EMPTY_RECIPIENTS,
   disableWorkspacePathSearch = false,
 }: {
@@ -311,11 +368,15 @@ export function useComposerCommandMenu({
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
+  readonly isBotMode?: boolean;
+  /** When the popup sheet is open, drives live queries and keeps the captured trigger range even if the editor blurs. */
+  readonly activeTriggerOverride?: ComposerTrigger | null;
   readonly recipients?: ReadonlyArray<MobileComposerRecipient>;
   readonly disableWorkspacePathSearch?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const tBotvis = useBotvisMobileText();
   const [localSelection, setLocalSelection] = useState(() => ({
     ownerKey,
     ...composerSelectionAtEnd(draftMessage),
@@ -360,11 +421,50 @@ export function useComposerCommandMenu({
   };
 
   const trigger = (() => {
-    if (!enabled || selection.start !== selection.end) {
+    if (!enabled) {
+      return null;
+    }
+    if (activeTriggerOverride) {
+      return activeTriggerOverride;
+    }
+    if (selection.start !== selection.end) {
       return null;
     }
     return detectComposerTrigger(draftMessage, selection.end);
   })();
+  const visibleSlashSkills = getProviderSkillsForSlashMenu(skills, true);
+  const allSlashItems: SlashMenuItem[] = [
+    ...buildComposerSlashCommandItems(
+      {
+        query: "",
+        atMessageStart: true,
+        hasThread,
+        hasCompactableConversation,
+        offersUsageLimits,
+        offersFreshSession: onFreshSession !== undefined,
+        offersSideChat,
+        isBotMode,
+        translateBotvis: tBotvis,
+        selectedProviderStatus: selectedProviderStatus
+          ? {
+              ...selectedProviderStatus,
+              slashCommands: getProviderSlashCommandsForSlashMenu(
+                resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd),
+                visibleSlashSkills,
+              ),
+            }
+          : null,
+      },
+      messages,
+    ),
+    ...visibleSlashSkills.map((skill) => ({
+      id: `skill:${skill.name}`,
+      type: "skill" as const,
+      skill,
+      label: skill.displayName ?? skill.name,
+      description: skill.shortDescription ?? skill.description ?? "",
+    })),
+  ];
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: trigger?.kind === "path" && !disableWorkspacePathSearch ? projectCwd : null,
@@ -413,41 +513,7 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "slash-command") {
-      const q = trigger.query.toLowerCase();
-      const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
-      const commandItems = buildComposerSlashCommandItems(
-        {
-          query: q,
-          atMessageStart: trigger.rangeStart === 0,
-          hasThread,
-          hasCompactableConversation,
-          offersUsageLimits,
-          offersFreshSession: onFreshSession !== undefined,
-          offersSideChat,
-          selectedProviderStatus: selectedProviderStatus
-            ? {
-                ...selectedProviderStatus,
-                slashCommands: getProviderSlashCommandsForSlashMenu(
-                  resolveProviderSlashCommandsForCwd(selectedProviderStatus, projectCwd),
-                  visibleSkills,
-                ),
-              }
-            : null,
-        },
-        messages,
-      );
-
-      const skillItems = visibleSkills
-        .filter((skill) => matchesSlashSkillQuery(skill, q))
-        .map((skill) => ({
-          id: `skill:${skill.name}`,
-          type: "skill" as const,
-          skill,
-          label: `skill:${skill.name}`,
-          description: skill.shortDescription ?? skill.description ?? "",
-        }));
-
-      return [...commandItems, ...skillItems];
+      return rankMobileSlashCommandItems(allSlashItems, trigger.query);
     }
 
     if (trigger.kind === "skill") {
@@ -606,11 +672,12 @@ export function useComposerCommandMenu({
     return [];
   })();
 
-  const onSelect = (item: ComposerCommandItem) => {
-    if (!trigger) return;
+  const onSelect = (item: ComposerCommandItem, triggerOverride?: ComposerTrigger | null) => {
+    const activeTrigger = triggerOverride ?? trigger;
+    if (!activeTrigger) return;
     if (item.type === "recipient" && item.disabled) return;
     if (item.type === "environment") {
-      if (!ownerKey || trigger.kind !== "path") return;
+      if (!ownerKey || activeTrigger.kind !== "path") return;
       const record = environmentComposerContext(item.environmentId, item.label);
       const existing = getComposerDraftSnapshot(ownerKey).context?.records ?? [];
       const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
@@ -623,8 +690,8 @@ export function useComposerCommandMenu({
       }
       const result = replaceTextRange(
         draftMessage,
-        trigger.rangeStart,
-        trigger.rangeEnd,
+        activeTrigger.rangeStart,
+        activeTrigger.rangeEnd,
         `${formatComposerContextReference(record)} `,
       );
       onChangeDraftMessage(result.text);
@@ -639,7 +706,7 @@ export function useComposerCommandMenu({
       return;
     }
     if (item.type === "thread") {
-      if (!ownerKey || trigger.kind !== "path") return;
+      if (!ownerKey || activeTrigger.kind !== "path") return;
       const shell = threadShells.find(
         (candidate) =>
           candidate.environmentId === item.thread.environmentId &&
@@ -658,8 +725,8 @@ export function useComposerCommandMenu({
       }
       const result = replaceTextRange(
         draftMessage,
-        trigger.rangeStart,
-        trigger.rangeEnd,
+        activeTrigger.rangeStart,
+        activeTrigger.rangeEnd,
         `${formatComposerContextReference(record)} `,
       );
       onChangeDraftMessage(result.text);
@@ -676,7 +743,7 @@ export function useComposerCommandMenu({
     if (item.type === "pull-request") {
       if (
         !ownerKey ||
-        trigger.kind !== "pull-request" ||
+        activeTrigger.kind !== "pull-request" ||
         !items.some((candidate) => candidate.id === item.id)
       )
         return;
@@ -693,8 +760,8 @@ export function useComposerCommandMenu({
       }
       const result = replaceTextRange(
         draftMessage,
-        trigger.rangeStart,
-        trigger.rangeEnd,
+        activeTrigger.rangeStart,
+        activeTrigger.rangeEnd,
         `${formatComposerContextReference(record)} `,
       );
       onChangeDraftMessage(result.text);
@@ -708,7 +775,12 @@ export function useComposerCommandMenu({
     }
 
     const clearTriggerThen = (action: () => void) => {
-      const cleared = replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, "");
+      const removal = inlineTriggerRemovalRange(
+        draftMessage,
+        activeTrigger.rangeStart,
+        activeTrigger.rangeEnd,
+      );
+      const cleared = replaceTextRange(draftMessage, removal.start, removal.end, "");
       setSelection({ start: cleared.cursor, end: cleared.cursor });
       onChangeDraftMessage(cleared.text);
       action();
@@ -730,7 +802,37 @@ export function useComposerCommandMenu({
       return;
     }
 
-    const result = resolveComposerCommandSelection({ draftMessage, trigger, item });
+    const result = resolveComposerCommandSelection({
+      draftMessage,
+      trigger: activeTrigger,
+      item,
+    });
+    setSelection({ start: result.cursor, end: result.cursor });
+    onChangeDraftMessage(result.text);
+  };
+
+  const onSelectStandalone = (item: SlashMenuItem) => {
+    if (item.type === "slash-command" && item.command === "model") {
+      onOpenModelPicker();
+      return;
+    }
+    if (item.type === "slash-command" && item.command === "clear" && onFreshSession) {
+      onFreshSession();
+      return;
+    }
+    if (
+      item.type === "provider-slash-command" &&
+      item.command.name === USAGE_LIMITS_COMMAND.name &&
+      onUsageLimits
+    ) {
+      onUsageLimits();
+      return;
+    }
+    const result = applyStandaloneSlashPaletteItem({
+      draftMessage,
+      cursor: selection.end,
+      item,
+    });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);
   };
@@ -740,6 +842,7 @@ export function useComposerCommandMenu({
     onSelectionChange,
     trigger,
     items,
+    allSlashItems,
     skills,
     isLoading:
       trigger?.kind === "pull-request"
@@ -752,5 +855,6 @@ export function useComposerCommandMenu({
           : pullRequestSearch.error
         : null,
     onSelect,
+    onSelectStandalone,
   };
 }

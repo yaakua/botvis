@@ -323,6 +323,19 @@ export class BotvisControlPlane {
       portPoolMin: options.managedSystemsPortPoolMin,
       portPoolMax: options.managedSystemsPortPoolMax,
       now: options.now,
+      getDataHubEnv: () => {
+        try {
+          const status = this.assetHub.getStatus();
+          const settings = this.assetHub.getSettings();
+          return {
+            url: status.localApiUrl || `http://127.0.0.1:${settings.apiPort}`,
+            token: settings.apiToken || "",
+            storageDir: status.effectiveStorageDir || "",
+          };
+        } catch {
+          return null;
+        }
+      },
       onEvent: (eventType, systemId, payload) => {
         this.publishDomainEvent("managed_system", systemId, eventType, payload);
       },

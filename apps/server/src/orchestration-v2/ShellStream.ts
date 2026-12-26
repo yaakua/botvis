@@ -36,7 +36,7 @@ import * as Stream from "effect/Stream";
 
 import type * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { bufferLatestLiveStream } from "./LiveStreamBudget.ts";
-import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
+import type { ActiveShellIndexEntry, ThreadSessionsListing } from "./ProjectionStore.ts";
 
 type ShellDelta = Extract<OrchestrationV2ShellStreamItem, { readonly sequence: number }>;
 
@@ -542,6 +542,46 @@ export const loadOlderSettledThreadsPage = Effect.fn("ShellStream.loadOlderSettl
     };
   },
 );
+
+/** A filtered, paginated page of session thread shells hydrated only for the page's ids. */
+export const loadThreadSessionsPage = Effect.fn("ShellStream.loadThreadSessionsPage")(function* <
+  E1,
+  E2,
+  E3,
+  E4,
+>(input: {
+  readonly sql: SqlClient.SqlClient;
+  readonly querySessions: Effect.Effect<ThreadSessionsListing, E1>;
+  readonly readThreads: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<Effect.Effect<OrchestrationV2ThreadShellSnapshot, E3>, E2>;
+  readonly latestSequence: Effect.Effect<number, E4>;
+}) {
+  const read = yield* input.sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const listed = yield* input.querySessions;
+        return {
+          listed,
+          decodeThreads:
+            listed.threadIds.length === 0 ? null : yield* input.readThreads(listed.threadIds),
+          snapshotSequence: yield* input.latestSequence,
+        };
+      }),
+    )
+    .pipe(NodeSqliteClient.readOnly);
+  const threads = read.decodeThreads === null ? [] : (yield* read.decodeThreads).threads;
+  const order = new Map(read.listed.threadIds.map((threadId, index) => [threadId, index]));
+  return {
+    snapshotSequence: read.snapshotSequence,
+    threads: threads.toSorted((left, right) => order.get(left.id)! - order.get(right.id)!),
+    nextCursor: read.listed.nextCursor,
+    hasMore: read.listed.hasMore,
+    totalCount: read.listed.totalCount,
+    hiddenOlderCount: read.listed.hiddenOlderCount,
+    counts: read.listed.counts,
+  };
+});
 
 export type ShellApplicationEvent =
   | Pick<

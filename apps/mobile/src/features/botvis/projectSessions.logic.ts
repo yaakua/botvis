@@ -1,8 +1,19 @@
+import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import {
+  DEFAULT_SESSION_TIME_RANGE,
+  SESSION_TIME_RANGE_OPTIONS,
+  partitionProjectPreviewThreads,
+  resolveSessionTimeRange,
+  sessionTimeRangeDays,
+  type SessionTimeRange,
+} from "@t3tools/client-runtime/state/session-query";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import { isListedThreadLineage, type EnvironmentId } from "@t3tools/contracts";
 
 import type { StatusTone } from "../../components/StatusPill";
 import {
@@ -21,8 +32,6 @@ import {
   isInternalBotvisChatProject,
 } from "./projectIdentity";
 import type { BotRosterItem, Conversation } from "./types";
-
-export const MAX_INLINE_PROJECT_SESSIONS = 5;
 
 const ACTIVE_RUNTIME_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -139,42 +148,44 @@ export interface ProjectInlineSessionsSummary {
   readonly abnormalCount: number;
   readonly unreadCount: number;
   readonly priorityCount: number;
-  readonly hiddenPriorityCount: number;
   readonly hasMoreSessions: boolean;
 }
 
 export function buildProjectInlineSessionsSummary(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   options?: {
-    readonly maxInline?: number;
     readonly now?: string;
   },
 ): ProjectInlineSessionsSummary {
-  const maxInline = options?.maxInline ?? MAX_INLINE_PROJECT_SESSIONS;
   const sortedThreads = sortProjectSessions(threads, options);
 
   let activeCount = 0;
   let abnormalCount = 0;
   let unreadCount = 0;
-  const priorityThreads: EnvironmentThreadShell[] = [];
+  const priorityThreadKeys = new Set<string>();
 
   for (const thread of sortedThreads) {
     const category = classifyProjectSession(thread, options);
     if (category === "running") {
       activeCount += 1;
-      priorityThreads.push(thread);
+      priorityThreadKeys.add(`${thread.environmentId}:${thread.id}`);
     } else if (category === "abnormal") {
       abnormalCount += 1;
-      priorityThreads.push(thread);
+      priorityThreadKeys.add(`${thread.environmentId}:${thread.id}`);
     } else if (category === "unread") {
       unreadCount += 1;
-      priorityThreads.push(thread);
+      priorityThreadKeys.add(`${thread.environmentId}:${thread.id}`);
     }
   }
 
-  const inlineThreads = priorityThreads.slice(0, maxInline);
-  const hiddenPriorityCount = Math.max(0, priorityThreads.length - inlineThreads.length);
-  const hasMoreSessions = sortedThreads.length > inlineThreads.length;
+  // Always show every running, awaiting-action/abnormal, and unread session
+  // inline so users never miss active or unread work, while keeping idle
+  // sessions collapsed behind "View all".
+  const { visibleThreads: inlineThreads, hiddenCount } = partitionProjectPreviewThreads({
+    threads: sortedThreads,
+    previewLimit: 0,
+    alwaysVisible: (thread) => priorityThreadKeys.has(`${thread.environmentId}:${thread.id}`),
+  });
 
   return {
     sortedThreads,
@@ -182,9 +193,8 @@ export function buildProjectInlineSessionsSummary(
     activeCount,
     abnormalCount,
     unreadCount,
-    priorityCount: priorityThreads.length,
-    hiddenPriorityCount,
-    hasMoreSessions,
+    priorityCount: priorityThreadKeys.size,
+    hasMoreSessions: hiddenCount > 0,
   };
 }
 
@@ -323,6 +333,128 @@ export function resolveSessionsViewMode(saved: unknown): SessionsViewMode {
   return saved === "projects" ? "projects" : "sessions";
 }
 
+export {
+  DEFAULT_SESSION_TIME_RANGE,
+  SESSION_TIME_RANGE_OPTIONS,
+  resolveSessionTimeRange,
+  sessionTimeRangeDays,
+  type SessionTimeRange,
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function applyLocalThreadVisits(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  localVisitedAtByKey: Readonly<Record<string, string>>,
+): ReadonlyArray<EnvironmentThreadShell> {
+  if (Object.keys(localVisitedAtByKey).length === 0) {
+    return threads;
+  }
+  let changed = false;
+  const next = threads.map((thread) => {
+    const localVisitedAt = localVisitedAtByKey[`${thread.environmentId}:${thread.id}`];
+    if (!localVisitedAt) return thread;
+    const localMs = parseMs(localVisitedAt);
+    if (localMs <= 0) return thread;
+    const serverMs = parseMs(thread.lastVisitedAt);
+    if (serverMs >= localMs) return thread;
+    changed = true;
+    return {
+      ...thread,
+      lastVisitedAt: localVisitedAt,
+    };
+  });
+  return changed ? next : threads;
+}
+
+export function resolveSessionRecencyTimestampMs(
+  thread: EnvironmentThreadShell,
+  options?: { readonly now?: string },
+): number {
+  const activityMs = parseMs(resolveThreadActivityTimestamp(thread));
+  const wokeAt = options?.now ? resolveThreadListV2WokeAt(thread, { now: options.now }) : null;
+  const wokeMs = parseMs(wokeAt);
+  const best = Math.max(activityMs, wokeMs);
+  return best > 0 ? best : parseMs(thread.createdAt);
+}
+
+export interface SessionTimeRangeFilterResult {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly hiddenOlderCount: number;
+}
+
+function isListedSessionThread(thread: EnvironmentThreadShell): boolean {
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    (!thread.lineage || isListedThreadLineage(thread.lineage))
+  );
+}
+
+export function filterThreadsBySessionTimeRange(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  timeRange: SessionTimeRange,
+  options?: {
+    readonly now?: string;
+    readonly bypass?: boolean;
+  },
+): SessionTimeRangeFilterResult {
+  const days = sessionTimeRangeDays(timeRange);
+  if (days === null || options?.bypass) {
+    return { threads, hiddenOlderCount: 0 };
+  }
+  const nowIso = options?.now ?? new Date().toISOString();
+  const nowMs = parseMs(nowIso);
+  if (nowMs <= 0) {
+    return { threads, hiddenOlderCount: 0 };
+  }
+  const cutoffMs = nowMs - days * DAY_MS;
+  const kept: EnvironmentThreadShell[] = [];
+  let hiddenOlderCount = 0;
+
+  for (const thread of threads) {
+    if (isProjectThreadActive(thread) || thread.pinnedAt !== null) {
+      kept.push(thread);
+      continue;
+    }
+    const recencyMs = resolveSessionRecencyTimestampMs(thread, { now: nowIso });
+    if (recencyMs >= cutoffMs) {
+      kept.push(thread);
+    } else if (isListedSessionThread(thread)) {
+      hiddenOlderCount += 1;
+    }
+  }
+
+  return { threads: kept, hiddenOlderCount };
+}
+
+function isThreadSettledInScope(
+  thread: EnvironmentThreadShell,
+  settlementEnvironmentIds?: ReadonlySet<EnvironmentId>,
+): boolean {
+  if (thread.settledOverride !== "settled") return false;
+  if (settlementEnvironmentIds && !settlementEnvironmentIds.has(thread.environmentId)) {
+    return false;
+  }
+  return true;
+}
+
+function classifyScopedSession(
+  thread: EnvironmentThreadShell,
+  options?: {
+    readonly now?: string;
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  },
+): ProjectSessionCategory {
+  if (
+    isThreadSettledInScope(thread, options?.settlementEnvironmentIds) &&
+    !isProjectThreadActive(thread)
+  ) {
+    return "idle";
+  }
+  return classifyProjectSession(thread, options);
+}
+
 export interface SessionStatusSummaryCounts {
   readonly activeCount: number;
   readonly abnormalCount: number;
@@ -341,24 +473,31 @@ export function toggleSessionStatusFilter(
 export function filterThreadsBySessionStatus(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   statusFilter: SessionStatusFilter,
-  options?: { readonly now?: string },
+  options?: {
+    readonly now?: string;
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  },
 ): ReadonlyArray<EnvironmentThreadShell> {
   if (statusFilter === null) {
     return threads;
   }
-  return threads.filter((thread) => classifyProjectSession(thread, options) === statusFilter);
+  return threads.filter((thread) => classifyScopedSession(thread, options) === statusFilter);
 }
 
 export function summarizeSessionStatusCounts(
   threads: ReadonlyArray<EnvironmentThreadShell>,
-  options?: { readonly now?: string },
+  options?: {
+    readonly now?: string;
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  },
 ): SessionStatusSummaryCounts {
   let activeCount = 0;
   let abnormalCount = 0;
   let unreadCount = 0;
 
   for (const thread of threads) {
-    const category = classifyProjectSession(thread, options);
+    if (!isListedSessionThread(thread)) continue;
+    const category = classifyScopedSession(thread, options);
     if (category === "running") {
       activeCount += 1;
     } else if (category === "abnormal") {
@@ -369,6 +508,179 @@ export function summarizeSessionStatusCounts(
   }
 
   return { activeCount, abnormalCount, unreadCount };
+}
+
+export interface ThreadReadVisitTarget {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: EnvironmentThreadShell["id"];
+  readonly visitedAt: string;
+}
+
+export function resolveThreadMarkReadTimestamp(
+  thread: EnvironmentThreadShell,
+  options?: { readonly now?: string; readonly nowMs?: number },
+): string {
+  const baseNowMs = options?.nowMs ?? (options?.now ? parseMs(options.now) : Date.now());
+  const nowIso = options?.now ?? new Date(baseNowMs).toISOString();
+  const wokeAt = resolveThreadListV2WokeAt(thread, { now: nowIso });
+  const maxMs = Math.max(
+    baseNowMs,
+    parseMs(thread.latestRun?.completedAt),
+    parseMs(thread.updatedAt),
+    parseMs(wokeAt),
+  );
+  return new Date(maxMs).toISOString();
+}
+
+export function buildMarkUnreadThreadsReadPlan(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: {
+    readonly now?: string;
+    readonly nowMs?: number;
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  },
+): ReadonlyArray<ThreadReadVisitTarget> {
+  const targets: ThreadReadVisitTarget[] = [];
+  const seen = new Set<string>();
+  for (const thread of threads) {
+    if (!isListedSessionThread(thread)) continue;
+    if (classifyScopedSession(thread, options) !== "unread") continue;
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      visitedAt: resolveThreadMarkReadTimestamp(thread, options),
+    });
+  }
+  return targets;
+}
+
+export type PendingSessionKind = "approval" | "input" | "request" | "failed" | "limited";
+
+export function resolvePendingSessionKind(
+  thread: EnvironmentThreadShell,
+): PendingSessionKind | null {
+  const rowStatus = resolveThreadListV2RowStatus(thread);
+  if (
+    rowStatus === "approval" ||
+    rowStatus === "input" ||
+    rowStatus === "request" ||
+    rowStatus === "failed" ||
+    rowStatus === "limited"
+  ) {
+    return rowStatus;
+  }
+  const rawStatus = resolveThreadListV2Status(thread);
+  return rawStatus === "limited" ? "limited" : null;
+}
+
+export interface PendingBatchTarget {
+  readonly key: string;
+  readonly thread: EnvironmentThreadShell;
+  readonly kind: PendingSessionKind;
+  readonly canResolveApproval: boolean;
+  readonly canDismissInput: boolean;
+  readonly canMarkSeen: boolean;
+  readonly canSettle: boolean;
+  readonly canArchive: boolean;
+}
+
+export function collectPendingBatchTargets(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: {
+    readonly now?: string;
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  },
+): ReadonlyArray<PendingBatchTarget> {
+  const targets: PendingBatchTarget[] = [];
+  const seen = new Set<string>();
+  for (const thread of threads) {
+    if (!isListedSessionThread(thread)) {
+      continue;
+    }
+    if (classifyScopedSession(thread, options) !== "abnormal") continue;
+    const kind = resolvePendingSessionKind(thread);
+    if (kind === null) continue;
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const hasPendingRequest =
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null;
+    targets.push({
+      key,
+      thread,
+      kind,
+      canResolveApproval: thread.hasPendingApprovals,
+      canDismissInput: thread.hasPendingUserInput,
+      canMarkSeen: kind === "failed",
+      canSettle:
+        (options?.settlementEnvironmentIds?.has(thread.environmentId) ?? true) &&
+        !hasPendingRequest &&
+        !isProjectThreadActive(thread),
+      canArchive: threadRuntimeCanArchive(thread.runtime),
+    });
+  }
+  return targets.sort(
+    (left, right) =>
+      resolveSessionRecencyTimestampMs(right.thread, options) -
+        resolveSessionRecencyTimestampMs(left.thread, options) || left.key.localeCompare(right.key),
+  );
+}
+
+export interface PendingBatchSelectionSummary {
+  readonly selectedTargets: ReadonlyArray<PendingBatchTarget>;
+  readonly approvalCount: number;
+  readonly dismissInputCount: number;
+  readonly markSeenCount: number;
+  readonly settleCount: number;
+  readonly archiveCount: number;
+  readonly deleteCount: number;
+  readonly kindCounts: Readonly<Record<PendingSessionKind, number>>;
+}
+
+export function summarizePendingBatchSelection(
+  targets: ReadonlyArray<PendingBatchTarget>,
+  selectedKeys: ReadonlySet<string>,
+): PendingBatchSelectionSummary {
+  const selectedTargets: PendingBatchTarget[] = [];
+  let approvalCount = 0;
+  let dismissInputCount = 0;
+  let markSeenCount = 0;
+  let settleCount = 0;
+  let archiveCount = 0;
+  const kindCounts: Record<PendingSessionKind, number> = {
+    approval: 0,
+    input: 0,
+    request: 0,
+    failed: 0,
+    limited: 0,
+  };
+
+  for (const target of targets) {
+    kindCounts[target.kind] += 1;
+    if (!selectedKeys.has(target.key)) continue;
+    selectedTargets.push(target);
+    if (target.canResolveApproval) approvalCount += 1;
+    if (target.canDismissInput) dismissInputCount += 1;
+    if (target.canMarkSeen) markSeenCount += 1;
+    if (target.canSettle) settleCount += 1;
+    if (target.canArchive) archiveCount += 1;
+  }
+
+  return {
+    selectedTargets,
+    approvalCount,
+    dismissInputCount,
+    markSeenCount,
+    settleCount,
+    archiveCount,
+    deleteCount: selectedTargets.length,
+    kindCounts,
+  };
 }
 
 export interface ThreadBotBadgeInfo {

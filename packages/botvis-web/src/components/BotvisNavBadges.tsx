@@ -580,7 +580,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                 className="flex items-start gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1"
               >
                 <Badge variant="secondary" size="sm">
-                  {resolvedProjectId ? t("Project", "项目") : t("Bot", "Bot")}
+                  {resolvedProjectId ? t("Project", "项目") : t("AI App", "AI 应用")}
                 </Badge>
                 <MemoryRecallBadge entry={mem} />
                 <div className="min-w-0 flex-1 text-[11px] text-foreground">
@@ -637,7 +637,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {resolvedProjectId ? t("Project", "项目记忆") : t("Bot", "Bot 记忆")}
+                {resolvedProjectId ? t("Project", "项目记忆") : t("AI App", "AI 应用记忆")}
               </button>
             ) : null}
             <button
@@ -805,7 +805,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
       <section className="space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="font-semibold text-foreground">
-            {t("Cross-Project & Bot Dispatch", "跨项目 / Bot 派发")}
+            {t("Cross-Project & AI App Dispatch", "跨项目 / AI 应用派发")}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -820,7 +820,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {t("Bot", "Bot")}
+              {t("AI App", "AI 应用")}
             </button>
             <button
               type="button"
@@ -843,7 +843,9 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           value={effectiveTargetId}
           onChange={(event) => setSelectedTargetId(event.target.value)}
           aria-label={
-            dispatchKind === "bot" ? t("Target Bot", "目标 Bot") : t("Target Project", "目标项目")
+            dispatchKind === "bot"
+              ? t("Target AI App", "目标 AI 应用")
+              : t("Target Project", "目标项目")
           }
           className="h-7 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
         >
@@ -855,7 +857,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
                 </option>
               ))
             ) : (
-              <option value="">{t("No active Bots", "暂无可用 Bot")}</option>
+              <option value="">{t("No active AI Apps", "暂无可用 AI 应用")}</option>
             )
           ) : dispatchableProjects.length > 0 ? (
             dispatchableProjects.map((project) => (
@@ -874,7 +876,7 @@ export function BotvisRightPanelSurface(props: ExperimentalWebRightPanelSurfaceP
           onChange={(event) => setDispatchPrompt(event.target.value)}
           placeholder={
             dispatchKind === "bot"
-              ? t("Instruction for selected Bot...", "输入派发给该 Bot 的任务指令...")
+              ? t("Instruction for selected AI App...", "输入派发给该 AI 应用的任务指令...")
               : t("Cross-project task instruction...", "输入派发给目标项目的任务指令...")
           }
           className="w-full resize-none rounded-md border border-border bg-background p-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"

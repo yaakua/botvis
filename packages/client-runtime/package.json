@@ -55,6 +55,18 @@
       "types": "./src/modelSearch.ts",
       "default": "./src/modelSearch.ts"
     },
+    "./model-picker-relay": {
+      "types": "./src/modelPicker/relayProvider.ts",
+      "default": "./src/modelPicker/relayProvider.ts"
+    },
+    "./model-vendor": {
+      "types": "./src/modelPicker/modelVendor.ts",
+      "default": "./src/modelPicker/modelVendor.ts"
+    },
+    "./gettoken-monitor": {
+      "types": "./src/modelPicker/getTokenMonitor.ts",
+      "default": "./src/modelPicker/getTokenMonitor.ts"
+    },
     "./image-attachment-size": {
       "types": "./src/imageAttachmentSize.ts",
       "default": "./src/imageAttachmentSize.ts"
@@ -258,6 +270,10 @@
     "./state/orchestration": {
       "types": "./src/state/orchestration.ts",
       "default": "./src/state/orchestration.ts"
+    },
+    "./state/session-query": {
+      "types": "./src/state/sessionQuery.ts",
+      "default": "./src/state/sessionQuery.ts"
     },
     "./state/thread-history-merge": {
       "types": "./src/state/threadHistoryMerge.ts",

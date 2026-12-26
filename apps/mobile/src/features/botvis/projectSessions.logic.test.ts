@@ -2,14 +2,20 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  MAX_INLINE_PROJECT_SESSIONS,
+  DEFAULT_SESSION_TIME_RANGE,
+  applyLocalThreadVisits,
+  buildMarkUnreadThreadsReadPlan,
   buildProjectInlineSessionsSummary,
   classifyProjectSession,
+  collectPendingBatchTargets,
   filterThreadsBySessionStatus,
+  filterThreadsBySessionTimeRange,
   resolveProjectSessionDotClassName,
   resolveProjectSessionStatusTone,
   resolveProjectSessionTitlePresentation,
+  resolveSessionTimeRange,
   resolveSessionsViewMode,
+  summarizePendingBatchSelection,
   summarizeSessionStatusCounts,
   toggleSessionStatusFilter,
 } from "./projectSessions.logic";
@@ -57,6 +63,10 @@ function makeThread(
     blockedOnThreadWait: false,
     latestUserAuthoredMessageAt: null,
     linkedProjectIds: [],
+    lineage: {
+      relationshipToParent: null,
+      sideChat: false,
+    },
     source: {
       latestVisibleMessage: null,
     },
@@ -125,7 +135,7 @@ describe("projectSessions.logic", () => {
     expect(classifyProjectSession(idle, { now: NOW })).toBe("idle");
   });
 
-  it("caps inline priority sessions at 5 and orders running -> abnormal -> unread", () => {
+  it("shows every running, abnormal, and unread session inline in priority order without truncating", () => {
     const threads = [
       makeThread("idle-1", { updatedAt: "2026-12-09T11:59:00.000Z" }),
       makeThread("unread-1", {
@@ -164,12 +174,10 @@ describe("projectSessions.logic", () => {
 
     const summary = buildProjectInlineSessionsSummary(threads, { now: NOW });
 
-    expect(MAX_INLINE_PROJECT_SESSIONS).toBe(5);
     expect(summary.activeCount).toBe(2);
     expect(summary.abnormalCount).toBe(2);
     expect(summary.unreadCount).toBe(2);
     expect(summary.priorityCount).toBe(6);
-    expect(summary.hiddenPriorityCount).toBe(1);
     expect(summary.hasMoreSessions).toBe(true);
     expect(summary.inlineThreads.map((t) => t.id)).toEqual([
       "running-2",
@@ -177,6 +185,7 @@ describe("projectSessions.logic", () => {
       "abnormal-2",
       "abnormal-1",
       "unread-2",
+      "unread-1",
     ]);
     expect(summary.sortedThreads.at(-1)?.id).toBe("idle-1");
   });
@@ -188,7 +197,6 @@ describe("projectSessions.logic", () => {
     const summary = buildProjectInlineSessionsSummary([running], { now: NOW });
     expect(summary.inlineThreads.map((t) => t.id)).toEqual(["running-only"]);
     expect(summary.hasMoreSessions).toBe(false);
-    expect(summary.hiddenPriorityCount).toBe(0);
   });
 
   it("resolves distinct status tones and semantic dot classes", () => {
@@ -404,6 +412,203 @@ describe("projectSessions.logic", () => {
     expect(resolveProjectSessionTitlePresentation(makeThread("idle"), { now: NOW })).toMatchObject({
       colorClassName: "text-foreground-muted",
       bold: false,
+    });
+  });
+
+  it("filters sessions by time range while preserving running, pinned, and search bypass", () => {
+    expect(DEFAULT_SESSION_TIME_RANGE).toBe("3d");
+    expect(resolveSessionTimeRange(undefined)).toBe("3d");
+    expect(resolveSessionTimeRange("1d")).toBe("1d");
+    expect(resolveSessionTimeRange("7d")).toBe("7d");
+    expect(resolveSessionTimeRange("all")).toBe("all");
+    expect(resolveSessionTimeRange("invalid")).toBe("3d");
+
+    const recentUnread = makeThread("recent-unread", {
+      updatedAt: "2026-12-08T12:00:00.000Z",
+      lastVisitedAt: "2026-12-08T11:00:00.000Z",
+      latestRun: {
+        runId: "r-recent" as never,
+        status: "completed",
+        requestedAt: "2026-12-08T11:50:00.000Z",
+        startedAt: "2026-12-08T11:51:00.000Z",
+        completedAt: "2026-12-08T12:00:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const oldUnread = makeThread("old-unread", {
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastVisitedAt: "2026-12-01T09:30:00.000Z",
+      latestRun: {
+        runId: "r-old" as never,
+        status: "completed",
+        requestedAt: "2026-12-01T09:50:00.000Z",
+        startedAt: "2026-12-01T09:51:00.000Z",
+        completedAt: "2026-12-01T10:00:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const oldRunning = makeThread("old-running", {
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      runtime: { status: "running", activeRunId: "r-active" } as EnvironmentThreadShell["runtime"],
+    });
+    const oldPinned = makeThread("old-pinned", {
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      pinnedAt: "2026-12-01T10:05:00.000Z",
+    });
+
+    const all = [recentUnread, oldUnread, oldRunning, oldPinned];
+    const filtered3d = filterThreadsBySessionTimeRange(all, "3d", { now: NOW });
+    expect(filtered3d.threads.map((item) => item.id)).toEqual([
+      "recent-unread",
+      "old-running",
+      "old-pinned",
+    ]);
+    expect(filtered3d.hiddenOlderCount).toBe(1);
+
+    const filtered1d = filterThreadsBySessionTimeRange(all, "1d", { now: NOW });
+    expect(filtered1d.threads.map((item) => item.id)).toEqual([
+      "recent-unread",
+      "old-running",
+      "old-pinned",
+    ]);
+    expect(filtered1d.hiddenOlderCount).toBe(1);
+
+    const filteredAll = filterThreadsBySessionTimeRange(all, "all", { now: NOW });
+    expect(filteredAll.threads.map((item) => item.id)).toEqual([
+      "recent-unread",
+      "old-unread",
+      "old-running",
+      "old-pinned",
+    ]);
+    expect(filteredAll.hiddenOlderCount).toBe(0);
+
+    const bypassed = filterThreadsBySessionTimeRange(all, "1d", { now: NOW, bypass: true });
+    expect(bypassed.threads).toHaveLength(4);
+    expect(bypassed.hiddenOlderCount).toBe(0);
+  });
+
+  it("builds mark-all-unread plans and applies optimistic local thread visits", () => {
+    const unread = makeThread("u-1", {
+      updatedAt: "2026-12-09T11:40:00.000Z",
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+      latestRun: {
+        runId: "r-u1" as never,
+        status: "completed",
+        requestedAt: "2026-12-09T11:20:00.000Z",
+        startedAt: "2026-12-09T11:21:00.000Z",
+        completedAt: "2026-12-09T11:30:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const approval = makeThread("a-1", { hasPendingApprovals: true });
+    const settledUnread = makeThread("settled-1", {
+      settledOverride: "settled",
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+      latestRun: {
+        runId: "r-s1" as never,
+        status: "completed",
+        requestedAt: "2026-12-09T11:20:00.000Z",
+        startedAt: "2026-12-09T11:21:00.000Z",
+        completedAt: "2026-12-09T11:30:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+
+    const plan = buildMarkUnreadThreadsReadPlan([unread, approval, settledUnread], { now: NOW });
+    expect(plan).toEqual([
+      {
+        environmentId: "env-1",
+        threadId: "u-1",
+        visitedAt: NOW,
+      },
+    ]);
+
+    const overlaid = applyLocalThreadVisits([unread, approval], {
+      "env-1:u-1": NOW,
+    });
+    expect(summarizeSessionStatusCounts(overlaid, { now: NOW })).toEqual({
+      activeCount: 0,
+      abnormalCount: 1,
+      unreadCount: 0,
+    });
+  });
+
+  it("collects and summarizes pending sessions for batch actions", () => {
+    const approval = makeThread("t-approval", {
+      updatedAt: "2026-12-09T11:55:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const input = makeThread("t-input", {
+      updatedAt: "2026-12-09T11:50:00.000Z",
+      hasPendingUserInput: true,
+    });
+    const failed = makeThread("t-failed", {
+      updatedAt: "2026-12-09T11:45:00.000Z",
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        lastError: "boom",
+        updatedAt: NOW,
+      } as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "r-f1" as never,
+        status: "failed",
+        requestedAt: "2026-12-09T11:40:00.000Z",
+        startedAt: "2026-12-09T11:41:00.000Z",
+        completedAt: "2026-12-09T11:45:00.000Z",
+        assistantMessageId: null,
+      },
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+    });
+    const settledFailed = makeThread("t-settled-failed", {
+      settledOverride: "settled",
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        lastError: "old",
+        updatedAt: NOW,
+      } as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "r-f2" as never,
+        status: "failed",
+        requestedAt: "2026-12-09T11:35:00.000Z",
+        startedAt: "2026-12-09T11:36:00.000Z",
+        completedAt: "2026-12-09T11:40:00.000Z",
+        assistantMessageId: null,
+      },
+      lastVisitedAt: "2026-12-09T11:00:00.000Z",
+    });
+
+    const targets = collectPendingBatchTargets([approval, input, failed, settledFailed], {
+      now: NOW,
+    });
+    expect(targets.map((item) => `${item.thread.id}:${item.kind}`)).toEqual([
+      "t-approval:approval",
+      "t-input:input",
+      "t-failed:failed",
+    ]);
+
+    const summary = summarizePendingBatchSelection(
+      targets,
+      new Set(targets.map((item) => item.key)),
+    );
+    expect(summary).toMatchObject({
+      approvalCount: 1,
+      dismissInputCount: 1,
+      markSeenCount: 1,
+      settleCount: 1,
+      archiveCount: 3,
+      deleteCount: 3,
+      kindCounts: {
+        approval: 1,
+        input: 1,
+        request: 0,
+        failed: 1,
+        limited: 0,
+      },
     });
   });
 });

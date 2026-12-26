@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -126,6 +127,7 @@ func TestBotsRosterAndActivity(t *testing.T) {
 	}
 
 	// CreateBot + UpdateBot + DeleteBot + ResolveBotProjects CRUD
+	uiSurfaceSpec := json.RawMessage(`{"defaultView":"split","kind":"embedded_app","embeddedAppSlug":"social-publisher-studio","allowViewSwitch":true}`)
 	webBot, err := env.svc.CreateBot(ctx, domain.CreateBotInput{
 		ID:              "bot-web",
 		Name:            "WebBot",
@@ -135,9 +137,17 @@ func TestBotsRosterAndActivity(t *testing.T) {
 		DefaultModel:    "claude-sonnet-4-5",
 		PermissionMode:  "workspace_write",
 		ProjectScope:    &domain.BotProjectScope{Mode: "filter", Tags: []string{"web"}},
+		UISurface:       uiSurfaceSpec,
 	})
 	if err != nil || webBot.ID != "bot-web" {
 		t.Fatalf("CreateBot failed: %+v err=%v", webBot, err)
+	}
+	if string(webBot.UISurface) != string(uiSurfaceSpec) {
+		t.Fatalf("expected CreateBot to persist uiSurface, got %q", string(webBot.UISurface))
+	}
+	rosterCheck, err := env.svc.ListBotRoster(ctx)
+	if err != nil || len(rosterCheck) != 1 || string(rosterCheck[0].UISurface) != string(uiSurfaceSpec) {
+		t.Fatalf("expected ListBotRoster to return uiSurface, got %+v err=%v", rosterCheck, err)
 	}
 
 	initialIntro := "Cached intro before responsibility update"

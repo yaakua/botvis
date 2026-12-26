@@ -158,7 +158,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.text).toContain("[Role: Ops Bot]");
           expect(first.text).toContain("Coordinate deployments and verify CI.");
           expect(first.text).toContain("Never force push to main.");
-          expect(first.text).toContain("Prefer Canary rollouts before production.");
+          expect(first.text).toContain("Prefer Canary");
+          expect(first.text).not.toContain("Prefer Canary rollouts before production.");
           expect(first.text).toContain(`beta-api (${beta.id}`);
           expect(first.marker).toBeTruthy();
           expect(first.update).toBeUndefined();
@@ -177,7 +178,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(enrichments).toHaveLength(1);
           expect(enrichments[0]?.messageId).toBe("user-msg-1");
           expect(enrichments[0]?.botId).toBe(bot.id);
-          expect(enrichments[0]?.citations?.length).toBeGreaterThanOrEqual(2);
+          expect(enrichments[0]?.citations?.length).toBeGreaterThanOrEqual(1);
           expect(enrichments[0]?.projectHints?.map((h) => h.id)).toEqual([beta.id]);
           expect(enrichments[0]?.memoryProposalIds).toEqual([proposals[0]!.id]);
 
@@ -479,9 +480,9 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           ]);
           yield* resolveBotvisTurnContext(cp, ask("fact", "记住：部署使用蓝绿切换"));
           const plain = yield* resolveBotvisTurnContext(cp, ask("plain", "你好", next.id));
-          expect(plain.text).toContain("用中文写周报");
-          // Unmatched on-demand memory appears in the passive scope index (not Relevant memories).
+          // Both default-auto preference and fact stay summary-only in the passive scope index until matched.
           expect(plain.text).toContain("[Other memories in scope ·");
+          expect(plain.text).toContain("用中文写周报");
           expect(plain.text).not.toContain("[Relevant memories ·");
           const match = yield* resolveBotvisTurnContext(cp, {
             ...ask("query", "帮我发布版本", next.id),
@@ -489,7 +490,12 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           });
           expect(match.update).toContain("[Relevant memories ·");
           expect(match.update).toContain("蓝绿切换");
-          expect(match.update).not.toContain("用中文写周报");
+          const [relevantSection = "", otherSection = ""] = (match.update ?? "").split(
+            "[Other memories in scope ·",
+          );
+          expect(relevantSection).toContain("蓝绿切换");
+          expect(relevantSection).not.toContain("用中文写周报");
+          expect(otherSection).toContain("用中文写周报");
           const cleared = yield* resolveBotvisTurnContext(cp, {
             ...ask("clear", "你好", next.id),
             deliveredMarker: match.marker!,
@@ -498,8 +504,12 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(cleared.text).not.toContain("[Relevant memories ·");
           const citations = cp.store.inbox.listThreadTurnContexts(`botvis:conv:${next.id}`);
           expect(
-            citations.find((row) => row.messageId === "plain")?.citations?.map((c) => c.content),
-          ).toEqual(["用中文写周报"]);
+            citations.find((row) => row.messageId === "plain")?.citations?.map((c) => c.content) ??
+              [],
+          ).toEqual([]);
+          expect(
+            citations.find((row) => row.messageId === "query")?.citations?.map((c) => c.content),
+          ).toEqual(["部署使用蓝绿切换"]);
           yield* resolveBotvisTurnContext(
             cp,
             ask("proj", `记住：@${alpha.name} 通过 Windmill 生成地图`),
@@ -695,7 +705,8 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.text).toContain("botvis_propose_quick_commands");
           expect(first.text).toContain("botvis_save_memory");
           expect(first.text).toContain("botvis_forget_memory");
-          expect(first.text).toContain("Always run vp lint before finishing.");
+          expect(first.text).toContain("Run vp lint");
+          expect(first.text).not.toContain("Always run vp lint before finishing.");
           expect(first.text).toContain("Alpha uses Astro");
           expect(first.text).not.toContain("alpha-web is built with Astro and Vite.");
           expect(first.text).toContain(beta.name);

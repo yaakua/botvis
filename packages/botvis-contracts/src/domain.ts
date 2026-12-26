@@ -358,8 +358,9 @@ export interface BotStoreLocalizedCopy {
 }
 
 export interface BotStoreI18n {
-  readonly en: BotStoreLocalizedCopy;
-  readonly zh: BotStoreLocalizedCopy;
+  readonly en?: BotStoreLocalizedCopy | undefined;
+  readonly zh?: BotStoreLocalizedCopy | undefined;
+  readonly [locale: string]: BotStoreLocalizedCopy | undefined;
 }
 
 export interface BotTemplateCapabilityDetail {
@@ -386,7 +387,7 @@ export interface BotTemplate {
   category?: "general" | "engineering" | "ecommerce" | "media" | undefined;
   linkedCapabilities?: BotvisCapabilityCode[] | undefined;
   capabilityDetails?: BotTemplateCapabilityDetail[] | undefined;
-  availableLocales?: ReadonlyArray<"en" | "zh"> | undefined;
+  availableLocales?: ReadonlyArray<string> | undefined;
   searchKeywords?: string[] | undefined;
   demoVideo?: BotTemplateDemoVideo | undefined;
   clusterMembers?: BotTemplateClusterMember[] | undefined;
@@ -1282,10 +1283,8 @@ export function resolveMemoryRecallMode(memory: {
   readonly recallMode?: BotMemoryRecallMode | undefined;
 }): Exclude<BotMemoryRecallMode, "auto"> {
   if (memory.userLocked && memory.category === "constraint") return "always";
-  if (memory.recallMode === "on_demand" || memory.recallMode === "always") return memory.recallMode;
-  return memory.userLocked || memory.category === "constraint" || memory.category === "preference"
-    ? "always"
-    : "on_demand";
+  if (memory.recallMode === "always") return "always";
+  return "on_demand";
 }
 
 export type BotMemoryStatus = "active" | "superseded" | "forgotten";

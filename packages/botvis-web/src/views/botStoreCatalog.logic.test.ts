@@ -3,6 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   cloudListingToBotTemplate,
   extractCloudListingDetailMeta,
+  formatStoreLocalesLabel,
+  matchesStoreLocale,
+  normalizeStoreLocale,
   resolveStoreTemplateCategory,
 } from "./botStoreCatalog.logic.ts";
 
@@ -340,5 +343,40 @@ describe("botStoreCatalog.logic", () => {
     expect(meta?.exposedApis.map((a) => a.path)).toContain(
       "/api/extensions/botvis.core/apps/asset-board/mcp",
     );
+  });
+
+  it("filters single-language and multi-language apps against the active software locale", () => {
+    expect(normalizeStoreLocale("zh-CN")).toBe("zh");
+    expect(normalizeStoreLocale("en-US")).toBe("en");
+    expect(normalizeStoreLocale("pt_BR")).toBe("pt-BR");
+
+    const cnOnlyListing = makeCloudListing({
+      slug: "xhs-china-tool",
+      name: "小红书爆文助手",
+      description: "专为中国市场打造的小红书运营 AI 应用。",
+      manifest: {
+        schemaVersion: 2,
+        kind: "single",
+        supportedLocales: ["zh"],
+        bots: [{ logicalKey: "main", name: "小红书爆文助手", role: "运营专家" }],
+        i18n: {
+          zh: {
+            name: "小红书爆文助手",
+            description: "专为中国市场打造的小红书运营 AI 应用。",
+          },
+        },
+      },
+    });
+    const cnOnlyTpl = cloudListingToBotTemplate(cnOnlyListing, "en");
+    expect(cnOnlyTpl.availableLocales).toEqual(["zh"]);
+    expect(matchesStoreLocale(cnOnlyTpl.availableLocales, "zh")).toBe(true);
+    expect(matchesStoreLocale(cnOnlyTpl.availableLocales, "zh-CN")).toBe(true);
+    expect(matchesStoreLocale(cnOnlyTpl.availableLocales, "en")).toBe(false);
+    expect(formatStoreLocalesLabel(cnOnlyTpl.availableLocales, "zh")).toBe("仅中文");
+    expect(formatStoreLocalesLabel(cnOnlyTpl.availableLocales, "en")).toBe("Chinese Only");
+
+    expect(formatStoreLocalesLabel(["zh", "en"], "zh")).toBe("中 / 英");
+    expect(formatStoreLocalesLabel(["zh", "en"], "en")).toBe("EN / ZH");
+    expect(formatStoreLocalesLabel(["zh", "en", "ja"], "zh")).toBe("3 种语言");
   });
 });

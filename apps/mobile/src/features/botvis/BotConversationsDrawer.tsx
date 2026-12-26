@@ -332,7 +332,7 @@ function BotConversationsDrawerContent(
                   className="font-t3-bold text-foreground"
                   numberOfLines={1}
                 >
-                  {props.botName || t("Bot", "Bot")}
+                  {props.botName || t("AI App", "AI 应用")}
                 </Text>
                 {headerSubtitle.length > 0 ? (
                   <Text className="text-2xs text-foreground-muted" numberOfLines={1}>

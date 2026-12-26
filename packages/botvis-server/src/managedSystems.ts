@@ -60,6 +60,13 @@ export interface ManagedSystemServiceOptions {
   readonly onEvent?:
     | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
     | undefined;
+  readonly getDataHubEnv?:
+    | (() => {
+        readonly url: string;
+        readonly token: string;
+        readonly storageDir: string;
+      } | null)
+    | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 }
 
@@ -239,6 +246,13 @@ export class ManagedSystemService {
   private readonly onEvent?:
     | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
     | undefined;
+  private readonly getDataHubEnv?:
+    | (() => {
+        readonly url: string;
+        readonly token: string;
+        readonly storageDir: string;
+      } | null)
+    | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly reservedPorts = new Set<number>();
   private readonly restartAttempts = new Map<string, number[]>();
@@ -257,6 +271,7 @@ export class ManagedSystemService {
     this.serverPort = options.serverPort ?? Number(process.env.T3CODE_PORT || 3773);
     this.now = options.now ?? (() => new Date());
     this.onEvent = options.onEvent;
+    this.getDataHubEnv = options.getDataHubEnv;
     this.fetchImpl = options.fetchImpl ?? fetch;
 
     NodeFS.mkdirSync(this.appsBaseDir, { recursive: true });
@@ -662,6 +677,7 @@ export class ManagedSystemService {
     const dataDirPath = NodePath.join(existing.rootDir, ".data");
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
 
+    const dataHubEnv = this.getDataHubEnv?.() ?? null;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(port),
@@ -674,6 +690,15 @@ export class ManagedSystemService {
       BOTVIS_APP_ROOT_DIR: existing.rootDir,
       BOTVIS_APP_REPO_DIR: repoDir,
       BOTVIS_APP_DATA_DIR: dataDirPath,
+      BOTVIS_BOT_ID: existing.botId,
+      BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(dataHubEnv
+        ? {
+            BOTVIS_DATA_HUB_URL: dataHubEnv.url,
+            BOTVIS_DATA_HUB_TOKEN: dataHubEnv.token,
+            BOTVIS_DATA_HUB_STORAGE_DIR: dataHubEnv.storageDir,
+          }
+        : {}),
     };
 
     const simpleNodeMatch = /^node\s+([^\s"'|&;<>]+)$/.exec(existing.startCommand.trim());
@@ -682,6 +707,7 @@ export class ManagedSystemService {
           cwd: runtimeDir,
           env,
           detached: true,
+          windowsHide: true,
           stdio: ["ignore", outFd, errFd],
         })
       : NodeChildProcess.spawn(existing.startCommand, {
@@ -689,6 +715,7 @@ export class ManagedSystemService {
           env,
           shell: true,
           detached: true,
+          windowsHide: true,
           stdio: ["ignore", outFd, errFd],
         });
     const pid = child.pid ?? null;
@@ -1065,6 +1092,7 @@ export class ManagedSystemService {
     const dataDirPath = NodePath.join(row.rootDir, ".data");
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
 
+    const dataHubEnv = this.getDataHubEnv?.() ?? null;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(tempPort),
@@ -1077,6 +1105,15 @@ export class ManagedSystemService {
       BOTVIS_APP_ROOT_DIR: row.rootDir,
       BOTVIS_APP_REPO_DIR: resolveRepoDir(row.rootDir),
       BOTVIS_APP_DATA_DIR: dataDirPath,
+      BOTVIS_BOT_ID: row.botId,
+      BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(dataHubEnv
+        ? {
+            BOTVIS_DATA_HUB_URL: dataHubEnv.url,
+            BOTVIS_DATA_HUB_TOKEN: dataHubEnv.token,
+            BOTVIS_DATA_HUB_STORAGE_DIR: dataHubEnv.storageDir,
+          }
+        : {}),
     };
 
     let stderrTail = "";
@@ -1086,6 +1123,7 @@ export class ManagedSystemService {
           cwd: slotDir,
           env,
           detached: true,
+          windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         })
       : NodeChildProcess.spawn(row.startCommand, {
@@ -1093,6 +1131,7 @@ export class ManagedSystemService {
           env,
           shell: true,
           detached: true,
+          windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });
 
@@ -1365,6 +1404,7 @@ export class ManagedSystemService {
     const mcpAuth = this.ensureMcpToken(row.slug, row.botId);
     const dataDirPath = NodePath.join(row.rootDir, ".data");
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
+    const dataHubEnv = this.getDataHubEnv?.() ?? null;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(port),
@@ -1377,6 +1417,15 @@ export class ManagedSystemService {
       BOTVIS_APP_ROOT_DIR: row.rootDir,
       BOTVIS_APP_REPO_DIR: resolveRepoDir(row.rootDir),
       BOTVIS_APP_DATA_DIR: dataDirPath,
+      BOTVIS_BOT_ID: row.botId,
+      BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(dataHubEnv
+        ? {
+            BOTVIS_DATA_HUB_URL: dataHubEnv.url,
+            BOTVIS_DATA_HUB_TOKEN: dataHubEnv.token,
+            BOTVIS_DATA_HUB_STORAGE_DIR: dataHubEnv.storageDir,
+          }
+        : {}),
     };
     let child: NodeChildProcess.ChildProcess | null = null;
     try {
@@ -1386,6 +1435,7 @@ export class ManagedSystemService {
             cwd: releaseDir,
             env,
             detached: true,
+            windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
           })
         : NodeChildProcess.spawn(row.startCommand, {
@@ -1393,6 +1443,7 @@ export class ManagedSystemService {
             env,
             shell: true,
             detached: true,
+            windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
           });
       let stderrTail = "";

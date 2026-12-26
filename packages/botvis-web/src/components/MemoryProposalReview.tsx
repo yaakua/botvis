@@ -105,7 +105,7 @@ function ProposalCard({
   const source =
     proposal.sourceRef?.startsWith("conversation:") ||
     (proposal.sourceRef?.startsWith("turn:") && proposal.botId !== "global")
-      ? t("Bot conversation", "Bot 对话")
+      ? t("AI App conversation", "AI 应用对话")
       : proposal.sourceRef?.startsWith("turn:")
         ? t("Project chat", "项目对话")
         : null;
@@ -164,7 +164,7 @@ function ProposalCard({
         </Badge>
         <Badge size="sm" variant={isGlobal ? "success" : "outline"}>
           {isGlobal
-            ? t("Global Shared · All Bots", "全局共享 · 全部 Bot 可见")
+            ? t("Global Shared · All AI Apps", "全局共享 · 全部 AI 应用可见")
             : t(scope[0], scope[1])}
         </Badge>
         {project && <span className="font-medium">{project}</span>}

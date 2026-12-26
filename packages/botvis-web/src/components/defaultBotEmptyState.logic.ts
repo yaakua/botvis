@@ -96,8 +96,8 @@ export function buildDefaultBotGuidedEntries(
     id: "sign-in-platform",
     title: isZh ? "登录 Botvis 平台" : "Sign in to Botvis",
     description: isZh
-      ? "登录账号领取免费体验积分，免配环境直接使用 AI 模型、生图生视频与 Bot 商店"
-      : "Sign in to claim free starter credits and unlock built-in AI models, media tools, and Bot Store",
+      ? "登录账号领取免费体验积分，免配环境直接使用 AI 模型、生图生视频与 AI 应用商店"
+      : "Sign in to claim free starter credits and unlock built-in AI models, media tools, and AI Apps",
     badge: isZh ? "推荐" : "Recommended",
     highlight: true,
     action: { kind: "open-login" },

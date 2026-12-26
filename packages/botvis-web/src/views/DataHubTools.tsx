@@ -120,7 +120,7 @@ function Permissions({
           </Button>
         </>
       ) : (
-        t("Create a Bot to grant access.", "创建 Bot 后即可授权。")
+        t("Create an AI App to grant access.", "创建 AI 应用后即可授权。")
       )}
       {error && <p role="alert">{error}</p>}
       {data?.grants.map((g) => (
@@ -385,7 +385,7 @@ export function DataHubTools(props: Props) {
   const tools = [
     ["transfer", ArrowLeftRightIcon, t("Analyze & transfer", "统计与跨库")],
     ["files", ArrowUpDownIcon, t("Import / export", "导入导出")],
-    ["permissions", ShieldCheckIcon, t("Bot access", "Bot 授权")],
+    ["permissions", ShieldCheckIcon, t("AI App access", "AI 应用授权")],
     ["backup", DatabaseBackupIcon, t("Backups", "备份恢复")],
     ["history", HistoryIcon, t("History", "操作记录")],
   ] as const;

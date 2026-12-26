@@ -11,7 +11,7 @@ import {
   resolveProjectSessionTitlePresentation,
   type ProjectSessionCategory,
 } from "./projectSessions.logic";
-import type { Conversation } from "./types";
+import type { BotProfile, BotRosterItem, Conversation } from "./types";
 
 export interface BotConversationListItem {
   readonly conversation: Conversation;
@@ -218,4 +218,71 @@ export function resolveBotConversationPreview(
     return threadTitle;
   }
   return "";
+}
+
+/**
+ * Merges two conversation lists deduplicated by ID, letting `primary` win on matching IDs,
+ * and sorts the result newest-first by `updatedAt || createdAt`.
+ */
+export function mergeBotvisConversations(
+  primary: ReadonlyArray<Conversation>,
+  secondary: ReadonlyArray<Conversation>,
+): Conversation[] {
+  const byId = new Map<string, Conversation>();
+  for (const conv of secondary) {
+    byId.set(conv.id, conv);
+  }
+  for (const conv of primary) {
+    byId.set(conv.id, conv);
+  }
+  return [...byId.values()].sort((a, b) => {
+    const aMs = parseMs(a.updatedAt || a.createdAt);
+    const bMs = parseMs(b.updatedAt || b.createdAt);
+    if (aMs !== bMs) {
+      return bMs - aMs;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function toFallbackBotRosterItem(profile: BotProfile): BotRosterItem {
+  return {
+    ...profile,
+    unread: 0,
+    needsAction: 0,
+    approvals: 0,
+    running: 0,
+    waiting: 0,
+    lastRunStatus: null,
+  };
+}
+
+/**
+ * Resolves the owning Bot for a Bot thread without ever falling back to `bots[0]`.
+ * Prefers the matched conversation's `botId` in the live roster, then the authoritative
+ * server thread-context `bot`, returning `null` while unresolved.
+ */
+export function resolveActiveBotForThread(input: {
+  readonly isBotThread: boolean;
+  readonly bots: ReadonlyArray<BotRosterItem>;
+  readonly activeBotConversation: Pick<Conversation, "botId"> | null;
+  readonly contextBot?: BotProfile | null | undefined;
+}): BotRosterItem | null {
+  if (!input.isBotThread) {
+    return null;
+  }
+  const convBotId = input.activeBotConversation?.botId ?? null;
+  if (convBotId) {
+    const fromRoster = input.bots.find((item) => item.id === convBotId);
+    if (fromRoster) {
+      return fromRoster;
+    }
+  }
+  const contextBot = input.contextBot ?? null;
+  if (contextBot) {
+    return (
+      input.bots.find((item) => item.id === contextBot.id) ?? toFallbackBotRosterItem(contextBot)
+    );
+  }
+  return null;
 }

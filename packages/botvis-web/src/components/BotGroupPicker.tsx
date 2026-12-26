@@ -239,7 +239,7 @@ export function BotGroupPicker({
         <div
           className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto"
           role="group"
-          aria-label={t("Bot groups", "Bot 分组")}
+          aria-label={t("AI App groups", "AI 应用分组")}
         >
           <button
             type="button"

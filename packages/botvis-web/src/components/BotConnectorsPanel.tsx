@@ -262,7 +262,7 @@ export function BotConnectorsPanel({ bot, onBotConnectorsChanged }: BotConnector
     setOverrides(nextOverrides);
     void persistBotUpdate(
       { capabilityModelOverrides: nextOverrides },
-      t("Bot model override saved", "本 Bot 专属模型已保存"),
+      t("AI App model override saved", "当前 AI 应用专属模型已保存"),
     );
   };
 
@@ -321,7 +321,7 @@ export function BotConnectorsPanel({ bot, onBotConnectorsChanged }: BotConnector
     setAddSlotKey("");
     void persistBotUpdate(
       { enabledConnectorSlots: nextSlots, connectorBindings: nextBindings },
-      t("Connector added to this Bot", "已为当前 Bot 关联连接器"),
+      t("Connector added to this AI App", "已为当前 AI 应用关联连接器"),
     );
   };
 
@@ -477,7 +477,7 @@ export function BotConnectorsPanel({ bot, onBotConnectorsChanged }: BotConnector
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-muted-foreground">
-              {t("Linked Connectors & MCP Slots", "当前 Bot 关联的连接器")}
+              {t("Linked Connectors & MCP Slots", "当前 AI 应用关联的连接器")}
             </span>
             {probes.length > 0 ? (
               <span className="font-mono text-[10px] text-muted-foreground">
@@ -649,7 +649,10 @@ export function BotConnectorsPanel({ bot, onBotConnectorsChanged }: BotConnector
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-foreground">
                 <SlidersHorizontalIcon className="size-3 text-primary" />
                 <span>
-                  {t("Bot Capability Model Overrides", "本 Bot 专属模型（图片 / 语音 / 视频）")}
+                  {t(
+                    "AI App Capability Model Overrides",
+                    "当前 AI 应用专属模型（图片 / 语音 / 视频）",
+                  )}
                 </span>
               </div>
               {addableOverrideCaps.length > 0 ? (

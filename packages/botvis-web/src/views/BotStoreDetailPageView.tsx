@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -8,10 +8,12 @@ import {
   CheckCircle2Icon,
   ClockIcon,
   CpuIcon,
+  DatabaseIcon,
   DownloadIcon,
   ExternalLinkIcon,
   GlobeIcon,
   HistoryIcon,
+  LayoutGridIcon,
   LockIcon,
   PlayCircleIcon,
   PlugIcon,
@@ -20,7 +22,6 @@ import {
   ServerIcon,
   Settings2Icon,
   ShieldCheckIcon,
-  ShoppingBagIcon,
   TerminalIcon,
   WebhookIcon,
   WrenchIcon,
@@ -47,6 +48,7 @@ import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   cloudListingToBotTemplate,
   extractCloudListingDetailMeta,
+  formatStoreLocalesLabel,
 } from "./botStoreCatalog.logic.ts";
 import {
   type BotStoreDeployOptions,
@@ -134,6 +136,18 @@ function formatDuration(sec?: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function parseTimeLabelToSec(timeLabel?: string): number | null {
+  if (!timeLabel) return null;
+  const parts = timeLabel
+    .trim()
+    .split(":")
+    .map((part) => Number.parseInt(part, 10));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0]! * 60 + parts[1]!;
+  if (parts.length === 3) return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+  return null;
+}
+
 function formatIsoDateShort(iso?: string | null): string {
   if (!iso) return "-";
   const trimmed = iso.trim();
@@ -171,7 +185,24 @@ export function BotStoreDetailPageView({
 
   const [activeTab, setActiveTab] = useState<BotStoreDetailTabId>("overview");
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const demoVideoRef = useRef<HTMLVideoElement | null>(null);
   const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets external scroll container DOM to top on mount
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    let parent: HTMLElement | null = el.parentElement;
+    while (parent) {
+      if (parent.scrollTop > 0) {
+        parent.scrollTop = 0;
+      }
+      parent = parent.parentElement;
+    }
+    el.scrollIntoView({ block: "start" });
+  }, []);
   const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
   const [detailListing, setDetailListing] = useState<CloudBotStoreListing | null>(cloudListing);
   const [versions, setVersions] = useState<CloudBotStoreVersion[]>([]);
@@ -212,10 +243,7 @@ export function BotStoreDetailPageView({
   const isCluster = effectiveTemplate.kind === "cluster";
   const publisherType = resolveTemplatePublisherType(effectiveTemplate);
   const isStoreProtected = resolveTemplateProtectionMode(effectiveTemplate) === "store_protected";
-  const isBilingual = Boolean(
-    effectiveTemplate.availableLocales?.includes("en") &&
-    effectiveTemplate.availableLocales?.includes("zh"),
-  );
+  const localesLabel = formatStoreLocalesLabel(effectiveTemplate.availableLocales, installLocale);
   const chapters = effectiveTemplate.demoVideo?.chapters ?? [];
   const activeChapter = chapters[activeChapterIdx] ?? chapters[0] ?? null;
 
@@ -436,8 +464,13 @@ export function BotStoreDetailPageView({
     slotReadiness.totalCount,
     mergedCapabilityRows.length + connectorsCount,
   );
+  const dataModelCount = Math.max(
+    preflight?.manifest.dataModels?.length ?? 0,
+    detailMeta?.dataModels.length ?? 0,
+  );
   const systemsAndInterfacesCount =
     (detailMeta?.embeddedSystems.length ?? 0) +
+    dataModelCount +
     (detailMeta?.webhooks.length ?? 0) +
     (detailMeta?.exposedApis.length ?? 0);
   const automationAndAssetsCount =
@@ -461,11 +494,11 @@ export function BotStoreDetailPageView({
     readonly badgeTone?: "default" | "warning" | "success" | undefined;
     readonly alert?: boolean | undefined;
   }> = [
-    { id: "overview", en: "Overview & Demo", zh: "概览与演示" },
+    { id: "overview", en: "Overview & Preview", zh: "概览与预览" },
     {
       id: "capabilities",
-      en: "Capabilities & MCP",
-      zh: "能力与连接器 / MCP",
+      en: "Capabilities",
+      zh: "所需能力",
       count: slotReadiness.totalCount > 0 ? undefined : capabilitiesAndMcpCount,
       badgeText:
         slotReadiness.totalCount > 0
@@ -490,26 +523,26 @@ export function BotStoreDetailPageView({
     },
     {
       id: "systems",
-      en: "Systems, Webhooks & APIs",
-      zh: "自带系统 · Webhook · API",
+      en: "Workspace & Data",
+      zh: "内置工作台与表",
       count: systemsAndInterfacesCount,
     },
     {
       id: "automation",
-      en: "Schedules, Skills & Assets",
-      zh: "定时任务 · 技能 · 知识",
+      en: "Automation & Skills",
+      zh: "自动化与技能",
       count: automationAndAssetsCount,
     },
     {
       id: "security",
-      en: "Security, Perms & Deps",
-      zh: "安全权限与依赖",
+      en: "Privacy & Setup",
+      zh: "安全与环境",
       alert: hasSecurityAlert,
     },
     {
       id: "versions",
       en: "Version History",
-      zh: "版本更新记录",
+      zh: "版本历史",
       count: versions.length > 0 ? versions.length : 1,
     },
   ];
@@ -529,15 +562,16 @@ export function BotStoreDetailPageView({
 
   return (
     <div
+      ref={rootRef}
       data-bot-store-detail-page=""
       className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6"
     >
-      {/* Top Breadcrumb & Back Action Bar */}
+      {/* Top Breadcrumb & Secondary Tools Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 text-xs">
           <Button size="xs" variant="outline" data-bot-store-back-btn="" onClick={onBack}>
             <ArrowLeftIcon className="size-3.5" />
-            <span>{t("Back to Bot Store", "返回 Bot 商城")}</span>
+            <span>{t("Back to AI App Store", "返回 AI 应用商店")}</span>
           </Button>
           <span className="text-muted-foreground">/</span>
           <span className="font-mono text-muted-foreground">
@@ -553,68 +587,11 @@ export function BotStoreDetailPageView({
             onClick={() => void runDependencyCheck()}
           >
             <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
-            <span>{t("Re-check Environment", "重新检测环境")}</span>
+            <span>{t("Check Environment", "检测本机环境")}</span>
           </Button>
           <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
             <Settings2Icon className="size-3" />
             <span>{t("Connectors", "连接器设置")}</span>
-          </Button>
-          {singleInstalledBotId ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => {
-                onBack();
-                onOpenBot(singleInstalledBotId);
-              }}
-            >
-              <span>{t("Open Bot", "打开对话")}</span>
-            </Button>
-          ) : null}
-          {hasConnectorGaps && !connectorGapsAcknowledged ? (
-            <Button
-              size="xs"
-              variant="outline"
-              data-bot-store-review-gaps-btn=""
-              className="border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
-              onClick={() => setActiveTab("capabilities")}
-            >
-              <AlertTriangleIcon className="size-3" />
-              <span>
-                {t(
-                  `Confirm ${slotReadiness.gapCount} Connector Gap(s)`,
-                  `确认 ${slotReadiness.gapCount} 项连接器缺口后可安装`,
-                )}
-              </span>
-            </Button>
-          ) : null}
-          <Button
-            size="xs"
-            data-bot-store-confirm-install=""
-            disabled={installDisabled}
-            onClick={() =>
-              void onDeploy(template, {
-                ...dataApproval,
-                acceptPermissions: permissionsAccepted,
-                allowIncompatibleOs: Boolean(
-                  preflight && !preflight.osCompatible && allowIncompatibleOs,
-                ),
-                slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
-              })
-            }
-          >
-            <PlusIcon className="size-3.5" />
-            <span>
-              {installingId === template.id
-                ? t("Deploying...", "部署中...")
-                : hasConnectorGaps && connectorGapsAcknowledged
-                  ? t("Install with Gap Reminder", "知晓缺口并先安装")
-                  : isCluster
-                    ? t("Deploy Cluster", "一键部署集群")
-                    : singleInstalledBotId
-                      ? t("Create Copy", "再建一个")
-                      : t("Enable Now", "一键启用")}
-            </span>
           </Button>
         </div>
       </div>
@@ -622,36 +599,45 @@ export function BotStoreDetailPageView({
       {models?.length ? (
         <DataModelPicker key={JSON.stringify(models)} models={models} onChange={setDataApproval} />
       ) : null}
-      {/* Fixed Hero Summary Card */}
-      <section className="space-y-4 workspace-card p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-start gap-4">
+
+      {/* Apple App Store–Style Hero Card */}
+      <section className="space-y-5 workspace-card p-5 sm:p-6">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
+          {/* Large App Store Squircle Icon */}
+          <div className="shrink-0">
             {isCluster && clusterMembers.length > 0 ? (
-              <div className="flex shrink-0 -space-x-2 pt-0.5">
+              <div className="flex -space-x-2.5 pt-1">
                 {clusterMembers.slice(0, 3).map((member) => (
-                  <div key={member.templateId} className="rounded-xl ring-2 ring-card">
+                  <div key={member.templateId} className="rounded-2xl shadow-xs ring-2 ring-card">
                     <BotvisBotAvatar
                       avatar={member.avatar}
                       botId={member.templateId}
                       state="idle"
-                      size={44}
+                      size={52}
                       decorative
                     />
                   </div>
                 ))}
               </div>
             ) : (
-              <BotvisBotAvatar
-                avatar={effectiveTemplate.avatar}
-                botId={effectiveTemplate.id}
-                state="idle"
-                size={52}
-                decorative
-              />
+              <div className="overflow-hidden rounded-[20px] shadow-sm ring-1 ring-border/70">
+                <BotvisBotAvatar
+                  avatar={effectiveTemplate.avatar}
+                  botId={effectiveTemplate.id}
+                  state="idle"
+                  size={76}
+                  decorative
+                />
+              </div>
             )}
-            <div className="min-w-0 space-y-1.5">
+          </div>
+
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-semibold text-foreground sm:text-xl">{title}</h1>
+                <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+                  {title}
+                </h1>
                 <Badge
                   data-publisher-badge={publisherType}
                   variant={publisherType === "official" ? "default" : "info"}
@@ -664,30 +650,7 @@ export function BotStoreDetailPageView({
                 {isStoreProtected ? (
                   <Badge variant="warning" size="sm">
                     <LockIcon className="mr-1 size-3" />
-                    {t("Store Protected", "闭源受保护")}
-                  </Badge>
-                ) : null}
-                <Badge variant={isCluster ? "default" : "secondary"} size="sm">
-                  {isCluster ? (
-                    <BoxesIcon className="mr-1 size-3" />
-                  ) : (
-                    <ShoppingBagIcon className="mr-1 size-3" />
-                  )}
-                  {isCluster
-                    ? t(
-                        `${clusterMembers.length} Bots Cluster`,
-                        `多 Bot 集群 · ${clusterMembers.length} 个角色`,
-                      )
-                    : roleLabel}
-                </Badge>
-                {effectiveTemplate.version ? (
-                  <Badge variant="outline" size="sm">
-                    v{effectiveTemplate.version}
-                  </Badge>
-                ) : null}
-                {isBilingual ? (
-                  <Badge variant="outline" size="sm">
-                    EN / 中文
+                    {t("Protected", "闭源受保护")}
                   </Badge>
                 ) : null}
                 {installedCount > 0 ? (
@@ -695,39 +658,127 @@ export function BotStoreDetailPageView({
                     <CheckCircle2Icon className="mr-1 size-3" />
                     {isCluster
                       ? t(
-                          `${installedCount}/${clusterMembers.length} Enabled`,
-                          `已启用 ${installedCount}/${clusterMembers.length}`,
+                          `${installedCount}/${clusterMembers.length} Installed`,
+                          `已安装 ${installedCount}/${clusterMembers.length}`,
                         )
-                      : t("Enabled", "已启用")}
+                      : t("Installed", "已安装")}
                   </Badge>
                 ) : null}
               </div>
-              <p className="max-w-4xl text-xs leading-relaxed text-muted-foreground sm:text-sm">
+              <div className="text-sm font-medium text-muted-foreground">
+                {isCluster
+                  ? t(
+                      `Multi-Role AI App Suite · ${clusterMembers.length} Roles`,
+                      `多角色 AI 应用套件 · ${clusterMembers.length} 个协同角色`,
+                    )
+                  : roleLabel}
+              </div>
+              <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
                 {description}
               </p>
+            </div>
+
+            {/* App Store Primary Action Row (Iconic Pill GET / OPEN Button) */}
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {singleInstalledBotId ? (
+                <Button
+                  size="sm"
+                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
+                  onClick={() => {
+                    onBack();
+                    onOpenBot(singleInstalledBotId);
+                  }}
+                >
+                  <span>{t("Open App", "打开应用")}</span>
+                </Button>
+              ) : null}
+              {hasConnectorGaps && !connectorGapsAcknowledged ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-bot-store-review-gaps-btn=""
+                  className="h-9 rounded-full border-amber-500/45 bg-amber-500/10 px-4 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+                  onClick={() => setActiveTab("capabilities")}
+                >
+                  <AlertTriangleIcon className="size-3.5" />
+                  <span>
+                    {t(
+                      `Review ${slotReadiness.gapCount} Capability Gap(s)`,
+                      `先确认 ${slotReadiness.gapCount} 项能力缺口`,
+                    )}
+                  </span>
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant={singleInstalledBotId ? "outline" : "default"}
+                data-bot-store-confirm-install=""
+                className="h-9 rounded-full px-6 font-semibold shadow-xs"
+                disabled={installDisabled}
+                onClick={() =>
+                  void onDeploy(template, {
+                    ...dataApproval,
+                    acceptPermissions: permissionsAccepted,
+                    allowIncompatibleOs: Boolean(
+                      preflight && !preflight.osCompatible && allowIncompatibleOs,
+                    ),
+                    slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+                  })
+                }
+              >
+                <PlusIcon className="size-4" />
+                <span>
+                  {installingId === template.id
+                    ? t("Installing...", "获取中...")
+                    : hasConnectorGaps && connectorGapsAcknowledged
+                      ? t("Get Anyway", "知晓缺口并获取")
+                      : isCluster
+                        ? t("Get Suite", "获取套件")
+                        : singleInstalledBotId
+                          ? t("Install Copy", "再装一份")
+                          : t("Get", "获取")}
+                </span>
+              </Button>
+              <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
+                {effectiveTemplate.version ? (
+                  <Badge variant="outline" size="sm">
+                    v{effectiveTemplate.version}
+                  </Badge>
+                ) : null}
+                <Badge variant="outline" size="sm">
+                  <GlobeIcon className="mr-1 size-3" />
+                  {localesLabel}
+                </Badge>
+                <Badge variant="outline" size="sm">
+                  {t("100% Local Data", "数据 100% 本地")}
+                </Badge>
+              </div>
             </div>
           </div>
         </div>
 
-        {/* 4-Column Metadata Strip */}
-        <div data-bot-store-meta-strip="" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-border bg-background/70 p-3.5">
-            <div className="text-[11px] text-muted-foreground">
-              {t("Author & Installs", "作者与安装量")}
+        {/* Apple App Store–Style Horizontal Specs Strip */}
+        <div
+          data-bot-store-meta-strip=""
+          className="grid grid-cols-2 divide-y divide-border/60 rounded-2xl border border-border/70 bg-muted/20 sm:grid-cols-4 sm:divide-x sm:divide-y-0"
+        >
+          <div className="px-4 py-3 text-center">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              {t("Developer", "开发者与获取量")}
             </div>
             <div className="mt-1 truncate text-sm font-semibold text-foreground">
               {effectiveTemplate.authorName || "Botvis Official"}
             </div>
-            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
-              {effectiveTemplate.installCount ?? 0} {t("installs", "次安装")}
+            <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+              {effectiveTemplate.installCount ?? 0} {t("installs", "次获取")}
             </div>
           </div>
 
-          <div className="rounded-xl border border-border bg-background/70 p-3.5">
-            <div className="text-[11px] text-muted-foreground">
-              {t("OS Compatibility", "跨平台系统兼容")}
+          <div className="px-4 py-3 text-center">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              {t("Compatibility", "跨平台支持")}
             </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <div className="mt-1.5 flex flex-wrap justify-center gap-1">
               {(detailMeta?.os ?? preflight?.supportedOs ?? ["darwin", "win32", "linux"]).map(
                 (osCode) => (
                   <Badge key={osCode} variant="secondary" size="sm">
@@ -738,9 +789,9 @@ export function BotStoreDetailPageView({
             </div>
           </div>
 
-          <div className="rounded-xl border border-border bg-background/70 p-3.5">
-            <div className="text-[11px] text-muted-foreground">
-              {t("Recommended Model Tier", "建议模型档位")}
+          <div className="px-4 py-3 text-center">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              {t("Recommended Model", "推荐模型档位")}
             </div>
             <div className="mt-1 text-sm font-semibold text-foreground">
               {(() => {
@@ -752,25 +803,25 @@ export function BotStoreDetailPageView({
                 return t(meta.en, meta.zh);
               })()}
             </div>
-            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+            <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
               {detailMeta?.recommendedModelTier ?? preflight?.recommendedModelTier ?? "reasoning"}
             </div>
           </div>
 
-          <div className="rounded-xl border border-border bg-background/70 p-3.5">
-            <div className="text-[11px] text-muted-foreground">
-              {t("Security & Health", "安全审校与健康度")}
+          <div className="px-4 py-3 text-center">
+            <div className="text-[11px] font-medium text-muted-foreground">
+              {t("Safety & Health", "安全评级与健康度")}
             </div>
             <div className="mt-1 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
               {t(
-                `Risk: ${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
-                `风险级别：${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+                `Risk ${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
+                `风险 ${(detailMeta?.securityAudit.riskLevel ?? "low").toUpperCase()}`,
               )}
             </div>
-            <div className="mt-0.5 font-mono text-xs text-muted-foreground">
+            <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
               {detailMeta && detailMeta.telemetry.totalEvents > 0
                 ? `${Math.round(detailMeta.telemetry.successRate * 100)}% ${t("healthy", "成功率")} (${detailMeta.telemetry.totalEvents})`
-                : t("No failures reported", "暂无异常上报")}
+                : t("Verified Clean", "暂无异常上报")}
             </div>
           </div>
         </div>
@@ -865,7 +916,7 @@ export function BotStoreDetailPageView({
 
       {/* Fixed / Sticky Horizontal Tab Switcher */}
       <nav
-        aria-label={t("Bot Pack detail sections", "Bot 详情分页")}
+        aria-label={t("AI App detail sections", "AI 应用详情分页")}
         data-bot-store-detail-tabs=""
         className="sticky top-0 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-card/95 p-1.5 shadow-xs backdrop-blur-md"
       >
@@ -921,64 +972,10 @@ export function BotStoreDetailPageView({
         })}
       </nav>
 
-      {/* Tab 1: Overview & Demo */}
+      {/* Tab 1: Overview & Preview (App Store Hierarchy: Preview First -> What's Included -> Highlights) */}
       {activeTab === "overview" ? (
         <div className="space-y-5" data-detail-panel="overview">
-          {/* Overview, Protection Notice, Highlights & Starter Prompts */}
-          <section className="space-y-4 workspace-card p-5">
-            <div className="text-sm font-semibold text-foreground">
-              {t("Overview & Highlights", "模板说明与核心亮点")}
-            </div>
-            {isStoreProtected ? (
-              <div
-                data-store-protected-notice=""
-                className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
-              >
-                <LockIcon className="mt-0.5 size-4 shrink-0" />
-                <span>
-                  {t(
-                    "Closed-source protected Botvis Store package: encrypted locally via AES-256-GCM (non-exportable, source hidden). You can freely customize personal habits via Local Override Rules and the Memory layer.",
-                    "商城闭源受保护包：安装后核心蓝图在本机 AES-256-GCM 加密封存，不可导出或查看原版指令；完整开放「本地追加规则 (Local Override)」与「Memory 记忆层」供你按个人习惯微调。",
-                  )}
-                </span>
-              </div>
-            ) : null}
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {effectiveTemplate.overview ?? description}
-            </p>
-            {effectiveTemplate.highlights && effectiveTemplate.highlights.length > 0 ? (
-              <ul className="grid gap-2.5 sm:grid-cols-2">
-                {effectiveTemplate.highlights.map((item) => (
-                  <li
-                    key={item}
-                    className="flex items-start gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2.5 text-xs text-foreground/90"
-                  >
-                    <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {effectiveTemplate.starterPrompts && effectiveTemplate.starterPrompts.length > 0 ? (
-              <div className="space-y-2 pt-2">
-                <div className="text-xs font-medium text-muted-foreground">
-                  {t("Starter Prompts", "开箱对话示例")}
-                </div>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {effectiveTemplate.starterPrompts.map((sp) => (
-                    <div
-                      key={sp.prompt}
-                      className="rounded-lg border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs leading-relaxed text-foreground/90"
-                    >
-                      “{sp.prompt}”
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          {/* Demo Video & Walkthrough Table */}
+          {/* 1. Preview Video & Interactive Chapter Jump Gallery (Front & Center like App Store) */}
           {effectiveTemplate.demoVideo ? (
             <section data-bot-store-demo-video="" className="overflow-hidden workspace-card">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-5 py-3">
@@ -986,20 +983,19 @@ export function BotStoreDetailPageView({
                   <PlayCircleIcon className="size-4 text-primary" />
                   <span>
                     {effectiveTemplate.demoVideo.url
-                      ? t("Demo Video & Walkthrough Breakdown", "演示视频与流程明细表")
-                      : t("Preview & Walkthrough Breakdown", "效果预览与流程明细表")}
+                      ? t("App Preview & Chapter Walkthrough", "实机演示预览与章节导航")
+                      : t("App Preview", "应用效果预览")}
                   </span>
                 </div>
                 {effectiveTemplate.demoVideo.url ? (
-                  <span className="rounded bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
-                    {t("Duration", "总时长")} ·{" "}
+                  <span className="rounded-full bg-background px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
                     {formatDuration(effectiveTemplate.demoVideo.durationSec)}
                   </span>
                 ) : (
-                  <span className="rounded bg-background px-2 py-0.5 text-xs text-muted-foreground">
+                  <span className="rounded-full bg-background px-2.5 py-0.5 text-xs text-muted-foreground">
                     {effectiveTemplate.demoVideo.posterUrl
-                      ? t("No demo video · Cover preview", "暂无演示视频 · 封面/截图预览")
-                      : t("No demo video yet", "暂无演示视频")}
+                      ? t("Cover Preview", "封面预览")
+                      : t("Workflow Preview", "流程预览")}
                   </span>
                 )}
               </div>
@@ -1007,16 +1003,18 @@ export function BotStoreDetailPageView({
               <div className="space-y-4 p-5">
                 {effectiveTemplate.demoVideo.url ? (
                   <video
+                    ref={demoVideoRef}
                     controls
                     poster={effectiveTemplate.demoVideo.posterUrl ?? undefined}
                     src={effectiveTemplate.demoVideo.url}
-                    className="aspect-video w-full max-w-4xl rounded-xl border border-border bg-black object-cover"
+                    className="aspect-video w-full max-w-4xl rounded-xl border border-border bg-black object-cover shadow-xs"
                   />
-                ) : effectiveTemplate.demoVideo.posterUrl ? (
+                ) : effectiveTemplate.demoVideo.posterUrl && !posterFailed ? (
                   <div className="relative overflow-hidden rounded-xl border border-border bg-muted/20">
                     <img
                       src={effectiveTemplate.demoVideo.posterUrl}
                       alt={effectiveTemplate.demoVideo.title ?? title}
+                      onError={() => setPosterFailed(true)}
                       className="aspect-video w-full max-w-4xl object-cover"
                     />
                   </div>
@@ -1040,7 +1038,7 @@ export function BotStoreDetailPageView({
                         </Badge>
                       ) : (
                         <Badge variant="outline" size="sm">
-                          {t("No demo video yet", "暂无演示视频")}
+                          {t("Preview", "流程预览")}
                         </Badge>
                       )}
                     </div>
@@ -1061,74 +1059,263 @@ export function BotStoreDetailPageView({
                       <span className="font-mono tabular-nums">
                         {chapters.length > 0
                           ? `${activeChapterIdx + 1}/${chapters.length}`
-                          : t("No demo video yet", "暂无演示视频")}
+                          : t("Preview", "流程预览")}
                       </span>
                     </div>
                   </div>
                 )}
 
                 {chapters.length > 0 ? (
-                  <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
-                    <table
-                      data-bot-store-demo-table=""
-                      className="w-full border-collapse text-left text-xs"
-                    >
-                      <thead>
-                        <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
-                          <th className="px-4 py-2.5 whitespace-nowrap">{t("Time", "时间点")}</th>
-                          <th className="px-4 py-2.5 whitespace-nowrap">
-                            {t("Chapter", "演示流程节点")}
-                          </th>
-                          <th className="px-4 py-2.5">{t("Details", "演示内容说明")}</th>
-                          <th className="px-4 py-2.5 whitespace-nowrap">
-                            {t("Linked Capability", "关联能力")}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/60">
+                  <div className="space-y-3">
+                    {/* Quick Interactive Chapter Pills (click seeks video!) */}
+                    {effectiveTemplate.demoVideo.url ? (
+                      <div className="flex flex-wrap gap-1.5">
                         {chapters.map((chapter, idx) => {
-                          const capMeta = chapter.capability
-                            ? CAPABILITY_META[chapter.capability]
-                            : undefined;
                           const isSelected = idx === activeChapterIdx;
                           return (
-                            <tr
-                              key={`${chapter.timeLabel}-${chapter.title}`}
-                              onClick={() => setActiveChapterIdx(idx)}
-                              className={`cursor-pointer transition-colors ${
-                                isSelected ? "bg-primary/8" : "hover:bg-muted/35"
+                            <button
+                              key={`pill-${chapter.timeLabel}-${chapter.title}`}
+                              type="button"
+                              onClick={() => {
+                                setActiveChapterIdx(idx);
+                                const sec = parseTimeLabelToSec(chapter.timeLabel);
+                                if (sec !== null && demoVideoRef.current) {
+                                  demoVideoRef.current.currentTime = sec;
+                                  void demoVideoRef.current.play().catch(() => {});
+                                }
+                              }}
+                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+                                isSelected
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-background text-foreground hover:border-primary/50 hover:bg-accent"
                               }`}
                             >
-                              <td className="px-4 py-3 align-top font-mono text-xs text-primary tabular-nums whitespace-nowrap">
+                              <span className="font-mono text-[11px] opacity-85">
                                 {chapter.timeLabel}
-                              </td>
-                              <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
-                                {chapter.title}
-                              </td>
-                              <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
-                                {chapter.description || "-"}
-                              </td>
-                              <td className="px-4 py-3 align-top whitespace-nowrap">
-                                {chapter.capability ? (
-                                  <Badge variant="outline" size="sm">
-                                    {capMeta
-                                      ? `${t(capMeta.en, capMeta.zh)} (${chapter.capability})`
-                                      : chapter.capability}
-                                  </Badge>
-                                ) : (
-                                  <span className="text-muted-foreground">-</span>
-                                )}
-                              </td>
-                            </tr>
+                              </span>
+                              <span className="font-medium">{chapter.title}</span>
+                            </button>
                           );
                         })}
-                      </tbody>
-                    </table>
+                      </div>
+                    ) : null}
+
+                    <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
+                      <table
+                        data-bot-store-demo-table=""
+                        className="w-full border-collapse text-left text-xs"
+                      >
+                        <thead>
+                          <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
+                            <th className="px-4 py-2.5 whitespace-nowrap">{t("Time", "时间点")}</th>
+                            <th className="px-4 py-2.5 whitespace-nowrap">
+                              {t("Chapter", "演示节点")}
+                            </th>
+                            <th className="px-4 py-2.5">{t("Details", "说明")}</th>
+                            <th className="px-4 py-2.5 whitespace-nowrap">
+                              {t("Capability", "关联能力")}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/60">
+                          {chapters.map((chapter, idx) => {
+                            const capMeta = chapter.capability
+                              ? CAPABILITY_META[chapter.capability]
+                              : undefined;
+                            const isSelected = idx === activeChapterIdx;
+                            return (
+                              <tr
+                                key={`${chapter.timeLabel}-${chapter.title}`}
+                                onClick={() => {
+                                  setActiveChapterIdx(idx);
+                                  const sec = parseTimeLabelToSec(chapter.timeLabel);
+                                  if (sec !== null && demoVideoRef.current) {
+                                    demoVideoRef.current.currentTime = sec;
+                                    void demoVideoRef.current.play().catch(() => {});
+                                  }
+                                }}
+                                className={`cursor-pointer transition-colors ${
+                                  isSelected ? "bg-primary/8" : "hover:bg-muted/35"
+                                }`}
+                              >
+                                <td className="px-4 py-3 align-top font-mono text-xs text-primary tabular-nums whitespace-nowrap">
+                                  {chapter.timeLabel}
+                                </td>
+                                <td className="px-4 py-3 align-top font-medium text-foreground whitespace-nowrap">
+                                  {chapter.title}
+                                </td>
+                                <td className="px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
+                                  {chapter.description || "-"}
+                                </td>
+                                <td className="px-4 py-3 align-top whitespace-nowrap">
+                                  {chapter.capability ? (
+                                    <Badge variant="outline" size="sm">
+                                      {capMeta
+                                        ? `${t(capMeta.en, capMeta.zh)} (${chapter.capability})`
+                                        : chapter.capability}
+                                    </Badge>
+                                  ) : (
+                                    <span className="text-muted-foreground">-</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 ) : null}
               </div>
             </section>
           ) : null}
+
+          {/* 2. App Store "What's Included Out of the Box" 4-Tile Strip */}
+          <section className="space-y-3 workspace-card p-5">
+            <div className="text-sm font-semibold text-foreground">
+              {t("Included Out of the Box", "安装即自带能力")}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <button
+                type="button"
+                onClick={() => setActiveTab("systems")}
+                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-background/70 p-3.5 text-left transition-colors hover:border-primary/45"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <LayoutGridIcon className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground">
+                    {t("Built-in Workspace", "专属交互工作台")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {(detailMeta?.embeddedSystems.length ?? 0) > 0
+                      ? t(
+                          `${detailMeta!.embeddedSystems.length} embedded UI app(s)`,
+                          `${detailMeta!.embeddedSystems.length} 个内置可视化子系统`,
+                        )
+                      : t("AI Chat Workspace", "AI 专属对话工作台")}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("systems")}
+                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-background/70 p-3.5 text-left transition-colors hover:border-primary/45"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400">
+                  <DatabaseIcon className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground">
+                    {t("Local Data Hub", "本地数据中心")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {dataModelCount > 0
+                      ? t(
+                          `${dataModelCount} auto-created table(s)`,
+                          `自动建 ${dataModelCount} 张业务数据表`,
+                        )
+                      : t("Local asset & memory storage", "本机资产与记忆存储")}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("automation")}
+                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-background/70 p-3.5 text-left transition-colors hover:border-primary/45"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
+                  <ClockIcon className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground">
+                    {t("Automation & Skills", "定时任务与技能")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {t(
+                      `${detailMeta?.schedules.length ?? 0} schedule(s) · ${detailMeta?.skills.length ?? 0} skill(s)`,
+                      `${detailMeta?.schedules.length ?? 0} 条定时 · ${detailMeta?.skills.length ?? 0} 项内置技能`,
+                    )}
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("security")}
+                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-background/70 p-3.5 text-left transition-colors hover:border-primary/45"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                  <ShieldCheckIcon className="size-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-foreground">
+                    {t("Privacy & Control", "隐私与权限保护")}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {t("Local execution · Approval guard", "本机运行 · 关键操作需确认")}
+                  </div>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* 3. App Description, Highlights & Quick-Start Prompts */}
+          <section className="space-y-4 workspace-card p-5">
+            <div className="text-sm font-semibold text-foreground">
+              {t("About This AI App", "应用介绍与核心亮点")}
+            </div>
+            {isStoreProtected ? (
+              <div
+                data-store-protected-notice=""
+                className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+              >
+                <LockIcon className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  {t(
+                    "Protected AI App: core blueprint is encrypted locally via AES-256-GCM (non-exportable). You can freely personalize habits via Local Override Rules and Memory.",
+                    "受保护正版 AI 应用：安装后核心蓝图在本机 AES-256-GCM 加密保护；完整开放「本地追加规则」与「记忆层」供你按个人习惯微调。",
+                  )}
+                </span>
+              </div>
+            ) : null}
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {effectiveTemplate.overview ?? description}
+            </p>
+            {effectiveTemplate.highlights && effectiveTemplate.highlights.length > 0 ? (
+              <ul className="grid gap-2.5 sm:grid-cols-2">
+                {effectiveTemplate.highlights.map((item) => (
+                  <li
+                    key={item}
+                    className="flex items-start gap-2 rounded-xl border border-border/70 bg-background/60 px-3.5 py-2.5 text-xs text-foreground/90"
+                  >
+                    <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-success" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {effectiveTemplate.starterPrompts && effectiveTemplate.starterPrompts.length > 0 ? (
+              <div className="space-y-2 pt-2">
+                <div className="text-xs font-medium text-muted-foreground">
+                  {t("Try Asking After Install", "安装后可以直接这样说")}
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {effectiveTemplate.starterPrompts.map((sp) => (
+                    <div
+                      key={sp.prompt}
+                      className="rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs leading-relaxed text-foreground/90"
+                    >
+                      “{sp.prompt}”
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </section>
 
           {/* Bot Architecture & Cluster Topology */}
           {isCluster && clusterMembers.length > 0 ? (
@@ -1203,7 +1390,7 @@ export function BotStoreDetailPageView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                   <BoxesIcon className="size-4 text-primary" />
-                  <span>{t("Bot Agent Architecture", "Bot 成员与运行结构")}</span>
+                  <span>{t("AI App Architecture", "AI 应用成员与运行结构")}</span>
                 </div>
                 <span className="font-mono text-xs text-muted-foreground">
                   {detailMeta.topologyMode} · {detailMeta.members.length} {t("Bot(s)", "名成员")}
@@ -1639,12 +1826,46 @@ export function BotStoreDetailPageView({
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
                 {t(
-                  "This Bot Pack does not bundle any standalone local daemon system or database schema.",
-                  "该 Bot 包为纯智能体包，不附带独立本地后台服务或独立业务数据库 Schema。",
+                  "This AI App does not bundle any standalone local daemon workspace.",
+                  "该 AI 应用不附带独立本地后台子系统。",
                 )}
               </div>
             )}
           </section>
+
+          {/* Built-in Local Data Hub Tables */}
+          {detailMeta && detailMeta.dataModels.length > 0 ? (
+            <section data-bot-store-data-models="" className="space-y-4 workspace-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <DatabaseIcon className="size-4 text-primary" />
+                  <span>{t("Built-in Local Data Hub Tables", "内置本地数据中心业务表")}</span>
+                  <Badge variant="secondary" size="sm">
+                    {detailMeta.dataModels.length}
+                  </Badge>
+                </div>
+                <Badge variant="success" size="sm">
+                  {t("Auto-created locally on install", "安装时自动在本机建表")}
+                </Badge>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {detailMeta.dataModels.map((dm) => (
+                  <div
+                    key={dm.name}
+                    className="rounded-xl border border-border/80 bg-background/60 p-3.5 text-xs"
+                  >
+                    <div className="font-semibold text-foreground">{dm.displayName}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-primary">{dm.name}</div>
+                    {dm.description ? (
+                      <p className="mt-1.5 leading-relaxed text-muted-foreground">
+                        {dm.description}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {/* Incoming Webhooks */}
           <section data-bot-store-webhooks="" className="space-y-4 workspace-card p-5">
@@ -1832,7 +2053,7 @@ export function BotStoreDetailPageView({
               </div>
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
-                {t("No bundled scheduled tasks in this pack.", "该 Bot 包未包含定时任务模板。")}
+                {t("No bundled scheduled tasks in this app.", "该 AI 应用未包含定时任务模板。")}
               </div>
             )}
           </section>
@@ -1882,7 +2103,7 @@ export function BotStoreDetailPageView({
               </div>
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
-                {t("No bundled skill files in this pack.", "该 Bot 包未包含内置技能文件。")}
+                {t("No bundled skill files in this app.", "该 AI 应用未包含内置技能文件。")}
               </div>
             )}
           </section>

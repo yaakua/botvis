@@ -267,7 +267,7 @@ export function BotEditorForm({
     event.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t("Bot name is required.", "请填写 Bot 名称。"));
+      setError(t("AI App name is required.", "请填写 AI 应用名称。"));
       return;
     }
 
@@ -338,7 +338,7 @@ export function BotEditorForm({
         onClose?.();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to save Bot", "保存 Bot 失败"));
+      setError(err instanceof Error ? err.message : t("Failed to save AI App", "保存 AI 应用失败"));
     } finally {
       setSubmitting(false);
     }
@@ -356,7 +356,9 @@ export function BotEditorForm({
       onDeleted?.(bot.id);
       onClose?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to delete Bot", "删除 Bot 失败"));
+      setError(
+        err instanceof Error ? err.message : t("Failed to delete AI App", "删除 AI 应用失败"),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -598,7 +600,7 @@ export function BotEditorForm({
         }
       >
         <label className="min-w-0 space-y-1.5 text-[13px]">
-          <span className="font-medium text-foreground">{t("Bot Name", "Bot 名称")}</span>
+          <span className="font-medium text-foreground">{t("AI App Name", "AI 应用名称")}</span>
           <Input
             size="sm"
             required
@@ -633,7 +635,10 @@ export function BotEditorForm({
           rows={2}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder={t("Short summary of what this Bot handles", "简要说明该 Bot 负责的工作方向")}
+          placeholder={t(
+            "Short summary of what this AI App handles",
+            "简要说明该 AI 应用负责的工作方向",
+          )}
         />
       </label>
 
@@ -1122,7 +1127,7 @@ export function BotEditorForm({
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="font-medium text-foreground">
-                {t("Share Project Memory Across Bots", "跨 Bot 共享项目记忆")}
+                {t("Share Project Memory Across AI Apps", "跨 AI 应用共享项目记忆")}
               </div>
               <div className="text-[11px] text-muted-foreground">
                 {t(
@@ -1175,7 +1180,7 @@ export function BotEditorForm({
         {bot ? (
           isDefaultBot ? (
             <span className="text-xs text-muted-foreground">
-              {t("Default global Bot cannot be deleted.", "默认全局 Bot 不可删除。")}
+              {t("Default global AI App cannot be deleted.", "默认全局 AI 应用不可删除。")}
             </span>
           ) : confirmDelete ? (
             <div className="flex items-center gap-1.5">
@@ -1206,7 +1211,7 @@ export function BotEditorForm({
               onClick={() => setConfirmDelete(true)}
             >
               <Trash2Icon className="size-3.5" />
-              {t("Delete Bot", "删除 Bot")}
+              {t("Delete AI App", "删除 AI 应用")}
             </Button>
           )
         ) : null}
@@ -1223,7 +1228,7 @@ export function BotEditorForm({
             ? t("Saving...", "保存中...")
             : bot
               ? t("Save Changes", "保存修改")
-              : t("Create Bot", "创建 Bot")}
+              : t("Create AI App", "创建 AI 应用")}
         </Button>
       </div>
     </div>
@@ -1280,7 +1285,7 @@ function BotQuickCreateForm({
     event.preventDefault();
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError(t("Bot name is required.", "请给你的 Bot 起个名字。"));
+      setError(t("AI App name is required.", "请给你的 AI 应用起个名字。"));
       return;
     }
 
@@ -1313,7 +1318,9 @@ function BotQuickCreateForm({
       onSaved(saved);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to create Bot", "创建 Bot 失败"));
+      setError(
+        err instanceof Error ? err.message : t("Failed to create AI App", "创建 AI 应用失败"),
+      );
     } finally {
       setSubmitting(false);
     }
@@ -1416,8 +1423,8 @@ function BotQuickCreateForm({
               setName(e.target.value);
               if (error) setError(null);
             }}
-            placeholder={t("Give your Bot a name", "给你的 Bot 起个名字")}
-            aria-label={t("Bot Name", "Bot 名称")}
+            placeholder={t("Give your AI App a name", "给你的 AI 应用起个名字")}
+            aria-label={t("AI App Name", "AI 应用名称")}
             data-testid="botvis-quick-create-name"
           />
         </div>
@@ -1569,7 +1576,7 @@ export function BotEditorDialog(props: BotEditorDialogProps) {
           <DialogTitle>
             {props.bot
               ? t(`Edit ${props.bot.name}`, `编辑 ${props.bot.name}`)
-              : t("Create New Bot", "创建新 Bot")}
+              : t("Create New AI App", "新建 AI 应用")}
           </DialogTitle>
           {!isQuickCreate ? (
             <DialogDescription>

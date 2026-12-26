@@ -94,7 +94,9 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
     let data: ResultEnvelope["data"];
     let failed = false;
     for (const block of value) {
-      const text = Predicate.isObject(block) ? block.text : undefined;
+      const text = Predicate.isObject(block)
+        ? (block.text ?? (Predicate.isObject(block.content) ? block.content.text : undefined))
+        : undefined;
       const result = readResult(
         Predicate.isObject(text) ? (text.text ?? text) : text,
         budget,

@@ -1194,7 +1194,7 @@ export function BotvisTasksSidebarSection() {
                 }
               />
               <TooltipPopup side="bottom">
-                {t("Search schedules, Bots, errors...", "搜索定时任务、Bot、错误信息...")}
+                {t("Search schedules, AI Apps, errors...", "搜索定时任务、AI 应用、错误信息...")}
               </TooltipPopup>
             </Tooltip>
 
@@ -1508,7 +1508,7 @@ export function BotvisTasksSidebarSection() {
                     />
                   )}
                   <span className="truncate">
-                    {activeBotFilter ? activeBotFilter.name : t("All Bots", "全部 Bot")}
+                    {activeBotFilter ? activeBotFilter.name : t("All AI Apps", "全部 AI 应用")}
                   </span>
                   <ChevronDownIcon
                     aria-hidden="true"
@@ -1522,7 +1522,7 @@ export function BotvisTasksSidebarSection() {
                 >
                   <MenuItem onClick={() => setBotIdFilter(null)}>
                     <span className="flex w-full items-center justify-between gap-2">
-                      <span className="truncate">{t("All Bots", "全部 Bot")}</span>
+                      <span className="truncate">{t("All AI Apps", "全部 AI 应用")}</span>
                       {botIdFilter === null ? (
                         <CheckIcon className="size-3 shrink-0 text-foreground" />
                       ) : null}

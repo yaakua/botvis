@@ -213,7 +213,6 @@ import {
   filterSidebarThreadsBySettledEnvironment,
   describeWorkspaceWaiting,
   SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT,
-  SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
   partitionSidebarProjectFolders,
   partitionSidebarProjectThreads,
   resolveSidebarListVisibility,
@@ -297,6 +296,7 @@ import {
   DEFAULT_SIDEBAR_THREAD_FILTER_MODE,
   DEFAULT_SIDEBAR_THREAD_LIST_MODE,
   DEFAULT_SIDEBAR_THREAD_SORT_MODE,
+  classifySidebarThreadFilterState,
   filterSidebarThreads,
   sortSidebarProjectFolders,
   sortSidebarProjectThreads,
@@ -709,14 +709,29 @@ function useSidebarThreads(input: {
             !isActiveStatusFilter &&
             !resolveProjectExpanded(projectExpandedById, sidebarFolderExpansionKeys(folder.group));
           const allThreadsExpanded = expandedProjectThreadKeys.has(folder.group.projectKey);
-          const partitionedThreads = collapsed
+          const isPriorityThread = (thread: (typeof sortedThreads)[number]) => {
+            const key = threadShellKey(thread);
+            const classified = classifySidebarThreadFilterState(
+              thread,
+              localLastVisitedAtById[key],
+            );
+            return classified.isRunning || classified.needsAttention;
+          };
+          const collapsedPartition = collapsed
             ? null
             : partitionSidebarProjectThreads({
                 threads: sortedThreads,
-                showAll: allThreadsExpanded || isActiveStatusFilter,
+                showAll: false,
                 routeThreadKey: routeRowThreadKey,
                 selectedThreadKeys,
+                alwaysVisible: isPriorityThread,
               });
+          const partitionedThreads =
+            collapsed || collapsedPartition === null
+              ? null
+              : allThreadsExpanded || isActiveStatusFilter
+                ? { visibleThreads: sortedThreads, hiddenCount: 0 }
+                : collapsedPartition;
           return {
             group: folder.group,
             collapsed,
@@ -732,7 +747,7 @@ function useSidebarThreads(input: {
               !collapsed &&
               !isActiveStatusFilter &&
               allThreadsExpanded &&
-              sortedThreads.length > SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
+              (collapsedPartition?.hiddenCount ?? 0) > 0,
           };
         });
   const partitionedProjectFolders =

@@ -263,6 +263,7 @@ import {
   type ThreadContentPresentation,
 } from "./threadContentPresentation";
 import { ThreadFeedLoadingState, useThreadFeedLoadingVisible } from "./ThreadFeedLoadingState";
+import { shouldAutoLoadEarlierHistory } from "@t3tools/client-runtime/state/threads";
 import { type ThreadWorkGroupScrollPosition } from "./thread-feed-scroll-position";
 import {
   collapsedWorkLogHeight,
@@ -284,7 +285,11 @@ import {
 } from "./pending-thread-feed";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
-import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import {
+  htmlRenderFrameHeight,
+  splitHtmlRenderMarkdown,
+  type HtmlRenderMarkdownSegment,
+} from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
@@ -368,6 +373,9 @@ function isFreshTimestamp(input: string): boolean {
 
 export interface ThreadFeedHistoryControls {
   readonly hasMoreHistory: boolean;
+  readonly historyCursor?: string | null;
+  readonly canAutoLoad?: boolean;
+  readonly hasConversationAnchor?: boolean;
   readonly loading: boolean;
   readonly error: string | null;
   readonly onLoadEarlier: () => void;
@@ -1443,6 +1451,19 @@ function ArtifactTemplateCard(props: {
   );
 }
 
+interface AssistantMarkdownHtmlRenderContext {
+  readonly threadId: ThreadId;
+  readonly frameWidth: number;
+  readonly iconColor: ColorValue;
+}
+
+type AssistantMarkdownSegment =
+  | Extract<
+      ReturnType<typeof splitCodexArtifactTemplateMarkdown>[number],
+      { readonly kind: "artifact-template" }
+    >
+  | HtmlRenderMarkdownSegment;
+
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
@@ -1453,6 +1474,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly reply?: MarkdownLinkReply | undefined;
   readonly onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   readonly renderImage: MarkdownImageRenderer;
+  readonly htmlRenderContext?: AssistantMarkdownHtmlRenderContext | undefined;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
 }) {
   const gt = useGT();
@@ -1491,6 +1513,8 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
     <>
       <AssistantMarkdownBlocks
         markdown={liveMarkdown}
+        environmentId={props.environmentId}
+        htmlRenderContext={props.htmlRenderContext}
         onCiteText={
           props.onCiteAssistantText && props.citationSource
             ? (text, path) => {
@@ -1555,6 +1579,8 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
 // Folds split first, so an artifact card inside a fold stays inside it.
 function AssistantMarkdownBlocks(props: {
   readonly markdown: string;
+  readonly environmentId: EnvironmentId;
+  readonly htmlRenderContext?: AssistantMarkdownHtmlRenderContext | undefined;
   readonly citationPath?: string;
   readonly onCiteText?: (text: string, path: string) => void;
   /** The reply's reference definitions, passed down by the enclosing fold. */
@@ -1571,11 +1597,27 @@ function AssistantMarkdownBlocks(props: {
     const blocks = splitMarkdownDetails(props.markdown, m).map((block) =>
       block.kind === "details"
         ? block
-        : { ...block, segments: splitCodexArtifactTemplateMarkdown(block.markdown) },
+        : {
+            ...block,
+            segments: splitCodexArtifactTemplateMarkdown(
+              block.markdown,
+            ).flatMap<AssistantMarkdownSegment>((segment) =>
+              segment.kind === "artifact-template"
+                ? [segment]
+                : splitHtmlRenderMarkdown(segment.markdown).map((sub) => ({
+                    ...sub,
+                    sourceOffset: segment.sourceOffset + sub.sourceOffset,
+                  })),
+            ),
+          },
     );
     const [first] = blocks;
     // A reply rendered as one document resolves its own references; skip the extra parse.
-    const whole = blocks.length === 1 && first?.kind === "markdown" && first.segments.length === 1;
+    const whole =
+      blocks.length === 1 &&
+      first?.kind === "markdown" &&
+      first.segments.length === 1 &&
+      first.segments[0]?.kind === "markdown";
     return {
       blocks,
       definitions: props.definitions ?? (whole ? [] : markdownReferenceDefinitions(props.markdown)),
@@ -1607,6 +1649,20 @@ function AssistantMarkdownBlocks(props: {
             template={segment.template}
             onUse={props.onUseArtifactTemplate}
           />
+        );
+      }
+      if (segment.kind === "html-render") {
+        if (!props.htmlRenderContext) return null;
+        return (
+          <View key={`html-render:${offset}`} className="my-2">
+            <ThreadHtmlRender
+              environmentId={props.environmentId}
+              threadId={props.htmlRenderContext.threadId}
+              render={segment.render}
+              frameWidth={props.htmlRenderContext.frameWidth}
+              iconColor={props.htmlRenderContext.iconColor}
+            />
+          </View>
         );
       }
       if (segment.markdown.trim().length === 0) return null;
@@ -2263,6 +2319,11 @@ function renderFeedEntry(
             linkHandlers={props.markdownLinkHandlers}
             onUseArtifactTemplate={props.onUseArtifactTemplate}
             renderImage={props.renderMarkdownImage}
+            htmlRenderContext={{
+              threadId: props.threadId,
+              frameWidth: props.markdownContentWidth,
+              iconColor: iconSubtleColor,
+            }}
             skills={props.skills}
           />
         </MarkdownImageAvailableWidthContext>
@@ -2828,6 +2889,11 @@ function renderFeedEntry(
               reply={message.projectedItem}
               onUseArtifactTemplate={props.onUseArtifactTemplate}
               renderImage={props.renderMarkdownImage}
+              htmlRenderContext={{
+                threadId: props.threadId,
+                frameWidth: props.markdownContentWidth,
+                iconColor: iconSubtleColor,
+              }}
               skills={props.skills}
             />
           </MarkdownImageAvailableWidthContext>
@@ -3192,6 +3258,23 @@ type DisclosureLayout = {
 const DISCLOSURE_DETAIL_DELAY_MS = 135;
 const DISCLOSURE_DETAIL_FADE_MS = 70;
 const unsubscribeNothing = () => {};
+
+function feedContentSpan(state: ReturnType<LegendListRef["getState"]>): number | null {
+  const last = state.data.length - 1;
+  if (last < 0) return 0;
+  const firstPos = state.positionAtIndex(0);
+  const lastPos = state.positionAtIndex(last);
+  const lastSize = state.sizeAtIndex(last);
+  if (
+    firstPos === undefined ||
+    lastPos === undefined ||
+    lastSize === undefined ||
+    lastPos + lastSize <= firstPos
+  ) {
+    return null;
+  }
+  return lastPos + lastSize - firstPos;
+}
 
 function feedContentEnd(state: ReturnType<LegendListRef["getState"]>): number | undefined {
   const last = state.data.length - 1;
@@ -3998,6 +4081,18 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // user leaving the end; only a scroll away stops end following.
     onIsAtEndChange?.(settling || state.isAtEnd || state.isFollowingEnd);
   };
+  const [measuredItemsHeight, setMeasuredItemsHeight] = useState<{
+    readonly threadKey: string;
+    readonly height: number | null;
+  }>({ threadKey: "", height: null });
+  const autoBackfillRef = useRef<{
+    threadKey: string;
+    count: number;
+    lastCursor: string | null;
+  }>({ threadKey: "", count: 0, lastCursor: null });
+  const triggerAutoLoadEarlier = useEffectEvent(() => {
+    props.historyControls?.onLoadEarlier();
+  });
   const handleMetricsChange = () => reportMetrics(loadedListKey === feedThreadKey);
   const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     reportHeaderMaterialVisibility(
@@ -4005,22 +4100,102 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     );
     handleMetricsChange();
   };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state to report it to the parent
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the list's end state and item height to report metrics and detect underfilled viewports
   useLayoutEffect(() => {
     const state = listRef.current?.getState();
     if (!state) return;
+    const recordItemsHeight = (totalSize?: number) => {
+      const next =
+        typeof totalSize === "number" && Number.isFinite(totalSize) && totalSize > 0
+          ? totalSize
+          : feedContentSpan(state);
+      if (next === null) return;
+      setMeasuredItemsHeight((current) =>
+        current.threadKey === feedThreadKey && current.height === next
+          ? current
+          : { threadKey: feedThreadKey, height: next },
+      );
+    };
     handleMetricsChange();
+    recordItemsHeight();
     const stops = [
       state.listen("isAtEnd", handleMetricsChange),
       state.listen("isFollowingEnd", handleMetricsChange),
-      state.listen("totalSize", handleMetricsChange),
+      state.listen("totalSize", (size) => {
+        handleMetricsChange();
+        recordItemsHeight(size);
+      }),
       state.listen("footerSize", handleMetricsChange),
       state.listen("headerSize", handleMetricsChange),
     ];
     return () => {
       for (const stop of stops) stop();
     };
-  }, [listRef, handleMetricsChange]);
+  }, [listRef, handleMetricsChange, feedThreadKey]);
+  const historyHasMore = props.historyControls?.hasMoreHistory ?? false;
+  const historyCursor = props.historyControls?.historyCursor ?? null;
+  const historyCanAutoLoad = props.historyControls?.canAutoLoad === true;
+  const historyHasConversationAnchor = props.historyControls?.hasConversationAnchor !== false;
+  const historyLoading = props.historyControls?.loading ?? false;
+  const historyError = props.historyControls?.error ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- automatically backfills earlier history when entering a thread mid-turn or with an underfilled viewport
+  useEffect(() => {
+    if (autoBackfillRef.current.threadKey !== feedThreadKey) {
+      autoBackfillRef.current = { threadKey: feedThreadKey, count: 0, lastCursor: null };
+    }
+    if (!historyHasMore) return;
+    const cursorKey = historyCursor ?? "__initial__";
+    if (autoBackfillRef.current.lastCursor === cursorKey) return;
+    const visibleViewportHeight =
+      viewportHeight > 0
+        ? Math.max(0, viewportHeight - topContentInset - bottomContentInset)
+        : null;
+    const contentHeight =
+      loadedListKey === feedThreadKey &&
+      !settling &&
+      measuredItemsHeight.threadKey === feedThreadKey &&
+      measuredItemsHeight.height !== null &&
+      measuredItemsHeight.height > 0
+        ? measuredItemsHeight.height
+        : null;
+    if (
+      !shouldAutoLoadEarlierHistory({
+        hasMoreHistory: historyHasMore,
+        loading: historyLoading,
+        error: historyError,
+        canLoad: historyCanAutoLoad,
+        suppressed: Boolean(props.jumpToMessageId),
+        autoLoadCount: autoBackfillRef.current.count,
+        hasConversationAnchor: historyHasConversationAnchor,
+        contentHeight,
+        viewportHeight: visibleViewportHeight,
+      })
+    ) {
+      return;
+    }
+    autoBackfillRef.current = {
+      threadKey: feedThreadKey,
+      count: autoBackfillRef.current.count + 1,
+      lastCursor: cursorKey,
+    };
+    triggerAutoLoadEarlier();
+  }, [
+    bottomContentInset,
+    feedThreadKey,
+    historyCanAutoLoad,
+    historyCursor,
+    historyError,
+    historyHasConversationAnchor,
+    historyHasMore,
+    historyLoading,
+    loadedListKey,
+    measuredItemsHeight.height,
+    measuredItemsHeight.threadKey,
+    props.jumpToMessageId,
+    settling,
+    topContentInset,
+    viewportHeight,
+  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the landing fallback timer when the feed unmounts
   useEffect(
     () => () => {

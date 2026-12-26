@@ -32,6 +32,7 @@ import {
   getCachedPendingUpdateManifest,
   getInstalledBotPack,
   installBotPack,
+  installEmbeddedSystemsForPack,
   listInstalledBotPacks,
   planBotPackUninstall,
   planBotPackUpdate,
@@ -1090,6 +1091,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       slotBindings: body.slotBindings,
       dataBindings: body.dataBindings,
       acceptedDataModels: body.acceptedDataModels,
+      autoBindDataModels:
+        body.autoBindDataModels ??
+        (source === "cloud" && !body.dataBindings && !body.acceptedDataModels),
       locale: body.locale,
       protectionMode:
         body.protectionMode ??
@@ -1098,6 +1102,13 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       publisherType: body.publisherType ?? cloudListing?.publisherType,
       licenseType: body.licenseType ?? cloudListing?.licenseType,
     });
+    const installedSystems = await installEmbeddedSystemsForPack(
+      ctx.cp,
+      manifest,
+      result.pack.memberMap,
+      result.primaryBotId,
+    );
+    const refreshedBots = result.bots.map((b) => ctx.cp.store.getBot(b.id) ?? b);
     if (cloudListing) {
       ctx.cp.gateway.recordInstalledCloudStoreLink({
         botId: result.primaryBotId,
@@ -1109,7 +1120,8 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     return jsonResponse(
       {
         ...result,
-        bots: result.bots.map((b) => sanitizeBotForClient(ctx.cp, b)),
+        installedSystems,
+        bots: refreshedBots.map((b) => sanitizeBotForClient(ctx.cp, b)),
       },
       201,
     );

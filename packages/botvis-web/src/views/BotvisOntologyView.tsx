@@ -748,7 +748,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge size="sm" variant={entry.scope === "global" ? "success" : "info"}>
               {entry.scope === "global"
-                ? t("Global Shared · All Bots", "全局共享 · 全部 Bot 可见")
+                ? t("Global Shared · All AI Apps", "全局共享 · 全部 AI 应用可见")
                 : entry.scope === "project"
                   ? t("Project Shared · Cross-Bot", "项目共享 · 跨 Bot")
                   : entry.scope}

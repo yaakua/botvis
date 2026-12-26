@@ -4,6 +4,7 @@ import {
   DEFAULT_BOT_PACK_GUARDRAILS,
   sanitizeBotCapabilityModelOverrides,
   type BotPackCapabilitySlotSpec,
+  type BotPackCloudEmbeddedSystemSpec,
   type BotPackFileBundle,
   type BotPackManifestV2,
   type BotPackMemberSpec,
@@ -14,9 +15,11 @@ import {
   type BotPackSanitizePreviewResult,
   type BotPackSecretRequirement,
   type BotProfile,
+  type DataModel,
 } from "@botvis/contracts";
 import type { BotvisControlPlane } from "./runtime.ts";
 import { assertBotsExportable } from "./botPackProtection.ts";
+import { packSingleSystemForCloudStore } from "./botvisOsPackEngine.ts";
 import { buildMcpConnectorsInventory, inferSlotExpectedDomain } from "./mcpConnectors.ts";
 
 function slugify(raw: string): string {
@@ -587,6 +590,7 @@ export function buildSanitizedBotPack(
       toolWhitelist: bot.toolWhitelist ?? [],
       suggestedTags: (bot.tags ?? []).filter((tag) => !tag.startsWith("host-thread:")),
       permissionMode: "approval_required",
+      ...(bot.uiSurface ? { uiSurface: bot.uiSurface } : {}),
       guardrails: {
         maxTurnsPerRun:
           bot.guardrails?.maxTurnsPerRun ?? DEFAULT_BOT_PACK_GUARDRAILS.maxTurnsPerRun,
@@ -620,8 +624,64 @@ export function buildSanitizedBotPack(
         }))
       : undefined;
 
+  const embeddedSystems: BotPackCloudEmbeddedSystemSpec[] = [];
+  if (input.includeManagedSystems !== false) {
+    for (const bot of bots) {
+      const ownerLogicalKey = logicalKeyByBotId.get(bot.id)!;
+      const owned = cp.managedSystems.listSystems({ botId: bot.id });
+      for (const sys of owned) {
+        embeddedSystems.push(
+          packSingleSystemForCloudStore(sys, {
+            ownerLogicalKey,
+            version: input.version?.trim() || "1.0.0",
+          }),
+        );
+      }
+    }
+  }
+
+  let dataModels: DataModel[] | undefined =
+    input.dataModels && input.dataModels.length > 0 ? [...input.dataModels] : undefined;
+  if (!dataModels) {
+    try {
+      const primaryBotId = primary.id;
+      const catalog = cp.assetHub.executeData("list_spaces", {}, primaryBotId) as {
+        spaces?: Array<{
+          id: string;
+          tables?: Array<{
+            id: string;
+            name: string;
+            system?: boolean;
+            fields?: DataModel["fields"];
+          }>;
+        }>;
+      };
+      const collected: DataModel[] = [];
+      for (const space of catalog.spaces ?? []) {
+        for (const table of space.tables ?? []) {
+          if (table.system || !table.fields?.length) continue;
+          if (collected.some((m) => m.id === table.id)) continue;
+          collected.push({
+            id: table.id,
+            name: table.name,
+            access: "write",
+            version: 1,
+            fields: table.fields,
+          });
+        }
+      }
+      if (collected.length > 0) {
+        dataModels = collected;
+      }
+    } catch {
+      // Ignore Data Hub discovery errors for bots without custom tables.
+    }
+  }
+
   const manifest: BotPackManifestV2 = {
     schemaVersion: 2,
+    ...(dataModels ? { dataModels } : {}),
+    ...(embeddedSystems.length > 0 ? { embeddedSystems } : {}),
     slug,
     name: packName,
     version: input.version?.trim() || "1.0.0",
@@ -643,6 +703,9 @@ export function buildSanitizedBotPack(
       : {}),
     ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
     ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
+    ...(input.supportedLocales && input.supportedLocales.length > 0
+      ? { supportedLocales: [...input.supportedLocales] }
+      : {}),
     ...(input.i18n ? { i18n: input.i18n } : {}),
     os,
     recommendedModelTier: highestTier,

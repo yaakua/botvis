@@ -73,8 +73,8 @@ export function MemoryRecallField({
             )
           : value === "auto"
             ? t(
-                "Locked entries, preferences and constraints stay in context. Other memories load on demand.",
-                "锁定的记忆、偏好和约束常驻，其他记忆按需加载。",
+                "Summary stays in the progressive index and full content loads on demand. Only locked constraints inline automatically.",
+                "默认仅将摘要放入记忆索引，正文按需加载；仅锁定的约束会自动常驻。",
               )
             : value === "always"
               ? t(

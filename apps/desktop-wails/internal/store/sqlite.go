@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS bots (
   permission_mode TEXT,
   trigger_statuses TEXT NOT NULL DEFAULT '[]',
   fallback_bot_id TEXT,
+  ui_surface_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -1009,6 +1010,7 @@ func migrateV1ToV2(ctx context.Context, db *sql.DB) error {
 		{"bots", "default_provider", "ALTER TABLE bots ADD COLUMN default_provider TEXT"},
 		{"bots", "default_model", "ALTER TABLE bots ADD COLUMN default_model TEXT"},
 		{"bots", "default_model_options_json", `ALTER TABLE bots ADD COLUMN default_model_options_json TEXT NOT NULL DEFAULT '[]'`},
+		{"bots", "ui_surface_json", "ALTER TABLE bots ADD COLUMN ui_surface_json TEXT"},
 		{"schedules", "project_scope_mode", `ALTER TABLE schedules ADD COLUMN project_scope_mode TEXT NOT NULL DEFAULT 'inherit_bot'`},
 		{"schedules", "filter_tags", `ALTER TABLE schedules ADD COLUMN filter_tags TEXT NOT NULL DEFAULT '[]'`},
 		{"schedules", "inherit_bot_memory", "ALTER TABLE schedules ADD COLUMN inherit_bot_memory INTEGER NOT NULL DEFAULT 1"},

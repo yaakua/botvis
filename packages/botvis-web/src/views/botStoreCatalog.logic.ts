@@ -129,15 +129,72 @@ function mergeDemoVideos(
   };
 }
 
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/u;
+
+export function normalizeStoreLocale(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase().replace(/_/gu, "-");
+  if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (lower === "pt-br") return "pt-BR";
+  return lower.split("-")[0] ?? lower;
+}
+
+export function matchesStoreLocale(
+  availableLocales: ReadonlyArray<string> | undefined,
+  activeLocale: string,
+): boolean {
+  if (!availableLocales || availableLocales.length === 0) return true;
+  const target = normalizeStoreLocale(activeLocale);
+  if (!target) return true;
+  return availableLocales.some((loc) => normalizeStoreLocale(loc) === target);
+}
+
+const LOCALE_NAME_MAP: Readonly<Record<string, { readonly en: string; readonly zh: string }>> = {
+  zh: { en: "Chinese", zh: "中文" },
+  en: { en: "English", zh: "英文" },
+  ja: { en: "Japanese", zh: "日文" },
+  ko: { en: "Korean", zh: "韩文" },
+  es: { en: "Spanish", zh: "西班牙语" },
+  fr: { en: "French", zh: "法语" },
+  de: { en: "German", zh: "德语" },
+  ru: { en: "Russian", zh: "俄语" },
+  "pt-BR": { en: "Portuguese", zh: "葡萄牙语" },
+  sv: { en: "Swedish", zh: "瑞典语" },
+};
+
+export function formatStoreLocalesLabel(
+  availableLocales: ReadonlyArray<string> | undefined,
+  uiLocale: "en" | "zh",
+): string {
+  const normalized = uniqueStrings((availableLocales ?? []).map(normalizeStoreLocale));
+  if (normalized.length === 0) {
+    return uiLocale === "zh" ? "多语言" : "Multilingual";
+  }
+  if (normalized.length === 1) {
+    const code = normalized[0]!;
+    const meta = LOCALE_NAME_MAP[code];
+    if (uiLocale === "zh") {
+      return meta ? `仅${meta.zh}` : `仅 ${code.toUpperCase()}`;
+    }
+    return meta ? `${meta.en} Only` : `${code.toUpperCase()} Only`;
+  }
+  if (normalized.length === 2 && normalized.includes("zh") && normalized.includes("en")) {
+    return uiLocale === "zh" ? "中 / 英" : "EN / ZH";
+  }
+  return uiLocale === "zh" ? `${normalized.length} 种语言` : `${normalized.length} Languages`;
+}
+
 /**
  * Converts a CloudBotStoreListing into a UI-ready BotTemplate, reading both
  * top-level `listing.manifest` (used by redacted public catalog endpoints)
- * and `listing.templatePayload`, and localizing display copy (`en` / `zh`)
- * according to the active app locale.
+ * and `listing.templatePayload`, and localizing display copy according to
+ * the active app locale.
  */
 export function cloudListingToBotTemplate(
   listing: CloudBotStoreListing,
-  locale: "en" | "zh" = "zh",
+  locale: string = "zh",
 ): BotTemplate {
   const payload = asRecord(listing.templatePayload);
   const manifest = asRecord(
@@ -145,15 +202,44 @@ export function cloudListingToBotTemplate(
   );
 
   const rawI18n = asRecord(manifest.i18n ?? payload.i18n);
-  const locEn = asRecord(rawI18n.en);
-  const locZh = asRecord(rawI18n.zh);
-  const hasEn = typeof locEn.name === "string" && Boolean(locEn.name.trim());
-  const hasZh = typeof locZh.name === "string" && Boolean(locZh.name.trim());
-  const availableLocales: Array<"en" | "zh"> = [];
-  if (hasEn) availableLocales.push("en");
-  if (hasZh) availableLocales.push("zh");
+  const localizedByCode = new Map<string, Record<string, unknown>>();
+  for (const [key, val] of Object.entries(rawI18n)) {
+    const rec = asRecord(val);
+    if (
+      (typeof rec.name === "string" && rec.name.trim()) ||
+      (typeof rec.description === "string" && rec.description.trim())
+    ) {
+      const code = normalizeStoreLocale(key);
+      if (code && !localizedByCode.has(code)) {
+        localizedByCode.set(code, rec);
+      }
+    }
+  }
 
-  const activeLoc = locale === "zh" ? (hasZh ? locZh : locEn) : hasEn ? locEn : locZh;
+  const explicitLocales = Array.isArray(manifest.supportedLocales)
+    ? manifest.supportedLocales
+    : Array.isArray(payload.supportedLocales)
+      ? payload.supportedLocales
+      : [];
+  const availableLocales = uniqueStrings([
+    ...explicitLocales
+      .filter((item): item is string => typeof item === "string")
+      .map(normalizeStoreLocale),
+    ...localizedByCode.keys(),
+  ]);
+  if (availableLocales.length === 0) {
+    availableLocales.push(CJK_CHAR_RE.test(`${listing.name} ${listing.description}`) ? "zh" : "en");
+  }
+
+  const normalizedActiveLocale = normalizeStoreLocale(locale) || "zh";
+  const locEn = localizedByCode.get("en") ?? asRecord(rawI18n.en);
+  const locZh = localizedByCode.get("zh") ?? asRecord(rawI18n.zh);
+  const firstLocalized = localizedByCode.values().next().value ?? {};
+  const activeLoc =
+    localizedByCode.get(normalizedActiveLocale) ??
+    (normalizedActiveLocale === "zh"
+      ? (localizedByCode.get("en") ?? firstLocalized)
+      : (localizedByCode.get("zh") ?? firstLocalized));
   const activeCapLabels = asRecord(activeLoc.capabilityLabels);
 
   const rawCapabilitySlots = Array.isArray(manifest.capabilitySlots)
@@ -544,6 +630,12 @@ export interface CloudListingTelemetrySummary {
   readonly successRate: number;
 }
 
+export interface CloudListingDataModelSummary {
+  readonly name: string;
+  readonly displayName: string;
+  readonly description: string;
+}
+
 export interface CloudListingDetailMeta {
   readonly os: string[];
   readonly recommendedModelTier: string;
@@ -558,6 +650,7 @@ export interface CloudListingDetailMeta {
   readonly knowledgeSeeds: CloudListingKnowledgeSeedSummary[];
   readonly connectors: CloudListingConnectorSummary[];
   readonly embeddedSystems: CloudListingEmbeddedSystemSummary[];
+  readonly dataModels: CloudListingDataModelSummary[];
   readonly webhooks: CloudListingWebhookSummary[];
   readonly exposedApis: CloudListingExposedApiSummary[];
 }
@@ -969,6 +1062,24 @@ export function extractCloudListingDetailMeta(
     );
   }
 
+  const rawDataModels = Array.isArray(manifest.dataModels)
+    ? manifest.dataModels
+    : Array.isArray(payload.dataModels)
+      ? payload.dataModels
+      : [];
+  const dataModels: CloudListingDataModelSummary[] = rawDataModels
+    .map((entry) => {
+      const m = asRecord(entry);
+      const name = typeof m.name === "string" ? m.name.trim() : "";
+      if (!name) return null;
+      return {
+        name,
+        displayName: (typeof m.displayName === "string" && m.displayName.trim()) || name,
+        description: typeof m.description === "string" ? m.description.trim() : "",
+      };
+    })
+    .filter((x): x is CloudListingDataModelSummary => x !== null);
+
   return {
     os: os.length > 0 ? os : ["darwin", "win32", "linux"],
     recommendedModelTier,
@@ -983,6 +1094,7 @@ export function extractCloudListingDetailMeta(
     knowledgeSeeds,
     connectors,
     embeddedSystems,
+    dataModels,
     webhooks,
     exposedApis,
   };

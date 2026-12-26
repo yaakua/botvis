@@ -17,9 +17,13 @@ import {
   resolveProviderInstanceDisplayName,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
+import {
+  detectRelayProvider,
+  isCustomEndpointUrl,
+} from "@t3tools/client-runtime/model-picker-relay";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
-export { normalizeProviderAccentColor, shouldShowInstanceBadge };
+export { detectRelayProvider, normalizeProviderAccentColor, shouldShowInstanceBadge };
 
 /** Placeholder for untargetable drafts. Never persist or dispatch it; disable send until replaced. */
 export const NO_PROVIDER_MODEL_SELECTION: ModelSelection = {
@@ -44,87 +48,6 @@ export interface ProviderInstanceEntry {
   readonly isAvailable: boolean;
   readonly snapshot: ServerProvider;
   readonly models: ReadonlyArray<ServerProviderModel>;
-}
-
-const KNOWN_BOTVIS_INSTANCE_IDS = new Set<string>([
-  "codex_botvis",
-  "codex_botvis_official",
-  "claudeAgent_botvis",
-  "claudeAgent_botvis_official",
-]);
-
-const KNOWN_GETTOKEN_INSTANCE_IDS = new Set<string>(["codex_gettoken", "claudeAgent_gettoken"]);
-
-function normalizeRelayProvider(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim().toLowerCase();
-  if (trimmed === "botvis" || trimmed === "gettoken") return trimmed;
-  return undefined;
-}
-
-function parseEndpointHostname(rawUrl: unknown): string | null {
-  if (typeof rawUrl !== "string") return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-export function detectRelayProvider(input: {
-  readonly instanceId: string;
-  readonly configRelayProvider?: unknown;
-  readonly endpointUrl?: unknown;
-}): string | undefined {
-  const explicit = normalizeRelayProvider(input.configRelayProvider);
-  if (explicit) return explicit;
-
-  const host = parseEndpointHostname(input.endpointUrl);
-  if (host) {
-    if (
-      host === "tokenapi.youidian.com" ||
-      host === "gateway.botvis.dev" ||
-      host === "api.botvis.dev"
-    ) {
-      return "botvis";
-    }
-    if (
-      host === "api.clawto.link" ||
-      host === "api2.clawto.link" ||
-      host === "api.gettoken.dev" ||
-      host === "gettoken.dev" ||
-      host.endsWith(".gettoken.dev")
-    ) {
-      return "gettoken";
-    }
-  }
-
-  if (KNOWN_BOTVIS_INSTANCE_IDS.has(input.instanceId)) return "botvis";
-  if (KNOWN_GETTOKEN_INSTANCE_IDS.has(input.instanceId)) return "gettoken";
-  return undefined;
-}
-
-function isCustomEndpointUrl(driverKind: ProviderDriverKind, endpointUrl: unknown): boolean {
-  if (driverKind === "openaiCompatible") return true;
-  const host = parseEndpointHostname(endpointUrl);
-  if (!host) return false;
-  if (
-    driverKind === "codex" &&
-    (host === "api.openai.com" || host === "chatgpt.com" || host.endsWith(".openai.com"))
-  ) {
-    return false;
-  }
-  if (
-    driverKind === "claudeAgent" &&
-    (host === "api.anthropic.com" || host.endsWith(".anthropic.com"))
-  ) {
-    return false;
-  }
-  return driverKind === "codex" || driverKind === "claudeAgent";
 }
 
 /** Status dots share one corner per user, so a badge on one row can't move only that row's dot. */

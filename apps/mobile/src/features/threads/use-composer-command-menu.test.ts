@@ -88,7 +88,7 @@ describe("mobile slash commands", () => {
     ).toEqual({ text: "/plan ", cursor: 6 });
   });
 
-  it("offers T3's /clear in place of the provider's, only at the message start", () => {
+  it("offers T3's /clear in place of the provider's, including when triggered mid-message", () => {
     const claude = {
       driver: ProviderDriverKind.make("claudeAgent"),
       slashCommands: [{ name: "clear", description: "Clear conversation history" }],
@@ -103,7 +103,42 @@ describe("mobile slash commands", () => {
       }).map((item) => item.id);
     expect(build(true)).toEqual(["cmd:clear"]);
     expect(build(false)).toEqual(["pcmd:clear"]);
-    expect(build(true, false)).toEqual([]);
+    expect(build(true, false)).toEqual(["cmd:clear"]);
+  });
+
+  it("includes Botvis built-in /fleet, /publish-bot, and /update-bot and hoists mid-message slash selections to message start", () => {
+    const items = buildComposerSlashCommandItems({
+      query: "",
+      atMessageStart: false,
+      hasThread: true,
+      selectedProviderStatus: {
+        driver: ProviderDriverKind.make("antigravity"),
+        slashCommands: [
+          { name: "goal", description: "Run overnight goal" },
+          { name: "fleet", description: "Duplicate provider fleet" },
+        ],
+      },
+    });
+    expect(items.map((item) => item.id)).toEqual([
+      "cmd:model",
+      "cmd:fleet",
+      "cmd:publish-bot",
+      "cmd:update-bot",
+      "pcmd:goal",
+    ]);
+
+    const goal = items.find((item) => item.id === "pcmd:goal");
+    if (!goal) throw new Error("Expected /goal");
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "帮我走完整个流程 /g",
+        trigger: { rangeStart: 9, rangeEnd: 11 },
+        item: goal,
+      }),
+    ).toEqual({
+      text: "/goal 帮我走完整个流程",
+      cursor: 14,
+    });
   });
 });
 

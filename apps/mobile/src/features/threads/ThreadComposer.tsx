@@ -109,10 +109,11 @@ import {
   type ComposerSendPresentation,
 } from "./composerSendPresentation";
 import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
-import { ComposerCommandPopover } from "./ComposerCommandPopover";
-import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
+import { ComposerCommandSheet, type ComposerCommandItem } from "./ComposerCommandSheet";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
+import { detectNewlyTypedComposerTrigger } from "./composerSlashCommandSearch";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+import type { ComposerTrigger, ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import { botvisMobileApi } from "../botvis/api";
 import { parseMobileRecipientRerouteMessage } from "../botvis/composerRecipients.logic";
 import { useBotvisMobileText } from "../botvis/i18n";
@@ -167,6 +168,7 @@ export interface ThreadComposerProps {
   readonly redirectsApproval: boolean;
   readonly canStopThread: boolean;
   readonly environmentId: EnvironmentId;
+  readonly botId?: string | null | undefined;
   readonly projectCwd: string | null;
   readonly sendBlockedReason?: string | null;
   readonly interactionLocked?: boolean;
@@ -297,10 +299,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const disposeSettingsSheetPresentation = useEffectEvent(settingsSheetPresentation.dispose);
   const wasExpandedBeforePreviewRef = useRef(false);
+  const wasFocusedBeforeCommandSheetRef = useRef(false);
   const inFlightThreadIdsRef = useRef(new Set<string>());
 
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const [previewVideo, setPreviewVideo] = useState<VideoPreviewSource | null>(null);
+  const [commandSheetState, setCommandSheetState] = useState<{
+    readonly mode: "slash" | ComposerTriggerKind;
+    readonly searchQuery: string;
+    readonly triggerSnapshot: ComposerTrigger | null;
+  } | null>(null);
   const composerOwnerKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
   const composerDraftKey = props.draftKey ?? composerOwnerKey;
   const readResetGeneration = useComposerDraftResetGeneration(composerDraftKey);
@@ -437,6 +445,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const botvisComposerRecipients = useMobileBotvisComposerRecipients({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
+    currentBotId: props.botId ?? null,
     currentProjectId: project?.id ?? null,
     currentProjectWorkspaceRoot: props.projectCwd,
     includeRecipients: hasAtMentionInDraft,
@@ -452,6 +461,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     undefined,
     props.selectedThread.projectId,
   );
+  const activeCommandTriggerOverride: ComposerTrigger | null = commandSheetState?.triggerSnapshot
+    ? {
+        ...commandSheetState.triggerSnapshot,
+        query: commandSheetState.searchQuery,
+      }
+    : null;
   const composerMenu = useComposerCommandMenu({
     draftMessage: draftMessage,
     ownerKey: composerDraftKey,
@@ -476,6 +491,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     modelProviders: props.serverConfig?.providers,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     offersSideChat: props.offersSideChat === true,
+    isBotMode: botvisComposerRecipients.isBotMode,
+    activeTriggerOverride: activeCommandTriggerOverride,
     recipients: botvisComposerRecipients.recipients,
     disableWorkspacePathSearch: botvisComposerRecipients.isBotMode,
   });
@@ -601,8 +618,66 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         ? "text-amber-500"
         : "text-foreground-muted"
     : "text-foreground-muted";
+  const showSlashCommandTriggerPill = !isSubmissionLocked && composerMenu.allSlashItems.length > 0;
   const showsFooterMeta =
-    footerProjectTitle !== null || footerAccountLabel !== null || footerQuota !== null;
+    footerProjectTitle !== null ||
+    footerAccountLabel !== null ||
+    footerQuota !== null ||
+    showSlashCommandTriggerPill;
+  const selectedProviderDisplayLabel = selectedProviderStatus
+    ? (resolveProviderInstanceDisplayName(selectedProviderStatus) ?? null)
+    : null;
+  const openCommandSheetForTrigger = (trigger: ComposerTrigger) => {
+    wasFocusedBeforeCommandSheetRef.current = isFocused;
+    Keyboard.dismiss();
+    setCommandSheetState({
+      mode: trigger.kind,
+      searchQuery: trigger.query,
+      triggerSnapshot: trigger,
+    });
+  };
+  const openStandaloneSlashSheet = () => {
+    if (isSubmissionLocked) return;
+    wasFocusedBeforeCommandSheetRef.current = isFocused;
+    Keyboard.dismiss();
+    setCommandSheetState({
+      mode: "slash",
+      searchQuery: "",
+      triggerSnapshot: null,
+    });
+  };
+  const updateCommandSheetQuery = (searchQuery: string) => {
+    setCommandSheetState((current) => (current ? { ...current, searchQuery } : null));
+  };
+  const closeCommandSheet = () => {
+    setCommandSheetState(null);
+    if (wasFocusedBeforeCommandSheetRef.current) {
+      setTimeout(() => {
+        if (navigation.isFocused()) inputRef.current?.focus();
+      }, 100);
+    }
+  };
+  const handleSelectCommandSheetItem = (item: ComposerCommandItem) => {
+    const activeSheet = commandSheetState;
+    setCommandSheetState(null);
+    const opensSecondaryUi =
+      (item.type === "slash-command" && item.command === "model") ||
+      (item.type === "provider-slash-command" && item.command.name === "usage");
+    if (activeSheet?.triggerSnapshot) {
+      composerMenu.onSelect(item, activeSheet.triggerSnapshot);
+    } else if (
+      item.type === "slash-command" ||
+      item.type === "provider-slash-command" ||
+      item.type === "skill"
+    ) {
+      composerMenu.onSelectStandalone(item);
+    }
+    if (!opensSecondaryUi && wasFocusedBeforeCommandSheetRef.current) {
+      setTimeout(() => {
+        if (navigation.isFocused()) inputRef.current?.focus();
+      }, 100);
+    }
+  };
   const showsCompactDictation = isVoiceInputPresented;
   const isToolbarVisible = isVoiceInputPresented;
   const hasEditingAttachments =
@@ -943,19 +1018,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.draftControls}
-        {!isSubmissionLocked &&
-        composerMenu.trigger &&
-        (composerMenu.items.length > 0 || composerMenu.trigger.kind === "pull-request") ? (
-          <ComposerPopoverAnchor>
-            <ComposerCommandPopover
-              items={composerMenu.items}
-              triggerKind={composerMenu.trigger.kind}
-              isLoading={composerMenu.isLoading}
-              error={composerMenu.error}
-              onSelect={composerMenu.onSelect}
-            />
-          </ComposerPopoverAnchor>
-        ) : null}
 
         {selectedProviderStatus?.compatibilityAdvisory?.message &&
         (selectedProviderStatus.compatibilityAdvisory.status === "unsupported" ||
@@ -1081,7 +1143,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   skills={composerMenu.skills}
                   selection={composerMenu.selection}
                   onChangeText={(text) => {
-                    if (!isSubmissionLocked) props.onChangeDraftMessage(text);
+                    if (isSubmissionLocked) return;
+                    const newlyTypedTrigger =
+                      !isVoiceInputPresented && commandSheetState === null
+                        ? detectNewlyTypedComposerTrigger(draftMessage, text)
+                        : null;
+                    props.onChangeDraftMessage(text);
+                    if (newlyTypedTrigger) {
+                      openCommandSheetForTrigger(newlyTypedTrigger);
+                    }
                   }}
                   onSelectionChange={composerMenu.onSelectionChange}
                   onPasteImages={(uris) => {
@@ -1330,6 +1400,28 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <View className="flex-1" />
             )}
             <View className="min-w-0 shrink flex-row items-center gap-2">
+              {showSlashCommandTriggerPill ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={tBotvis(
+                    "Open slash commands and skills",
+                    "打开斜杠命令与技能",
+                  )}
+                  hitSlop={6}
+                  onPress={openStandaloneSlashSheet}
+                  className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5 active:opacity-70"
+                >
+                  <SymbolView
+                    name="terminal"
+                    size={11}
+                    tintColorClassName="accent-icon-muted"
+                    type="monochrome"
+                  />
+                  <Text className="text-2xs font-t3-medium text-foreground-muted">
+                    {tBotvis("/ Commands", "/ 命令")}
+                  </Text>
+                </Pressable>
+              ) : null}
               {footerAccountLabel ? (
                 <Pressable
                   accessibilityRole="button"
@@ -1345,7 +1437,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     type="monochrome"
                   />
                   <Text
-                    className="max-w-[132px] shrink text-2xs text-foreground-muted"
+                    className="max-w-[96px] shrink text-2xs text-foreground-muted"
                     numberOfLines={1}
                   >
                     {footerAccountLabel}
@@ -1392,6 +1484,27 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         ) : null}
       </Animated.View>
 
+      <ComposerCommandSheet
+        visible={commandSheetState !== null}
+        mode={commandSheetState?.mode ?? "slash"}
+        searchQuery={commandSheetState?.searchQuery ?? ""}
+        onSearchQueryChange={updateCommandSheetQuery}
+        providerLabel={selectedProviderDisplayLabel}
+        isMidMessageSlash={
+          Boolean(
+            commandSheetState?.triggerSnapshot &&
+            commandSheetState.triggerSnapshot.kind === "slash-command" &&
+            commandSheetState.triggerSnapshot.rangeStart > 0,
+          ) ||
+          (commandSheetState?.triggerSnapshot === null && draftMessage.trim().length > 0)
+        }
+        allSlashItems={composerMenu.allSlashItems}
+        triggerItems={composerMenu.items}
+        isLoading={composerMenu.isLoading}
+        error={composerMenu.error}
+        onSelectItem={handleSelectCommandSheetItem}
+        onClose={closeCommandSheet}
+      />
       <VideoPreviewModal source={previewVideo} onRequestClose={closePreview} />
       <FilePreviewModal source={previewFile} onRequestClose={closePreview} />
     </Animated.View>

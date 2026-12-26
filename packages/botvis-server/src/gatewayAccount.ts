@@ -78,6 +78,7 @@ import {
   applyBotPackUpdate,
   cloudListingToManifestV2,
   installBotPack,
+  installEmbeddedSystemsForPack,
   listInstalledBotPacks,
 } from "./botPackEngine.ts";
 import {
@@ -4559,6 +4560,14 @@ export class BotvisGatewayService {
   }> {
     assertManifestExportable(manifest);
     const cloudManifest = toCloudStoreManifestPayload(manifest);
+    const lightweightManifest = Array.isArray(cloudManifest.embeddedSystems)
+      ? {
+          ...cloudManifest,
+          embeddedSystems: (cloudManifest.embeddedSystems as Array<Record<string, unknown>>).map(
+            ({ archiveBase64: _dropped, ...meta }) => meta,
+          ),
+        }
+      : cloudManifest;
     const body = {
       slug: manifest.slug,
       name: manifest.name,
@@ -4571,11 +4580,11 @@ export class BotvisGatewayService {
       overview: manifest.overview || manifest.description,
       version: manifest.version || "1.0.0",
       changelog: manifest.changelog || "Initial release",
-      manifest: cloudManifest,
+      manifest: lightweightManifest,
       ...(cloudManifest.i18n ? { i18n: cloudManifest.i18n } : {}),
       templatePayload: {
         ...cloudManifest,
-        manifest: cloudManifest,
+        manifest: lightweightManifest,
       },
     };
     const { response, payload } = await this.fetchBotStoreAuthenticated("/v1/bot-store/bots", {
@@ -4627,6 +4636,14 @@ export class BotvisGatewayService {
   }> {
     assertManifestExportable(manifest);
     const cloudManifest = toCloudStoreManifestPayload(manifest);
+    const lightweightManifest = Array.isArray(cloudManifest.embeddedSystems)
+      ? {
+          ...cloudManifest,
+          embeddedSystems: (cloudManifest.embeddedSystems as Array<Record<string, unknown>>).map(
+            ({ archiveBase64: _dropped, ...meta }) => meta,
+          ),
+        }
+      : cloudManifest;
     const body = {
       name: manifest.name,
       customRoleLabel:
@@ -4638,11 +4655,11 @@ export class BotvisGatewayService {
       overview: manifest.overview || manifest.description,
       version: manifest.version || "1.0.0",
       changelog: manifest.changelog || `Updated to v${manifest.version || "1.0.0"}`,
-      manifest: cloudManifest,
+      manifest: lightweightManifest,
       ...(cloudManifest.i18n ? { i18n: cloudManifest.i18n } : {}),
       templatePayload: {
         ...cloudManifest,
-        manifest: cloudManifest,
+        manifest: lightweightManifest,
       },
     };
     const { response, payload } = await this.fetchBotStoreAuthenticated(
@@ -5090,11 +5107,18 @@ export class BotvisGatewayService {
         listingId: mergedListing.id,
         acceptPermissions: true,
         allowIncompatibleOs: true,
+        autoBindDataModels: true,
         protectionMode: effectiveProtectionMode,
         publisherType: effectivePublisherType,
         licenseType: effectiveLicenseType ?? undefined,
       });
-      bot = installed.bots[0]!;
+      await installEmbeddedSystemsForPack(
+        this.cp,
+        manifest,
+        installed.pack.memberMap,
+        installed.primaryBotId,
+      );
+      bot = this.cp.store.getBot(installed.primaryBotId) ?? installed.bots[0]!;
       action = "installed";
     }
 

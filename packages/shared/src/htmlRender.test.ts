@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  htmlRenderMarkdown,
   injectHtmlRenderBootstrap,
+  isSameHtmlRenderDocumentUrl,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
+  splitHtmlRenderMarkdown,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
@@ -177,8 +180,75 @@ describe("htmlRenderFromToolItem", () => {
           exit_code: 0,
         },
       ],
+      // ACP ToolCallContent wraps text entries under `{ type: "content", content: { type: "text", text } }`.
+      [
+        "t3-code.html_render",
+        [{ type: "content", content: { type: "text", text: JSON.stringify(result) } }],
+      ],
     ] as const) {
       expect(htmlRenderFromToolItem({ toolName, output })).toEqual(reference);
     }
+  });
+});
+
+describe("splitHtmlRenderMarkdown", () => {
+  it("splits closed valid html-render fences while leaving prose, other fences, and invalid fences intact", () => {
+    const validFence = htmlRenderMarkdown(reference);
+    const md = [
+      "Intro paragraph.",
+      "",
+      validFence,
+      "",
+      "```json",
+      JSON.stringify(reference),
+      "```",
+      "",
+      "```html-render",
+      "{not-json}",
+      "```",
+      "",
+      "Outro.",
+    ].join("\n");
+
+    const segments = splitHtmlRenderMarkdown(md);
+    expect(segments).toHaveLength(3);
+    expect(segments[0]).toEqual({
+      kind: "markdown",
+      markdown: "Intro paragraph.\n\n",
+      sourceOffset: 0,
+    });
+    expect(segments[1]).toEqual({
+      kind: "html-render",
+      render: reference,
+      sourceOffset: md.indexOf(validFence),
+    });
+    expect(segments[2]).toEqual({
+      kind: "markdown",
+      markdown: md.slice(md.indexOf(validFence) + validFence.length),
+      sourceOffset: md.indexOf(validFence) + validFence.length,
+    });
+  });
+
+  it("ignores unclosed html-render fences during streaming", () => {
+    const streaming = `Before\n\n\`\`\`html-render\n${JSON.stringify(reference)}\n`;
+    expect(splitHtmlRenderMarkdown(streaming)).toEqual([
+      { kind: "markdown", markdown: streaming, sourceOffset: 0 },
+    ]);
+  });
+});
+
+describe("isSameHtmlRenderDocumentUrl", () => {
+  it("matches encoded and decoded Unicode filenames while rejecting other origins or paths", () => {
+    const encoded =
+      "https://relay.botvis.dev/api/assets/tok.sig/Botvis%20%E7%A7%BB%E5%8A%A8%E7%AB%AF.html#theme=dark";
+    const decoded = "https://relay.botvis.dev/api/assets/tok.sig/Botvis 移动端.html";
+    expect(isSameHtmlRenderDocumentUrl(decoded, encoded)).toBe(true);
+    expect(isSameHtmlRenderDocumentUrl(encoded, decoded)).toBe(true);
+    expect(
+      isSameHtmlRenderDocumentUrl(
+        "https://evil.example/api/assets/tok.sig/Botvis%20%E7%A7%BB%E5%8A%A8%E7%AB%AF.html",
+        encoded,
+      ),
+    ).toBe(false);
   });
 });

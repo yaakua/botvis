@@ -285,8 +285,19 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     );
     expect(botBPreview.status).toBe(200);
     const previewCtx = botBPreview.json.context as AssembledBotContext;
-    expect(previewCtx.globalMemories.some((m) => m.id === acceptedMemory.id)).toBe(true);
+    expect(previewCtx.globalMemories.some((m) => m.id === acceptedMemory.id)).toBe(false);
     expect(previewCtx.renderedContextPrompt).toContain("统一用中文");
+
+    const botBMatchedPreview = await api(
+      fillRoute(BOTVIS_HTTP_ROUTES.botContextPreview, { botId: botB.id }),
+      {
+        method: "POST",
+        body: { userMessage: "请用中文写发布说明" },
+      },
+    );
+    expect(botBMatchedPreview.status).toBe(200);
+    const matchedCtx = botBMatchedPreview.json.context as AssembledBotContext;
+    expect(matchedCtx.globalMemories.some((m) => m.id === acceptedMemory.id)).toBe(true);
   });
 
   it("shares project-scoped memories across bots and supports promote, patch, and delete by memoryId", async () => {
@@ -733,7 +744,8 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
       isFollowUp: false,
     });
     expect(firstTurn).toContain("[Role: Architect Bot]");
-    expect(firstTurn).toContain("All documentation must be written in Chinese.");
+    expect(firstTurn).toContain("Chinese comments");
+    expect(firstTurn).not.toContain("All documentation must be written in Chinese.");
     expect(firstTurn).toContain("Adopt OAuth PKCE");
     expect(firstTurn).toContain("How should we structure auth?");
 
@@ -745,7 +757,8 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
       isFollowUp: true,
     });
     expect(followUp).toContain("[Active Memory & Ontology Context]");
-    expect(followUp).toContain("All documentation must be written in Chinese.");
+    expect(followUp).toContain("Chinese comments");
+    expect(followUp).not.toContain("All documentation must be written in Chinese.");
     expect(followUp).toContain("Also check design-kit imports.");
 
     const followUpEmpty = buildChatTurnPrompt({

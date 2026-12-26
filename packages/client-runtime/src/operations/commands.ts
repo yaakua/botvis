@@ -233,6 +233,17 @@ export interface DismissThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
 }
 
+export interface ResolveThreadPendingRequestsInput {
+  readonly threadId: ThreadId;
+  readonly approvalDecision?: ProviderApprovalDecision;
+  readonly dismissUserInputs?: boolean;
+}
+
+export interface ResolveThreadPendingRequestsResult {
+  readonly resolvedCount: number;
+  readonly skippedCount: number;
+}
+
 export interface RevertThreadCheckpointInput extends ThreadCommandInput {
   readonly restoreFiles?: boolean;
   readonly checkpointId?: string;
@@ -1042,6 +1053,53 @@ export const dismissThreadUserInput = Effect.fn("EnvironmentCommands.dismissThre
     });
   },
 );
+
+export const resolveThreadPendingRequests = Effect.fn(
+  "EnvironmentCommands.resolveThreadPendingRequests",
+)(function* (input: ResolveThreadPendingRequestsInput) {
+  const projection = yield* getProjection(input.threadId);
+  let resolvedCount = 0;
+  let skippedCount = 0;
+
+  for (const request of projection.runtimeRequests) {
+    if (request.status !== "pending") continue;
+    if (request.kind === "user_input") {
+      if (!input.dismissUserInputs) continue;
+      const item = projection.turnItems.findLast(
+        (candidate) =>
+          candidate.type === "user_input_request" && candidate.requestId === request.id,
+      );
+      const dismissible =
+        request.responseCapability.type === "message" ||
+        (item?.type === "user_input_request" && item.responseMode === "message");
+      if (!dismissible) {
+        skippedCount += 1;
+        continue;
+      }
+      yield* dismissThreadUserInput({
+        threadId: input.threadId,
+        requestId: request.id,
+      });
+      resolvedCount += 1;
+      continue;
+    }
+
+    if (request.kind === "auth_refresh" || request.kind === "dynamic_tool_call") continue;
+    if (input.approvalDecision === undefined) continue;
+    if (request.responseCapability.type !== "live") {
+      skippedCount += 1;
+      continue;
+    }
+    yield* respondToThreadApproval({
+      threadId: input.threadId,
+      requestId: request.id,
+      decision: input.approvalDecision,
+    });
+    resolvedCount += 1;
+  }
+
+  return { resolvedCount, skippedCount } satisfies ResolveThreadPendingRequestsResult;
+});
 
 export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThreadCheckpoint")(
   function* (input: RevertThreadCheckpointInput) {

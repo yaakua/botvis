@@ -3338,6 +3338,228 @@ it.effect("SQL list older settled threads below a cursor", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "SQL queryThreadSessions filters by time range, status, project, and keyset pagination",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const hoursAgo = (hours: number) => DateTime.makeUnsafe(nowMs - hours * 60 * 60 * 1000);
+      const id = (name: string) => ThreadId.make(`thread:qsession:${name}`);
+
+      const seedThread = (input: {
+        readonly name: string;
+        readonly project?: string;
+        readonly updatedHoursAgo: number;
+        readonly lastVisitedHoursAgo?: number | null;
+        readonly pinned?: boolean;
+        readonly settled?: boolean;
+        readonly runStatus?: "running" | "completed" | "failed";
+        readonly hasApproval?: boolean;
+      }) =>
+        Effect.gen(function* () {
+          const updatedAt = hoursAgo(input.updatedHoursAgo);
+          const lastVisitedAt =
+            input.lastVisitedHoursAgo === undefined || input.lastVisitedHoursAgo === null
+              ? null
+              : hoursAgo(input.lastVisitedHoursAgo);
+          yield* store.apply({
+            id: EventId.make(`event:qsession:${input.name}:create`),
+            type: "thread.created",
+            threadId: id(input.name),
+            occurredAt: updatedAt,
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: id(input.name),
+              projectId: ProjectId.make(input.project ?? "project:a"),
+              title: input.name,
+              providerInstanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: id(input.name),
+              },
+              forkedFrom: null,
+              createdAt: updatedAt,
+              updatedAt,
+              archivedAt: null,
+              pinnedAt: input.pinned === true ? updatedAt : null,
+              settledOverride: input.settled === true ? "settled" : null,
+              settledAt: input.settled === true ? updatedAt : null,
+              lastVisitedAt,
+              deletedAt: null,
+            },
+          });
+          if (input.runStatus !== undefined) {
+            const runId = RunId.make(`run:qsession:${input.name}`);
+            const rootNodeId = NodeId.make(`node:qsession:${input.name}`);
+            yield* store.apply({
+              id: EventId.make(`event:qsession:${input.name}:run`),
+              type: "run.created",
+              threadId: id(input.name),
+              runId,
+              nodeId: rootNodeId,
+              driver,
+              providerInstanceId,
+              occurredAt: updatedAt,
+              payload: {
+                id: runId,
+                threadId: id(input.name),
+                ordinal: 1,
+                providerInstanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make(`msg:qsession:${input.name}`),
+                rootNodeId,
+                activeAttemptId: null,
+                status: input.runStatus,
+                requestedAt: updatedAt,
+                startedAt: updatedAt,
+                completedAt: input.runStatus === "running" ? null : updatedAt,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            });
+          }
+          if (input.hasApproval === true) {
+            yield* store.apply({
+              id: EventId.make(`event:qsession:${input.name}:approval`),
+              type: "runtime-request.updated",
+              threadId: id(input.name),
+              occurredAt: updatedAt,
+              payload: {
+                id: RuntimeRequestId.make(`req:qsession:${input.name}`),
+                nodeId: NodeId.make(`node:qsession:${input.name}`),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: "command",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: ProviderSessionId.make("ps:qsession"),
+                },
+                createdAt: updatedAt,
+                resolvedAt: null,
+              },
+            });
+          }
+        });
+
+      // Recent sessions inside 3d window
+      yield* seedThread({
+        name: "pinned-old",
+        updatedHoursAgo: 200,
+        pinned: true,
+      });
+      yield* seedThread({
+        name: "running-old",
+        updatedHoursAgo: 200,
+        runStatus: "running",
+      });
+      yield* seedThread({
+        name: "approval-recent",
+        updatedHoursAgo: 2,
+        hasApproval: true,
+      });
+      yield* seedThread({
+        name: "unread-recent-1",
+        updatedHoursAgo: 4,
+        lastVisitedHoursAgo: 8,
+        runStatus: "completed",
+      });
+      yield* seedThread({
+        name: "unread-recent-2",
+        project: "project:b",
+        updatedHoursAgo: 6,
+        lastVisitedHoursAgo: 10,
+        runStatus: "completed",
+      });
+      yield* seedThread({
+        name: "idle-recent",
+        updatedHoursAgo: 12,
+        lastVisitedHoursAgo: 1,
+        runStatus: "completed",
+      });
+      // Older unread session outside 3d window -> must be excluded from 3d & counted in hiddenOlderCount
+      yield* seedThread({
+        name: "unread-old",
+        updatedHoursAgo: 200,
+        lastVisitedHoursAgo: 220,
+        runStatus: "completed",
+      });
+
+      // Page 1 with limit 2 on default 3d window
+      const page1 = yield* store.queryThreadSessions({ timeRange: "3d", status: "all", limit: 2 });
+      assert.equal(page1.totalCount, 6);
+      assert.equal(page1.hiddenOlderCount, 1);
+      assert.equal(page1.hasMore, true);
+      assert.deepEqual(page1.counts, { activeCount: 1, abnormalCount: 1, unreadCount: 2 });
+      assert.deepEqual(page1.threadIds, [id("pinned-old"), id("approval-recent")]);
+      assert.isNotNull(page1.nextCursor);
+
+      // Page 2 using keyset cursor -> no duplicates, no skips
+      const page2 = yield* store.queryThreadSessions({
+        timeRange: "3d",
+        status: "all",
+        cursor: page1.nextCursor!,
+        limit: 2,
+      });
+      assert.equal(page2.hasMore, true);
+      assert.deepEqual(page2.threadIds, [id("unread-recent-1"), id("unread-recent-2")]);
+
+      // Page 3 -> remaining rows and hasMore=false
+      const page3 = yield* store.queryThreadSessions({
+        timeRange: "3d",
+        status: "all",
+        cursor: page2.nextCursor!,
+        limit: 10,
+      });
+      assert.equal(page3.hasMore, false);
+      assert.isNull(page3.nextCursor);
+      assert.deepEqual(page3.threadIds, [id("idle-recent"), id("running-old")]);
+
+      // Filter by status=unread in 3d vs all
+      const unread3d = yield* store.queryThreadSessions({
+        timeRange: "3d",
+        status: "unread",
+        limit: 10,
+      });
+      assert.deepEqual(unread3d.threadIds, [id("unread-recent-1"), id("unread-recent-2")]);
+      assert.equal(unread3d.hiddenOlderCount, 1);
+
+      const unreadAll = yield* store.queryThreadSessions({
+        timeRange: "all",
+        status: "unread",
+        limit: 10,
+      });
+      assert.deepEqual(unreadAll.threadIds, [
+        id("unread-recent-1"),
+        id("unread-recent-2"),
+        id("unread-old"),
+      ]);
+      assert.equal(unreadAll.hiddenOlderCount, 0);
+      assert.equal(unreadAll.counts.unreadCount, 3);
+
+      // Filter by projectIds
+      const projectB = yield* store.queryThreadSessions({
+        timeRange: "3d",
+        status: "all",
+        projectIds: [ProjectId.make("project:b")],
+        limit: 10,
+      });
+      assert.deepEqual(projectB.threadIds, [id("unread-recent-2")]);
+      assert.deepEqual(projectB.counts, { activeCount: 0, abnormalCount: 0, unreadCount: 1 });
+    }).pipe(Effect.provide(layerTest)),
+);
+
 // regression: #25806 pending request cards outlive the history window that drops their turn
 it.effect("SQL snapshot windows keep cards for requests still pending", () =>
   Effect.gen(function* () {

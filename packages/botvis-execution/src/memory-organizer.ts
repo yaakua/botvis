@@ -256,9 +256,7 @@ export function reorganizeLegacyMemories(
     const body = (row.content ?? "").trim();
 
     // 1. Demote oversized non-locked always-loaded entries to on_demand.
-    const effectivelyAlways =
-      recallMode === "always" ||
-      (recallMode === "auto" && (category === "constraint" || category === "preference"));
+    const effectivelyAlways = recallMode === "always";
     if (!userLocked && effectivelyAlways && body.length > MAX_INLINE_ALWAYS_CHARS) {
       updateRecallMode.run("on_demand", row.id);
       demotedCount += 1;

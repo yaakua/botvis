@@ -498,9 +498,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
             const linkedEntityIds = entry.linkedEntityIds ?? [];
             const sharingBadgeText =
               entry.scope === "global"
-                ? t("Global Shared · All Bots", "全局共享 · 全部 Bot 可见")
+                ? t("Global Shared · All AI Apps", "全局共享 · 全部 AI 应用可见")
                 : entry.scope === "project"
-                  ? t("Project Shared · Cross-Bot", "项目共享 · 跨 Bot")
+                  ? t("Project Shared · Cross-App", "项目共享 · 跨 AI 应用")
                   : scopeLabel(entry.scope);
             return (
               <div key={entry.id} className="space-y-2 p-4 leading-relaxed">

@@ -9,20 +9,18 @@ import {
   CloudIcon,
   CloudUploadIcon,
   CopyIcon,
-  CpuIcon,
   DownloadIcon,
   ExternalLinkIcon,
   EyeIcon,
   FolderUpIcon,
+  GlobeIcon,
   LockIcon,
   MessageSquarePlusIcon,
   PlayCircleIcon,
   PlayIcon,
-  PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
-  ShoppingBagIcon,
   SparklesIcon,
   StoreIcon,
   Trash2Icon,
@@ -78,6 +76,8 @@ import {
 import {
   type StoreCategoryFilter,
   cloudListingToBotTemplate,
+  formatStoreLocalesLabel,
+  matchesStoreLocale,
   resolveStoreTemplateCategory,
 } from "./botStoreCatalog.logic.ts";
 import { type BotStorePromptMode, buildBotStoreAssistantPrompt } from "./botStorePrompts.logic.ts";
@@ -168,6 +168,7 @@ function BotvisBotStoreContent({
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
   const [publisherFilter, setPublisherFilter] = useState<StorePublisherFilter>("all");
+  const [localeScope, setLocaleScope] = useState<"current" | "all">("current");
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -176,12 +177,23 @@ function BotvisBotStoreContent({
   };
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
   const [publishPromptMode, setPublishPromptMode] = useState<BotStorePromptMode>("publish");
+  const [publishLocalePreset, setPublishLocalePreset] = useState<"zh" | "zh_en" | "en">("zh_en");
   const [selectedPromptBotIds, setSelectedPromptBotIds] = useState<string[]>([]);
   const [selectedUpdateSlug, setSelectedUpdateSlug] = useState<string>("");
   const [promptCopied, setPromptCopied] = useState(false);
 
   // B1-B7: Installed Packs, 3-Way Update Merge, Smoke Test, Clean Uninstall, .botpack Export/Import, Deep Link
   const [installedPacks, setInstalledPacks] = useState<BotPackLockRecord[]>([]);
+  const [installedExpanded, setInstalledExpanded] = useState(false);
+  const [failedPosterIds, setFailedPosterIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markPosterFailed = useCallback((id: string) => {
+    setFailedPosterIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
   const [exportWizardOpen, setExportWizardOpen] = useState(false);
   const [activeUpdateModal, setActiveUpdateModal] = useState<{
     readonly pack: BotPackLockRecord;
@@ -417,9 +429,18 @@ function BotvisBotStoreContent({
     return map;
   }, [bots]);
 
+  const localeMatchedCount = useMemo(
+    () =>
+      allTemplates.filter((tpl) => matchesStoreLocale(tpl.availableLocales, activeUiLocale)).length,
+    [activeUiLocale, allTemplates],
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allTemplates.filter((tpl) => {
+      if (localeScope === "current" && !matchesStoreLocale(tpl.availableLocales, activeUiLocale)) {
+        return false;
+      }
       if (!matchesPublisherFilter(tpl, publisherFilter)) return false;
       if (category === "clusters") {
         if (tpl.kind !== "cluster") return false;
@@ -442,7 +463,7 @@ function BotvisBotStoreContent({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [allTemplates, category, publisherFilter, query]);
+  }, [activeUiLocale, allTemplates, category, localeScope, publisherFilter, query]);
 
   const selectedTemplate = useMemo(
     () => allTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? null,
@@ -488,12 +509,19 @@ function BotvisBotStoreContent({
     [exportableBots, selectedPromptBotIds],
   );
 
+  const publishTargetLocales = useMemo<ReadonlyArray<string>>(
+    () =>
+      publishLocalePreset === "zh" ? ["zh"] : publishLocalePreset === "en" ? ["en"] : ["zh", "en"],
+    [publishLocalePreset],
+  );
+
   const generatedStorePrompt = useMemo(
     () =>
       buildBotStoreAssistantPrompt({
         mode: publishPromptMode,
         locale: activeUiLocale,
         selectedBots: selectedPromptBots,
+        targetLocales: publishTargetLocales,
         targetListing: activeUpdateListing
           ? {
               slug: activeUpdateListing.slug,
@@ -509,6 +537,7 @@ function BotvisBotStoreContent({
       activeUpdateListing,
       publishCapability.mode,
       publishPromptMode,
+      publishTargetLocales,
       selectedPromptBots,
     ],
   );
@@ -706,31 +735,31 @@ function BotvisBotStoreContent({
 
   return (
     <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6">
-      {/* Store Banner */}
-      <section className="flex flex-wrap items-center justify-between gap-4 workspace-card p-5">
-        <div className="flex items-start gap-3">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+      {/* App Store Header */}
+      <section className="flex flex-wrap items-center justify-between gap-4 workspace-card p-5 sm:p-6">
+        <div className="flex items-start gap-3.5">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-primary shadow-xs ring-1 ring-primary/20">
             <StoreIcon className="size-5" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-foreground">
-                {t("Bot Store", "Bot 商城")}
+              <h2 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
+                {t("AI App Store", "AI 应用商店")}
               </h2>
               <Badge variant="secondary" size="sm">
-                {t(`${allTemplates.length} Packs`, `${allTemplates.length} 款云端 Bot 包`)}
+                {t(`${allTemplates.length} Apps`, `${allTemplates.length} 款开箱即用`)}
               </Badge>
               {clusterCount > 0 ? (
                 <Badge variant="default" size="sm">
                   <BoxesIcon className="mr-1 size-3" />
-                  {t(`${clusterCount} Multi-Bot Clusters`, `${clusterCount} 套多 Bot 协同集群`)}
+                  {t(`${clusterCount} Suites`, `${clusterCount} 套多角色套件`)}
                 </Badge>
               ) : null}
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
               {t(
-                "Browse single Bots and multi-Bot clusters with demo walkthroughs, capability checks, and one-click third-party dependency installation.",
-                "浏览单 Bot 模板与多 Bot 协同集群：支持演示视频与流程说明、能力通道状态校验、第三方依赖在线检测与一键安装。",
+                "Discover ready-to-run AI Apps with built-in workspaces, local data tables, scheduled automation, and video previews.",
+                "像在 App Store 装软件一样，一键获取带专属工作台、本地数据表、定时任务与视频预览的 AI 应用。",
               )}
             </p>
           </div>
@@ -754,7 +783,7 @@ function BotvisBotStoreContent({
             onClick={() => importFileRef.current?.click()}
           >
             <FolderUpIcon className="size-3.5" />
-            <span>{t("Import .botpack", "导入 .botpack")}</span>
+            <span>{t("Import Package", "导入离线包")}</span>
           </Button>
           <Button
             size="xs"
@@ -763,7 +792,7 @@ function BotvisBotStoreContent({
             onClick={() => setExportWizardOpen(true)}
           >
             <DownloadIcon className="size-3.5" />
-            <span>{t("Sanitize & Export Pack", "脱敏打包 / 导出")}</span>
+            <span>{t("Package & Export", "脱敏打包")}</span>
           </Button>
           {publishCapability.mode === "developer_role_required" ? (
             <Button
@@ -790,10 +819,10 @@ function BotvisBotStoreContent({
               <CloudUploadIcon className="size-3.5" />
               <span>
                 {!accountState?.connected
-                  ? t("Sign in to Publish", "登录后上架 Bot")
+                  ? t("Sign in to Publish", "登录后上架应用")
                   : publishCapability.mode === "official_direct"
-                    ? t("Publish Official Bot", "免审上架 👑 官方包")
-                    : t("Submit Bot for Review", "提交上架审核")}
+                    ? t("Publish Official App", "上架官方应用")
+                    : t("Submit AI App", "提交上架审核")}
               </span>
             </Button>
           )}
@@ -943,137 +972,144 @@ function BotvisBotStoreContent({
         </section>
       ) : null}
 
-      {/* B1/B2/B3 · Installed Bot Packs Management Bar */}
+      {/* B1/B2/B3 · Installed AI Apps Compact Collapsible Bar */}
       {installedPacks.length > 0 ? (
         <section
           data-installed-bot-packs=""
-          className="space-y-2.5 rounded-xl border border-border bg-card p-4"
+          className="space-y-2.5 rounded-2xl border border-border bg-card px-4 py-3"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
               <BoxesIcon className="size-4 text-primary" />
               <span>
                 {t(
-                  `Installed Bot Packs (${installedPacks.length})`,
-                  `已安装的 Bot Pack 实例（${installedPacks.length}）`,
+                  `Installed AI Apps (${installedPacks.length})`,
+                  `已安装的 AI 应用（${installedPacks.length}）`,
+                )}
+              </span>
+              <span className="hidden text-[11px] font-normal text-muted-foreground sm:inline">
+                {t(
+                  "Supports smart updates, rollback, smoke test & clean uninstall",
+                  "支持语义升级、1 秒回滚、试跑与一键卸载",
                 )}
               </span>
             </div>
-            <span className="text-[11px] text-muted-foreground">
-              {t(
-                "Supports 3-way semantic updates, 1-second rollback, smoke test, and ref-counted clean uninstall.",
-                "支持三路语义合并升级、1 秒快照回滚、1 分钟冒烟试跑与引用计数一键干净卸载",
-              )}
-            </span>
+            <Button size="xs" variant="ghost" onClick={() => setInstalledExpanded((prev) => !prev)}>
+              <span>
+                {installedExpanded ? t("Collapse", "收起管理") : t("Manage Installed", "展开管理")}
+              </span>
+            </Button>
           </div>
-          <div className="grid gap-2.5 md:grid-cols-2">
-            {installedPacks.map((pack) => {
-              const memberCount = Object.keys(pack.memberMap).length;
-              const isBusy = packBusyId === pack.packInstanceId;
-              return (
-                <div
-                  key={pack.packInstanceId}
-                  data-installed-pack-card={pack.packInstanceId}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
+          {installedExpanded ? (
+            <div className="grid gap-2.5 pt-1 md:grid-cols-2">
+              {installedPacks.map((pack) => {
+                const memberCount = Object.keys(pack.memberMap).length;
+                const isBusy = packBusyId === pack.packInstanceId;
+                return (
+                  <div
+                    key={pack.packInstanceId}
+                    data-installed-pack-card={pack.packInstanceId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-background/60 px-3 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-foreground">{pack.name}</span>
+                        <Badge variant="outline" size="sm">
+                          v{pack.version}
+                        </Badge>
+                        <Badge variant="secondary" size="sm">
+                          {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
+                        </Badge>
+                        {pack.protectionMode === "store_protected" ? (
+                          <Badge variant="warning" size="sm">
+                            <LockIcon className="mr-1 size-2.5" />
+                            {pack.publisherType === "official"
+                              ? t("👑 Protected", "👑 加密受保护")
+                              : t("🟦 Protected", "🟦 加密受保护")}
+                          </Badge>
+                        ) : null}
+                        {pack.detached ? (
+                          <Badge variant="warning" size="sm">
+                            <UnlinkIcon className="mr-1 size-2.5" />
+                            {t("Detached", "已脱离上游")}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                        {pack.dataDir}
+                      </div>
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-foreground">{pack.name}</span>
-                      <Badge variant="outline" size="sm">
-                        v{pack.version}
-                      </Badge>
-                      <Badge variant="secondary" size="sm">
-                        {t(`${memberCount} Bot(s)`, `${memberCount} 个成员`)}
-                      </Badge>
-                      {pack.protectionMode === "store_protected" ? (
-                        <Badge variant="warning" size="sm">
-                          <LockIcon className="mr-1 size-2.5" />
-                          {pack.publisherType === "official"
-                            ? t("👑 Protected", "👑 加密受保护")
-                            : t("🟦 Protected", "🟦 加密受保护")}
-                        </Badge>
-                      ) : null}
-                      {pack.detached ? (
-                        <Badge variant="warning" size="sm">
-                          <UnlinkIcon className="mr-1 size-2.5" />
-                          {t("Detached", "已脱离上游")}
-                        </Badge>
-                      ) : null}
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                      {pack.dataDir}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={isBusy}
-                      onClick={() => void handleSmokeTestPack(pack)}
-                    >
-                      <PlayIcon className="size-3" />
-                      <span>{t("Smoke Test", "冒烟试跑")}</span>
-                    </Button>
-                    {!pack.detached && pack.source === "cloud" ? (
                       <Button
                         size="xs"
                         variant="outline"
                         disabled={isBusy}
-                        onClick={() => void handleOpenUpdateMerge(pack)}
+                        onClick={() => void handleSmokeTestPack(pack)}
                       >
-                        <ArrowUpCircleIcon className="size-3" />
-                        <span>{t("Smart Update", "语义升级")}</span>
+                        <PlayIcon className="size-3" />
+                        <span>{t("Smoke Test", "冒烟试跑")}</span>
                       </Button>
-                    ) : null}
-                    {pack.rollbackSnapshots.length > 0 ? (
+                      {!pack.detached && pack.source === "cloud" ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => void handleOpenUpdateMerge(pack)}
+                        >
+                          <ArrowUpCircleIcon className="size-3" />
+                          <span>{t("Smart Update", "语义升级")}</span>
+                        </Button>
+                      ) : null}
+                      {pack.rollbackSnapshots.length > 0 ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => void handleRollbackPack(pack)}
+                        >
+                          <RotateCcwIcon className="size-3" />
+                          <span>{t("Rollback", "回滚")}</span>
+                        </Button>
+                      ) : null}
                       <Button
                         size="xs"
-                        variant="outline"
+                        variant="ghost"
                         disabled={isBusy}
-                        onClick={() => void handleRollbackPack(pack)}
+                        onClick={() => void handleOpenUninstallPlan(pack)}
                       >
-                        <RotateCcwIcon className="size-3" />
-                        <span>{t("Rollback", "回滚")}</span>
+                        <Trash2Icon className="size-3 text-destructive" />
+                        <span>{t("Uninstall", "卸载")}</span>
                       </Button>
-                    ) : null}
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={isBusy}
-                      onClick={() => void handleOpenUninstallPlan(pack)}
-                    >
-                      <Trash2Icon className="size-3 text-destructive" />
-                      <span>{t("Uninstall", "卸载")}</span>
-                    </Button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          ) : null}
         </section>
       ) : null}
 
       {/* Filter & Search Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 workspace-card p-1 text-xs">
+          <div className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs">
             {(
               [
-                { value: "all", en: "All Packs", zh: "全部" },
-                { value: "media", en: "Video & Media", zh: "音视频创作" },
-                { value: "clusters", en: "Bot Clusters", zh: "协同集群" },
+                { value: "all", en: "Explore All", zh: "探索全部" },
+                { value: "media", en: "Video & Social", zh: "音视频与社媒" },
+                { value: "clusters", en: "Multi-Role Suites", zh: "多角色套件" },
                 { value: "ecommerce", en: "E-Commerce", zh: "电商实战" },
                 { value: "engineering", en: "Dev & Ops", zh: "研发与运维" },
-                { value: "general", en: "General", zh: "通用助手" },
+                { value: "general", en: "Productivity", zh: "效率工具" },
               ] as const
             ).map((item) => (
               <button
                 key={item.value}
                 type="button"
                 onClick={() => setCategory(item.value)}
-                className={`cursor-pointer rounded-md px-2.5 py-1 transition-colors ${
+                className={`cursor-pointer rounded-full px-3 py-1 transition-colors ${
                   category === item.value
-                    ? "bg-primary font-medium text-primary-foreground"
+                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 }`}
               >
@@ -1084,7 +1120,7 @@ function BotvisBotStoreContent({
 
           <div
             data-bot-store-publisher-filter=""
-            className="flex flex-wrap items-center gap-1 workspace-card p-1 text-xs"
+            className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs"
           >
             {(
               [
@@ -1098,9 +1134,9 @@ function BotvisBotStoreContent({
                 type="button"
                 data-publisher-filter-btn={item.value}
                 onClick={() => setPublisherFilter(item.value)}
-                className={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
+                className={`cursor-pointer rounded-full px-2.5 py-1 transition-colors ${
                   publisherFilter === item.value
-                    ? "bg-primary font-medium text-primary-foreground"
+                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 }`}
               >
@@ -1108,16 +1144,46 @@ function BotvisBotStoreContent({
               </button>
             ))}
           </div>
+          <div
+            data-bot-store-locale-filter=""
+            className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs"
+          >
+            {(
+              [
+                {
+                  value: "current",
+                  en: activeUiLocale === "zh" ? "Chinese Only" : "Current Language",
+                  zh: "当前语言",
+                },
+                { value: "all", en: "All Languages", zh: "全部语言" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                data-locale-filter-btn={item.value}
+                onClick={() => setLocaleScope(item.value)}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 transition-colors ${
+                  localeScope === item.value
+                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                {item.value === "current" ? <GlobeIcon className="size-3" /> : null}
+                <span>{t(item.en, item.zh)}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="relative w-full max-w-xs">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             size="sm"
-            className="pl-7"
+            className="rounded-full pl-8"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("Search Bot templates...", "搜索 Bot、集群、能力或依赖...")}
+            placeholder={t("Search AI Apps, workflows, tools...", "搜索 AI 应用、场景或能力...")}
           />
         </div>
       </div>
@@ -1131,8 +1197,8 @@ function BotvisBotStoreContent({
       {cloudStoreError ? (
         <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-300">
           {t(
-            `Cloud Bot Store unavailable (${cloudStoreError}).`,
-            `云端 Bot 商城暂不可达（${cloudStoreError}）。`,
+            `Cloud AI App Store unavailable (${cloudStoreError}).`,
+            `云端 AI 应用商店暂不可达（${cloudStoreError}）。`,
           )}
         </div>
       ) : null}
@@ -1143,17 +1209,35 @@ function BotvisBotStoreContent({
         </div>
       ) : null}
 
-      {/* Template Grid */}
+      {/* App Store Grid (Compact 2-column cards with sleek low-height visual banner + crisp HTML highlights) */}
       {loading && allTemplates.length === 0 ? (
         <div className="py-16 text-center text-xs text-muted-foreground">
-          {t("Loading Bot Store...", "正在加载 Bot 商城...")}
+          {t("Loading AI Apps...", "正在加载 AI 应用商店...")}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="py-16 text-center text-xs text-muted-foreground">
-          {t("No matching Bot Packs found.", "暂无匹配的 Bot 包。")}
+        <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
+          <span>
+            {localeScope === "current" && allTemplates.length > 0 && localeMatchedCount === 0
+              ? t(
+                  "No AI Apps match your current app language yet.",
+                  "当前软件语言下暂无匹配的 AI 应用。",
+                )
+              : t("No matching AI Apps found.", "暂无匹配的 AI 应用。")}
+          </span>
+          {localeScope === "current" && allTemplates.length > localeMatchedCount ? (
+            <Button size="xs" variant="outline" onClick={() => setLocaleScope("all")}>
+              <GlobeIcon className="size-3.5" />
+              <span>
+                {t(
+                  `Show All Languages (${allTemplates.length})`,
+                  `查看全部语言应用（${allTemplates.length}）`,
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2">
           {filtered.map((tpl) => {
             const title = tpl.name;
             const roleLabel = tpl.customRoleLabel;
@@ -1177,7 +1261,6 @@ function BotvisBotStoreContent({
               installedVersion !== tpl.version &&
               (matchingActivePack || installedCloudLink),
             );
-            const isEcommerce = resolveStoreTemplateCategory(tpl) === "ecommerce";
             const clusterMembers = tpl.clusterMembers ?? [];
             const installedBotId = !isCluster
               ? (Object.values(matchingActivePack?.memberMap ?? {})[0]?.botId ??
@@ -1188,212 +1271,338 @@ function BotvisBotStoreContent({
             const depCount = tpl.dependencies?.length ?? 0;
             const isPackUpdating =
               matchingActivePack !== null && packBusyId === matchingActivePack.packInstanceId;
+            const posterUrl =
+              tpl.demoVideo?.posterUrl && !failedPosterIds.has(tpl.id)
+                ? tpl.demoVideo.posterUrl
+                : null;
+            const hasVideo = Boolean(tpl.demoVideo?.url);
+            const demoChapters = tpl.demoVideo?.chapters ?? [];
+            const cardHighlights = (
+              tpl.highlights && tpl.highlights.length > 0
+                ? tpl.highlights.map((item) =>
+                    item.replace(/^[a-z0-9]+(?:-[a-z0-9]+)+[:：]\s*/i, ""),
+                  )
+                : demoChapters.map((ch) =>
+                    ch.description ? `${ch.title} · ${ch.description}` : ch.title,
+                  )
+            ).slice(0, 3);
+            const visibleCaps = (tpl.linkedCapabilities ?? []).slice(0, 4);
+            const extraCapCount = Math.max(
+              0,
+              (tpl.linkedCapabilities ?? []).length - visibleCaps.length,
+            );
+
+            const renderVisualPreview = () => {
+              if (posterUrl) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => openTemplate(tpl.id)}
+                    className="relative block h-[184px] w-full cursor-pointer overflow-hidden border-b border-border/60 bg-[#0d1021] text-left"
+                  >
+                    <img
+                      src={posterUrl}
+                      alt={title}
+                      loading="lazy"
+                      onError={() => markPosterFailed(tpl.id)}
+                      className="size-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.02]"
+                    />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/45 to-transparent" />
+                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                      <span
+                        data-card-publisher-badge={publisherType}
+                        className="inline-flex items-center rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md"
+                      >
+                        {publisherType === "official"
+                          ? t("👑 Official", "👑 官方出品")
+                          : t("🟦 Certified Dev", "🟦 认证开发者")}
+                      </span>
+                    </div>
+                    <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
+                      {hasVideo ? (
+                        <>
+                          <PlayCircleIcon className="size-3.5 text-sky-300" />
+                          <span>{t("Watch Demo", "实机演示")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeIcon className="size-3 text-sky-300" />
+                          <span>{t("Preview", "操作视图")}</span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                );
+              }
+              if (demoChapters.length > 0) {
+                return (
+                  <button
+                    type="button"
+                    onClick={() => openTemplate(tpl.id)}
+                    className="flex w-full cursor-pointer flex-col justify-between gap-2 border-b border-border/60 bg-gradient-to-br from-primary/[0.08] via-muted/40 to-background p-3.5 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-primary">
+                        {t("Workflow Preview", "核心操作流程预览")}
+                      </span>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {demoChapters.length} {t("steps", "步闭环")}
+                      </span>
+                    </div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {demoChapters.slice(0, 4).map((ch) => (
+                        <div
+                          key={`${ch.timeLabel}-${ch.title}`}
+                          className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/85 px-2 py-1 text-[11px]"
+                        >
+                          <span className="font-mono text-[10px] text-primary">{ch.timeLabel}</span>
+                          <span className="truncate font-medium text-foreground">{ch.title}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </button>
+                );
+              }
+              return null;
+            };
+
+            const visualPreview = renderVisualPreview();
 
             return (
               <div
                 key={tpl.id}
                 data-bot-store-card={tpl.id}
-                className={`flex flex-col justify-between gap-4 rounded-xl border bg-card p-4 transition-colors hover:border-primary/45 ${
+                className={`group flex flex-col justify-between overflow-hidden rounded-2xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md ${
                   isCluster
                     ? "border-primary/30 bg-gradient-to-b from-primary/[0.03] to-card"
                     : "border-border"
                 }`}
               >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      {isCluster && clusterMembers.length > 0 ? (
-                        <div className="flex shrink-0 -space-x-2">
-                          {clusterMembers.slice(0, 3).map((member) => (
-                            <div key={member.templateId} className="rounded-lg ring-2 ring-card">
-                              <BotvisBotAvatar
-                                avatar={member.avatar}
-                                botId={member.templateId}
-                                state="idle"
-                                size={30}
-                                decorative
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <BotvisBotAvatar
-                          avatar={tpl.avatar}
-                          botId={tpl.id}
-                          state="idle"
-                          size={36}
-                          decorative
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => openTemplate(tpl.id)}
-                          className="block max-w-full cursor-pointer truncate text-left text-sm font-semibold text-foreground hover:text-primary"
-                        >
-                          {title}
-                        </button>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                          <Badge
-                            data-card-publisher-badge={publisherType}
-                            variant={publisherType === "official" ? "default" : "info"}
-                            size="sm"
-                          >
-                            {publisherType === "official"
-                              ? t("👑 Official", "👑 官方出品")
-                              : t("🟦 Certified Dev", "🟦 认证开发者")}
-                          </Badge>
-                          <Badge
-                            variant={isCluster || isEcommerce ? "default" : "secondary"}
-                            size="sm"
-                          >
-                            {isCluster ? (
-                              <BoxesIcon className="mr-1 size-3" />
-                            ) : isEcommerce ? (
-                              <ShoppingBagIcon className="mr-1 size-3" />
-                            ) : (
-                              <CpuIcon className="mr-1 size-3" />
-                            )}
+                {visualPreview}
+
+                <div className="flex flex-1 flex-col justify-between">
+                  <div className="space-y-2.5 p-3.5">
+                    {/* App Store Header Row: Squircle Icon + Title/Subtitle + Iconic Pill GET/OPEN Button */}
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => openTemplate(tpl.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                      >
+                        {isCluster && clusterMembers.length > 0 ? (
+                          <div className="flex shrink-0 -space-x-2">
+                            {clusterMembers.slice(0, 3).map((member) => (
+                              <div key={member.templateId} className="rounded-xl ring-2 ring-card">
+                                <BotvisBotAvatar
+                                  avatar={member.avatar}
+                                  botId={member.templateId}
+                                  state="idle"
+                                  size={34}
+                                  decorative
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="shrink-0 overflow-hidden rounded-2xl shadow-xs ring-1 ring-border/60">
+                            <BotvisBotAvatar
+                              avatar={tpl.avatar}
+                              botId={tpl.id}
+                              state="idle"
+                              size={48}
+                              decorative
+                            />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[16px] font-bold tracking-tight text-foreground group-hover:text-primary">
+                            {title}
+                          </div>
+                          <div className="mt-0.5 truncate text-xs text-muted-foreground">
                             {isCluster
                               ? t(
-                                  `${clusterMembers.length} Bots`,
-                                  `集群 · ${clusterMembers.length} 角色`,
+                                  `Multi-Role Suite · ${clusterMembers.length} Roles`,
+                                  `多角色套件 · ${clusterMembers.length} 角色`,
                                 )
                               : roleLabel}
-                          </Badge>
-                          {isCloud ? (
-                            <Badge variant="outline" size="sm">
-                              <CloudIcon className="mr-1 size-3" />v{tpl.version ?? "1.0.0"}
-                              {typeof tpl.installCount === "number" ? ` · ${tpl.installCount}` : ""}
-                            </Badge>
-                          ) : null}
-                          {tpl.availableLocales?.includes("en") &&
-                          tpl.availableLocales?.includes("zh") ? (
-                            <Badge variant="outline" size="sm">
-                              EN / 中文
-                            </Badge>
-                          ) : null}
-                          {isProtectedStoreTpl ? (
-                            <Badge variant="outline" size="sm">
-                              <LockIcon className="mr-1 size-2.5 text-amber-500" />
-                              {t("Protected", "受保护")}
-                            </Badge>
-                          ) : null}
-                          {hasCloudUpdate ? (
-                            <Badge variant="warning" size="sm">
-                              <ArrowUpCircleIcon className="mr-1 size-3" />
-                              {t("Update available", "有新版本")}
-                            </Badge>
-                          ) : installedBotId ? (
-                            <Badge variant="success" size="sm">
-                              <CheckCircle2Icon className="mr-1 size-3" />
-                              {t("Enabled", "已启用")}
-                            </Badge>
-                          ) : null}
+                          </div>
                         </div>
-                      </div>
+                      </button>
+
+                      {/* App Store Pill CTA: Get / Open / Update */}
+                      <Button
+                        size="xs"
+                        variant={
+                          installedBotId && !hasCloudUpdate && !isPackUpdating
+                            ? "secondary"
+                            : "default"
+                        }
+                        className="mt-0.5 h-7 shrink-0 rounded-full px-4 font-semibold shadow-xs"
+                        disabled={installingId !== null || isPackUpdating}
+                        onClick={() => {
+                          if (installedBotId && !hasCloudUpdate) {
+                            selectBotvisBot(installedBotId);
+                            setBotvisWorkspaceMode("bot");
+                            setBotvisDraftConversation(installedBotId, false);
+                            void navigate({ to: "/" as never });
+                            return;
+                          }
+                          const action = resolveBotStoreCardAction(tpl, installedPacks);
+                          if (action.kind === "open_update_merge") {
+                            void handleOpenUpdateMerge(action.pack);
+                            return;
+                          }
+                          openTemplate(tpl.id);
+                        }}
+                      >
+                        {installingId === tpl.id
+                          ? t("Installing...", "获取中...")
+                          : isPackUpdating
+                            ? t("Checking...", "检测中...")
+                            : hasCloudUpdate
+                              ? t("Update", "更新")
+                              : installedBotId
+                                ? t("Open", "打开")
+                                : t("Get", "获取")}
+                      </Button>
                     </div>
-                  </div>
 
-                  <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+                    {/* Clear Value Description */}
+                    <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                      {description}
+                    </p>
 
-                  {/* Cluster pipeline preview */}
-                  {isCluster && clusterMembers.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-background/70 px-2.5 py-2 text-[11px]">
-                      {clusterMembers.map((member, idx) => (
-                        <span key={member.templateId} className="inline-flex items-center gap-1">
-                          <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-foreground">
-                            {member.roleLabel}
+                    {/* Compact 3-Item Key Capability Highlights */}
+                    {cardHighlights.length > 0 ? (
+                      <ul className="space-y-1 rounded-xl border border-border/65 bg-muted/25 px-3 py-2">
+                        {cardHighlights.map((item) => (
+                          <li
+                            key={item}
+                            className="flex items-start gap-2 text-xs leading-snug text-foreground/90"
+                          >
+                            <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            <span className="line-clamp-1">{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+
+                    {/* Cluster pipeline preview */}
+                    {isCluster && clusterMembers.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border/70 bg-background/70 px-2.5 py-2 text-[11px]">
+                        {clusterMembers.map((member, idx) => (
+                          <span key={member.templateId} className="inline-flex items-center gap-1">
+                            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-foreground">
+                              {member.roleLabel}
+                            </span>
+                            {idx < clusterMembers.length - 1 ? (
+                              <ArrowRightIcon className="size-3 text-muted-foreground" />
+                            ) : null}
                           </span>
-                          {idx < clusterMembers.length - 1 ? (
-                            <ArrowRightIcon className="size-3 text-muted-foreground" />
-                          ) : null}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
+                        ))}
+                      </div>
+                    ) : null}
 
-                  {/* Capability & Dependency Badges */}
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(tpl.linkedCapabilities ?? []).map((cap) => {
-                      const meta = CAPABILITY_META[cap];
-                      return (
-                        <span
-                          key={cap}
-                          className="rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                    {/* Clean Compact Capability & Trust Pills */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!posterUrl ? (
+                        <Badge
+                          data-card-publisher-badge={publisherType}
+                          variant={publisherType === "official" ? "default" : "info"}
+                          size="sm"
                         >
-                          {meta ? t(meta.en, meta.zh) : cap}
+                          {publisherType === "official"
+                            ? t("👑 Official", "👑 官方出品")
+                            : t("🟦 Certified Dev", "🟦 认证开发者")}
+                        </Badge>
+                      ) : null}
+                      {installedBotId && !hasCloudUpdate ? (
+                        <Badge variant="success" size="sm">
+                          <CheckCircle2Icon className="mr-1 size-3" />
+                          {t("Installed", "已安装")}
+                        </Badge>
+                      ) : hasCloudUpdate ? (
+                        <Badge variant="warning" size="sm">
+                          <ArrowUpCircleIcon className="mr-1 size-3" />
+                          {t(`v${tpl.version} Ready`, `可更新 v${tpl.version}`)}
+                        </Badge>
+                      ) : null}
+                      {visibleCaps.map((cap) => {
+                        const meta = CAPABILITY_META[cap];
+                        return (
+                          <span
+                            key={cap}
+                            className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+                          >
+                            {meta ? t(meta.en, meta.zh) : cap}
+                          </span>
+                        );
+                      })}
+                      {extraCapCount > 0 ? (
+                        <span className="rounded-full bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+                          +{extraCapCount}
                         </span>
-                      );
-                    })}
-                    {depCount > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                        <WrenchIcon className="size-2.5" />
-                        {t(`${depCount} Deps`, `${depCount} 项依赖检测`)}
+                      ) : null}
+                      {depCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
+                          <WrenchIcon className="size-2.5" />
+                          {t(`${depCount} Deps`, `${depCount} 项环境`)}
+                        </span>
+                      ) : null}
+                      <span
+                        data-card-locales-badge=""
+                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground"
+                      >
+                        <GlobeIcon className="size-2.5" />
+                        {formatStoreLocalesLabel(tpl.availableLocales, activeUiLocale)}
                       </span>
-                    ) : null}
-                    {tpl.demoVideo ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                        <PlayCircleIcon className="size-2.5 text-primary" />
-                        {t("Demo", "含演示")}
-                      </span>
-                    ) : null}
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2 border-t border-border/60 pt-3">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className="flex-1"
-                    onClick={() => openTemplate(tpl.id)}
-                  >
-                    <EyeIcon className="size-3" />
-                    <span>{t("Details & Deps", "查看详情")}</span>
-                  </Button>
-                  {cloudListing && cloudListing.isOwner ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      data-bot-store-update-btn={cloudListing.slug}
-                      onClick={() => openUpdateDialog(cloudListing)}
-                    >
-                      <ArrowUpCircleIcon className="size-3.5" />
-                      <span>{t("Update", "发新版")}</span>
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    className="flex-1"
-                    disabled={installingId !== null || isPackUpdating}
-                    onClick={() => {
-                      const action = resolveBotStoreCardAction(tpl, installedPacks);
-                      if (action.kind === "open_update_merge") {
-                        void handleOpenUpdateMerge(action.pack);
-                        return;
-                      }
-                      openTemplate(tpl.id);
-                    }}
-                  >
-                    <PlusIcon className="size-3.5" />
-                    <span>
-                      {installingId === tpl.id
-                        ? t("Deploying...", "拉取中...")
-                        : isPackUpdating
-                          ? t("Checking update...", "检测更新中...")
-                          : hasCloudUpdate
-                            ? t(`Update to v${tpl.version}`, `更新至 v${tpl.version}`)
-                            : isCloud
-                              ? installedBotId || matchingActivePack
-                                ? t("Re-pull Latest", "重新拉取")
-                                : t("Pull & Install", "拉取安装")
-                              : isCluster
-                                ? t("Deploy Cluster", "一键部署")
-                                : installedBotId
-                                  ? t("Create Copy", "再建一个")
-                                  : t("Enable Now", "一键启用")}
-                    </span>
-                  </Button>
+                  {/* App Store Card Footer */}
+                  <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-4 py-2.5 text-[11px] text-muted-foreground">
+                    <div className="flex min-w-0 items-center gap-2 truncate">
+                      {isCloud ? (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <CloudIcon className="size-3" />v{tpl.version ?? "1.0.0"}
+                          {typeof tpl.installCount === "number"
+                            ? ` · ${tpl.installCount} ${t("installs", "次获取")}`
+                            : ""}
+                        </span>
+                      ) : (
+                        <span>{t("Built-in", "内置应用")}</span>
+                      )}
+                      {isProtectedStoreTpl ? (
+                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                          <LockIcon className="size-2.5" />
+                          {t("Protected", "加密保护")}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {cloudListing && cloudListing.isOwner ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="h-6 px-2 text-[11px]"
+                          data-bot-store-update-btn={cloudListing.slug}
+                          onClick={() => openUpdateDialog(cloudListing)}
+                        >
+                          <ArrowUpCircleIcon className="size-3" />
+                          <span>{t("Release", "发新版")}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px] text-foreground hover:text-primary"
+                        onClick={() => openTemplate(tpl.id)}
+                      >
+                        <EyeIcon className="size-3" />
+                        <span>{t("Details", "查看详情")}</span>
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               </div>
             );
@@ -1415,8 +1624,8 @@ function BotvisBotStoreContent({
                   <SparklesIcon className="size-4 text-primary" />
                   <h3 className="text-sm font-semibold text-foreground">
                     {publishPromptMode === "update"
-                      ? t("Update Bot Version via Botvis Chat", "通过 Botvis 对话自动化更新版本")
-                      : t("Publish My Bot via Botvis Chat", "通过 Botvis 对话一键上架 Bot")}
+                      ? t("Update AI App Version via Botvis Chat", "通过 Botvis 对话自动化更新版本")
+                      : t("Publish My AI App via Botvis Chat", "通过 Botvis 对话一键上架 AI 应用")}
                   </h3>
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
@@ -1681,6 +1890,60 @@ function BotvisBotStoreContent({
                     </div>
                   )}
 
+                  {/* Target Publishing Languages Picker */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="font-medium text-foreground">
+                        {t("Target Store Languages", "目标发布语言与市场")}
+                      </label>
+                      <span className="text-[11px] text-muted-foreground">
+                        {t(
+                          "Store automatically shows apps matching the user's app language",
+                          "应用商店将按用户当前软件语言自动筛选展示",
+                        )}
+                      </span>
+                    </div>
+                    <div data-publish-locale-preset-group="" className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          {
+                            value: "zh",
+                            en: "Chinese Only",
+                            zh: "仅中文（中国市场）",
+                          },
+                          {
+                            value: "zh_en",
+                            en: "EN + ZH (Global)",
+                            zh: "中英双语（全球）",
+                          },
+                          {
+                            value: "en",
+                            en: "English Only",
+                            zh: "仅英文（海外市场）",
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          data-publish-locale-preset={opt.value}
+                          onClick={() => {
+                            setPublishLocalePreset(opt.value);
+                            setPromptCopied(false);
+                          }}
+                          className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                            publishLocalePreset === opt.value
+                              ? "border-primary bg-primary/12 text-foreground"
+                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          }`}
+                        >
+                          <GlobeIcon className="size-3" />
+                          <span>{t(opt.en, opt.zh)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Built-in Capabilities Strip */}
                   <div className="grid gap-2 rounded-xl border border-border/70 bg-muted/20 p-3 sm:grid-cols-2">
                     <div className="flex items-start gap-2 text-[11px] text-muted-foreground">
@@ -1696,8 +1959,8 @@ function BotvisBotStoreContent({
                       <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
                       <span>
                         {t(
-                          "Auto EN/ZH listing copy, highlights & starter prompts",
-                          "自动生成中英文双语简介、核心亮点与开箱示例",
+                          "Built-in App Store naming, single/multi-language copy & HTML highlights spec",
+                          "内置 App Store 命名、单/多语言文案与原生高亮卖点规范",
                         )}
                       </span>
                     </div>
@@ -1705,8 +1968,8 @@ function BotvisBotStoreContent({
                       <CheckCircle2Icon className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
                       <span>
                         {t(
-                          "Optional visuals: cover/screenshot via R2 or ImgTo.link (video optional)",
-                          "素材按需准备：封面/截图自动走 R2 或 ImgTo.link，演示视频非必须",
+                          "1600×640 low-density HD close-up banner spec via R2 or ImgTo.link (video optional)",
+                          "内置 1600×640 低密度局部高清头图规范（自动托管 R2 / ImgTo.link，视频非必须）",
                         )}
                       </span>
                     </div>
@@ -1900,7 +2163,7 @@ export default function BotvisBotStoreView() {
   return (
     <BotvisShell
       section="bot-store"
-      title={t("Bot Store", "Bot 商城")}
+      title={t("AI App Store", "AI 应用商店")}
       onBack={templateId || deepLinkId ? closeTemplate : undefined}
     >
       <BotvisBotStoreContent
