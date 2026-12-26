@@ -134,3 +134,60 @@ func TestWebOTACheckApplyAndShellVersionGuard(t *testing.T) {
 		t.Fatalf("expected no staged OTA dir for shell 1.2.0 after skipping older manifest, got %q", got)
 	}
 }
+
+func TestWebOTALegacyShellUpgradesToCalverAndNeverDowngrades(t *testing.T) {
+	archiveBytes, archiveSHA := buildTestTarGz(t, map[string]string{
+		"index.html": "<!doctype html><html><body>OTA 26.1227.1</body></html>",
+	})
+
+	var manifestVersion string
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(WebOTAManifest{
+				Version:         manifestVersion,
+				Channel:         "latest",
+				MinShellVersion: "2.0.0",
+				URL:             ts.URL + "/web-dist.tar.gz",
+				SHA256:          archiveSHA,
+			})
+		case "/web-dist.tar.gz":
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// Legacy 2.0.12 shell smoothly applies a CalVer 26.1227.1 Web OTA.
+	manifestVersion = "26.1227.1"
+	legacyBaseDir := t.TempDir()
+	legacyMgr := &WebOTAManager{
+		BaseDir:      legacyBaseDir,
+		ShellVersion: "2.0.12",
+		Channel:      "latest",
+		ManifestURL:  ts.URL + "/manifest.json",
+		HTTPClient:   ts.Client(),
+	}
+	applied, ver, err := legacyMgr.CheckAndApply(context.Background())
+	if err != nil || !applied || ver != "26.1227.1" {
+		t.Fatalf("expected legacy shell 2.0.12 to apply CalVer OTA 26.1227.1, got applied=%v ver=%q err=%v", applied, ver, err)
+	}
+
+	// CalVer 26.1227.1 shell never downgrades to a legacy 2.0.12 OTA manifest.
+	manifestVersion = "2.0.12"
+	calverBaseDir := t.TempDir()
+	calverMgr := &WebOTAManager{
+		BaseDir:      calverBaseDir,
+		ShellVersion: "26.1227.1",
+		Channel:      "latest",
+		ManifestURL:  ts.URL + "/manifest.json",
+		HTTPClient:   ts.Client(),
+	}
+	downgraded, downgradedVer, err := calverMgr.CheckAndApply(context.Background())
+	if err != nil || downgraded || downgradedVer != "" {
+		t.Fatalf("expected CalVer shell 26.1227.1 to skip legacy OTA 2.0.12, got applied=%v ver=%q err=%v", downgraded, downgradedVer, err)
+	}
+}

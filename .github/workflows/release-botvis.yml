@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (SemVer, e.g. 0.2.0 or 0.2.0-nightly.20261205)"
+        description: "Release version (CalVer YY.MDD.R without leading zeros, e.g. 26.1227.1 or 26.105.1)"
         required: true
         type: string
       channel:
@@ -110,6 +110,11 @@ jobs:
               PRERELEASE="false"
               VERSION="${TAG#v}"
             fi
+          fi
+
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '${VERSION}'. Expected SemVer/CalVer without leading zeros (e.g. 26.1227.1 or 26.105.1, not 26.0105.1)."
+            exit 1
           fi
 
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"

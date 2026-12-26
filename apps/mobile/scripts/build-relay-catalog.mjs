@@ -54,7 +54,7 @@ function parseCreatedAt(value) {
 
 function buildCatalog(options) {
   const { version, dir } = options;
-  if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) {
+  if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9.-]+)?$/.test(version)) {
     throw new Error("Invalid --version");
   }
   const createdAt = parseCreatedAt(options["created-at"]);

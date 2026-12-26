@@ -99,6 +99,11 @@ describe("compareNativeVersions", () => {
     expect(compareNativeVersions("1.1.7", "1.1.8")).toBeLessThan(0);
     expect(compareNativeVersions("1.2.0", "1.2.0-beta.1")).toBeGreaterThan(0);
     expect(compareNativeVersions("1.2.0-beta.2", "1.2.0-beta.1")).toBeGreaterThan(0);
+    expect(compareNativeVersions("26.1227.1", "2.0.0")).toBeGreaterThan(0);
+    expect(compareNativeVersions("26.1227.1", "1.1.34")).toBeGreaterThan(0);
+    expect(compareNativeVersions("26.1227.2", "26.1227.1")).toBeGreaterThan(0);
+    expect(compareNativeVersions("26.1001.1", "26.930.1")).toBeGreaterThan(0);
+    expect(compareNativeVersions("27.105.1", "26.1231.9")).toBeGreaterThan(0);
     expect(compareNativeVersions("invalid", "1.1.7")).toBeNull();
   });
 });

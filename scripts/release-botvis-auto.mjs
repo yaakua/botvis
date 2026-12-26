@@ -25,11 +25,15 @@ const MAX_AUTO_STAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const DISALLOWED_UNTRACKED_EXT_RE =
   /\.(?:mp4|mov|mkv|avi|webm|dmg|pkg|exe|msi|apk|aab|ipa|zip|tar\.gz|tgz|7z|xcarchive)$/iu;
 
+const DEFAULT_CALVER_TIMEZONE = "Asia/Shanghai";
+const STRICT_SEMVER_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/u;
+const STRICT_PLAIN_SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+
 function printUsage() {
   console.log(`Usage: node scripts/release-botvis-auto.mjs [options]
 
 Options:
-  --version <ver>        Explicit SemVer target (default: next patch above latest tag/package)
+  --version <ver>        Explicit release version (default: CalVer YY.MDD.R in Asia/Shanghai, e.g. 26.1227.1)
   --mode <mode>          Force release mode: auto | ota | shell
   --ios                  Force iOS App Store build, upload, and review submission
   --no-ios               Skip iOS App Store build/upload even if mobile native files changed
@@ -84,8 +88,10 @@ export function parseArgs(argv) {
   if (opts.forceMode && !["auto", "ota", "shell"].includes(opts.forceMode)) {
     throw new Error(`Invalid --mode "${opts.forceMode}". Expected auto, ota, or shell.`);
   }
-  if (opts.version && !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(opts.version)) {
-    throw new Error(`Invalid --version "${opts.version}". Expected SemVer such as 1.1.17.`);
+  if (opts.version && !STRICT_SEMVER_RE.test(opts.version)) {
+    throw new Error(
+      `Invalid --version "${opts.version}". Expected SemVer/CalVer without leading zeros (e.g. 26.1227.1 or 26.105.1, not 26.0105.1).`,
+    );
   }
   return opts;
 }
@@ -111,7 +117,7 @@ function capture(command, args, options = {}) {
 
 export function compareSemver(a, b) {
   const parse = (raw) => {
-    const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(String(raw ?? "").trim());
+    const match = STRICT_PLAIN_SEMVER_RE.exec(String(raw ?? "").trim());
     if (!match) return null;
     return [Number(match[1]), Number(match[2]), Number(match[3])];
   };
@@ -127,19 +133,100 @@ export function compareSemver(a, b) {
 }
 
 export function bumpPatchVersion(tag) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(String(tag ?? "").trim());
+  const match = STRICT_PLAIN_SEMVER_RE.exec(String(tag ?? "").trim());
   if (!match) throw new Error(`Invalid release tag: ${tag}`);
   return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
 }
 
-export function resolveNextVersion({ explicitVersion = "", latestTag, currentPkgVersion = "" }) {
-  if (explicitVersion) return explicitVersion.replace(/^[vV]/u, "");
-  const latestTagVersion = String(latestTag ?? "v1.0.0").replace(/^[vV]/u, "");
-  const highest =
-    currentPkgVersion && compareSemver(currentPkgVersion, latestTagVersion) > 0
-      ? currentPkgVersion
-      : latestTagVersion;
-  return bumpPatchVersion(highest);
+/**
+ * @param {Date | string | number} [now]
+ * @param {string} [timeZone]
+ */
+export function formatCalverDatePrefix(now = new Date(), timeZone = DEFAULT_CALVER_TIMEZONE) {
+  const date = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error(`Invalid date for CalVer prefix: ${String(now)}`);
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }).formatToParts(date);
+  const year = Number(parts.find((p) => p.type === "year")?.value);
+  const month = Number(parts.find((p) => p.type === "month")?.value);
+  const day = Number(parts.find((p) => p.type === "day")?.value);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    throw new Error(`Failed to resolve calendar date in timeZone "${timeZone}"`);
+  }
+  const yy = year % 100;
+  // Month without leading zero + 2-digit day (e.g. Jan 5 -> 105, Dec 27 -> 1227) stays strictly
+  // monotonic all year while remaining valid SemVer, Apple App Store, and Windows VIProductVersion.
+  const mdd = month * 100 + day;
+  return `${yy}.${mdd}`;
+}
+
+/** @param {{ explicitVersion?: string; latestTag?: string; existingTags?: readonly string[]; currentPkgVersion?: string; now?: Date | string | number; timeZone?: string }} options */
+export function resolveNextVersion({
+  explicitVersion = "",
+  latestTag = "",
+  existingTags = [],
+  currentPkgVersion = "",
+  now = new Date(),
+  timeZone = DEFAULT_CALVER_TIMEZONE,
+}) {
+  if (explicitVersion) {
+    const normalized = explicitVersion.trim().replace(/^[vV]/u, "");
+    if (!STRICT_SEMVER_RE.test(normalized)) {
+      throw new Error(
+        `Invalid explicit version "${explicitVersion}". Expected SemVer/CalVer without leading zeros (e.g. 26.1227.1 or 26.105.1).`,
+      );
+    }
+    return normalized;
+  }
+
+  const datePrefix = formatCalverDatePrefix(now, timeZone);
+  const knownVersions = [
+    ...(Array.isArray(existingTags) ? existingTags : []),
+    latestTag,
+    currentPkgVersion,
+  ]
+    .map((raw) => String(raw ?? "").trim())
+    .map((raw) => {
+      const match = STRICT_PLAIN_SEMVER_RE.exec(raw);
+      return match ? `${match[1]}.${match[2]}.${match[3]}` : "";
+    })
+    .filter(Boolean);
+
+  let highestExisting = "";
+  let maxSameDayRevision = 0;
+  const sameDayPrefix = `${datePrefix}.`;
+
+  for (const version of knownVersions) {
+    if (!highestExisting || compareSemver(version, highestExisting) > 0) {
+      highestExisting = version;
+    }
+    if (version.startsWith(sameDayPrefix)) {
+      const rev = Number(version.slice(sameDayPrefix.length));
+      if (Number.isInteger(rev) && rev > maxSameDayRevision) {
+        maxSameDayRevision = rev;
+      }
+    }
+  }
+
+  const candidate = `${datePrefix}.${maxSameDayRevision + 1}`;
+  if (highestExisting && compareSemver(candidate, highestExisting) <= 0) {
+    return bumpPatchVersion(highestExisting);
+  }
+  return candidate;
 }
 
 export function isDisallowedUntrackedFile(filePath, sizeBytes = 0) {
@@ -238,12 +325,11 @@ export function buildPendingChangesCommitMessage(files, nextVersion, customMessa
   };
 }
 
-function getLatestReleaseTag() {
-  const tags = capture("git", ["tag", "--sort=-version:refname", "-l", "v[0-9]*.[0-9]*.[0-9]*"])
+function getReleaseTags() {
+  return capture("git", ["tag", "--sort=-version:refname", "-l", "v[0-9]*.[0-9]*.[0-9]*"])
     .split("\n")
     .map((line) => line.trim())
-    .filter((tag) => /^v\d+\.\d+\.\d+$/u.test(tag));
-  return tags[0] ?? "v1.0.0";
+    .filter((tag) => STRICT_PLAIN_SEMVER_RE.test(tag));
 }
 
 function readCurrentServerVersion() {
@@ -574,11 +660,13 @@ function main() {
     }
   }
 
-  const baseTag = getLatestReleaseTag();
+  const releaseTags = getReleaseTags();
+  const baseTag = releaseTags[0] ?? "v1.0.0";
   const currentPkgVersion = readCurrentServerVersion();
   const nextVersion = resolveNextVersion({
     explicitVersion: opts.version,
     latestTag: baseTag,
+    existingTags: releaseTags,
     currentPkgVersion,
   });
   const workingTree = inspectWorkingTree();

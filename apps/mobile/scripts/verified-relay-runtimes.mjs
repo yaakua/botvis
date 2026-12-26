@@ -24,12 +24,42 @@ function changesSinceReview() {
   ).split("\0");
 }
 
+function isValidCalverMonthDay(yearTwoDigit, mdd) {
+  const month = Math.floor(mdd / 100);
+  const day = mdd % 100;
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const fullYear = 2000 + yearTwoDigit;
+  const date = new Date(Date.UTC(fullYear, month - 1, day));
+  return (
+    date.getUTCFullYear() === fullYear &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+export function isSupportedStableMobileVersion(version) {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(String(version ?? "").trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+
+  // Legacy SemVer stable range (v1.1.11+ and v2.x.x).
+  if (major === 1) {
+    return minor > 1 || (minor === 1 && patch >= 11);
+  }
+  if (major === 2) {
+    return true;
+  }
+
+  // CalVer YY.MDD.R (no leading zeros, e.g. 26.1227.1 or 27.105.1), monotonically above legacy 2.x.
+  return major >= 26 && major <= 99 && isValidCalverMonthDay(major, minor) && patch >= 1;
+}
+
 export function verifiedRuntimes(version, files = changesSinceReview()) {
-  const match = /^([12])\.(\d+)\.(\d+)$/.exec(version);
-  const major = match ? Number(match[1]) : 0;
-  const minor = match ? Number(match[2]) : 0;
-  const patch = match ? Number(match[3]) : 0;
-  if (!match || (major === 1 && (minor < 1 || (minor === 1 && patch < 11)))) {
+  if (!isSupportedStableMobileVersion(version)) {
     throw new Error("Version is outside the verified stable mobile release range");
   }
   const nativeChanges = classifyChangedFiles(files).reasons.mobileShellFiles;

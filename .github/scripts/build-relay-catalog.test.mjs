@@ -131,6 +131,7 @@ NodeTest.test(
     reject(/created-at/, { "created-at": "2026-02-30T12:05:00Z" });
     reject(/version/, { version: "1.1.10" });
     reject(/version/, { version: "../1.1.11" });
+    reject(/version/, { version: "26.0105.1" });
     config.extra.appVariant = "development";
     reject(/production/);
     config.extra.appVariant = "production";
@@ -156,7 +157,17 @@ NodeTest.test(
   async () => {
     const { verifiedRuntimes } =
       await import("../../apps/mobile/scripts/verified-relay-runtimes.mjs");
-    for (const version of ["1.1.12", "2.0.0", "2.0.4"]) {
+    for (const version of [
+      "1.1.12",
+      "2.0.0",
+      "2.0.4",
+      "26.1227.1",
+      "26.1227.2",
+      "27.105.1",
+      "27.930.1",
+      "27.1001.1",
+      "28.229.1",
+    ]) {
       const approved = verifiedRuntimes(version, [
         "apps/mobile/src/App.tsx",
         "apps/web/package.json",
@@ -174,9 +185,19 @@ NodeTest.test(
       "pnpm-workspace.yaml",
       "patches/react-native.patch",
     ]) {
-      NodeAssert.throws(() => verifiedRuntimes("2.0.4", [file]), /review/i);
+      NodeAssert.throws(() => verifiedRuntimes("26.1227.1", [file]), /review/i);
     }
-    for (const version of ["3.0.0", "2.0.4-nightly.123", "1.1.12-nightly.123", "1.1.6"]) {
+    for (const version of [
+      "3.0.0",
+      "2.0.4-nightly.123",
+      "1.1.12-nightly.123",
+      "1.1.6",
+      "26.0105.1",
+      "26.1227.0",
+      "26.229.1",
+      "26.1301.1",
+      "26.1227.1-nightly.1",
+    ]) {
       NodeAssert.throws(() => verifiedRuntimes(version, []), /version/i);
     }
   },
