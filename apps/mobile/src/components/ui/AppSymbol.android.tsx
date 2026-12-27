@@ -27,6 +27,7 @@ import IconBellRinging from "@tabler/icons-react-native/IconBellRinging";
 import IconBolt from "@tabler/icons-react-native/IconBolt";
 import IconBox from "@tabler/icons-react-native/IconBox";
 import IconBrain from "@tabler/icons-react-native/IconBrain";
+import IconBuildingStore from "@tabler/icons-react-native/IconBuildingStore";
 import IconCamera from "@tabler/icons-react-native/IconCamera";
 import IconCar from "@tabler/icons-react-native/IconCar";
 import IconChartBar from "@tabler/icons-react-native/IconChartBar";
@@ -272,6 +273,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "square.on.square": IconCopy,
   "square.grid.2x2": IconApps,
   "square.split.2x1": IconLayoutColumns,
+  storefront: IconBuildingStore,
   star: IconStar,
   "star.fill": IconStarFilled,
   "sun.max": IconSun,
@@ -307,7 +309,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
     | "git.commit"
     | "git.issue"
     | "file.diff"
-    | "robot",
+    | "robot"
+    | "storefront",
     Icon
   >
 >;
@@ -319,7 +322,8 @@ const SF_ICON_LOOKUP: Partial<
     | "git.commit"
     | "git.issue"
     | "file.diff"
-    | "robot",
+    | "robot"
+    | "storefront",
     Icon
   >
 > = ANDROID_ICON_BY_SF_SYMBOL;

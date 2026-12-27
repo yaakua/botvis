@@ -1685,17 +1685,25 @@ export function BotsTabScreen(
               onOpenEnvironments={openEnvironments}
             />
           }
-          actions={
-            canCreateBot
+          actions={[
+            {
+              accessibilityLabel: t("AI App Store", "AI 应用商店"),
+              icon: "storefront",
+              onPress: () => {
+                void Haptics.selectionAsync();
+                (navigation as any).navigate("BotStore");
+              },
+            },
+            ...(canCreateBot
               ? [
                   {
                     accessibilityLabel: t("Create Bot", "创建 Bot"),
-                    icon: "plus",
+                    icon: "plus" as const,
                     onPress: handleOpenCreateBot,
                   },
                 ]
-              : undefined
-          }
+              : []),
+          ]}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
@@ -1729,6 +1737,15 @@ export function BotsTabScreen(
                 title: t("Unread only", "仅看未读"),
                 selected: unreadFilterOnly,
                 onPress: () => setBotvisUnreadFilterOnly(true),
+              },
+              {
+                id: "bots-action:bot-store",
+                title: t("AI App Store", "AI 应用商店"),
+                icon: "storefront",
+                onPress: () => {
+                  void Haptics.selectionAsync();
+                  (navigation as any).navigate("BotStore");
+                },
               },
               ...(canCreateBot
                 ? [
@@ -1884,7 +1901,13 @@ export function BotsTabScreen(
                                 )}
                       </Text>
                     </View>
-                    <View className="flex-row items-center gap-1.5">
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      <ActionPillButton
+                        icon="storefront"
+                        accessibilityLabel={t("AI App Store", "AI 应用商店")}
+                        label={t("Store", "商城")}
+                        onPress={() => (navigation as any).navigate("BotStore")}
+                      />
                       <ActionPillButton
                         icon="bubble.left.and.bubble.right"
                         accessibilityLabel={t("Session Center", "会话中心")}

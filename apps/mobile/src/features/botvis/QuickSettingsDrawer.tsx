@@ -605,24 +605,99 @@ function QuickSettingsDrawerContent(props: {
                   </View>
                 ) : null}
 
-                {/* Session Center Quick Entry */}
-                <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
-                  <DrawerRow
-                    item={{
-                      id: "session-center",
-                      icon: "bubble.left.and.bubble.right",
-                      label: t("Session Center", "会话中心"),
-                      subtitle: t(
-                        "Recent, by project, by Bot & All Sessions",
-                        "查看最近、按项目、按 Bot 与所有历史会话",
-                      ),
-                      onPress: () => {
-                        void Haptics.selectionAsync();
-                        onDismissForNavigation(() => (navigation as any).navigate("SessionCenter"));
-                      },
+                {/* Featured Bot Store & Session Center Quick Entries */}
+                <View className="gap-2">
+                  <Pressable
+                    testID="quick-settings-bot-store"
+                    accessibilityRole="button"
+                    accessibilityLabel={t("AI App Store", "AI 应用商店")}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      onDismissForNavigation(() => (navigation as any).navigate("BotStore"));
                     }}
-                    isLast
-                  />
+                    className="flex-row items-center gap-3 rounded-[18px] border border-primary/25 bg-primary/[0.06] px-3.5 py-3.5 active:opacity-75"
+                  >
+                    <View className="size-9 items-center justify-center rounded-xl bg-primary/15">
+                      <SymbolView
+                        name="storefront"
+                        size={18}
+                        tintColorClassName="accent-primary-text"
+                      />
+                    </View>
+                    <View className="min-w-0 flex-1 gap-0.5">
+                      <Text
+                        textRole="footnote"
+                        numberOfLines={1}
+                        className="font-t3-bold text-foreground"
+                      >
+                        {t("AI App Store", "AI 应用商店")}
+                      </Text>
+                      <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                        {t(
+                          "Discover & install ready-to-run AI Apps",
+                          "发现并一键安装开箱即用的 AI 应用",
+                        )}
+                      </Text>
+                    </View>
+                    <SymbolView
+                      name="chevron.right"
+                      size={12}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </Pressable>
+
+                  <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                    <DrawerRow
+                      item={{
+                        id: "connectors-mcp",
+                        icon: "cable.connector",
+                        label: t("Connectors & MCP", "连接器与 MCP"),
+                        subtitle: t(
+                          "MCP servers, tools & built-in capabilities",
+                          "查看与管理 MCP 服务、工具与内置能力",
+                        ),
+                        onPress: () => {
+                          void Haptics.selectionAsync();
+                          onDismissForNavigation(() => (navigation as any).navigate("Connectors"));
+                        },
+                      }}
+                      isLast={false}
+                    />
+                    <DrawerRow
+                      item={{
+                        id: "data-hub",
+                        icon: "internaldrive",
+                        label: t("Data Hub", "数据中心"),
+                        subtitle: t(
+                          "Tables, files, assets & content packages",
+                          "查看数据表、文件素材、项目与内容包",
+                        ),
+                        onPress: () => {
+                          void Haptics.selectionAsync();
+                          onDismissForNavigation(() => (navigation as any).navigate("DataHub"));
+                        },
+                      }}
+                      isLast={false}
+                    />
+                    <DrawerRow
+                      item={{
+                        id: "session-center",
+                        icon: "bubble.left.and.bubble.right",
+                        label: t("Session Center", "会话中心"),
+                        subtitle: t(
+                          "Recent, by project, by Bot & All Sessions",
+                          "查看最近、按项目、按 Bot 与所有历史会话",
+                        ),
+                        onPress: () => {
+                          void Haptics.selectionAsync();
+                          onDismissForNavigation(() =>
+                            (navigation as any).navigate("SessionCenter"),
+                          );
+                        },
+                      }}
+                      isLast
+                    />
+                  </View>
                 </View>
 
                 {/* Preferences */}

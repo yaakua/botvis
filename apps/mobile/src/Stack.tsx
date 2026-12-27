@@ -22,6 +22,9 @@ import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-na
 import { getCompactBrandHeaderOptions } from "./features/layout/workspace/brand-header-options";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
+import { BotStoreRouteScreen } from "./features/botvis/BotStoreRouteScreen";
+import { ConnectorsRouteScreen } from "./features/botvis/ConnectorsRouteScreen";
+import { DataHubRouteScreen } from "./features/botvis/DataHubRouteScreen";
 import { DemoConversationRouteScreen } from "./features/botvis/DemoConversationModal";
 import { ScheduleDetailRouteScreen } from "./features/botvis/ScheduleDetailRouteScreen";
 import { SessionCenterRouteScreen } from "./features/botvis/SessionCenterRouteScreen";
@@ -215,6 +218,9 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   ThreadFiles: msg("Files"),
   ScheduleDetail: msg("Schedule details"),
   SessionCenter: msg("Session Center"),
+  BotStore: msg("Bot Store"),
+  Connectors: msg("Connectors"),
+  DataHub: msg("Data Hub"),
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg("Set up {product}", { product: "Botvis Connect" }),
   Connections: msg("Environments"),
@@ -694,6 +700,21 @@ const RootStackConfig = createWorkspaceStackNavigator({
     SessionCenter: createNativeStackScreen({
       screen: lazyScreen(() => SessionCenterRouteScreen),
       linking: "session-center",
+      options: pageRoute({ itemStyle: "standard" }),
+    }),
+    BotStore: createNativeStackScreen({
+      screen: lazyScreen(() => BotStoreRouteScreen),
+      linking: "bot-store/:slug?",
+      options: pageRoute({ itemStyle: "standard" }),
+    }),
+    Connectors: createNativeStackScreen({
+      screen: lazyScreen(() => ConnectorsRouteScreen),
+      linking: "connectors",
+      options: pageRoute({ itemStyle: "standard" }),
+    }),
+    DataHub: createNativeStackScreen({
+      screen: lazyScreen(() => DataHubRouteScreen),
+      linking: "data-hub",
       options: pageRoute({ itemStyle: "standard" }),
     }),
     IncomingShareTarget: createNativeStackScreen({

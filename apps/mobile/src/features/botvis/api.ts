@@ -36,6 +36,36 @@ import {
 } from "./threadContext.logic";
 import { normalizeBotSidebarAppearance } from "./sidebarAppearance.logic";
 import type {
+  MobileBotAssetKind,
+  MobileBotAssetRecord,
+  MobileBotAssetStatus,
+  MobileAssetHubPackage,
+  MobileAssetHubProject,
+  MobileDataRow,
+  MobileDataSpace,
+  MobileLocalAssetHubStatus,
+} from "./dataHub.types";
+import type {
+  MobileCreateCustomMcpConnectorInput,
+  MobileMcpConnectorItem,
+  MobileMcpConnectorSourceRef,
+  MobileMcpConnectorsInventoryResponse,
+} from "./connectors.types";
+import type {
+  MobileBotPackInstallInput,
+  MobileBotPackInstallResult,
+  MobileBotPackLockRecord,
+  MobileBotPackPreflightReport,
+  MobileBotPackSmokeTestResult,
+  MobileBotPackUninstallPlan,
+  MobileBotPackUninstallResult,
+  MobileBotPackUpdateApplyResult,
+  MobileBotPackUpdatePlan,
+  MobileCloudBotStoreListing,
+  MobileCloudBotStoreListResult,
+  MobileCloudBotStoreVersion,
+} from "./botStore.types";
+import type {
   MobileAppAnalyticsRange,
   MobileAppDiagnosticIncidentSummary,
   MobileAppDiagnosticPreviewSnapshot,
@@ -1633,6 +1663,477 @@ export const botvisMobileApi = {
       path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/privacy`,
       method: "GET",
     });
+  },
+
+  async listCloudBotStoreListings(
+    environmentId: EnvironmentId,
+    opts?: {
+      readonly query?: string | undefined;
+      readonly category?: string | undefined;
+      readonly limit?: number | undefined;
+    },
+  ): Promise<MobileCloudBotStoreListResult> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return { items: [], total: 0, localLinks: [], remoteError: null };
+    }
+    const raw = await requestEnvironmentJson<Partial<MobileCloudBotStoreListResult>>(
+      environmentId,
+      {
+        path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/bot-store/listings`, {
+          query: opts?.query,
+          category: opts?.category,
+          limit: opts?.limit,
+        }),
+        method: "GET",
+      },
+    );
+    return {
+      items: Array.isArray(raw.items) ? raw.items : [],
+      total:
+        typeof raw.total === "number" ? raw.total : Array.isArray(raw.items) ? raw.items.length : 0,
+      localLinks: Array.isArray(raw.localLinks) ? raw.localLinks : [],
+      remoteError: typeof raw.remoteError === "string" ? raw.remoteError : null,
+    };
+  },
+
+  async getCloudBotStoreListing(
+    environmentId: EnvironmentId,
+    slugOrId: string,
+  ): Promise<{
+    readonly listing: MobileCloudBotStoreListing;
+    readonly versions: ReadonlyArray<MobileCloudBotStoreVersion>;
+  }> {
+    const raw = await requestEnvironmentJson<{
+      readonly listing: MobileCloudBotStoreListing;
+      readonly versions?: ReadonlyArray<MobileCloudBotStoreVersion> | undefined;
+    }>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/listings/${encodeURIComponent(slugOrId)}`,
+      method: "GET",
+    });
+    return {
+      listing: raw.listing,
+      versions: Array.isArray(raw.versions) ? raw.versions : [],
+    };
+  },
+
+  async listInstalledBotPacks(
+    environmentId: EnvironmentId,
+  ): Promise<ReadonlyArray<MobileBotPackLockRecord>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return [];
+    }
+    const raw = await requestEnvironmentJson<{
+      readonly packs?: ReadonlyArray<MobileBotPackLockRecord> | undefined;
+    }>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/packs`,
+      method: "GET",
+    });
+    return Array.isArray(raw.packs) ? raw.packs : [];
+  },
+
+  async preflightBotPack(
+    environmentId: EnvironmentId,
+    input: { readonly cloudSlug?: string | undefined; readonly templateId?: string | undefined },
+  ): Promise<MobileBotPackPreflightReport> {
+    const raw = await requestEnvironmentJson<{ readonly report: MobileBotPackPreflightReport }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/packs/preflight`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return raw.report;
+  },
+
+  async installBotPack(
+    environmentId: EnvironmentId,
+    input: MobileBotPackInstallInput,
+  ): Promise<MobileBotPackInstallResult> {
+    return await requestEnvironmentJson<MobileBotPackInstallResult>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/packs/install`,
+      method: "POST",
+      body: input,
+    });
+  },
+
+  async planBotPackUpdate(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+    input?: { readonly cloudSlug?: string | undefined },
+  ): Promise<MobileBotPackUpdatePlan> {
+    const raw = await requestEnvironmentJson<{ readonly plan: MobileBotPackUpdatePlan }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/update-plan`,
+        method: "POST",
+        body: input ?? {},
+      },
+    );
+    return raw.plan;
+  },
+
+  async applyBotPackUpdate(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+    input?: {
+      readonly cloudSlug?: string | undefined;
+      readonly confirmStructuralChanges?: boolean | undefined;
+      readonly resolutions?:
+        | ReadonlyArray<{
+            readonly conflictId: string;
+            readonly resolution: "keep_local" | "use_upstream" | "merge_both";
+          }>
+        | undefined;
+    },
+  ): Promise<MobileBotPackUpdateApplyResult> {
+    return await requestEnvironmentJson<MobileBotPackUpdateApplyResult>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/update-apply`,
+      method: "POST",
+      body: input ?? {},
+    });
+  },
+
+  async rollbackBotPackUpdate(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+    snapshotId?: string,
+  ): Promise<{
+    readonly pack: MobileBotPackLockRecord;
+    readonly restoredBotIds: ReadonlyArray<string>;
+  }> {
+    return await requestEnvironmentJson<{
+      readonly pack: MobileBotPackLockRecord;
+      readonly restoredBotIds: ReadonlyArray<string>;
+    }>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/rollback`,
+      method: "POST",
+      body: snapshotId ? { snapshotId } : {},
+    });
+  },
+
+  async runBotPackSmokeTest(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+  ): Promise<MobileBotPackSmokeTestResult> {
+    const raw = await requestEnvironmentJson<{ readonly result: MobileBotPackSmokeTestResult }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/smoke-test`,
+        method: "POST",
+        body: {},
+      },
+    );
+    return raw.result;
+  },
+
+  async planBotPackUninstall(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+  ): Promise<MobileBotPackUninstallPlan> {
+    const raw = await requestEnvironmentJson<{ readonly plan: MobileBotPackUninstallPlan }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/uninstall-plan`,
+        method: "GET",
+      },
+    );
+    return raw.plan;
+  },
+
+  async uninstallBotPack(
+    environmentId: EnvironmentId,
+    packInstanceId: string,
+    input: {
+      readonly dataDisposition: "backup" | "purge";
+      readonly memoryDisposition: "backup" | "purge";
+    },
+  ): Promise<MobileBotPackUninstallResult> {
+    const raw = await requestEnvironmentJson<{ readonly result: MobileBotPackUninstallResult }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/packs/${encodeURIComponent(packInstanceId)}/uninstall`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return raw.result;
+  },
+
+  async installBotTemplateDependency(
+    environmentId: EnvironmentId,
+    templateId: string,
+    dependencyId: string,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly dependencyId: string;
+    readonly message: string;
+    readonly stdout?: string | undefined;
+    readonly stderr?: string | undefined;
+  }> {
+    return await requestEnvironmentJson<{
+      readonly ok: boolean;
+      readonly dependencyId: string;
+      readonly message: string;
+      readonly stdout?: string | undefined;
+      readonly stderr?: string | undefined;
+    }>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-templates/${encodeURIComponent(templateId)}/dependencies/${encodeURIComponent(dependencyId)}/install`,
+      method: "POST",
+      body: {},
+    });
+  },
+
+  async listMcpConnectors(
+    environmentId: EnvironmentId,
+  ): Promise<MobileMcpConnectorsInventoryResponse> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return {
+        connectors: [],
+        summary: {
+          total: 0,
+          officialCount: 0,
+          userCount: 0,
+          managedAppCount: 0,
+          readyCount: 0,
+          disabledCount: 0,
+          scannedSources: 0,
+        },
+        scannedAt: new Date().toISOString(),
+      };
+    }
+    const raw = await requestEnvironmentJson<Partial<MobileMcpConnectorsInventoryResponse>>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp`,
+        method: "GET",
+      },
+    );
+    return {
+      connectors: Array.isArray(raw.connectors) ? raw.connectors : [],
+      summary: raw.summary ?? {
+        total: Array.isArray(raw.connectors) ? raw.connectors.length : 0,
+        officialCount: 0,
+        userCount: 0,
+        managedAppCount: 0,
+        readyCount: 0,
+        disabledCount: 0,
+        scannedSources: 0,
+      },
+      scannedAt: typeof raw.scannedAt === "string" ? raw.scannedAt : new Date().toISOString(),
+      repairIssues: Array.isArray(raw.repairIssues) ? raw.repairIssues : undefined,
+    };
+  },
+
+  async toggleMcpConnectorSources(
+    environmentId: EnvironmentId,
+    sources: ReadonlyArray<
+      Pick<
+        MobileMcpConnectorSourceRef,
+        "client" | "scope" | "configPath" | "projectPath" | "serverName"
+      >
+    >,
+    enabled: boolean,
+  ): Promise<unknown> {
+    return await requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/sources/toggle`,
+      method: "POST",
+      body: { sources, enabled },
+    });
+  },
+
+  async refreshMcpConnector(environmentId: EnvironmentId, connectorId: string): Promise<unknown> {
+    return await requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/${encodeURIComponent(connectorId)}/refresh`,
+      method: "POST",
+      body: {},
+    });
+  },
+
+  async runMcpConnectorAction(
+    environmentId: EnvironmentId,
+    connectorId: string,
+    action: "enable_managed" | "disable_managed" | "refresh" | "restore_direct",
+  ): Promise<unknown> {
+    return await requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/${encodeURIComponent(connectorId)}/action`,
+      method: "POST",
+      body: { action },
+    });
+  },
+
+  async createCustomMcpConnector(
+    environmentId: EnvironmentId,
+    input: MobileCreateCustomMcpConnectorInput,
+  ): Promise<MobileMcpConnectorItem> {
+    const raw = await requestEnvironmentJson<{ readonly connector: MobileMcpConnectorItem }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return raw.connector;
+  },
+
+  async deleteCustomMcpConnector(
+    environmentId: EnvironmentId,
+    connectorId: string,
+  ): Promise<{ readonly ok: boolean }> {
+    return await requestEnvironmentJson<{ readonly ok: boolean }>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/${encodeURIComponent(connectorId)}`,
+      method: "DELETE",
+    });
+  },
+
+  async executeDataHub<T = unknown>(
+    environmentId: EnvironmentId,
+    action: string,
+    input: Readonly<Record<string, unknown>> = {},
+  ): Promise<T> {
+    return await requestEnvironmentJson<T>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/data-hub`,
+      method: "POST",
+      body: { action, input },
+    });
+  },
+
+  async listDataHubSpaces(environmentId: EnvironmentId): Promise<ReadonlyArray<MobileDataSpace>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return [];
+    }
+    const raw = await this.executeDataHub<{ readonly spaces?: ReadonlyArray<MobileDataSpace> }>(
+      environmentId,
+      "list_spaces",
+      {},
+    );
+    return Array.isArray(raw.spaces) ? raw.spaces : [];
+  },
+
+  async queryDataHubRows(
+    environmentId: EnvironmentId,
+    input: {
+      readonly spaceId: string;
+      readonly tableId: string;
+      readonly limit?: number | undefined;
+      readonly offset?: number | undefined;
+      readonly search?: string | undefined;
+    },
+  ): Promise<{ readonly rows: ReadonlyArray<MobileDataRow>; readonly total: number }> {
+    const raw = await this.executeDataHub<{
+      readonly rows?: ReadonlyArray<MobileDataRow>;
+      readonly total?: number;
+    }>(environmentId, "query", input);
+    const rows = Array.isArray(raw.rows) ? raw.rows : [];
+    return {
+      rows,
+      total: typeof raw.total === "number" ? raw.total : rows.length,
+    };
+  },
+
+  async listBotAssets(
+    environmentId: EnvironmentId,
+    params?: {
+      readonly kind?: MobileBotAssetKind | undefined;
+      readonly status?: MobileBotAssetStatus | undefined;
+      readonly q?: string | undefined;
+      readonly limit?: number | undefined;
+    },
+  ): Promise<ReadonlyArray<MobileBotAssetRecord>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return [];
+    }
+    const raw = await requestEnvironmentJson<{
+      readonly assets?: ReadonlyArray<MobileBotAssetRecord>;
+    }>(environmentId, {
+      path: withQuery(`${BOTVIS_HTTP_BASE_PATH}/assets`, {
+        kind: params?.kind,
+        status: params?.status,
+        q: params?.q,
+        limit: params?.limit ?? 100,
+      }),
+      method: "GET",
+    });
+    return Array.isArray(raw.assets) ? raw.assets : [];
+  },
+
+  async updateBotAsset(
+    environmentId: EnvironmentId,
+    assetId: string,
+    patch: {
+      readonly title?: string | undefined;
+      readonly status?: MobileBotAssetStatus | undefined;
+    },
+  ): Promise<MobileBotAssetRecord> {
+    const raw = await requestEnvironmentJson<{ readonly asset: MobileBotAssetRecord }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/assets/${encodeURIComponent(assetId)}`,
+        method: "PATCH",
+        body: patch,
+      },
+    );
+    return raw.asset;
+  },
+
+  async deleteBotAsset(environmentId: EnvironmentId, assetId: string): Promise<void> {
+    await requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/assets/${encodeURIComponent(assetId)}`,
+      method: "DELETE",
+    });
+  },
+
+  async getAssetHubStatus(environmentId: EnvironmentId): Promise<MobileLocalAssetHubStatus | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return null;
+    }
+    try {
+      const raw = await requestEnvironmentJson<{ readonly status?: MobileLocalAssetHubStatus }>(
+        environmentId,
+        {
+          path: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/status`,
+          method: "GET",
+        },
+      );
+      return raw.status ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async listAssetHubProjects(
+    environmentId: EnvironmentId,
+  ): Promise<ReadonlyArray<MobileAssetHubProject>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) return [];
+    try {
+      const raw = await requestEnvironmentJson<{
+        readonly projects?: ReadonlyArray<MobileAssetHubProject>;
+      }>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/projects`,
+        method: "GET",
+      });
+      return Array.isArray(raw.projects) ? raw.projects : [];
+    } catch {
+      return [];
+    }
+  },
+
+  async listAssetHubPackages(
+    environmentId: EnvironmentId,
+  ): Promise<ReadonlyArray<MobileAssetHubPackage>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) return [];
+    try {
+      const raw = await requestEnvironmentJson<{
+        readonly packages?: ReadonlyArray<MobileAssetHubPackage>;
+      }>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/packages`,
+        method: "GET",
+      });
+      return Array.isArray(raw.packages) ? raw.packages : [];
+    } catch {
+      return [];
+    }
   },
 
   async updateBotStoreListingPrivacy(

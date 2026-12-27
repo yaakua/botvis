@@ -1,0 +1,1340 @@
+export type StoreCategoryFilter =
+  | "all"
+  | "media"
+  | "clusters"
+  | "ecommerce"
+  | "engineering"
+  | "general";
+
+export type StorePublisherFilter = "all" | "official" | "developer";
+export type StorePublisherType = "official" | "developer";
+export type StoreProtectionMode = "local_share" | "store_protected";
+export type StoreLocaleScope = "current" | "all";
+
+export interface StoreCapabilityMeta {
+  readonly en: string;
+  readonly zh: string;
+  readonly descZh: string;
+}
+
+export const BOT_STORE_CAPABILITY_META: Readonly<Record<string, StoreCapabilityMeta>> = {
+  "image.generate": {
+    en: "Image Gen",
+    zh: "官方生图",
+    descZh: "商品主图、场景图、详情首屏视觉生成（支持官方积分或 BYOK）",
+  },
+  "video.generate": {
+    en: "Video Gen",
+    zh: "官方生视频",
+    descZh: "商品图转带货短视频、质感展示镜头生成（支持官方积分或 BYOK）",
+  },
+  "video.parse": {
+    en: "Video Parse",
+    zh: "抖音/YT解析",
+    descZh: "爆款视频链接解析、逐字稿与镜头节奏拆解",
+  },
+  "audio.vocal_separate": {
+    en: "Vocal Separate",
+    zh: "人声分离",
+    descZh: "口播干声与背景音乐一键分离提取",
+  },
+  "model.standard": {
+    en: "Copy & LLM",
+    zh: "文案推理",
+    descZh: "高转化卖点提炼、结构化方案与代码/任务推理",
+  },
+  "ecommerce.white_background": {
+    en: "White BG",
+    zh: "电商白底图",
+    descZh: "商品一键去背景换纯白底图，适配主图规范",
+  },
+  "ecommerce.pose_change": {
+    en: "Pose Change",
+    zh: "模特换姿",
+    descZh: "商品穿戴与模特姿势多角度生成",
+  },
+  "audio.tts": {
+    en: "Voiceover TTS",
+    zh: "旁白配音",
+    descZh: "中英文旁白配音合成与人声节奏校准",
+  },
+};
+
+export interface StoreStarterPromptLike {
+  readonly label: string;
+  readonly prompt: string;
+}
+
+export interface StoreDemoVideoChapterLike {
+  readonly timeLabel: string;
+  readonly title: string;
+  readonly description: string;
+  readonly capability?: string | undefined;
+}
+
+export interface StoreDemoVideoLike {
+  readonly url: string | null;
+  readonly posterUrl: string | null;
+  readonly durationSec?: number | undefined;
+  readonly title?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly chapters?: ReadonlyArray<StoreDemoVideoChapterLike> | undefined;
+}
+
+export interface StoreCapabilityDetailLike {
+  readonly code: string;
+  readonly slotKey: string;
+  readonly label: string;
+  readonly description: string;
+  readonly required: boolean;
+}
+
+export interface StoreClusterMemberLike {
+  readonly templateId: string;
+  readonly name: string;
+  readonly roleLabel: string;
+  readonly avatar: string;
+  readonly order: number;
+  readonly responsibility: string;
+  readonly handoffTo?: string | undefined;
+  readonly linkedCapabilities?: ReadonlyArray<string> | undefined;
+}
+
+export interface CloudStoreListingLike {
+  readonly id: string;
+  readonly slug: string;
+  readonly authorUserId?: string | undefined;
+  readonly authorName: string;
+  readonly name: string;
+  readonly customRoleLabel: string;
+  readonly avatar: string;
+  readonly category: string;
+  readonly kind: "single" | "cluster";
+  readonly description: string;
+  readonly overview?: string | undefined;
+  readonly latestVersion: string;
+  readonly status: string;
+  readonly publisherType?: StorePublisherType | undefined;
+  readonly distributionMode?: string | undefined;
+  readonly licenseType?: string | undefined;
+  readonly protectionMode?: StoreProtectionMode | undefined;
+  readonly reviewStatus?: string | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly pendingVersion?: string | null | undefined;
+  readonly latestVersionReviewStatus?: string | undefined;
+  readonly manifest?: Readonly<Record<string, unknown>> | undefined;
+  readonly os?: ReadonlyArray<string> | undefined;
+  readonly recommendedModelTier?: string | undefined;
+  readonly securityBadge?: string | undefined;
+  readonly securityAudit?: Readonly<Record<string, unknown>> | undefined;
+  readonly telemetryStats?: Readonly<Record<string, unknown>> | undefined;
+  readonly templatePayload?: Readonly<Record<string, unknown>> | undefined;
+  readonly installCount: number;
+  readonly isOwner: boolean;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt: string;
+}
+
+export interface StoreCatalogItem {
+  readonly id: string;
+  readonly kind: "bot" | "cluster";
+  readonly name: string;
+  readonly customRoleLabel: string;
+  readonly avatar: string;
+  readonly description: string;
+  readonly overview: string;
+  readonly highlights: ReadonlyArray<string>;
+  readonly instructions: string;
+  readonly chatIntro?: string | undefined;
+  readonly starterPrompts?: ReadonlyArray<StoreStarterPromptLike> | undefined;
+  readonly category: "media" | "ecommerce" | "engineering" | "general";
+  readonly linkedCapabilities?: ReadonlyArray<string> | undefined;
+  readonly capabilityDetails?: ReadonlyArray<StoreCapabilityDetailLike> | undefined;
+  readonly availableLocales?: ReadonlyArray<string> | undefined;
+  readonly searchKeywords?: ReadonlyArray<string> | undefined;
+  readonly clusterMembers?: ReadonlyArray<StoreClusterMemberLike> | undefined;
+  readonly demoVideo?: StoreDemoVideoLike | undefined;
+  readonly defaultProvider: string;
+  readonly defaultModel: string;
+  readonly toolWhitelist: ReadonlyArray<string>;
+  readonly suggestedTags: ReadonlyArray<string>;
+  readonly source: "cloud" | "builtin";
+  readonly storeListingId: string;
+  readonly storeSlug: string;
+  readonly version: string;
+  readonly authorName: string;
+  readonly isOwner: boolean;
+  readonly installCount: number;
+  readonly updatedAt: string;
+  readonly publisherType?: StorePublisherType | undefined;
+  readonly protectionMode: StoreProtectionMode;
+  readonly licenseType?: string | undefined;
+  readonly listingStatus?: string | undefined;
+  readonly reviewStatus?: string | undefined;
+  readonly reviewNote?: string | null | undefined;
+  readonly pendingVersion?: string | null | undefined;
+}
+
+export interface StoreInstalledPackLike {
+  readonly packInstanceId: string;
+  readonly slug: string;
+  readonly listingId: string | null;
+  readonly version: string;
+  readonly detached: boolean;
+}
+
+export interface CloudListingSkillSummary {
+  readonly name: string;
+  readonly path: string;
+  readonly description: string;
+  readonly owner: string;
+}
+
+export interface CloudListingScheduleSummary {
+  readonly name: string;
+  readonly cron: string;
+  readonly timezone: string;
+  readonly description: string;
+  readonly pausedByDefault: boolean;
+  readonly owner: string;
+}
+
+export interface CloudListingQuickCommandSummary {
+  readonly label: string;
+  readonly command: string;
+  readonly description: string;
+  readonly owner: string;
+}
+
+export interface CloudListingKnowledgeSeedSummary {
+  readonly title: string;
+  readonly topics: string[];
+  readonly recallMode: string;
+  readonly owner: string;
+}
+
+export interface CloudListingConnectorSummary {
+  readonly id: string;
+  readonly provider: string;
+  readonly name: string;
+  readonly required: boolean;
+  readonly description: string;
+  readonly scopes: string[];
+  readonly transport: string;
+}
+
+export interface CloudListingEmbeddedSystemSummary {
+  readonly slug: string;
+  readonly name: string;
+  readonly stack: string;
+  readonly schemaName: string;
+  readonly healthPath: string;
+  readonly mcpPath: string;
+  readonly lanExposed: boolean;
+  readonly distributionMode: string;
+  readonly description: string;
+}
+
+export interface CloudListingWebhookSummary {
+  readonly logicalKey: string;
+  readonly name: string;
+  readonly concurrency: string;
+  readonly description: string;
+  readonly pausedByDefault: boolean;
+  readonly owner: string;
+}
+
+export interface CloudListingExposedApiSummary {
+  readonly name: string;
+  readonly method: string;
+  readonly path: string;
+  readonly protocol: string;
+  readonly auth: string;
+  readonly description: string;
+}
+
+export interface CloudListingMemberSummary {
+  readonly logicalKey: string;
+  readonly name: string;
+  readonly role: string;
+  readonly avatar: string;
+  readonly recommendedModelTier: string;
+  readonly defaultPermissionMode: string;
+  readonly isCoordinator: boolean;
+}
+
+export interface CloudListingTopologyEdgeSummary {
+  readonly from: string;
+  readonly to: string;
+  readonly relation: string;
+  readonly description: string;
+}
+
+export interface CloudListingSecurityAuditSummary {
+  readonly riskLevel: string;
+  readonly badge: string;
+  readonly summary: string;
+  readonly scannedAt: string | null;
+  readonly findingsCount: number;
+}
+
+export interface CloudListingTelemetrySummary {
+  readonly totalEvents: number;
+  readonly successRate: number;
+}
+
+export interface CloudListingDataModelSummary {
+  readonly name: string;
+  readonly displayName: string;
+  readonly description: string;
+}
+
+export interface CloudListingDetailMeta {
+  readonly os: string[];
+  readonly recommendedModelTier: string;
+  readonly securityAudit: CloudListingSecurityAuditSummary;
+  readonly telemetry: CloudListingTelemetrySummary;
+  readonly topologyMode: string;
+  readonly members: CloudListingMemberSummary[];
+  readonly edges: CloudListingTopologyEdgeSummary[];
+  readonly skills: CloudListingSkillSummary[];
+  readonly schedules: CloudListingScheduleSummary[];
+  readonly quickCommands: CloudListingQuickCommandSummary[];
+  readonly knowledgeSeeds: CloudListingKnowledgeSeedSummary[];
+  readonly connectors: CloudListingConnectorSummary[];
+  readonly embeddedSystems: CloudListingEmbeddedSystemSummary[];
+  readonly dataModels: CloudListingDataModelSummary[];
+  readonly webhooks: CloudListingWebhookSummary[];
+  readonly exposedApis: CloudListingExposedApiSummary[];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function uniqueStrings(values: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function normalizeStarterPrompts(raw: unknown): StoreStarterPromptLike[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StoreStarterPromptLike[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      const prompt = item.trim();
+      out.push({
+        label: prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt,
+        prompt,
+      });
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const prompt = typeof rec.prompt === "string" ? rec.prompt.trim() : "";
+      if (!prompt) continue;
+      const label =
+        typeof rec.label === "string" && rec.label.trim()
+          ? rec.label.trim()
+          : prompt.length > 28
+            ? `${prompt.slice(0, 28)}…`
+            : prompt;
+      out.push({ label, prompt });
+    }
+  }
+  return out;
+}
+
+function normalizeDemoVideo(raw: unknown): StoreDemoVideoLike | undefined {
+  const rec = asRecord(raw);
+  const url = typeof rec.url === "string" && rec.url.trim() ? rec.url.trim() : null;
+  const posterUrl =
+    typeof rec.posterUrl === "string" && rec.posterUrl.trim() ? rec.posterUrl.trim() : null;
+  const chapters = Array.isArray(rec.chapters)
+    ? rec.chapters
+        .map((entry) => {
+          const ch = asRecord(entry);
+          const title = typeof ch.title === "string" ? ch.title.trim() : "";
+          const description =
+            typeof ch.description === "string"
+              ? ch.description.trim()
+              : typeof ch.summary === "string"
+                ? ch.summary.trim()
+                : "";
+          if (!title) return null;
+          const startSec =
+            typeof ch.startSec === "number" && Number.isFinite(ch.startSec) ? ch.startSec : 0;
+          const timeLabel =
+            typeof ch.timeLabel === "string" && ch.timeLabel.trim()
+              ? ch.timeLabel.trim()
+              : `${String(Math.floor(startSec / 60)).padStart(2, "0")}:${String(startSec % 60).padStart(2, "0")}`;
+          return {
+            timeLabel,
+            title,
+            description,
+            ...(typeof ch.capability === "string" && ch.capability.trim()
+              ? { capability: ch.capability.trim() }
+              : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
+
+  if (!url && !posterUrl && chapters.length === 0) return undefined;
+  return {
+    url,
+    posterUrl,
+    ...(typeof rec.durationSec === "number" ? { durationSec: rec.durationSec } : {}),
+    ...(typeof rec.title === "string" && rec.title.trim() ? { title: rec.title.trim() } : {}),
+    ...(typeof rec.summary === "string" && rec.summary.trim()
+      ? { summary: rec.summary.trim() }
+      : {}),
+    ...(chapters.length > 0 ? { chapters } : {}),
+  };
+}
+
+function mergeDemoVideos(
+  baseDemo: StoreDemoVideoLike | undefined,
+  locDemo: StoreDemoVideoLike | undefined,
+): StoreDemoVideoLike | undefined {
+  if (!baseDemo && !locDemo) return undefined;
+  return {
+    url: locDemo?.url || baseDemo?.url || null,
+    posterUrl: locDemo?.posterUrl || baseDemo?.posterUrl || null,
+    durationSec: locDemo?.durationSec ?? baseDemo?.durationSec,
+    title: locDemo?.title || baseDemo?.title,
+    summary: locDemo?.summary || baseDemo?.summary,
+    chapters:
+      locDemo?.chapters && locDemo.chapters.length > 0
+        ? locDemo.chapters
+        : (baseDemo?.chapters ?? []),
+  };
+}
+
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/u;
+
+export function normalizeStoreLocale(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase().replace(/_/gu, "-");
+  if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (lower === "pt-br") return "pt-BR";
+  return lower.split("-")[0] ?? lower;
+}
+
+export function matchesStoreLocale(
+  availableLocales: ReadonlyArray<string> | undefined,
+  activeLocale: string,
+): boolean {
+  if (!availableLocales || availableLocales.length === 0) return true;
+  const target = normalizeStoreLocale(activeLocale);
+  if (!target) return true;
+  return availableLocales.some((loc) => normalizeStoreLocale(loc) === target);
+}
+
+const LOCALE_NAME_MAP: Readonly<Record<string, { readonly en: string; readonly zh: string }>> = {
+  zh: { en: "Chinese", zh: "中文" },
+  en: { en: "English", zh: "英文" },
+  ja: { en: "Japanese", zh: "日文" },
+  ko: { en: "Korean", zh: "韩文" },
+  es: { en: "Spanish", zh: "西班牙语" },
+  fr: { en: "French", zh: "法语" },
+  de: { en: "German", zh: "德语" },
+  ru: { en: "Russian", zh: "俄语" },
+  "pt-BR": { en: "Portuguese", zh: "葡萄牙语" },
+  sv: { en: "Swedish", zh: "瑞典语" },
+};
+
+export function formatStoreLocalesLabel(
+  availableLocales: ReadonlyArray<string> | undefined,
+  uiLocale: "en" | "zh",
+): string {
+  const normalized = uniqueStrings((availableLocales ?? []).map(normalizeStoreLocale));
+  if (normalized.length === 0) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- bilingual zh/en store locale formatter
+    return uiLocale === "zh" ? "多语言" : "Multilingual";
+  }
+  if (normalized.length === 1) {
+    const code = normalized[0]!;
+    const meta = LOCALE_NAME_MAP[code];
+    if (uiLocale === "zh") {
+      return meta ? `仅${meta.zh}` : `仅 ${code.toUpperCase()}`;
+    }
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- bilingual zh/en store locale formatter
+    return meta ? `${meta.en} Only` : `${code.toUpperCase()} Only`;
+  }
+  if (normalized.length === 2 && normalized.includes("zh") && normalized.includes("en")) {
+    return uiLocale === "zh" ? "中 / 英" : "EN / ZH";
+  }
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- bilingual zh/en store locale formatter
+  return uiLocale === "zh" ? `${normalized.length} 种语言` : `${normalized.length} Languages`;
+}
+
+export function resolveStorePublisherType(
+  item: Pick<StoreCatalogItem, "source" | "publisherType" | "authorName">,
+): StorePublisherType {
+  if (item.publisherType === "official") return "official";
+  if (item.publisherType === "developer") return "developer";
+  if (item.source !== "cloud") return "official";
+  if (item.authorName === "Botvis Official") return "official";
+  return "developer";
+}
+
+export function resolveStoreProtectionMode(
+  item: Pick<StoreCatalogItem, "source" | "protectionMode">,
+): StoreProtectionMode {
+  if (item.protectionMode === "store_protected") return "store_protected";
+  if (item.protectionMode === "local_share") return "local_share";
+  return item.source === "cloud" ? "store_protected" : "local_share";
+}
+
+function matchesStorePublisherFilter(
+  item: Pick<StoreCatalogItem, "source" | "publisherType" | "authorName">,
+  filter: StorePublisherFilter,
+): boolean {
+  if (filter === "all") return true;
+  return resolveStorePublisherType(item) === filter;
+}
+
+export function resolveStoreTemplateCategory(tpl: {
+  readonly id: string;
+  readonly category?: string | undefined;
+}): Exclude<StoreCategoryFilter, "all" | "clusters"> {
+  if (tpl.category === "media") return "media";
+  if (tpl.category === "ecommerce" || tpl.id.startsWith("tpl-ecom-") || tpl.id.includes("ecom")) {
+    return "ecommerce";
+  }
+  if (tpl.category === "engineering") return "engineering";
+  return "general";
+}
+
+export function normalizeCloudListingToStoreItem(
+  listing: CloudStoreListingLike,
+  locale: string = "zh",
+): StoreCatalogItem {
+  const payload = asRecord(listing.templatePayload);
+  const manifest = asRecord(
+    listing.manifest ?? (payload.schemaVersion === 2 ? payload : payload.manifest),
+  );
+
+  const rawI18n = asRecord(manifest.i18n ?? payload.i18n);
+  const localizedByCode = new Map<string, Record<string, unknown>>();
+  for (const [key, val] of Object.entries(rawI18n)) {
+    const rec = asRecord(val);
+    if (
+      (typeof rec.name === "string" && rec.name.trim()) ||
+      (typeof rec.description === "string" && rec.description.trim())
+    ) {
+      const code = normalizeStoreLocale(key);
+      if (code && !localizedByCode.has(code)) {
+        localizedByCode.set(code, rec);
+      }
+    }
+  }
+
+  const explicitLocales = Array.isArray(manifest.supportedLocales)
+    ? manifest.supportedLocales
+    : Array.isArray(payload.supportedLocales)
+      ? payload.supportedLocales
+      : [];
+  const availableLocales = uniqueStrings([
+    ...explicitLocales
+      .filter((item): item is string => typeof item === "string")
+      .map(normalizeStoreLocale),
+    ...localizedByCode.keys(),
+  ]);
+  if (availableLocales.length === 0) {
+    availableLocales.push(CJK_CHAR_RE.test(`${listing.name} ${listing.description}`) ? "zh" : "en");
+  }
+
+  const normalizedActiveLocale = normalizeStoreLocale(locale) || "zh";
+  const locEn = localizedByCode.get("en") ?? asRecord(rawI18n.en);
+  const locZh = localizedByCode.get("zh") ?? asRecord(rawI18n.zh);
+  const firstLocalized = localizedByCode.values().next().value ?? {};
+  const activeLoc =
+    localizedByCode.get(normalizedActiveLocale) ??
+    (normalizedActiveLocale === "zh"
+      ? (localizedByCode.get("en") ?? firstLocalized)
+      : (localizedByCode.get("zh") ?? firstLocalized));
+  const activeCapLabels = asRecord(activeLoc.capabilityLabels);
+
+  const rawCapabilitySlots = Array.isArray(manifest.capabilitySlots)
+    ? manifest.capabilitySlots
+    : Array.isArray(payload.capabilitySlots)
+      ? payload.capabilitySlots
+      : [];
+  const slotKeyToCapability = new Map<string, string>();
+  const capabilityCodesFromSlots: string[] = [];
+  const capabilityDetails: StoreCapabilityDetailLike[] = [];
+
+  for (const item of rawCapabilitySlots) {
+    const rec = asRecord(item);
+    const code =
+      typeof rec.preferredCapabilityCode === "string" && rec.preferredCapabilityCode.trim()
+        ? rec.preferredCapabilityCode.trim()
+        : typeof rec.capability === "string" && rec.capability.trim()
+          ? rec.capability.trim()
+          : "";
+    const key =
+      typeof rec.slotKey === "string" && rec.slotKey.trim()
+        ? rec.slotKey.trim()
+        : typeof rec.key === "string" && rec.key.trim()
+          ? rec.key.trim()
+          : code;
+    if (key && code) {
+      slotKeyToCapability.set(key, code);
+    }
+    if (code) {
+      capabilityCodesFromSlots.push(code);
+      const locCap = asRecord(activeCapLabels[key] ?? activeCapLabels[code]);
+      const label =
+        (typeof locCap.label === "string" && locCap.label.trim()) ||
+        (typeof rec.label === "string" && rec.label.trim()) ||
+        code;
+      const description =
+        (typeof locCap.description === "string" && locCap.description.trim()) ||
+        (typeof rec.description === "string" && rec.description.trim()) ||
+        "";
+      capabilityDetails.push({
+        code,
+        slotKey: key || code,
+        label,
+        description,
+        required: rec.required !== false,
+      });
+    }
+  }
+
+  const rawLinkedFromPayload = Array.isArray(payload.linkedCapabilities)
+    ? payload.linkedCapabilities.filter((item): item is string => typeof item === "string")
+    : [];
+  const linkedCapabilities = uniqueStrings([...capabilityCodesFromSlots, ...rawLinkedFromPayload]);
+
+  const rawBots = Array.isArray(manifest.bots)
+    ? manifest.bots
+    : Array.isArray(payload.bots)
+      ? payload.bots
+      : [];
+  const isCluster = listing.kind === "cluster" || rawBots.length > 1;
+
+  const rawEdges = Array.isArray(asRecord(manifest.topology).edges)
+    ? (asRecord(manifest.topology).edges as unknown[])
+    : Array.isArray(manifest.topology)
+      ? (manifest.topology as unknown[])
+      : [];
+  const handoffByFromKey = new Map<string, string>();
+  for (const item of rawEdges) {
+    const rec = asRecord(item);
+    const from = typeof rec.from === "string" ? rec.from.trim() : "";
+    const label =
+      typeof rec.description === "string" && rec.description.trim()
+        ? rec.description.trim()
+        : typeof rec.label === "string" && rec.label.trim()
+          ? rec.label.trim()
+          : typeof rec.relation === "string" && rec.relation.trim()
+            ? rec.relation.trim()
+            : "";
+    if (from && label && !handoffByFromKey.has(from)) {
+      handoffByFromKey.set(from, label);
+    }
+  }
+
+  const clusterMembers: StoreClusterMemberLike[] | undefined =
+    isCluster && rawBots.length > 0
+      ? rawBots.map((entry, idx) => {
+          const rec = asRecord(entry);
+          const logicalKey =
+            typeof rec.logicalKey === "string" && rec.logicalKey.trim()
+              ? rec.logicalKey.trim()
+              : `member_${idx + 1}`;
+          const memberCaps = uniqueStrings(
+            (Array.isArray(rec.capabilitySlots)
+              ? rec.capabilitySlots
+              : Array.isArray(rec.capabilitySlotKeys)
+                ? rec.capabilitySlotKeys
+                : Array.isArray(rec.linkedCapabilities)
+                  ? rec.linkedCapabilities
+                  : []
+            )
+              .filter((x): x is string => typeof x === "string")
+              .map((k) => slotKeyToCapability.get(k) ?? k),
+          );
+          return {
+            templateId: `${listing.slug}:${logicalKey}`,
+            name:
+              typeof rec.name === "string" && rec.name.trim()
+                ? rec.name.trim()
+                : `${listing.name} #${idx + 1}`,
+            roleLabel:
+              typeof rec.customRoleLabel === "string" && rec.customRoleLabel.trim()
+                ? rec.customRoleLabel.trim()
+                : typeof rec.role === "string" && rec.role.trim()
+                  ? rec.role.trim()
+                  : // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback role name for untitled catalog member
+                    listing.customRoleLabel || "Bot",
+            avatar:
+              typeof rec.avatar === "string" && rec.avatar.trim()
+                ? rec.avatar.trim()
+                : listing.avatar || "sparkles",
+            order: typeof rec.order === "number" ? rec.order : idx + 1,
+            responsibility:
+              typeof rec.responsibility === "string" && rec.responsibility.trim()
+                ? rec.responsibility.trim()
+                : typeof rec.description === "string" && rec.description.trim()
+                  ? rec.description.trim()
+                  : typeof rec.role === "string" && rec.role.trim()
+                    ? rec.role.trim()
+                    : listing.description,
+            handoffTo:
+              typeof rec.handoffTo === "string" && rec.handoffTo.trim()
+                ? rec.handoffTo.trim()
+                : handoffByFromKey.get(logicalKey),
+            ...(memberCaps.length > 0 ? { linkedCapabilities: memberCaps } : {}),
+          };
+        })
+      : undefined;
+
+  const firstBot = rawBots.length > 0 ? asRecord(rawBots[0]) : {};
+  const locHighlights = Array.isArray(activeLoc.highlights)
+    ? activeLoc.highlights.filter((item): item is string => typeof item === "string")
+    : [];
+  const highlights = uniqueStrings(
+    locHighlights.length > 0
+      ? locHighlights
+      : [
+          ...(Array.isArray(payload.highlights)
+            ? payload.highlights.filter((item): item is string => typeof item === "string")
+            : []),
+          ...(Array.isArray(manifest.highlights)
+            ? manifest.highlights.filter((item): item is string => typeof item === "string")
+            : []),
+          ...(Array.isArray(firstBot.skills)
+            ? firstBot.skills
+                .map((sk) => {
+                  const s = asRecord(sk);
+                  const name = typeof s.name === "string" ? s.name.trim() : "";
+                  const desc = typeof s.description === "string" ? s.description.trim() : "";
+                  return name && desc ? `${name}：${desc}` : name;
+                })
+                .filter(Boolean)
+            : []),
+        ],
+  );
+
+  const suggestedTags = uniqueStrings([
+    ...(Array.isArray(manifest.tags)
+      ? manifest.tags.filter((item): item is string => typeof item === "string")
+      : []),
+    ...(Array.isArray(payload.suggestedTags)
+      ? payload.suggestedTags.filter((item): item is string => typeof item === "string")
+      : []),
+  ]);
+
+  const starterPrompts = normalizeStarterPrompts(
+    Array.isArray(activeLoc.starterPrompts) && activeLoc.starterPrompts.length > 0
+      ? activeLoc.starterPrompts
+      : (firstBot.starterPrompts ?? payload.starterPrompts),
+  );
+  const demoVideo = mergeDemoVideos(
+    normalizeDemoVideo(manifest.demoVideo ?? payload.demoVideo),
+    normalizeDemoVideo(activeLoc.demoVideo),
+  );
+
+  const localizedName =
+    (typeof activeLoc.name === "string" && activeLoc.name.trim()) || listing.name;
+  const localizedRole =
+    (typeof activeLoc.customRoleLabel === "string" && activeLoc.customRoleLabel.trim()) ||
+    listing.customRoleLabel ||
+    "Cloud Bot";
+  const localizedDescription =
+    (typeof activeLoc.description === "string" && activeLoc.description.trim()) ||
+    listing.description;
+  const localizedOverview =
+    (typeof activeLoc.overview === "string" && activeLoc.overview.trim()) ||
+    listing.overview ||
+    localizedDescription;
+
+  const searchKeywords = uniqueStrings([
+    listing.name,
+    listing.customRoleLabel,
+    listing.description,
+    typeof locEn.name === "string" ? locEn.name : "",
+    typeof locEn.customRoleLabel === "string" ? locEn.customRoleLabel : "",
+    typeof locEn.description === "string" ? locEn.description : "",
+    typeof locZh.name === "string" ? locZh.name : "",
+    typeof locZh.customRoleLabel === "string" ? locZh.customRoleLabel : "",
+    typeof locZh.description === "string" ? locZh.description : "",
+    ...capabilityDetails.flatMap((c) => [c.code, c.label, c.description]),
+  ]);
+
+  return {
+    id: `cloud:${listing.slug}`,
+    kind: isCluster ? "cluster" : "bot",
+    name: localizedName,
+    customRoleLabel: localizedRole,
+    avatar: listing.avatar || "sparkles",
+    description: localizedDescription,
+    overview: localizedOverview,
+    highlights,
+    instructions:
+      typeof payload.instructions === "string" && payload.instructions.trim()
+        ? payload.instructions
+        : localizedDescription,
+    chatIntro:
+      typeof payload.chatIntro === "string"
+        ? payload.chatIntro
+        : typeof firstBot.chatIntro === "string"
+          ? firstBot.chatIntro
+          : undefined,
+    ...(starterPrompts.length > 0 ? { starterPrompts } : {}),
+    category:
+      listing.category === "ecommerce" ||
+      listing.category === "engineering" ||
+      listing.category === "media"
+        ? listing.category
+        : "general",
+    ...(linkedCapabilities.length > 0 ? { linkedCapabilities } : {}),
+    ...(capabilityDetails.length > 0 ? { capabilityDetails } : {}),
+    ...(availableLocales.length > 0 ? { availableLocales } : {}),
+    ...(searchKeywords.length > 0 ? { searchKeywords } : {}),
+    ...(clusterMembers ? { clusterMembers } : {}),
+    ...(demoVideo ? { demoVideo } : {}),
+    defaultProvider:
+      typeof payload.defaultProvider === "string" ? payload.defaultProvider : "codex",
+    defaultModel: typeof payload.defaultModel === "string" ? payload.defaultModel : "",
+    toolWhitelist: Array.isArray(payload.toolWhitelist)
+      ? payload.toolWhitelist.filter((item): item is string => typeof item === "string")
+      : [],
+    suggestedTags,
+    source: "cloud",
+    storeListingId: listing.id,
+    storeSlug: listing.slug,
+    version: listing.latestVersion,
+    authorName: listing.authorName,
+    isOwner: listing.isOwner,
+    installCount: listing.installCount,
+    updatedAt: listing.updatedAt,
+    publisherType: listing.publisherType,
+    protectionMode: listing.protectionMode ?? "store_protected",
+    licenseType: listing.licenseType,
+    listingStatus: listing.status,
+    reviewStatus: listing.reviewStatus,
+    reviewNote: listing.reviewNote,
+    pendingVersion: listing.pendingVersion,
+  };
+}
+
+export function filterStoreCatalogItems<T extends StoreCatalogItem>(
+  items: ReadonlyArray<T>,
+  params: {
+    readonly category: StoreCategoryFilter;
+    readonly publisherFilter: StorePublisherFilter;
+    readonly localeScope: StoreLocaleScope;
+    readonly activeLocale: "en" | "zh";
+    readonly query: string;
+  },
+): T[] {
+  const q = params.query.trim().toLowerCase();
+  return items.filter((tpl) => {
+    if (
+      params.localeScope === "current" &&
+      !matchesStoreLocale(tpl.availableLocales, params.activeLocale)
+    ) {
+      return false;
+    }
+    if (!matchesStorePublisherFilter(tpl, params.publisherFilter)) return false;
+    if (params.category === "clusters") {
+      if (tpl.kind !== "cluster") return false;
+    } else if (params.category !== "all") {
+      const cat = resolveStoreTemplateCategory(tpl);
+      if (cat !== params.category) return false;
+    }
+    if (!q) return true;
+    const hay = [
+      tpl.name,
+      tpl.customRoleLabel,
+      tpl.description,
+      tpl.overview ?? "",
+      tpl.authorName ?? "",
+      tpl.storeSlug ?? "",
+      ...(tpl.suggestedTags ?? []),
+      ...(tpl.searchKeywords ?? []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+export function findMatchingInstalledStorePack<T extends StoreInstalledPackLike>(
+  item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId">,
+  installedPacks: ReadonlyArray<T>,
+): T | null {
+  if (item.source !== "cloud") return null;
+  const slug = item.storeSlug?.trim();
+  const listingId = item.storeListingId?.trim();
+  if (!slug && !listingId) return null;
+
+  return (
+    installedPacks.find(
+      (pack) =>
+        !pack.detached &&
+        ((Boolean(slug) && pack.slug === slug) ||
+          (Boolean(listingId) && pack.listingId === listingId)),
+    ) ?? null
+  );
+}
+
+export function formatCardHighlightText(highlight: string): string {
+  return highlight.replace(/^[a-z0-9]+(?:-[a-z0-9]+)+[:：]\s*/i, "");
+}
+
+export function extractCloudListingDetailMeta(
+  listing: CloudStoreListingLike | null | undefined,
+): CloudListingDetailMeta | null {
+  if (!listing) return null;
+  const payload = asRecord(listing.templatePayload);
+  const manifest = asRecord(
+    listing.manifest ?? (payload.schemaVersion === 2 ? payload : payload.manifest),
+  );
+
+  const rawOs = Array.isArray(listing.os)
+    ? listing.os
+    : Array.isArray(manifest.os)
+      ? manifest.os
+      : ["darwin", "win32", "linux"];
+  const os = rawOs.filter((x): x is string => typeof x === "string" && Boolean(x.trim()));
+
+  const recommendedModelTier =
+    (typeof listing.recommendedModelTier === "string" && listing.recommendedModelTier.trim()) ||
+    (typeof manifest.recommendedModelTier === "string" && manifest.recommendedModelTier.trim()) ||
+    "reasoning";
+
+  const auditRec = asRecord(listing.securityAudit ?? manifest.securityAudit);
+  const findings = Array.isArray(auditRec.findings) ? auditRec.findings : [];
+  const securityAudit: CloudListingSecurityAuditSummary = {
+    riskLevel:
+      typeof auditRec.riskLevel === "string" && auditRec.riskLevel.trim()
+        ? auditRec.riskLevel.trim()
+        : "low",
+    badge:
+      (typeof listing.securityBadge === "string" && listing.securityBadge.trim()) ||
+      (typeof auditRec.badge === "string" && auditRec.badge.trim()) ||
+      (listing.publisherType === "official" ? "official" : "verified"),
+    summary: typeof auditRec.summary === "string" ? auditRec.summary.trim() : "",
+    scannedAt:
+      typeof auditRec.scannedAt === "string" && auditRec.scannedAt.trim()
+        ? auditRec.scannedAt.trim()
+        : null,
+    findingsCount: findings.length,
+  };
+
+  const telRec = asRecord(listing.telemetryStats);
+  const installOk = typeof telRec.installSuccessCount === "number" ? telRec.installSuccessCount : 0;
+  const installFail =
+    typeof telRec.installFailureCount === "number" ? telRec.installFailureCount : 0;
+  const runOk = typeof telRec.firstRunSuccessCount === "number" ? telRec.firstRunSuccessCount : 0;
+  const runFail = typeof telRec.firstRunFailureCount === "number" ? telRec.firstRunFailureCount : 0;
+  const totalEvents = installOk + installFail + runOk + runFail;
+  const successRate = typeof telRec.successRate === "number" ? telRec.successRate : 1;
+
+  const rawBots = Array.isArray(manifest.bots) ? manifest.bots : [];
+  const topoRec = asRecord(manifest.topology);
+  const topologyMode =
+    typeof topoRec.mode === "string" && topoRec.mode.trim()
+      ? topoRec.mode.trim()
+      : rawBots.length > 1
+        ? "pipeline"
+        : "single";
+  const coordinatorKey =
+    typeof topoRec.coordinatorKey === "string" ? topoRec.coordinatorKey.trim() : "";
+
+  const members: CloudListingMemberSummary[] = rawBots.map((entry, idx) => {
+    const b = asRecord(entry);
+    const logicalKey =
+      typeof b.logicalKey === "string" && b.logicalKey.trim()
+        ? b.logicalKey.trim()
+        : `member_${idx + 1}`;
+    return {
+      logicalKey,
+      name: typeof b.name === "string" && b.name.trim() ? b.name.trim() : listing.name,
+      role:
+        (typeof b.customRoleLabel === "string" && b.customRoleLabel.trim()) ||
+        (typeof b.role === "string" && b.role.trim()) ||
+        listing.customRoleLabel,
+      avatar:
+        typeof b.avatar === "string" && b.avatar.trim()
+          ? b.avatar.trim()
+          : listing.avatar || "sparkles",
+      recommendedModelTier:
+        typeof b.recommendedModelTier === "string" && b.recommendedModelTier.trim()
+          ? b.recommendedModelTier.trim()
+          : recommendedModelTier,
+      defaultPermissionMode:
+        (typeof b.defaultPermissionMode === "string" && b.defaultPermissionMode.trim()) ||
+        (typeof b.permissionMode === "string" && b.permissionMode.trim()) ||
+        "approval_required",
+      isCoordinator: Boolean(coordinatorKey && coordinatorKey === logicalKey),
+    };
+  });
+
+  const rawEdges = Array.isArray(topoRec.edges)
+    ? topoRec.edges
+    : Array.isArray(manifest.topology)
+      ? (manifest.topology as unknown[])
+      : [];
+  const edges: CloudListingTopologyEdgeSummary[] = rawEdges
+    .map((entry) => {
+      const e = asRecord(entry);
+      const from = typeof e.from === "string" ? e.from.trim() : "";
+      const to = typeof e.to === "string" ? e.to.trim() : "";
+      if (!from || !to) return null;
+      return {
+        from,
+        to,
+        relation:
+          (typeof e.relation === "string" && e.relation.trim()) ||
+          (typeof e.label === "string" && e.label.trim()) ||
+          "handoff",
+        description: typeof e.description === "string" ? e.description.trim() : "",
+      };
+    })
+    .filter((x): x is CloudListingTopologyEdgeSummary => x !== null);
+
+  const skills: CloudListingSkillSummary[] = [];
+  const collectSkills = (arr: unknown, owner: string) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const s = asRecord(item);
+      const name = typeof s.name === "string" ? s.name.trim() : "";
+      if (!name) continue;
+      skills.push({
+        name,
+        path: typeof s.path === "string" && s.path.trim() ? s.path.trim() : "SKILL.md",
+        description: typeof s.description === "string" ? s.description.trim() : "",
+        owner,
+      });
+    }
+  };
+  collectSkills(manifest.skills, "pack");
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    const owner = typeof b.logicalKey === "string" ? b.logicalKey : "bot";
+    collectSkills(b.skills, owner);
+  }
+
+  const schedules: CloudListingScheduleSummary[] = [];
+  const collectSchedules = (arr: unknown, fallbackOwner: string) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const sc = asRecord(item);
+      const name = typeof sc.name === "string" ? sc.name.trim() : "";
+      const cron = typeof sc.cron === "string" ? sc.cron.trim() : "";
+      if (!name || !cron) continue;
+      schedules.push({
+        name,
+        cron,
+        timezone:
+          typeof sc.timezone === "string" && sc.timezone.trim() ? sc.timezone.trim() : "UTC",
+        description: typeof sc.description === "string" ? sc.description.trim() : "",
+        pausedByDefault: sc.pausedByDefault !== false,
+        owner:
+          typeof sc.targetLogicalKey === "string" && sc.targetLogicalKey.trim()
+            ? sc.targetLogicalKey.trim()
+            : fallbackOwner,
+      });
+    }
+  };
+  collectSchedules(manifest.schedules, "pack");
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    const owner = typeof b.logicalKey === "string" ? b.logicalKey : "bot";
+    collectSchedules(b.schedules, owner);
+  }
+
+  const quickCommands: CloudListingQuickCommandSummary[] = [];
+  const collectCommands = (arr: unknown, fallbackOwner: string) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const qc = asRecord(item);
+      const label =
+        (typeof qc.label === "string" && qc.label.trim()) ||
+        (typeof qc.name === "string" && qc.name.trim()) ||
+        "";
+      const command = typeof qc.command === "string" ? qc.command.trim() : "";
+      if (!label || !command) continue;
+      quickCommands.push({
+        label,
+        command,
+        description: typeof qc.description === "string" ? qc.description.trim() : "",
+        owner:
+          typeof qc.targetLogicalKey === "string" && qc.targetLogicalKey.trim()
+            ? qc.targetLogicalKey.trim()
+            : fallbackOwner,
+      });
+    }
+  };
+  collectCommands(manifest.quickCommands, "pack");
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    const owner = typeof b.logicalKey === "string" ? b.logicalKey : "bot";
+    collectCommands(b.quickCommands, owner);
+  }
+
+  const knowledgeSeeds: CloudListingKnowledgeSeedSummary[] = [];
+  const collectSeeds = (arr: unknown, fallbackOwner: string) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const k = asRecord(item);
+      const title =
+        (typeof k.title === "string" && k.title.trim()) ||
+        (typeof k.summary === "string" && k.summary.trim()) ||
+        "";
+      if (!title) continue;
+      knowledgeSeeds.push({
+        title,
+        topics: Array.isArray(k.topics)
+          ? k.topics.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+          : [],
+        recallMode:
+          typeof k.recallMode === "string" && k.recallMode.trim()
+            ? k.recallMode.trim()
+            : "on_demand",
+        owner:
+          typeof k.targetLogicalKey === "string" && k.targetLogicalKey.trim()
+            ? k.targetLogicalKey.trim()
+            : fallbackOwner,
+      });
+    }
+  };
+  collectSeeds(manifest.knowledgeSeeds ?? manifest.seedMemories, "pack");
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    const owner = typeof b.logicalKey === "string" ? b.logicalKey : "bot";
+    collectSeeds(b.knowledgeSeeds ?? b.seedMemories, owner);
+  }
+
+  const permsRec = asRecord(manifest.permissions);
+  const connectorsByKey = new Map<string, CloudListingConnectorSummary>();
+  const addConnector = (entry: unknown, defaultTransport = "mcp") => {
+    if (typeof entry === "string" && entry.trim()) {
+      const id = entry.trim();
+      if (!connectorsByKey.has(id)) {
+        connectorsByKey.set(id, {
+          id,
+          provider: id,
+          name: id,
+          required: false,
+          description: "",
+          scopes: [],
+          transport: defaultTransport,
+        });
+      }
+      return;
+    }
+    const c = asRecord(entry);
+    const id =
+      (typeof c.id === "string" && c.id.trim()) ||
+      (typeof c.key === "string" && c.key.trim()) ||
+      (typeof c.name === "string" && c.name.trim()) ||
+      "";
+    const provider = (typeof c.provider === "string" && c.provider.trim()) || id;
+    if (!id && !provider) return;
+    const mapKey = id || provider;
+    connectorsByKey.set(mapKey, {
+      id: mapKey,
+      provider: provider || mapKey,
+      name: (typeof c.name === "string" && c.name.trim()) || provider || mapKey,
+      required: Boolean(c.required),
+      description: typeof c.description === "string" ? c.description.trim() : "",
+      scopes: Array.isArray(c.scopes)
+        ? c.scopes.filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+        : [],
+      transport:
+        (typeof c.transport === "string" && c.transport.trim()) ||
+        (typeof c.protocol === "string" && c.protocol.trim()) ||
+        defaultTransport,
+    });
+  };
+  if (Array.isArray(permsRec.connectors)) {
+    for (const entry of permsRec.connectors) addConnector(entry, "connector");
+  }
+  if (Array.isArray(manifest.mcpServers)) {
+    for (const entry of manifest.mcpServers) addConnector(entry, "mcp");
+  }
+  if (Array.isArray(manifest.connectors)) {
+    for (const entry of manifest.connectors) addConnector(entry, "mcp");
+  }
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    if (Array.isArray(b.connectorRefs)) {
+      for (const ref of b.connectorRefs) addConnector(ref, "mcp");
+    }
+  }
+  const connectors = Array.from(connectorsByKey.values());
+
+  const rawSystems = Array.isArray(manifest.embeddedSystems)
+    ? manifest.embeddedSystems
+    : Array.isArray(manifest.systems)
+      ? manifest.systems
+      : [];
+  const embeddedSystems: CloudListingEmbeddedSystemSummary[] = rawSystems
+    .map((entry) => {
+      const s = asRecord(entry);
+      const slug = typeof s.slug === "string" ? s.slug.trim() : "";
+      const name = (typeof s.name === "string" && s.name.trim()) || slug;
+      if (!slug && !name) return null;
+      const sysPerms = asRecord(s.permissions);
+      const sysManifest = asRecord(s.manifest);
+      return {
+        slug: slug || name,
+        name,
+        stack: (typeof s.stack === "string" && s.stack.trim()) || "golden",
+        schemaName:
+          (typeof sysPerms.schemaName === "string" && sysPerms.schemaName.trim()) ||
+          (typeof sysManifest.schema === "string" && sysManifest.schema.trim()) ||
+          (typeof s.schemaName === "string" && s.schemaName.trim()) ||
+          `app_${(slug || name).replace(/[^a-z0-9]+/gi, "_")}`,
+        healthPath:
+          (typeof sysPerms.healthPath === "string" && sysPerms.healthPath.trim()) ||
+          (typeof sysManifest.healthPath === "string" && sysManifest.healthPath.trim()) ||
+          "/health",
+        mcpPath:
+          (typeof sysPerms.mcpPath === "string" && sysPerms.mcpPath.trim()) ||
+          (typeof sysManifest.mcpPath === "string" && sysManifest.mcpPath.trim()) ||
+          "/mcp",
+        lanExposed: Boolean(sysPerms.lanExposed ?? sysManifest.lanExposed ?? false),
+        distributionMode:
+          (typeof s.distributionMode === "string" && s.distributionMode.trim()) ||
+          "managed_prebuilt",
+        description: typeof s.description === "string" ? s.description.trim() : "",
+      };
+    })
+    .filter((x): x is CloudListingEmbeddedSystemSummary => x !== null);
+
+  const webhooks: CloudListingWebhookSummary[] = [];
+  const collectWebhooks = (arr: unknown, fallbackOwner: string) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const wh = asRecord(item);
+      const name = typeof wh.name === "string" ? wh.name.trim() : "";
+      const logicalKey =
+        (typeof wh.logicalKey === "string" && wh.logicalKey.trim()) ||
+        (typeof wh.id === "string" && wh.id.trim()) ||
+        name;
+      if (!name && !logicalKey) continue;
+      webhooks.push({
+        logicalKey: logicalKey || name,
+        name: name || logicalKey,
+        concurrency: (typeof wh.concurrency === "string" && wh.concurrency.trim()) || "queue",
+        description:
+          (typeof wh.description === "string" && wh.description.trim()) ||
+          (typeof wh.promptTemplate === "string" && wh.promptTemplate.trim()
+            ? wh.promptTemplate.trim().slice(0, 120)
+            : ""),
+        pausedByDefault: wh.pausedByDefault !== false,
+        owner:
+          typeof wh.targetLogicalKey === "string" && wh.targetLogicalKey.trim()
+            ? wh.targetLogicalKey.trim()
+            : fallbackOwner,
+      });
+    }
+  };
+  collectWebhooks(manifest.webhooks, "pack");
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    const owner = typeof b.logicalKey === "string" ? b.logicalKey : "bot";
+    collectWebhooks(b.webhooks, owner);
+  }
+
+  const exposedApis: CloudListingExposedApiSummary[] = [];
+  const collectApis = (arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      const a = asRecord(item);
+      const path = typeof a.path === "string" ? a.path.trim() : "";
+      const name = (typeof a.name === "string" && a.name.trim()) || path;
+      if (!name && !path) continue;
+      exposedApis.push({
+        name,
+        method: (typeof a.method === "string" && a.method.trim().toUpperCase()) || "POST",
+        path: path || "/",
+        protocol: (typeof a.protocol === "string" && a.protocol.trim()) || "HTTP",
+        auth: (typeof a.auth === "string" && a.auth.trim()) || "Bearer Token",
+        description: typeof a.description === "string" ? a.description.trim() : "",
+      });
+    }
+  };
+  collectApis(manifest.exposedApis ?? manifest.apis);
+  for (const entry of rawBots) {
+    const b = asRecord(entry);
+    collectApis(b.exposedApis ?? b.apis);
+  }
+  for (const sys of embeddedSystems) {
+    exposedApis.push(
+      {
+        name: `${sys.name} · Health`,
+        method: "GET",
+        path: `/api/extensions/botvis.core/apps/${sys.slug}${sys.healthPath}`,
+        protocol: "HTTP",
+        auth: sys.lanExposed ? "Passcode / Local" : "Localhost Only",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- technical endpoint metadata description
+        description: `Embedded system health probe (${sys.slug})`,
+      },
+      {
+        name: `${sys.name} · MCP Bus`,
+        method: "POST",
+        path: `/api/extensions/botvis.core/apps/${sys.slug}${sys.mcpPath}`,
+        protocol: "MCP / JSON-RPC",
+        auth: "Vault MCP Token",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- technical endpoint metadata description
+        description: `Embedded system MCP tool endpoint (${sys.slug})`,
+      },
+    );
+  }
+
+  const rawDataModels = Array.isArray(manifest.dataModels)
+    ? manifest.dataModels
+    : Array.isArray(payload.dataModels)
+      ? payload.dataModels
+      : [];
+  const dataModels: CloudListingDataModelSummary[] = rawDataModels
+    .map((entry) => {
+      const m = asRecord(entry);
+      const name = typeof m.name === "string" ? m.name.trim() : "";
+      if (!name) return null;
+      return {
+        name,
+        displayName: (typeof m.displayName === "string" && m.displayName.trim()) || name,
+        description: typeof m.description === "string" ? m.description.trim() : "",
+      };
+    })
+    .filter((x): x is CloudListingDataModelSummary => x !== null);
+
+  return {
+    os: os.length > 0 ? os : ["darwin", "win32", "linux"],
+    recommendedModelTier,
+    securityAudit,
+    telemetry: { totalEvents, successRate },
+    topologyMode,
+    members,
+    edges,
+    skills,
+    schedules,
+    quickCommands,
+    knowledgeSeeds,
+    connectors,
+    embeddedSystems,
+    dataModels,
+    webhooks,
+    exposedApis,
+  };
+}

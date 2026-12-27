@@ -686,6 +686,14 @@
     "./developer-center": {
       "types": "./src/developer-center/index.ts",
       "default": "./src/developer-center/index.ts"
+    },
+    "./bot-store": {
+      "types": "./src/botStore.ts",
+      "default": "./src/botStore.ts"
+    },
+    "./mcp-connectors": {
+      "types": "./src/mcpConnectors.ts",
+      "default": "./src/mcpConnectors.ts"
     }
   },
   "scripts": {
