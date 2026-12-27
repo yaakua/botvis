@@ -99,10 +99,13 @@ function buildCatalog(options) {
     };
   }
 
-  const releases = ["ios", "android"].map((platform) => {
-    const runtimeVersion = options[platform + "-runtime"];
-    if (!/^[a-f0-9]{40}$/.test(runtimeVersion)) {
-      throw new Error(`--${platform}-runtime must be a 40-digit lowercase hex fingerprint`);
+  const releases = ["ios", "android"].flatMap((platform) => {
+    const runtimes = options[platform + "-runtime"];
+    if (
+      new Set(runtimes).size !== runtimes.length ||
+      runtimes.some((runtime) => !/^[a-f0-9]{40}$/.test(runtime))
+    ) {
+      throw new Error(`--${platform}-runtime requires unique 40-digit lowercase hex fingerprints`);
     }
     const entry = metadata.fileMetadata?.[platform];
     const bundle = entry?.bundle;
@@ -123,7 +126,7 @@ function buildCatalog(options) {
       }
       return asset(path, ext);
     });
-    return {
+    return runtimes.map((runtimeVersion) => ({
       platform,
       releaseId: version,
       manifest: {
@@ -135,7 +138,7 @@ function buildCatalog(options) {
         metadata: {},
         extra: { expoClient: config },
       },
-    };
+    }));
   });
   return { schemaVersion: 1, releases };
 }
@@ -144,7 +147,9 @@ try {
   const keys = ["dir", "version", "ios-runtime", "android-runtime", "created-at", "output"];
   const { values } = NodeUtil.parseArgs({
     options: {
-      ...Object.fromEntries(keys.map((key) => [key, { type: "string" }])),
+      ...Object.fromEntries(
+        keys.map((key) => [key, { type: "string", multiple: key.endsWith("-runtime") }]),
+      ),
       "use-verified-runtimes": { type: "boolean" },
     },
   });

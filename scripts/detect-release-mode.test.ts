@@ -54,6 +54,15 @@ describe("classifyChangedFiles", () => {
     expect(result.mobileMode).toBe("none");
   });
 
+  it.each([
+    "apps/mobile/scripts/build-relay-catalog.mjs",
+    "apps/mobile/scripts/verified-relay-runtimes.mjs",
+  ])("publishes a mobile-only OTA for %s", (file) => {
+    const result = classifyChangedFiles([file]);
+    expect(result.desktopMode).toBe("none");
+    expect(result.mobileMode).toBe("ota");
+  });
+
   it("returns none for docs-only changes", () => {
     const result = classifyChangedFiles(["README.md", "docs/user/getting-started.md"]);
     expect(result.desktopMode).toBe("none");

@@ -96,8 +96,17 @@ func TestOTACatalogRouting(t *testing.T) {
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), iosID) {
 		t.Errorf("expected refusal for signed manifest request, got %d", w.Code)
 	}
+	const secondRuntime = "9999999999999999999999999999999999999999"
+	const secondID = "291744cd-0f3f-42cb-a973-4f00433a944a"
+	raw = strings.Replace(raw, `"releases":[`, `"releases":[`+catalogEntry("ios", secondRuntime, secondID)+",", 1)
+	if err := c.replace(strings.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ platform, runtime, current, query, wantID string }{
 		{"ios", iosRuntime, "", "", iosID},
+		{"ios", secondRuntime, iosID, "", secondID},
+		{"ios", secondRuntime, secondID, "", ""},
+		{"android", secondRuntime, "", "", ""},
 		{"", "", "", "?platform=android&runtime-version=" + androidRuntime, androidID},
 		{"", "", "", "?platform=ios&runtimeVersion=" + iosRuntime, iosID},
 		{"ios", androidRuntime, "", "?runtime-version=" + iosRuntime, ""},
@@ -179,6 +188,7 @@ func TestOTACatalogRefresh(t *testing.T) {
 		{200, strings.Replace(seed, `"schemaVersion":1`, `"schemaVersion":2`, 1)},
 		{200, strings.Replace(seed, ","+catalogEntry("android", androidRuntime, androidID), "", 1)},
 		{200, strings.Replace(seed, catalogEntry("android", androidRuntime, androidID), catalogEntry("ios", androidRuntime, androidID), 1)},
+		{200, strings.Replace(seed, `"releases":[`, `"releases":[`+catalogEntry("ios", iosRuntime, androidID)+",", 1)},
 		{200, strings.Replace(seed, androidRuntime, "..", 1)},
 		{200, strings.Replace(seed, androidRuntime, "1.1.11", 1)},
 		{200, strings.Replace(seed, androidRuntime, strings.ToUpper(androidRuntime), 1)},

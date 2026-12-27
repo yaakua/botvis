@@ -54,10 +54,9 @@ function fixture(t) {
       JSON.stringify({ version: 0, bundler: "metro", fileMetadata: { ios, android } }),
     );
     write("expoConfig.json", JSON.stringify(config));
-    const args = Object.entries({ ...options, ...overrides }).flatMap(([key, value]) => [
-      "--" + key,
-      value,
-    ]);
+    const args = Object.entries({ ...options, ...overrides }).flatMap(([key, value]) =>
+      [value].flat().flatMap((item) => ["--" + key, item]),
+    );
     return NodeChildProcess.spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
   }
   return { dir, output, config, ios, android, icon, run, write };
@@ -108,6 +107,14 @@ NodeTest.test(
     NodeAssert.notEqual(ios.id, android.id);
     NodeAssert.equal(build({ "created-at": "2026-12-13T08:21:42.500Z" })[0].id, ios.id);
     NodeAssert.notEqual(build({ "ios-runtime": "c".repeat(40) })[0].id, ios.id);
+    const multiple = run({ "ios-runtime": ["a".repeat(40), "c".repeat(40)] });
+    NodeAssert.equal(multiple.status, 0, multiple.stderr);
+    const manifests = JSON.parse(NodeFS.readFileSync(output, "utf8")).releases.map(
+      ({ manifest }) => manifest,
+    );
+    NodeAssert.deepEqual(manifests[0], ios);
+    NodeAssert.deepEqual(manifests[1], build({ "ios-runtime": "c".repeat(40) })[0]);
+    NodeAssert.deepEqual(manifests[2], android);
     write("assets/icon", "updated bytes");
     const [updated, unchanged] = build();
     NodeAssert.notEqual(updated.id, ios.id);
@@ -127,6 +134,8 @@ NodeTest.test(
       NodeAssert.equal(NodeFS.readFileSync(output, "utf8"), "previous");
     }
     reject(/ios-runtime/, { "ios-runtime": "1.1.11" });
+    reject(/ios-runtime/, { "ios-runtime": ["a".repeat(40), "a".repeat(40)] });
+    reject(/ios-runtime/, { "ios-runtime": ["bad", "a".repeat(40)] });
     reject(/android-runtime/, { "android-runtime": "z".repeat(40) });
     reject(/created-at/, { "created-at": "2026-02-30T12:05:00Z" });
     reject(/version/, { version: "1.1.10" });
@@ -172,9 +181,13 @@ NodeTest.test(
         "apps/mobile/src/App.tsx",
         "apps/web/package.json",
       ]);
-      NodeAssert.match(approved["ios-runtime"], /^[a-f0-9]{40}$/);
-      NodeAssert.match(approved["android-runtime"], /^[a-f0-9]{40}$/);
-      NodeAssert.notEqual(approved["ios-runtime"], approved["android-runtime"]);
+      NodeAssert.deepEqual(approved["ios-runtime"], [
+        "fc4b76790a210a098b87589161b14ad532d2b993",
+        "97791e9832f38f8f481656b4e3de7c9d11c06050",
+      ]);
+      NodeAssert.deepEqual(approved["android-runtime"], [
+        "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
+      ]);
     }
     for (const file of [
       "apps/mobile/app.config.ts",

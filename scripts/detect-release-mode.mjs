@@ -26,6 +26,7 @@ const MOBILE_SHELL_PATTERNS = [
 ];
 
 const MOBILE_OTA_PATTERNS = [
+  /^apps\/mobile\/scripts\/(?:build-relay-catalog|verified-relay-runtimes)\.mjs$/,
   /^apps\/mobile\/src\//,
   /^apps\/mobile\/assets\//,
   /^apps\/mobile\/global\.css$/,

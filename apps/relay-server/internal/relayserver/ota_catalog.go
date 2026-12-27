@@ -31,12 +31,12 @@ type OTACatalog struct {
 
 type otaSnapshot struct {
 	releases []otaReleaseSummary
-	updates  map[string]otaUpdate
+	updates  map[string]map[string]otaUpdate
 }
 
 type otaUpdate struct {
-	id, runtime string
-	manifest    json.RawMessage
+	id       string
+	manifest json.RawMessage
 }
 
 func NewOTACatalog(source, seedPath string) (*OTACatalog, error) {
@@ -98,10 +98,10 @@ func (c *OTACatalog) replace(r io.Reader) error {
 			Manifest  json.RawMessage `json:"manifest"`
 		} `json:"releases"`
 	}
-	if err := json.Unmarshal(raw, &catalog); err != nil || catalog.SchemaVersion != 1 || len(catalog.Releases) != 2 {
+	if err := json.Unmarshal(raw, &catalog); err != nil || catalog.SchemaVersion != 1 {
 		return errors.New("invalid or incomplete OTA catalog")
 	}
-	next := &otaSnapshot{updates: make(map[string]otaUpdate)}
+	next := &otaSnapshot{updates: make(map[string]map[string]otaUpdate)}
 	for i, entry := range catalog.Releases {
 		if (entry.Platform != "ios" && entry.Platform != "android") || !validOTASegmentPattern.MatchString(entry.ReleaseID) {
 			return fmt.Errorf("invalid OTA release %d", i)
@@ -110,14 +110,22 @@ func (c *OTACatalog) replace(r io.Reader) error {
 		if err := json.Unmarshal(entry.Manifest, &m); err != nil || !validCatalogManifest(m, entry.Platform, entry.ReleaseID) {
 			return fmt.Errorf("invalid OTA manifest %d", i)
 		}
-		if _, exists := next.updates[entry.Platform]; exists {
-			return fmt.Errorf("duplicate OTA platform at release %d", i)
+		byRuntime := next.updates[entry.Platform]
+		if byRuntime == nil {
+			byRuntime = make(map[string]otaUpdate)
+			next.updates[entry.Platform] = byRuntime
 		}
-		next.updates[entry.Platform] = otaUpdate{m.ID, m.RuntimeVersion, entry.Manifest}
+		if _, exists := byRuntime[m.RuntimeVersion]; exists {
+			return fmt.Errorf("duplicate OTA platform and runtime at release %d", i)
+		}
+		byRuntime[m.RuntimeVersion] = otaUpdate{m.ID, entry.Manifest}
 		next.releases = append(next.releases, otaReleaseSummary{
 			RuntimeVersion: m.RuntimeVersion, ReleaseID: entry.ReleaseID,
 			Platforms: []string{entry.Platform}, CreatedAt: m.CreatedAt,
 		})
+	}
+	if len(next.updates["ios"]) == 0 || len(next.updates["android"]) == 0 {
+		return errors.New("incomplete OTA catalog")
 	}
 	c.snapshot.Store(next)
 	return nil
@@ -184,8 +192,8 @@ func (c *OTACatalog) Handler(cfg Config) http.Handler {
 			return
 		}
 		if current := c.snapshot.Load(); current != nil {
-			update := current.updates[platform]
-			if update.runtime == runtimeVersion && !strings.EqualFold(strings.TrimSpace(r.Header.Get("expo-current-update-id")), update.id) {
+			update, found := current.updates[platform][runtimeVersion]
+			if found && !strings.EqualFold(strings.TrimSpace(r.Header.Get("expo-current-update-id")), update.id) {
 				writeExpoMultipartPart(w, "manifest", update.manifest)
 				return
 			}
