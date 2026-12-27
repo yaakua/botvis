@@ -996,6 +996,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     border-bottom-color: transparent;
   }
 
+  /* Keep :has() on the header so streaming messages cannot invalidate the entire column. */
+  [data-chat-header]:has([data-chat-header-hidden]) ~ div [data-workspace-area="conversation"] {
+    margin-top: calc(-1 * var(--workspace-topbar-height));
+  }
+
   .chat-content-lane {
     margin-inline: auto;
     width: 100%;
@@ -2323,8 +2328,8 @@ code {
   color: var(--contrast-foreground) !important;
 }
 
-/* Paragraphs and code blocks arrive in chunks while a response streams. Soft
-   blur-fade and slight rise make each chunk land smoothly without popping.
+/* Paragraphs and code blocks arrive in chunks while a response streams. Use only
+   opacity and transform here. A blur on each new block stalls the compositor.
    @starting-style only applies on first insertion and is gated on data-streaming,
    so opening a finished thread never replays. */
 @media (prefers-reduced-motion: no-preference) {
@@ -2333,13 +2338,11 @@ code {
   .chat-markdown[data-streaming] .chat-markdown-mermaid {
     transition:
       opacity 380ms var(--ease-out-expo),
-      transform 380ms var(--ease-out-expo),
-      filter 340ms var(--ease-out-expo);
+      transform 380ms var(--ease-out-expo);
 
     @starting-style {
       opacity: 0;
       transform: translateY(4px);
-      filter: blur(2.5px);
     }
   }
 }

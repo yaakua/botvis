@@ -71,9 +71,14 @@ import type {
   ExperimentalWebThreadAccessoryProps,
 } from "~/product/WebFeature";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { useProject, useServerConfigs, useThreadShell } from "~/state/entities";
+import {
+  useProject,
+  useServerConfigs,
+  useQuietThreadProjection,
+  useQuietThreadShell,
+} from "~/state/entities";
 import { readEnvironmentScope } from "~/state/session";
-import { threadEnvironment, useEnvironmentThread } from "~/state/threads";
+import { threadEnvironment } from "~/state/threads";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 
 import type { ResolveQuickCommandProposalInput } from "../api.ts";
@@ -196,7 +201,7 @@ function useActiveProjectWorkspace(
     [environmentId, threadId],
   );
   const threadKey = useMemo(() => scopedThreadKey(threadRef), [threadRef]);
-  const threadShell = useThreadShell(threadRef);
+  const threadShell = useQuietThreadShell(threadRef);
   const effectiveProjectId = projectId ?? threadShell?.projectId ?? null;
   const projectRef = useMemo(
     () => (effectiveProjectId ? scopeProjectRef(environmentId, effectiveProjectId) : null),
@@ -311,8 +316,9 @@ function useProjectSessionBackgroundTasks(input: {
 }) {
   const api = useBotvisApi(input.environmentId);
   const t = useBotvisText();
-  const threadState = useEnvironmentThread(input.environmentId, input.threadId);
-  const threadProjection = threadState.data._tag === "Some" ? threadState.data.value : null;
+  const threadProjection = useQuietThreadProjection(
+    scopeThreadRef(input.environmentId, input.threadId),
+  )?.projection;
   const interruptThreadTurn = useOrchestrationCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });

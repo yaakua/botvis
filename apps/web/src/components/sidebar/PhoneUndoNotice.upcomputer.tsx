@@ -7,20 +7,6 @@ import { Kbd } from "../ui/kbd";
 import { isMobileViewport, useSidebar } from "../ui/sidebar";
 import { isAppModalPage } from "./mainAppLocation";
 import { useThreadUndoNoticeView } from "./threadUndoNoticeView.upcomputer";
-import "./phoneUndoNotice.css";
-
-/**
- * Whether the page itself shows the thread undo notice: at phone width with the sidebar
- * sheet closed. The open sheet shows the sidebar's own pill instead, and Settings and
- * Usage cover the page.
- */
-function phoneUndoNoticeShown(input: {
-  readonly isMobile: boolean;
-  readonly openMobile: boolean;
-  readonly modalPage: boolean;
-}): boolean {
-  return input.isMobile && !input.openMobile && !input.modalPage;
-}
 
 /**
  * Whether a thread undo notice is on screen for Cmd+Z: the sidebar's pill, or at phone
@@ -45,7 +31,6 @@ function PhoneUndoNoticeCard(props: {
       data-phone-undo-notice=""
       aria-hidden={props.hidden || undefined}
       inert={props.hidden}
-      // One gap under the header, clear of its buttons. Toasts stack below it (phoneUndoNotice.css).
       className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+var(--workspace-topbar-height)+--spacing(2))] z-40 flex justify-center px-4"
     >
       <div
@@ -86,6 +71,17 @@ export function PhoneUndoNotice() {
   const view = useThreadUndoNoticeView();
   if (!isMobile || modalPage || !view) return null;
   // Stays mounted while the sheet is open, so closing it brings the notice back with its motion.
-  const shown = phoneUndoNoticeShown({ isMobile, openMobile, modalPage });
-  return <PhoneUndoNoticeCard view={view} hidden={view.exiting || !shown} />;
+  const hidden = view.exiting || openMobile;
+  // Limit the portal offset to the mounted card. A body :has() rescans the chat on each delta.
+  return (
+    <>
+      <style>{`[data-slot="toast-viewport"] { transition: top 180ms var(--ease-drawer); }`}</style>
+      {!hidden && (
+        <style>{`[data-slot="toast-viewport"][data-position*="top"] {
+        --toast-header-offset: calc(env(safe-area-inset-top, 0px) + var(--workspace-topbar-height) + 2.75rem);
+      }`}</style>
+      )}
+      <PhoneUndoNoticeCard view={view} hidden={hidden} />
+    </>
+  );
 }

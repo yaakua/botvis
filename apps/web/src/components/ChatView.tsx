@@ -3918,7 +3918,7 @@ export default function ChatView(props: ChatViewProps) {
         : null}
       <div
         className={cn(
-          "group/chat-column flex min-h-0 min-w-0 flex-col overflow-x-hidden",
+          "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
           rightPanelMaximized ? "w-0 flex-none" : "flex-1",
         )}
         data-chat-column-maximized-away={rightPanelMaximized ? "true" : "false"}
@@ -4039,7 +4039,7 @@ export default function ChatView(props: ChatViewProps) {
                 The top padding starts the timeline below the banners (ChatBannerLane). */}
             <div
               {...conversationArea}
-              className="relative isolate flex min-h-0 flex-1 flex-col bg-background pt-(--chat-banner-lane-height,0px) group-has-[[data-chat-header-hidden]]/chat-column:-mt-[var(--workspace-topbar-height)]"
+              className="relative isolate flex min-h-0 flex-1 flex-col bg-background pt-(--chat-banner-lane-height,0px)"
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline

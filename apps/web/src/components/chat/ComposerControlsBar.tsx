@@ -30,7 +30,7 @@ import {
   describeComposerEffort,
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { toTelemetryProvider } from "@t3tools/contracts";
 import { useRecordClientEvent } from "../../hooks/useRecordClientEvent";
 import { UpComputerComposerFooter } from "../../composerFooter/UpComputerComposerFooter";
@@ -44,7 +44,7 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 // Model and effort share one trigger; it stays filled while its popup is open.
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
-export function ComposerControlsBar(props: {
+export const ComposerControlsBar = memo(function ComposerControlsBar(props: {
   environmentId: EnvironmentId;
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
@@ -95,13 +95,12 @@ export function ComposerControlsBar(props: {
   firstRunAgentControls?: ReactNode;
   providerSetupTarget?: ProviderDriverKind | undefined;
   /** UpComputer: render the whole footer in V1's layout around these controls. */
-  upComputerFooter?: {
-    readonly attach: { input: ReactNode; open: () => void } | null;
-    readonly primaryActions: ReactNode;
-    readonly compact?: boolean;
-    readonly className?: string | undefined;
-  };
+  footerAttach?: { input: ReactNode; open: () => void } | null;
+  footerPrimaryActions?: ReactNode;
+  footerCompact?: boolean;
+  footerClassName?: string;
 }) {
+  const upComputerFooter = props.footerPrimaryActions !== undefined;
   const {
     environmentId,
     routeKind,
@@ -147,7 +146,6 @@ export function ComposerControlsBar(props: {
     getModelDisabledReason,
     firstRunAgentControls,
     providerSetupTarget,
-    upComputerFooter,
   } = props;
   const recordClientEvent = useRecordClientEvent();
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
@@ -295,15 +293,15 @@ export function ComposerControlsBar(props: {
   if (upComputerFooter) {
     return (
       <UpComputerComposerFooter
-        attach={upComputerFooter.attach}
+        attach={props.footerAttach ?? null}
         modelPicker={composerModelPicker}
         providerUnavailableControl={showProviderUnavailable ? providerUnavailableControl : null}
         runtimeMode={compatibleRuntimeMode}
         runtimeModeOptions={compatibleRuntimeModeOptions}
         onRuntimeModeChange={handleRuntimeModeChange}
-        primaryActions={upComputerFooter.primaryActions}
-        compact={upComputerFooter.compact ?? false}
-        className={upComputerFooter.className}
+        primaryActions={props.footerPrimaryActions}
+        compact={props.footerCompact ?? false}
+        className={props.footerClassName}
       />
     );
   }
@@ -358,4 +356,4 @@ export function ComposerControlsBar(props: {
       </>
     </>
   );
-}
+});

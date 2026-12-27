@@ -65,7 +65,7 @@ import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
-  cloneElement,
+  type ComponentProps,
   memo,
   use,
   useEffect,
@@ -2712,57 +2712,55 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         </ComposerControl>
       </>
     ) : null;
-  const composerControls = props.hideModelPicker ? null : (
-    <ComposerControlsBar
-      environmentId={environmentId}
-      firstRunAgentControls={firstRunAgentControls}
-      providerSetupTarget={providerSetupTarget}
-      workspaceCwd={gitCwd}
-      routeKind={routeKind}
-      routeThreadRef={routeThreadRef}
-      draftId={draftId}
-      selectedProvider={selectedProvider}
-      selectedInstanceId={selectedInstanceId}
-      selectedModel={selectedModel}
-      selectedProviderModels={selectedProviderModels}
-      composerModelOptions={composerModelOptions}
-      reportedModelSelection={reportedModelSelection}
-      promptUltrathink={promptUltrathink}
-      onPromptEdit={editPromptFromTraitsStable}
-      compatibleRuntimeMode={compatibleRuntimeMode}
-      defaultRuntimeMode={props.defaultRuntimeMode}
-      compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
-      handleRuntimeModeChange={handleRuntimeModeChange}
-      composerControlsCollapsed={composerControlsCollapsed}
-      effortDisplay={settings.effortDisplay}
-      permissionsShownInStrip={props.permissionsShownInStrip}
-      composerControlsHidden={composerControlsHidden}
-      restingHiddenBlockCount={restingHiddenBlockCount}
-      iconOnlyBlockCount={iconOnlyBlockCount}
-      showProviderUnavailable={showProviderUnavailable}
-      providerSetupInstanceId={providerSetupInstanceId}
-      onOpenProviderSetup={onOpenProviderSetup}
-      providerCatalogPending={providerCatalogPending}
-      isSendBusy={isSendBusy}
-      multipleModelsEnabled={routeKind === "draft" && supportsMultipleModels}
-      multipleModelSelections={multipleModelSelections}
-      onMultipleModelSelectionsChange={setMultipleModelSelections}
-      selectedModelSelection={selectedModelSelection}
-      onProviderModelSelect={onProviderModelSelect}
-      activeThreadModelSelection={activeThreadModelSelection}
-      selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
-      lockedProvider={lockedProvider}
-      lockedContinuationGroupKey={lockedContinuationGroupKey}
-      providerInstanceEntries={providerInstanceEntries}
-      keybindings={keybindings}
-      modelOptionsByInstance={modelOptionsByInstance}
-      terminalOpen={terminalOpen}
-      modelPickerOpen={isComposerModelPickerOpen}
-      onModelPickerOpenChange={setIsComposerModelPickerOpen}
-      modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
-      getModelDisabledReason={getModelDisabledReason}
-    />
-  );
+  const composerControls = {
+    environmentId,
+    firstRunAgentControls,
+    providerSetupTarget,
+    workspaceCwd: gitCwd,
+    routeKind,
+    routeThreadRef,
+    draftId,
+    selectedProvider,
+    selectedInstanceId,
+    selectedModel,
+    selectedProviderModels,
+    composerModelOptions,
+    reportedModelSelection,
+    promptUltrathink,
+    onPromptEdit: editPromptFromTraitsStable,
+    compatibleRuntimeMode,
+    defaultRuntimeMode: props.defaultRuntimeMode,
+    compatibleRuntimeModeOptions,
+    handleRuntimeModeChange,
+    composerControlsCollapsed,
+    effortDisplay: settings.effortDisplay,
+    permissionsShownInStrip: props.permissionsShownInStrip,
+    composerControlsHidden,
+    restingHiddenBlockCount,
+    iconOnlyBlockCount,
+    showProviderUnavailable,
+    providerSetupInstanceId,
+    onOpenProviderSetup,
+    providerCatalogPending,
+    isSendBusy,
+    multipleModelsEnabled: routeKind === "draft" && supportsMultipleModels,
+    multipleModelSelections,
+    onMultipleModelSelectionsChange: setMultipleModelSelections,
+    selectedModelSelection,
+    onProviderModelSelect,
+    activeThreadModelSelection,
+    selectedModelForPickerWithCustomFallback,
+    lockedProvider,
+    lockedContinuationGroupKey,
+    providerInstanceEntries,
+    keybindings,
+    modelOptionsByInstance,
+    terminalOpen,
+    modelPickerOpen: isComposerModelPickerOpen,
+    onModelPickerOpenChange: setIsComposerModelPickerOpen,
+    modelPickerIconClassName: composerProviderState.modelPickerIconClassName,
+    getModelDisabledReason,
+  } satisfies ComponentProps<typeof ComposerControlsBar>;
   // An open question owns the space above the composer. Only a machine problem,
   // which is why an answer could not go through, stays beside it.
   const replyTo = composerDraft?.replyTo ?? null;
@@ -3757,7 +3755,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       />
     </ComposerFooterPrimaryActions>
   );
-
+  const footerClassName = cn(
+    pendingUserInputs.length > 0 && "pt-2",
+    showMobilePendingAnswerActions && speechInput.state.phase === "idle" && "hidden sm:flex",
+  );
   return (
     <form
       ref={composerFormRef}
@@ -4193,33 +4194,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerPrimaryActions}
               </div>
             ) : showsUpComputerComposerFooter() ? (
-              cloneElement(composerControls!, {
-                upComputerFooter: {
-                  attach: showComposerAttachAction
-                    ? {
-                        input: composerAttachmentInput,
-                        open: openComposerAttachmentInput,
-                      }
-                    : null,
-                  primaryActions: composerPrimaryActions,
-                  compact: isComposerCompactRow,
-                  className: cn(
-                    pendingUserInputs.length > 0 && "pt-2",
-                    showMobilePendingAnswerActions &&
-                      speechInput.state.phase === "idle" &&
-                      "hidden sm:flex",
-                  ),
-                },
-              })
+              <ComposerControlsBar
+                {...composerControls}
+                footerAttach={
+                  showComposerAttachAction
+                    ? { input: composerAttachmentInput, open: openComposerAttachmentInput }
+                    : null
+                }
+                footerPrimaryActions={composerPrimaryActions}
+                footerCompact={isComposerCompactRow}
+                footerClassName={footerClassName}
+              />
             ) : (
               <div
                 data-chat-composer-footer="true"
                 className={cn(
                   "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
-                  pendingUserInputs.length > 0 && "pt-2",
-                  showMobilePendingAnswerActions &&
-                    speechInput.state.phase === "idle" &&
-                    "hidden sm:flex",
+                  footerClassName,
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
@@ -4242,7 +4233,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       dictationTakesFooter && "hidden",
                     )}
                   >
-                    {composerControls}
+                    <ComposerControlsBar {...composerControls} />
                   </div>
                   {composerPrimaryActions}
                 </div>
@@ -4264,7 +4255,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       !restingControlsVisible && "invisible",
                     )}
                   >
-                    {composerControls}
+                    <ComposerControlsBar {...composerControls} />
                   </div>
                 </div>
               </div>

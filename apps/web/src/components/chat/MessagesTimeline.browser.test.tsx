@@ -500,6 +500,35 @@ describe("MessagesTimeline work rows", () => {
 });
 
 describe("MessagesTimeline messages", () => {
+  it("backfills an underfilled viewport once per cursor after a tall row shrinks", async () => {
+    const props = baseProps();
+    const onLoadEarlier = vi.fn();
+    const timeline = (text: string, historyCursor: string) => (
+      <MessagesTimeline
+        {...props}
+        historyControls={{
+          hasMoreHistory: true,
+          historyCursor,
+          canAutoLoad: true,
+          loading: false,
+          error: null,
+          onLoadEarlier,
+        }}
+        timelineEntries={[message(text, { role: "assistant" })]}
+      />
+    );
+    await using screen = await renderElement(timeline("line\n\n".repeat(100), "a"));
+    await vi.waitFor(() =>
+      expect(props.listRef.current?.getState().sizeAtIndex(0)).toBeGreaterThan(1000),
+    );
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    await screen.rerender(timeline("short", "a"));
+    await vi.waitFor(() => expect(onLoadEarlier).toHaveBeenCalledTimes(1));
+    await screen.rerender(timeline("still short", "a"));
+    await screen.rerender(timeline("still short", "b"));
+    await vi.waitFor(() => expect(onLoadEarlier).toHaveBeenCalledTimes(2));
+  });
+
   it("settles when equally long messages have very different rendered heights", async () => {
     const props = baseProps();
     const tall = message("a\n\n".repeat(6000), { role: "assistant" }, "tall");
