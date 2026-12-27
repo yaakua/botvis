@@ -1,4 +1,3 @@
-import { resolveHiddenViewsMoreMenuBadge } from "@t3tools/client-runtime/state/workspace-badges";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Modal, Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
@@ -10,7 +9,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
 import { useBotvisMobileText } from "./i18n";
-import { resolveMobileSidebarViewPlacement } from "./sidebarAppearance.logic";
 import {
   openQuickSettingsDrawer,
   setBotvisUnreadFilterOnly,
@@ -19,10 +17,8 @@ import {
   useBotvisMobileAppearance,
   useBotvisUnreadFilterOnly,
   usePrimaryBotvisEnvironment,
-  useWorkspaceTabStatusBadges,
   type BotvisEnvironmentOption,
 } from "./state";
-import { TAB_STATUS_BADGE_COLORS } from "./tabStatus.logic";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 
 const BRAND_MAX_FONT_SCALE = 1.25;
@@ -183,11 +179,6 @@ export function BotsHeaderControls(props: {
   const { width } = useWindowDimensions();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
-  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
-  const tabBadges = useWorkspaceTabStatusBadges();
-  const hiddenDrawerBadge = resolveHiddenViewsMoreMenuBadge({
-    hiddenViewCounts: viewPlacement.drawerTabs.map((tab) => tabBadges[tab].counts),
-  });
   const showHostSwitcherPill = syncedAppearance.hostSwitcherEnabled;
   const headerSummary = useBotvisHeaderSummary();
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
@@ -240,11 +231,7 @@ export function BotsHeaderControls(props: {
       <Pressable
         testID="botvis-quick-settings-trigger"
         accessibilityRole="button"
-        accessibilityLabel={
-          hiddenDrawerBadge
-            ? `${t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")} (${hiddenDrawerBadge.count})`
-            : t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")
-        }
+        accessibilityLabel={t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")}
         accessibilityHint={t("Opens the quick settings sidebar", "展开常用设置快捷侧边栏")}
         hitSlop={{ left: 3, right: 3, top: 12, bottom: 12 }}
         onPress={() => {
@@ -253,24 +240,7 @@ export function BotsHeaderControls(props: {
         }}
         className="shrink-0 flex-row items-center gap-1.5 active:opacity-70"
       >
-        <View className="relative">
-          <BotvisLogoMark size={Math.round((compactBrand ? 28 : 22) * scale)} />
-          {hiddenDrawerBadge ? (
-            <View
-              testID="botvis-quick-settings-badge"
-              pointerEvents="none"
-              style={{ backgroundColor: TAB_STATUS_BADGE_COLORS[hiddenDrawerBadge.tone] }}
-              className="absolute -top-1.5 -right-1.5 min-w-[16px] items-center justify-center rounded-full border-[1.5px] border-screen px-1 py-[1px]"
-            >
-              <Text
-                allowFontScaling={false}
-                className="font-t3-bold text-[9.5px] leading-[11px] tabular-nums text-white"
-              >
-                {hiddenDrawerBadge.text}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+        <BotvisLogoMark size={Math.round((compactBrand ? 28 : 22) * scale)} />
         {!compactBrand ? (
           <Text
             allowFontScaling={false}

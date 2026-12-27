@@ -7,7 +7,6 @@ import {
   countBotBadges,
   countProjectBadges,
   isScheduledTaskExecutionThread,
-  resolveHiddenViewsMoreMenuBadge,
   resolveProjectThreadBadge,
 } from "./workspaceBadges.ts";
 
@@ -389,60 +388,5 @@ describe("workspaceBadges", () => {
       running: 0,
       unread: 1,
     });
-  });
-
-  it("aggregates hidden sidebar view badges and extra unread count for the More menu icon", () => {
-    expect(
-      resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: [],
-        extraUnreadCount: 0,
-      }),
-    ).toBeNull();
-
-    expect(
-      resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: [{ pendingApproval: 0, running: 2, unread: 12 }],
-        extraUnreadCount: 3,
-      }),
-    ).toEqual({
-      tone: "unread",
-      count: 15,
-      text: "15",
-      pendingApproval: 0,
-      running: 2,
-      unread: 15,
-    });
-
-    expect(
-      resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: [{ pendingApproval: 2, running: 1, unread: 5 }],
-      }),
-    ).toEqual({
-      tone: "pending_approval",
-      count: 7,
-      text: "7",
-      pendingApproval: 2,
-      running: 1,
-      unread: 5,
-    });
-
-    expect(
-      resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: [{ pendingApproval: 0, running: 4, unread: 0 }],
-      }),
-    ).toEqual({
-      tone: "running",
-      count: 4,
-      text: "4",
-      pendingApproval: 0,
-      running: 4,
-      unread: 0,
-    });
-
-    expect(
-      resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: [{ pendingApproval: 0, running: 0, unread: 120 }],
-      })?.text,
-    ).toBe("99+");
   });
 });

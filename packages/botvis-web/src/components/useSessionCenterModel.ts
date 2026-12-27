@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/workspace-badges";
 import {
   computeSessionCenterCounts,
+  resolveSessionIdentity,
   type SessionCenterItem,
   type SessionCenterParentTaskMeta,
   type SessionCenterProjectLike,
@@ -357,7 +358,7 @@ export function useSessionCenterModel() {
       : null;
   const activeThreadKey = useMemo(() => parseActiveThreadKey(pathname), [pathname]);
 
-  const { items, itemsById, parentTaskMetaById, allProjectsForScope } = useMemo(() => {
+  const { items, itemsById, identityFor, parentTaskMetaById, allProjectsForScope } = useMemo(() => {
     const botById = new Map(bots.map((bot) => [bot.id, bot] as const));
     const projectsByKey = buildProjectLookup(rawProjects);
 
@@ -869,6 +870,8 @@ export function useSessionCenterModel() {
 
     const byId = new Map(built.map((item) => [item.id, item] as const));
     return {
+      identityFor: (item: SessionCenterItem) =>
+        resolveSessionIdentity(item, botById, projectEntryByKey),
       items: built,
       itemsById: byId,
       parentTaskMetaById: parentMeta,
@@ -1177,6 +1180,7 @@ export function useSessionCenterModel() {
   return {
     items,
     itemsById,
+    identityFor,
     counts,
     bots,
     projects: allProjectsForScope,

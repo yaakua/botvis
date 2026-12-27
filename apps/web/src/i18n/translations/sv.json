@@ -2157,9 +2157,6 @@
   "15c9950e298371ef": "Visa alla schemalagda uppgifter som hanteras av denna Bot",
   "f5d8bc6394907645": "Alla för Boten",
   "1e66fd3a60fe2d6f": "Växla huvudsidofält",
-  "f8044942cddb96a6": "Skapa din egen Bot",
-  "b038c4a8165c6986": "Bygg anpassade Bots med egna instruktioner, färdigheter, scheman och projektomfång.",
-  "bf9226ed31234776": "Du kan också när som helst använda standard-Boten ovan för vardagschatt, snabba uppgifter och dagliga arbetsflöden.",
   "6a79abf40690e3df": "Skapa Bot",
   "80e172c7042adfb2": "Fäll ihop högerpanelen",
   "606e9e320ccc2869": "Expandera högerpanelen",
@@ -14709,5 +14706,12 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "22a4ccf49539e49a": "Färdiga appar",
+  "a82177ea91160367": "Installera från appbutiken och öppna för att använda direkt.",
+  "f0f7d7a3e9e941e4": "Öppna och använd direkt",
+  "5c403d5e012721d1": "Bläddra i appbutiken",
+  "655c16ac37b7b7c2": "För utvecklare",
+  "47af364c13c5372a": "Skapa en egen Bot eller importera ditt projekt.",
+  "c2d869c89f590e99": "Importera projekt"
 }

@@ -100,61 +100,6 @@ export function resolveSidebarCategoryBadgeDisplay(
   };
 }
 
-export interface MoreMenuBadgeDisplay {
-  readonly tone: SidebarViewBadgeTone;
-  readonly count: number;
-  readonly text: string;
-  readonly pendingApproval: number;
-  readonly running: number;
-  readonly unread: number;
-}
-
-/**
- * Aggregates badge counts across sidebar/workspace views currently hidden inside
- * the More menu (plus optional extra unread counts such as unread feedback) so
- * PC's More actions icon and Mobile's quick-settings drawer icon stay in sync.
- */
-export function resolveHiddenViewsMoreMenuBadge(input: {
-  readonly hiddenViewCounts: readonly SidebarViewCategoryBadgeCounts[];
-  readonly extraUnreadCount?: number | undefined;
-}): MoreMenuBadgeDisplay | null {
-  let pendingApproval = 0;
-  let running = 0;
-  let unread = normalizeUnreadCount(input.extraUnreadCount ?? 0);
-  for (const raw of input.hiddenViewCounts) {
-    const counts = normalizeCategoryCounts(raw);
-    pendingApproval += counts.pendingApproval;
-    running += counts.running;
-    unread += counts.unread;
-  }
-  const actionable = pendingApproval + unread;
-  if (actionable > 0) {
-    const text = formatSidebarUnreadCount(actionable);
-    if (!text) return null;
-    return {
-      tone: pendingApproval > 0 ? "pending_approval" : "unread",
-      count: actionable,
-      text,
-      pendingApproval,
-      running,
-      unread,
-    };
-  }
-  if (running > 0) {
-    const text = formatSidebarUnreadCount(running);
-    if (!text) return null;
-    return {
-      tone: "running",
-      count: running,
-      text,
-      pendingApproval: 0,
-      running,
-      unread: 0,
-    };
-  }
-  return null;
-}
-
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
 const BOTVIS_CONV_THREAD_PREFIX = "botvis:conv:";
 const SCHEDULE_CHILD_CONVERSATION_PREFIX = "conv_sched_";

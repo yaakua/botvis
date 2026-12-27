@@ -353,7 +353,7 @@ describe("ClientSettings notifications", () => {
       expect(defaults.sidebarSessionCenterMode).toBe("status_bar");
       expect(defaults.sidebarRecentSessionsEnabled).toBe(true);
       expect(defaults.sidebarHostSwitcherEnabled).toBe(false);
-      expect(defaults.sidebarViewSwitcherEnabled).toBe(true);
+      expect(defaults.sidebarViewSwitcherEnabled).toBe(false);
       expect(defaults.sidebarHiddenViewModes).toEqual([]);
 
       const custom = decodeClientSettings({

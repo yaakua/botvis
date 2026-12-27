@@ -65,6 +65,7 @@ describe("workspace root navigation", () => {
   });
 
   it("keeps the originating workspace tab when opening any thread so Back returns to it", () => {
+    expect(workspaceTabOf(undefined)).toBe("bots");
     expect(workspaceTabOf("Thread", { threadId: "project-thread-1" }, "bots")).toBe("bots");
     expect(workspaceTabOf("Thread", { threadId: "botvis:conv:conv-1" }, "threads")).toBe("threads");
     expect(workspaceTabOf("Thread", { threadId: "project-thread-1" }, "schedules")).toBe(

@@ -3,6 +3,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
   computeSessionCenterCounts,
   type SessionCenterGroupingMode,
+  resolveSessionIdentity,
   type SessionCenterItem,
   type SessionCenterParentTaskMeta,
   type SessionCenterProjectLike,
@@ -255,7 +256,7 @@ export function useMobileSessionCenter() {
     return map;
   }, [normalizedProjects]);
 
-  const { items, itemsById, parentTaskMetaById } = useMemo(() => {
+  const { items, itemsById, identityFor, parentTaskMetaById } = useMemo(() => {
     const nowMs = snapshotNowMs;
     const botById = new Map(snapshot.bots.map((bot) => [bot.id, bot] as const));
     const lookupProjects = buildProjectLookup(rawProjects);
@@ -687,6 +688,7 @@ export function useMobileSessionCenter() {
     }
 
     return {
+      identityFor: (item: SessionCenterItem) => resolveSessionIdentity(item, botById, projectByKey),
       items: built,
       itemsById: new Map(built.map((item) => [item.id, item] as const)),
       parentTaskMetaById: parentMeta,
@@ -718,6 +720,7 @@ export function useMobileSessionCenter() {
     snapshot,
     items,
     itemsById,
+    identityFor,
     counts,
     bots: snapshot.bots,
     projects: normalizedProjects,

@@ -77,6 +77,7 @@ import { SidebarProvider } from "../ui/sidebar";
 it.each(STATES.map((state) => [state.name, state] as const))(
   "footer, %s: keeps notices separate from navigation",
   async (_name, state) => {
+    await persistClientSettingsPatch({ sidebarViewSwitcherEnabled: true });
     const undo = state.setup?.();
     try {
       await using screen = await render(state.render());
@@ -184,16 +185,20 @@ it("header More actions opens the full secondary menu (including embedded host s
   }
 });
 
-it("shows hidden Tasks tab unread badge on the More actions icon and switches back to Tasks view when clicked", async () => {
+it("does not show hidden view badges on the More actions icon or relocated view switcher, while still switching views", async () => {
   resetSidebarViewModeForTest("bots");
   setSidebarFeedbackUnreadCount(0);
   setSidebarViewUnreadCounts({
     bots: { pendingApproval: 0, running: 0, unread: 0 },
-    projects: { pendingApproval: 0, running: 0, unread: 0 },
+    projects: { pendingApproval: 0, running: 1, unread: 0 },
     tasks: { pendingApproval: 0, running: 0, unread: 12 },
   });
-  await persistClientSettingsPatch({ sidebarHiddenViewModes: ["tasks"] });
+  await persistClientSettingsPatch({
+    sidebarViewSwitcherEnabled: false,
+    sidebarHiddenViewModes: ["tasks"],
+  });
   try {
+    await page.viewport(1280, 900);
     await using screen = await render(
       <SidebarProvider>
         <div data-sidebar-compact="false" className="w-64">
@@ -203,15 +208,23 @@ it("shows hidden Tasks tab unread badge on the More actions icon and switches ba
     );
     await expect
       .element(screen.getByTestId("sidebar-more-actions-feedback-badge"))
-      .toHaveTextContent("12");
-    await userEvent.click(screen.getByRole("button", { name: "More actions (12)" }));
+      .not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await expect.element(page.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
+    await expect.element(page.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
+    await expect
+      .element(page.getByTestId("sidebar-more-view-mode-projects-badge"))
+      .not.toBeInTheDocument();
     await expect
       .element(page.getByTestId("sidebar-more-view-mode-tasks-badge"))
-      .toHaveTextContent("12");
+      .not.toBeInTheDocument();
     await userEvent.click(page.getByTestId("sidebar-more-view-mode-tasks"));
     expect(getSidebarViewMode()).toBe("tasks");
   } finally {
-    await persistClientSettingsPatch({ sidebarHiddenViewModes: [] });
+    await persistClientSettingsPatch({
+      sidebarViewSwitcherEnabled: true,
+      sidebarHiddenViewModes: [],
+    });
     resetSidebarViewModeForTest("bots");
   }
 });

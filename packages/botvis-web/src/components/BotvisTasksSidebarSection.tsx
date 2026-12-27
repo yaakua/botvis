@@ -1,3 +1,4 @@
+import { NewBotScheduleDialog } from "./NewBotScheduleDialog.tsx";
 import {
   useCallback,
   useMemo,
@@ -353,11 +354,11 @@ function RunDateSection({
   );
 }
 
-export function BotvisTasksSidebarSection() {
+export function BotvisTasksSidebarSection({ embedded = false }: { embedded?: boolean } = {}) {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const compact = useSidebarCompact();
+  const compact = useSidebarCompact() && !embedded;
   const locale = useBotvisLocale();
   const t = useBotvisText();
   const activeEnvironmentId = useBotvisEnvironmentId();
@@ -388,6 +389,7 @@ export function BotvisTasksSidebarSection() {
   const { schedules, occurrences, loaded: schedulesLoaded } = useBotvisSchedulesSnapshot();
   const [statusFilter, setStatusFilter] = useState<TasksSidebarStatusFilter>("all");
   const [botIdFilter, setBotIdFilter] = useState<string | null>(null);
+  const [creatingSchedule, setCreatingSchedule] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -963,7 +965,10 @@ export function BotvisTasksSidebarSection() {
   };
 
   const hasMacTrafficLights =
-    isElectron && typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
+    !embedded &&
+    isElectron &&
+    typeof navigator !== "undefined" &&
+    isMacPlatform(navigator.platform);
 
   // Compact icon-rail mode
   if (compact) {
@@ -1125,7 +1130,15 @@ export function BotvisTasksSidebarSection() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-botvis-sidebar-tasks="">
-      {/* Fixed header matching Bot & Projects sidebars */}
+      {creatingSchedule && activeEnvironmentId ? (
+        <NewBotScheduleDialog
+          environmentId={activeEnvironmentId}
+          onClose={() => {
+            setCreatingSchedule(false);
+            void handleManualRefresh();
+          }}
+        />
+      ) : null}
       <div
         className="@container/sidebar-header flex shrink-0 flex-col"
         data-botvis-tasks-sidebar-fixed=""
@@ -1140,35 +1153,38 @@ export function BotvisTasksSidebarSection() {
           )}
           data-botvis-tasks-sidebar-header=""
         >
-          <div
-            className={cn(
-              "flex h-11 min-w-0 shrink-0 items-center pr-3 md:h-[var(--workspace-topbar-height)]",
-              isElectron && "drag-region",
-              hasMacTrafficLights
-                ? "pl-3 md:pl-21.5 @[348px]/sidebar-header:flex-1 @[348px]/sidebar-header:pr-0"
-                : "pl-3 @[272px]/sidebar-header:flex-1 @[272px]/sidebar-header:pr-0",
-            )}
-          >
+          {!embedded ? (
             <div
               className={cn(
-                "flex min-w-0 items-center",
-                hasMacTrafficLights && "md:translate-y-0.5",
+                "flex h-11 min-w-0 shrink-0 items-center pr-3 md:h-[var(--workspace-topbar-height)]",
+                isElectron && "drag-region",
+                hasMacTrafficLights
+                  ? "pl-3 md:pl-21.5 @[348px]/sidebar-header:flex-1 @[348px]/sidebar-header:pr-0"
+                  : "pl-3 @[272px]/sidebar-header:flex-1 @[272px]/sidebar-header:pr-0",
               )}
             >
-              <SidebarVersionBadge showInbox={false} />
+              <div
+                className={cn(
+                  "flex min-w-0 items-center",
+                  hasMacTrafficLights && "md:translate-y-0.5",
+                )}
+              >
+                <SidebarVersionBadge showInbox={false} />
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div
             data-botvis-tasks-sidebar-actions=""
             className={cn(
               "flex shrink-0 flex-wrap items-center gap-1 px-3 pb-1.5 [-webkit-app-region:no-drag]",
+              embedded && "w-full pt-2",
               hasMacTrafficLights
                 ? "@[348px]/sidebar-header:flex-nowrap @[348px]/sidebar-header:px-0 @[348px]/sidebar-header:pb-0"
                 : "@[272px]/sidebar-header:flex-nowrap @[272px]/sidebar-header:px-0 @[272px]/sidebar-header:pb-0",
             )}
           >
-            <SidebarInboxButton size="sm" />
+            {!embedded ? <SidebarInboxButton size="sm" /> : null}
 
             <Tooltip>
               <TooltipTrigger
@@ -1240,7 +1256,17 @@ export function BotvisTasksSidebarSection() {
               </TooltipPopup>
             </Tooltip>
 
-            <BotvisMoreActionsButton placement="header" size="sm" />
+            {embedded && activeEnvironmentId ? (
+              <button
+                type="button"
+                className="ml-auto flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs text-primary hover:bg-sidebar-row-hover"
+                onClick={() => setCreatingSchedule(true)}
+              >
+                <CalendarClockIcon className="size-3.5" />
+                {t("Create schedule", "新建定时任务")}
+              </button>
+            ) : null}
+            {!embedded ? <BotvisMoreActionsButton placement="header" size="sm" /> : null}
           </div>
         </div>
 
@@ -1320,7 +1346,7 @@ export function BotvisTasksSidebarSection() {
               )}
             >
               <CalendarClockIcon aria-hidden="true" className="size-3 shrink-0" />
-              <span>{t("Schedules", "定时器")}</span>
+              <span>{t("Schedules", "定时计划")}</span>
             </button>
           </div>
 
@@ -1912,7 +1938,9 @@ export function BotvisTasksSidebarSection() {
               ) : (
                 <button
                   type="button"
-                  onClick={openAllSchedulesPage}
+                  onClick={
+                    activeEnvironmentId ? () => setCreatingSchedule(true) : openAllSchedulesPage
+                  }
                   className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
                 >
                   <CalendarClockIcon className="size-3" />

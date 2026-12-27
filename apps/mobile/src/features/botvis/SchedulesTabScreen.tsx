@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useNavigation } from "@react-navigation/native";
+import { SearchField } from "../../components/ui/SearchField";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
@@ -18,7 +19,7 @@ import {
 import { AuthOrchestrationOperateScope, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, type TextInputInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { StatusPill, type StatusTone } from "../../components/StatusPill";
@@ -215,6 +216,7 @@ function scheduleStatusTone(
 
 export function SchedulesTabScreen(
   props: {
+    readonly embedded?: boolean;
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
   } = {},
 ) {
@@ -225,7 +227,9 @@ export function SchedulesTabScreen(
   const workspace = useWorkspaceTabs();
   const selectTab = useSelectWorkspaceTab();
   const insets = useSafeAreaInsets();
-  const contentTopInset = useContentTopInset();
+  const topInset = useContentTopInset();
+  const searchInputRef = useRef<TextInputInstance>(null);
+  const contentTopInset = props.embedded ? 0 : topInset;
   const listRef = useRef<LegendListRef>(null);
   useWorkspaceTabScrollToTop("schedules", () => {
     void listRef.current?.scrollToOffset({
@@ -829,26 +833,51 @@ export function SchedulesTabScreen(
 
   return (
     <View className="flex-1 bg-screen">
-      <WorkspaceListHeader
-        accessibilityLabel={t("Botvis, Schedules", "Botvis, 定时任务")}
-        tab="schedules"
-        onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
-        onOpenSettings={workspace ? () => selectTab("settings") : undefined}
-        sidebar={props.sidebar}
-        search={{
-          value: searchQuery,
-          onChangeText: setSearchQuery,
-          placeholder:
-            viewMode === "runs"
-              ? t("Search runs, Bots, errors", "搜索执行记录、Bot、错误")
-              : t("Search schedules", "搜索定时任务"),
-          accessibilityLabel: t("Search schedules", "搜索定时任务"),
-        }}
-        filter={{
-          customized: isFilterCustomized,
-          items: filterItems,
-        }}
-      />
+      {props.embedded ? (
+        <View className="flex-row items-center gap-2 px-4 pt-2">
+          <View className="flex-1">
+            <SearchField
+              autoFocus={false}
+              inputRef={searchInputRef}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={t("Search tasks", "搜索任务")}
+              accessibilityLabel={t("Search tasks", "搜索任务")}
+              clearAccessibilityLabel={t("Clear search", "清空搜索")}
+            />
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            style={{ minHeight: 48, minWidth: 48 }}
+            className="items-center justify-center rounded-xl bg-subtle"
+            accessibilityLabel={t("Create schedule", "创建定时任务")}
+            onPress={() => navigation.dispatch(StackActions.push("SettingsScheduledTaskNew"))}
+          >
+            <SymbolView name="plus" size={18} tintColorClassName="accent-icon" />
+          </Pressable>
+        </View>
+      ) : (
+        <WorkspaceListHeader
+          accessibilityLabel={t("Botvis, Schedules", "Botvis, 定时任务")}
+          tab="schedules"
+          onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+          onOpenSettings={workspace ? () => selectTab("settings") : undefined}
+          sidebar={props.sidebar}
+          search={{
+            value: searchQuery,
+            onChangeText: setSearchQuery,
+            placeholder:
+              viewMode === "runs"
+                ? t("Search runs, Bots, errors", "搜索执行记录、Bot、错误")
+                : t("Search schedules", "搜索定时任务"),
+            accessibilityLabel: t("Search schedules", "搜索定时任务"),
+          }}
+          filter={{
+            customized: isFilterCustomized,
+            items: filterItems,
+          }}
+        />
+      )}
 
       <LegendList
         ref={listRef}
@@ -905,12 +934,12 @@ export function SchedulesTabScreen(
                 options={[
                   {
                     value: "runs",
-                    label: t("Runs", "按记录"),
+                    label: t("Runs", "执行记录"),
                     accessibilityLabel: t("Execution runs view", "按执行记录视图"),
                   },
                   {
                     value: "schedules",
-                    label: t("Schedules", "按定时"),
+                    label: t("Schedules", "定时计划"),
                     accessibilityLabel: t("Schedules view", "按定时器视图"),
                   },
                 ]}

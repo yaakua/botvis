@@ -1,3 +1,4 @@
+import { sessionCenterGroups } from "@t3tools/client-runtime/state/session-center";
 import type {
   SessionCenterGroupingMode,
   SessionCenterSourceFilter,
@@ -48,7 +49,7 @@ interface PersistedEnvSlice {
 }
 
 function isGroupingMode(raw: unknown): raw is SessionCenterGroupingMode {
-  return raw === "recent" || raw === "project" || raw === "bot";
+  return sessionCenterGroups.some((id) => raw === id);
 }
 
 function isStatusFilter(raw: unknown): raw is SessionCenterStatusFilter {
@@ -275,7 +276,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       return {
         ...prev,
         statusFilter: nextStatus,
-        ...(options.groupingMode ? { groupingMode: options.groupingMode } : {}),
+        groupingMode: options.groupingMode ?? "recent",
         retainedIds: [],
       };
     });
@@ -327,7 +328,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       lastGroupingMode: options.groupingMode ? nextGrouping : prev.lastGroupingMode,
       ...(options.statusFilter !== undefined ? { statusFilter: options.statusFilter } : {}),
       expandedProjectKeys,
-      focusedProjectKey: options.projectKey ?? prev.focusedProjectKey,
+      focusedProjectKey: options.projectKey ?? null,
       retainedIds: [],
     };
   });

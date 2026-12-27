@@ -41,6 +41,7 @@ import {
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
+import { ProjectListTargetContext } from "./sidebar/projectListTarget";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage, isUsagePathname } from "./sidebar/mainAppLocation";
@@ -449,6 +450,7 @@ export function AppSidebarLayout({
   const panelAnimationsSuppressed = usePanelNavigationSuppression(pathname);
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
+  const [projectListTarget, setProjectListTarget] = useState<HTMLDivElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
@@ -518,10 +520,15 @@ export function AppSidebarLayout({
               }}
               style={sidebarToggleStyle}
             >
-              <ThreadSidebar routeReveal={sidebarRouteReveal} />
+              <ThreadSidebar
+                routeReveal={sidebarRouteReveal}
+                projectListTarget={projectListTarget}
+              />
               <SidebarRail onDoubleClick={adaptiveSidebar?.reset ?? resetSidebarWidth} />
             </Sidebar>
-            <ProductSecondarySidebar />
+            <ProjectListTargetContext value={setProjectListTarget}>
+              <ProductSecondarySidebar />
+            </ProjectListTargetContext>
           </>
         ) : null}
         {children}

@@ -76,17 +76,8 @@ import {
   withoutUnreachableComputers,
 } from "./sidebarNotifications.logic";
 import { type SidebarUpdates, useSidebarUpdates } from "./useSidebarUpdates";
-import {
-  resolveHiddenViewsMoreMenuBadge,
-  type SidebarViewBadgeTone,
-} from "@t3tools/client-runtime/state/workspace-badges";
-import { useClientSettings } from "../hooks/useSettings";
 import { useSidebarCompact, useSidebarFooterTooltipSide } from "../adaptiveSidebar/adaptiveSidebar";
-import {
-  useSidebarFeedbackUnreadCount,
-  useSidebarViewUnreadCounts,
-} from "../sidebarViewMode/sidebarViewMode";
-import { resolveSidebarViewModePlacement } from "../sidebarViewMode/sidebarViewVisibility";
+import { useSidebarFeedbackUnreadCount } from "../sidebarViewMode/sidebarViewMode";
 import { cn } from "../lib/utils";
 import { BadgedIcon } from "../badgedIcon/BadgedIcon";
 import { WithConnectAccountEmail } from "../sendFeedback/ConnectAccountEmail";
@@ -105,12 +96,6 @@ const DOT_CLASS: Record<SidebarNotificationsDot, string> = {
   error: "fill-destructive",
   warning: "fill-warning",
   neutral: "fill-sidebar-foreground",
-};
-
-const MORE_BADGE_TONE_CLASS: Record<SidebarViewBadgeTone, string> = {
-  pending_approval: "bg-warning text-warning-foreground",
-  running: "bg-sky-500 text-white",
-  unread: "bg-success text-white",
 };
 
 const PROGRESS_RADIUS = 14;
@@ -277,27 +262,9 @@ export const SidebarNotifications = memo(function SidebarNotifications(
   const isHeaderPlacement = placement === "header";
   const tooltipSide = isHeaderPlacement ? "bottom" : footerTooltipSide;
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
-  const viewUnreadCounts = useSidebarViewUnreadCounts();
-  const sidebarViewSwitcherEnabled = useClientSettings(
-    (settings) => settings.sidebarViewSwitcherEnabled,
-  );
-  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
-  const { moreMenuModes } = resolveSidebarViewModePlacement({
-    viewSwitcherEnabled: sidebarViewSwitcherEnabled,
-    hiddenViewModes: sidebarHiddenViewModes,
-  });
   const showNotifications = !moreMenuHeader;
-  const moreBadge = moreMenuHeader
-    ? resolveHiddenViewsMoreMenuBadge({
-        hiddenViewCounts: moreMenuModes.map((mode) => viewUnreadCounts[mode]),
-        extraUnreadCount: unreadFeedbackCount,
-      })
-    : null;
-  const moreBadgeCount = moreBadge?.count ?? 0;
-  const moreBadgeToneClass = moreBadge
-    ? MORE_BADGE_TONE_CLASS[moreBadge.tone]
-    : "bg-success text-white";
-  const formattedMoreBadge = moreBadge?.text ?? "0";
+  const feedbackBadgeCount = moreMenuHeader ? unreadFeedbackCount : 0;
+  const formattedFeedbackBadge = feedbackBadgeCount > 99 ? "99+" : String(feedbackBadgeCount);
   const isMoreActions = triggerKind === "more-actions";
   const showLabeledMoreActions = isMoreActions && !compact && !iconOnly && !isHeaderPlacement;
   const triggerIcon = isMoreActions
@@ -311,7 +278,7 @@ export const SidebarNotifications = memo(function SidebarNotifications(
       ? gt("More")
       : label;
   const triggerLabel =
-    moreBadgeCount > 0 ? `${baseTriggerLabel} (${moreBadgeCount})` : baseTriggerLabel;
+    feedbackBadgeCount > 0 ? `${baseTriggerLabel} (${feedbackBadgeCount})` : baseTriggerLabel;
 
   const popoverNode = (
     <>
@@ -353,20 +320,18 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                       <BadgedIcon
                         icon={triggerIcon}
                         dotClassName={
-                          showNotifications && moreBadgeCount === 0 && dot ? DOT_CLASS[dot] : null
+                          showNotifications && feedbackBadgeCount === 0 && dot
+                            ? DOT_CLASS[dot]
+                            : null
                         }
                         className={headerButtonSize === "md" ? "size-4" : "size-3.5"}
                       />
-                      {moreBadge ? (
+                      {feedbackBadgeCount > 0 ? (
                         <span
                           data-testid="sidebar-more-actions-feedback-badge"
-                          data-badge-tone={moreBadge.tone}
-                          className={cn(
-                            "pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-4xs leading-none font-semibold tabular-nums ring-2 ring-sidebar",
-                            moreBadgeToneClass,
-                          )}
+                          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
                         >
-                          {formattedMoreBadge}
+                          {formattedFeedbackBadge}
                         </span>
                       ) : null}
                       {showNotifications && updates.signal.kind === "downloading" ? (
@@ -397,7 +362,7 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                   <BadgedIcon
                     icon={triggerIcon}
                     dotClassName={
-                      showNotifications && moreBadgeCount === 0 && dot ? DOT_CLASS[dot] : null
+                      showNotifications && feedbackBadgeCount === 0 && dot ? DOT_CLASS[dot] : null
                     }
                     className="size-3.5 shrink-0 text-sidebar-muted-foreground/80"
                   />
@@ -412,16 +377,12 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                     open && "rotate-180",
                   )}
                 />
-                {moreBadge ? (
+                {feedbackBadgeCount > 0 ? (
                   <span
                     data-testid="sidebar-more-actions-feedback-badge"
-                    data-badge-tone={moreBadge.tone}
-                    className={cn(
-                      "pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-3xs leading-none font-semibold tabular-nums shadow-xs ring-2 ring-sidebar",
-                      moreBadgeToneClass,
-                    )}
+                    className="pointer-events-none absolute -top-1.5 -right-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success px-1 font-mono text-3xs leading-none font-semibold tabular-nums text-white shadow-xs ring-2 ring-sidebar"
                   >
-                    {formattedMoreBadge}
+                    {formattedFeedbackBadge}
                   </span>
                 ) : null}
                 {showNotifications && updates.signal.kind === "downloading" ? (
@@ -452,19 +413,17 @@ export const SidebarNotifications = memo(function SidebarNotifications(
                       <BadgedIcon
                         icon={triggerIcon}
                         dotClassName={
-                          showNotifications && moreBadgeCount === 0 && dot ? DOT_CLASS[dot] : null
+                          showNotifications && feedbackBadgeCount === 0 && dot
+                            ? DOT_CLASS[dot]
+                            : null
                         }
                       />
-                      {moreBadge ? (
+                      {feedbackBadgeCount > 0 ? (
                         <span
                           data-testid="sidebar-more-actions-feedback-badge"
-                          data-badge-tone={moreBadge.tone}
-                          className={cn(
-                            "pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 font-mono text-4xs leading-none font-semibold tabular-nums ring-2 ring-sidebar",
-                            moreBadgeToneClass,
-                          )}
+                          className="pointer-events-none absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-success px-1 font-mono text-4xs leading-none font-semibold tabular-nums text-white ring-2 ring-sidebar"
                         >
-                          {formattedMoreBadge}
+                          {formattedFeedbackBadge}
                         </span>
                       ) : null}
                       {showNotifications && updates.signal.kind === "downloading" ? (

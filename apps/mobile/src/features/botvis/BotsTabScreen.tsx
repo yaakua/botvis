@@ -1,7 +1,8 @@
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
 import { type EnvironmentId } from "@t3tools/contracts";
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
+import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -82,7 +83,11 @@ import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { DemoModeBanner } from "./DemoModeBanner";
 import { HostConnectionState } from "./HostConnectionState";
 import { useMobileSessionCenter } from "./useMobileSessionCenter";
-import { resolveSessionCenterDisplayMode } from "@t3tools/client-runtime/state/session-center";
+import {
+  sessionCenterShortcuts,
+  sessionCenterLabels,
+  resolveSessionCenterDisplayMode,
+} from "@t3tools/client-runtime/state/session-center";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
   createDemoConversation,
@@ -1187,6 +1192,7 @@ export function BotsTabScreen(
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const sessionCenterModel = useMobileSessionCenter();
+  const shortcutLabels = sessionCenterLabels(t);
   const effectiveSessionCenterMode = resolveSessionCenterDisplayMode({
     sessionCenterMode: syncedAppearance.sessionCenterMode,
     recentSessionsEnabled: syncedAppearance.recentSessionsEnabled,
@@ -1428,6 +1434,10 @@ export function BotsTabScreen(
     }
   }, [botEntries.length, totalRunningCount, totalUnreadCount, unreadFilterOnly]);
 
+  const hasCustomBots = useMemo(
+    () => botEntries.some((entry) => entry.bot.id !== DEFAULT_BOT_ID),
+    [botEntries],
+  );
   const filteredEntries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return botEntries.filter((entry) => {
@@ -1932,6 +1942,42 @@ export function BotsTabScreen(
                     </View>
                   </View>
 
+                  {effectiveSessionCenterMode === "status_bar" ? (
+                    <View className="flex-row gap-1.5 px-4 pb-2">
+                      {sessionCenterShortcuts.map((id) => (
+                        <Pressable
+                          key={id}
+                          accessibilityRole="button"
+                          style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
+                          className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card active:bg-subtle"
+                          onPress={() =>
+                            navigation.dispatch(
+                              StackActions.push("SessionCenter", {
+                                initialGroupingMode: id,
+                                initialStatusFilter: "all",
+                                initialHistoryMode: false,
+                              }),
+                            )
+                          }
+                        >
+                          <SymbolView
+                            name={
+                              id === "recent"
+                                ? "clock"
+                                : id === "project"
+                                  ? "folder"
+                                  : "calendar.badge.clock"
+                            }
+                            size={16}
+                            tintColorClassName="accent-icon"
+                          />
+                          <Text textRole="footnote" className="font-t3-medium text-foreground">
+                            {shortcutLabels[id]}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
                   {/* Dynamic reminder strip (status_bar mode) or inline card (inline mode); hidden mode hides only this row */}
                   {effectiveSessionCenterMode === "status_bar" &&
                   (sessionCenterModel.counts.attentionCount > 0 ||
@@ -2306,6 +2352,23 @@ export function BotsTabScreen(
                             </View>
                           )
                         ) : null}
+
+                        {!snapshot.isLoading && !hasCustomBots && !isFiltered ? (
+                          <MobileNewUserGuide
+                            environmentId={isDemoMode ? null : primaryEnv.environmentId}
+                            locale={locale}
+                            canCreateBot={canCreateBot}
+                            onCreateBot={handleOpenCreateBot}
+                            onImportProject={() =>
+                              navigation.dispatch(StackActions.push("AddProject"))
+                            }
+                            onOpenStore={(slug) =>
+                              navigation.dispatch(
+                                StackActions.push("BotStore", slug ? { slug } : undefined),
+                              )
+                            }
+                          />
+                        ) : null}
                       </>
                     );
                   })()}
@@ -2511,6 +2574,176 @@ export function BotsTabScreen(
         }}
         onClose={() => setMoveBotTarget(null)}
       />
+    </View>
+  );
+}
+
+function MobileNewUserGuide(props: {
+  readonly environmentId: EnvironmentId | null;
+  readonly locale: "zh" | "en";
+  readonly canCreateBot: boolean;
+  readonly onCreateBot: () => void;
+  readonly onImportProject: () => void;
+  readonly onOpenStore: (slug?: string) => void;
+}) {
+  const t = useBotvisMobileText();
+  const [recommendedApps, setRecommendedApps] = useState<ReadonlyArray<StoreCatalogItem>>([]);
+  const loadKey = props.environmentId ? `${props.environmentId}:${props.locale}` : null;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const loadingApps = loadKey !== null && loadedKey !== loadKey;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live Store catalog recommendations from the backend when the new-user onboarding card mounts
+  useEffect(() => {
+    if (!props.environmentId || !loadKey) return;
+    let active = true;
+    void botvisMobileApi
+      .listCloudBotStoreListings(props.environmentId, { limit: 12 })
+      .catch(() => null)
+      .then((result) => {
+        if (!active) return;
+        const items = result?.items
+          ? pickRecommendedStoreApps(result.items, { locale: props.locale, limit: 3 })
+          : [];
+        setRecommendedApps(items);
+        setLoadedKey(loadKey);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadKey, props.environmentId, props.locale]);
+
+  const displayedApps = loadKey === null ? [] : recommendedApps;
+
+  return (
+    <View className="mx-3.5 mt-2 mb-4 gap-3.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+      <View className="gap-2">
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-row items-center gap-1.5">
+            <SymbolView name="storefront" size={16} tintColorClassName="accent-primary-text" />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              {t("Ready-to-Use Apps", "应用商城 · 开箱即用")}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => props.onOpenStore()}
+            hitSlop={8}
+            className="active:opacity-70"
+          >
+            <Text textRole="caption" className="font-t3-medium text-primary">
+              {t("All", "全部")}
+            </Text>
+          </Pressable>
+        </View>
+        <Text textRole="caption" className="leading-relaxed text-foreground-muted">
+          {t(
+            "Install from the App Store and open to use right away.",
+            "从商城下载应用，直接打开就可以用。",
+          )}
+        </Text>
+
+        {loadingApps ? (
+          <View className="flex-row items-center gap-2 py-2">
+            <AppActivityIndicator size="small" />
+            <Text textRole="caption" className="text-foreground-muted">
+              {t("Loading recommended apps...", "正在加载推荐应用...")}
+            </Text>
+          </View>
+        ) : displayedApps.length > 0 ? (
+          <View className="gap-2">
+            {displayedApps.map((app) => (
+              <Pressable
+                key={app.id}
+                accessibilityRole="button"
+                accessibilityLabel={app.name}
+                onPress={() => props.onOpenStore(app.storeSlug)}
+                style={{ minHeight: Platform.OS === "android" ? 56 : 52 }}
+                className="flex-row items-center gap-2.5 rounded-xl border border-border-subtle bg-screen px-3 py-2 active:opacity-75"
+              >
+                <BotvisMobileBotAvatar avatar={app.avatar} botId={app.id} size={34} storeApp />
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={1}
+                    className="font-t3-semibold text-foreground"
+                  >
+                    {app.name}
+                  </Text>
+                  <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                    {app.description ||
+                      app.customRoleLabel ||
+                      t("Open and use right away", "直接打开就可以用")}
+                  </Text>
+                </View>
+                <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => props.onOpenStore()}
+          style={{ minHeight: Platform.OS === "android" ? 44 : 40 }}
+          className="flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75"
+        >
+          <SymbolView name="storefront" size={15} tintColorClassName="accent-primary-text" />
+          <Text textRole="footnote" className="font-t3-medium text-foreground">
+            {t("Browse App Store", "逛逛应用商城")}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View className="h-px bg-border-subtle" />
+
+      <View className="gap-2">
+        <View className="gap-0.5">
+          <View className="flex-row items-center gap-1.5">
+            <SymbolView
+              name="chevron.left.forwardslash.chevron.right"
+              size={15}
+              tintColorClassName="accent-icon-muted"
+            />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              {t("For Developers", "开发者")}
+            </Text>
+          </View>
+          <Text textRole="caption" className="leading-relaxed text-foreground-muted">
+            {t(
+              "Create a custom Bot or import your own project.",
+              "自己创建一个 Bot，或导入本地项目开始协作。",
+            )}
+          </Text>
+        </View>
+        <View className="flex-row gap-2">
+          <Pressable
+            accessibilityRole="button"
+            disabled={!props.canCreateBot}
+            onPress={props.onCreateBot}
+            style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
+            className={cn(
+              "flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75",
+              !props.canCreateBot && "opacity-50",
+            )}
+          >
+            <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
+            <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
+              {t("Create Bot", "创建 Bot")}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={props.onImportProject}
+            style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
+            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75"
+          >
+            <SymbolView name="folder.badge.plus" size={15} tintColorClassName="accent-icon" />
+            <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
+              {t("Import Project", "导入项目")}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
     </View>
   );
 }

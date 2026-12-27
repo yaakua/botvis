@@ -1670,7 +1670,7 @@ func defaultBotSidebarAppearance() domain.BotSidebarAppearancePreferences {
 		RecentSessionsEnabled: true,
 		SessionCenterMode:     "status_bar",
 		HostSwitcherEnabled:   false,
-		ViewSwitcherEnabled:   true,
+		ViewSwitcherEnabled:   false,
 		HiddenViewModes:       []string{},
 	}
 }

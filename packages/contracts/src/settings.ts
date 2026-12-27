@@ -606,7 +606,9 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarHostSwitcherEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  sidebarViewSwitcherEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarViewSwitcherEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   sidebarHiddenViewModes: Schema.Array(SidebarViewTab).pipe(
     Schema.withDecodingDefault(Effect.succeed([] as ReadonlyArray<SidebarViewTab>)),
   ),

@@ -27,15 +27,8 @@ import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
 import { QuickSettingsDrawer } from "../../botvis/QuickSettingsDrawer";
-import { resolveHiddenViewsMoreMenuBadge } from "@t3tools/client-runtime/state/workspace-badges";
-import {
-  openQuickSettingsDrawer,
-  useBotvisMobileAppearance,
-  useWorkspaceTabStatusBadges,
-} from "../../botvis/state";
+import { openQuickSettingsDrawer, useBotvisMobileAppearance } from "../../botvis/state";
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
-import { TAB_STATUS_BADGE_COLORS } from "../../botvis/tabStatus.logic";
-import { AppText as Text } from "../../../components/ui/AppText";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
 import {
@@ -65,12 +58,6 @@ function WorkspaceRootTitle(props: {
   const { state, settingsOpen } = useWorkspaceTabs()!;
   const headerItemsWidth = use(HeaderItemsWidthContext);
   const enabled = useEnabledNavigationTabs();
-  const syncedAppearance = useBotvisMobileAppearance();
-  const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
-  const tabBadges = useWorkspaceTabStatusBadges();
-  const hiddenDrawerBadge = resolveHiddenViewsMoreMenuBadge({
-    hiddenViewCounts: viewPlacement.drawerTabs.map((tab) => tabBadges[tab].counts),
-  });
   const isBotvisWorkspaceHeader =
     (state.selectedTab === "bots" ||
       state.selectedTab === "projects" ||
@@ -112,33 +99,15 @@ function WorkspaceRootTitle(props: {
         brand={
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={
-              hiddenDrawerBadge
-                ? `${gt("Open quick settings")} (${hiddenDrawerBadge.count})`
-                : gt("Open quick settings")
-            }
+            accessibilityLabel={gt("Open quick settings")}
             hitSlop={6}
             onPress={openQuickSettingsDrawer}
-            className="relative active:opacity-70"
+            className="active:opacity-70"
           >
             <CompactBrandTitle
               accessibilityLabel={gt("{product}, {title}", { product: "Botvis", title: tabTitle })}
               fit
             />
-            {hiddenDrawerBadge ? (
-              <View
-                pointerEvents="none"
-                style={{ backgroundColor: TAB_STATUS_BADGE_COLORS[hiddenDrawerBadge.tone] }}
-                className="absolute -top-1 -right-1.5 min-w-[16px] items-center justify-center rounded-full border-[1.5px] border-screen px-1 py-[1px]"
-              >
-                <Text
-                  allowFontScaling={false}
-                  className="font-t3-bold text-[9.5px] leading-[11px] tabular-nums text-white"
-                >
-                  {hiddenDrawerBadge.text}
-                </Text>
-              </View>
-            ) : null}
           </Pressable>
         }
         maxWidth={maxWidth}

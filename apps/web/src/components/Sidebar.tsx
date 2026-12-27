@@ -137,6 +137,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { createPortal } from "react-dom";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -1172,7 +1173,13 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 const MemoizedSortableThreadRow = memo(SortableThreadRow);
 
-export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+export default function Sidebar({
+  routeReveal,
+  projectListTarget,
+}: {
+  routeReveal: SidebarRouteReveal;
+  projectListTarget?: HTMLDivElement | null;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const {
@@ -1288,22 +1295,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
-  const sidebarCompact = useSidebarCompact();
+  const sidebarCompact = useSidebarCompact() && !projectListTarget;
   const [sidebarViewMode, setSidebarViewMode] = useSidebarViewMode();
   const isBotvisBotsView = hasBotvisFeature && sidebarViewMode === "bots";
   const isBotvisTasksView = hasBotvisFeature && sidebarViewMode === "tasks";
   const isBotvisCustomSidebarView = isBotvisBotsView || isBotvisTasksView;
-  const isBotvisProjectsView = hasBotvisFeature && sidebarViewMode === "projects";
+  const isBotvisProjectsView =
+    hasBotvisFeature && (sidebarViewMode === "projects" || !!projectListTarget);
   const [threadFilterMode, setThreadFilterMode] = useLocalStorage(
     SIDEBAR_THREAD_FILTER_STORAGE_KEY,
     DEFAULT_SIDEBAR_THREAD_FILTER_MODE,
     SIDEBAR_THREAD_FILTER_MODE_SCHEMA,
   );
-  const [threadListMode, setThreadListMode] = useLocalStorage(
+  const [primaryListMode, setThreadListMode] = useLocalStorage(
     SIDEBAR_THREAD_LIST_MODE_STORAGE_KEY,
     DEFAULT_SIDEBAR_THREAD_LIST_MODE,
     SIDEBAR_THREAD_LIST_MODE_SCHEMA,
   );
+  const threadListMode = projectListTarget ? "projects" : primaryListMode;
   const [threadSortMode, setThreadSortMode] = useLocalStorage(
     SIDEBAR_THREAD_SORT_MODE_STORAGE_KEY,
     DEFAULT_SIDEBAR_THREAD_SORT_MODE,
@@ -2038,7 +2047,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const locateProjectFolder = useStableCallback((project: SidebarProjectSnapshot) => {
     setThreadsSectionOpen(true);
     if (hasBotvisFeature) {
-      if (sidebarViewMode !== "projects") setSidebarViewMode("projects");
+      if (!projectListTarget && sidebarViewMode !== "projects") setSidebarViewMode("projects");
       if (threadListMode !== "projects") setThreadListMode("projects");
     }
     if (
@@ -3807,8 +3816,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
-  const useFixedProjectListHeader =
-    hasBotvisFeature && !sidebarCompact && !isBotvisCustomSidebarView;
+  const useFixedProjectListHeader = isBotvisProjectsView && !sidebarCompact;
   const handleQuickArchiveThread = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
       const threadKey = scopedThreadKey(threadRef);
@@ -4251,7 +4259,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         placement="list"
                         isProjectsView={isBotvisProjectsView}
                         listMode={threadListMode}
-                        onChangeListMode={setThreadListMode}
+                        {...(!projectListTarget ? { onChangeListMode: setThreadListMode } : {})}
                         onAddProject={openAddProjectCommandPalette}
                       />
                     </div>
@@ -4319,7 +4327,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ) : undefined
       }
     >
-      {isBotvisCustomSidebarView ? (
+      {isBotvisCustomSidebarView && !projectListTarget ? (
         <SidebarGroup
           className="flex-1"
           data-botvis-bots-only-sidebar={isBotvisBotsView ? "" : undefined}
@@ -5067,7 +5075,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       />
       {isBotvisCustomSidebarView ? (
         <div
-          ref={sidebarContentRef}
+          ref={projectListTarget ? undefined : sidebarContentRef}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
           data-botvis-bots-only-sidebar={isBotvisBotsView ? "" : undefined}
           data-botvis-tasks-only-sidebar={isBotvisTasksView ? "" : undefined}
@@ -5081,6 +5089,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ) : (
         sidebarContentNode
       )}
+      {projectListTarget && isBotvisCustomSidebarView
+        ? createPortal(wrapThreadDnd(sidebarContentNode), projectListTarget)
+        : null}
       <SidebarChromeFooter />
     </SidebarFolderDrop>
   );

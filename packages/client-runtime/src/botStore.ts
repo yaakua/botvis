@@ -874,6 +874,77 @@ export function filterStoreCatalogItems<T extends StoreCatalogItem>(
   });
 }
 
+export interface PickRecommendedStoreAppsOptions {
+  readonly locale?: string | undefined;
+  readonly limit?: number | undefined;
+  readonly excludeSlugs?: ReadonlySet<string> | ReadonlyArray<string> | undefined;
+}
+
+const EXCLUDED_RECOMMENDATION_STATUSES = new Set([
+  "unpublished",
+  "deleted",
+  "archived",
+  "rejected",
+  "suspended",
+  "draft",
+]);
+
+/**
+ * Selects up to `limit` published cloud Store apps for new-user onboarding.
+ * Prioritizes apps matching the active locale, official apps, and higher
+ * install counts. Never fabricates placeholder items when the catalog is empty.
+ */
+export function pickRecommendedStoreApps(
+  listings: ReadonlyArray<CloudStoreListingLike>,
+  options: PickRecommendedStoreAppsOptions = {},
+): ReadonlyArray<StoreCatalogItem> {
+  const limit = Math.max(0, options.limit ?? 3);
+  if (limit === 0 || listings.length === 0) return [];
+
+  const locale = options.locale ?? "en";
+  const excluded = new Set<string>();
+  if (options.excludeSlugs) {
+    for (const slug of options.excludeSlugs) {
+      const normalized = slug.trim().toLowerCase();
+      if (normalized) excluded.add(normalized);
+    }
+  }
+
+  const seenSlugs = new Set<string>();
+  const candidates: StoreCatalogItem[] = [];
+  for (const listing of listings) {
+    const status = (listing.status ?? "").trim().toLowerCase();
+    if (status && EXCLUDED_RECOMMENDATION_STATUSES.has(status)) continue;
+    const reviewStatus = (listing.reviewStatus ?? "").trim().toLowerCase();
+    if (reviewStatus === "rejected" || reviewStatus === "suspended") continue;
+
+    const item = normalizeCloudListingToStoreItem(listing, locale);
+    const slugKey = item.storeSlug.trim().toLowerCase();
+    if (!slugKey || excluded.has(slugKey) || seenSlugs.has(slugKey)) continue;
+    seenSlugs.add(slugKey);
+    candidates.push(item);
+  }
+
+  return [...candidates]
+    .sort((a, b) => {
+      const aLocaleMatch = matchesStoreLocale(a.availableLocales, locale) ? 1 : 0;
+      const bLocaleMatch = matchesStoreLocale(b.availableLocales, locale) ? 1 : 0;
+      if (aLocaleMatch !== bLocaleMatch) return bLocaleMatch - aLocaleMatch;
+
+      const aOfficial = resolveStorePublisherType(a) === "official" ? 1 : 0;
+      const bOfficial = resolveStorePublisherType(b) === "official" ? 1 : 0;
+      if (aOfficial !== bOfficial) return bOfficial - aOfficial;
+
+      if (a.installCount !== b.installCount) return b.installCount - a.installCount;
+
+      const timeDiff = (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+      if (timeDiff !== 0) return timeDiff;
+
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, limit);
+}
+
 export function findMatchingInstalledStorePack<T extends StoreInstalledPackLike>(
   item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId">,
   installedPacks: ReadonlyArray<T>,

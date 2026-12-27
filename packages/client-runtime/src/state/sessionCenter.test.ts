@@ -12,6 +12,7 @@ import {
   groupSessionCenterByProject,
   resolveBotScopedProjects,
   resolveSessionCenterDisplayMode,
+  resolveSessionIdentity,
   type SessionCenterBotLike,
   type SessionCenterItem,
   type SessionCenterProjectLike,
@@ -103,6 +104,22 @@ const BOTS: SessionCenterBotLike[] = [
 ];
 
 describe("sessionCenter", () => {
+  it("uses the Bot avatar before a scoped project and never borrows another environment's project icon", () => {
+    const bots = new Map(BOTS.map((bot) => [bot.id, bot]));
+    const projects = new Map(PROJECTS.map((project) => [project.projectKey, project]));
+    const item = makeItem({ id: "chat", botId: "bot-rd", projectKey: "env-mac:p-web" });
+    expect(resolveSessionIdentity(item, bots, projects)).toEqual({ bot: BOTS[0] });
+    expect(resolveSessionIdentity({ ...item, botId: null }, bots, projects)).toEqual({
+      project: PROJECTS[0],
+    });
+    expect(
+      resolveSessionIdentity(
+        { ...item, botId: "removed", projectKey: "env-other:p-web" },
+        bots,
+        projects,
+      ),
+    ).toBeNull();
+  });
   it("resolves display mode with legacy fallback to hidden when recentSessionsEnabled is false", () => {
     expect(resolveSessionCenterDisplayMode({})).toBe("status_bar");
     expect(resolveSessionCenterDisplayMode({ recentSessionsEnabled: false })).toBe("hidden");

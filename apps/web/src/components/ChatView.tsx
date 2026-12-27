@@ -394,7 +394,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { resolveThreadSyncDisplay, resolveThreadSyncPhase } from "../threadSync";
@@ -440,7 +440,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import { ProjectComposerToolsMenu } from "./chat/ProjectComposerToolsMenu";
-import { hiddenFeatureSurfaceIdsForMode } from "./RightPanelTabs";
+import { ThreadSurfaceLauncher, hiddenFeatureSurfaceIdsForMode } from "./RightPanelTabs";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow } from "./chat/ThreadNow";
@@ -2504,12 +2504,10 @@ export default function ChatView(props: ChatViewProps) {
     }
     // Reserve the expanded composer height for the terminal drawer and empty placeholder.
     // Keep it while the mobile strip collapses, but allow growth from approvals or tasks.
-    // A hero overlay fills the pane, so reserve only its stack.
     const stack = composerOverlayElement?.querySelector<HTMLElement>(
       '[data-chat-composer-stack="true"]',
     );
-    const expandedComposerHeight =
-      isDraftHeroState && stack ? Math.ceil(stack.getBoundingClientRect().height) : nextHeight;
+    const expandedComposerHeight = nextHeight;
     const mobileCollapsed = Boolean(
       stack?.querySelector('[data-chat-composer-mobile-collapsed="true"]'),
     );
@@ -2565,17 +2563,9 @@ export default function ChatView(props: ChatViewProps) {
     };
 
     updateHeight();
-    // The hero overlay fills the pane, so the composer's own growth only shows on its stack.
-    const stack = isDraftHeroState
-      ? composerOverlayElement.querySelector<HTMLElement>('[data-chat-composer-stack="true"]')
-      : null;
-    return observeResize(
-      stack ? [composerOverlayElement, stack] : composerOverlayElement,
-      updateHeight,
-    );
+    return observeResize(composerOverlayElement, updateHeight);
   }, [
     composerOverlayElement,
-    isDraftHeroState,
     publishComposerOverlayHeightStable,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The scroll-to-bottom button changes the overlay's height without resizing the observed node first.
     showScrollToBottom,
@@ -3819,6 +3809,29 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
+  const surfaceActions = {
+    onAddBrowser: () => createBrowserSurface(),
+    onAddBrowserInProfile: createBrowserSurfaceStable,
+    onAddTerminal: addTerminalSurfaceStable,
+    onAddDiff: addDiffSurfaceStable,
+    onAddFiles: addFilesSurfaceStable,
+    onAddPullRequest: addPullRequestSurfaceStable,
+    onAddPullRequests: addPullRequestsSurfaceStable,
+    onAddDevice: addDeviceSurfaceStable,
+    onAddFeatureSurface: addFeatureSurfaceStable,
+    hiddenFeatureSurfaceIds: hiddenFeatureSurfaceIdsForMode(botMode !== undefined),
+    onAddSideChat: sideChatsOffered ? openSideChatStable : undefined,
+    onAddFleetBoard: activeFleetBatch ? addFleetBoardSurfaceStable : undefined,
+    browserAvailable: canOperatePreview && browserAvailable,
+    terminalAvailable: activeProject !== null && canOperateTerminal && !hideSingleRepoControls,
+    diffAvailable: isServerThread && isGitRepo && !hideSingleRepoControls,
+    filesAvailable: activeProject !== null,
+    pullRequestAvailable: pullRequestSurfaceAvailable,
+    pullRequestsAvailable: linkedItemsSurfaceAvailable,
+    deviceAvailable: activeThreadRef !== null,
+    sideChatAvailable: sideChat.available,
+    sideChatDisabledReason: sideChatDisabledReason,
+  };
   const panelToggleControlProps = {
     showTerminalControl: isProductFeatureShown("terminal") && !hideSingleRepoControls,
     terminalAvailable: activeProject !== null && !hideSingleRepoControls,
@@ -3842,6 +3855,8 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
+      showRightPanelControl={!threadDetailsEnabled || rightPanelOpen}
+      showTerminalControl={!threadDetailsEnabled && panelToggleControlProps.showTerminalControl}
       showThreadPanelControl={threadDetailsTogglePlacement === "header"}
     />
   );
@@ -4028,7 +4043,7 @@ export default function ChatView(props: ChatViewProps) {
             threadRef={activeThreadRef}
             preview={canvasPreview}
             detailsCardTopInset={isThreadFindActive ? THREAD_FIND_BAR_RESERVED_HEIGHT : 0}
-            composerOverlayElement={isDraftHeroState ? null : composerOverlayElement}
+            composerOverlayElement={composerOverlayElement}
             data-chat-workspace-drop-target="true"
             data-file-drop-target="true"
             onDragEnter={workspaceFileDropHandlers.onDragEnter}
@@ -4182,19 +4197,38 @@ export default function ChatView(props: ChatViewProps) {
                   onIsAtEndChange={onIsAtEndChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                  hideEmptyPlaceholder={threadDetailLoading}
                   emptyStateContent={
-                    botMode
-                      ? (botMode.customEmptyState ?? null)
-                      : isServerThread
-                        ? productChatEmptyState({
-                            environmentId:
-                              displayedThreadRef?.environmentId ?? activeThread.environmentId,
-                            threadId: displayedThreadRef?.threadId ?? activeThread.id,
-                            onSendPrompt: sendEmptyStatePromptStable,
-                            onInsertPrompt: insertEmptyStatePromptStable,
-                          })
-                        : null
+                    botMode ? (
+                      (botMode.customEmptyState ?? null)
+                    ) : isDraftHeroState ? (
+                      <div className="flex min-h-full flex-1 flex-col items-center justify-center px-4 py-8">
+                        <div
+                          className="w-full"
+                          style={
+                            forceExpandedMobileComposer
+                              ? {
+                                  viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
+                                }
+                              : undefined
+                          }
+                        >
+                          <DraftHeroHeadline
+                            draftId={draftId}
+                            activeProjectRef={activeProjectRef}
+                            activeProjectTitle={activeProject?.title ?? null}
+                          />
+                        </div>
+                      </div>
+                    ) : isServerThread ? (
+                      productChatEmptyState({
+                        environmentId:
+                          displayedThreadRef?.environmentId ?? activeThread.environmentId,
+                        threadId: displayedThreadRef?.threadId ?? activeThread.id,
+                        onSendPrompt: sendEmptyStatePromptStable,
+                        onInsertPrompt: insertEmptyStatePromptStable,
+                      })
+                    ) : null
                   }
                   renderAssistantMessageFooter={renderAssistantMessageFooterStable}
                   emptyPlaceholderInset={composerReservedHeight}
@@ -4227,14 +4261,10 @@ export default function ChatView(props: ChatViewProps) {
               }}
               inert={isRevertingCheckpoint}
               data-chat-composer-overlay="true"
-              className={
-                isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex items-center [@media(max-height:34rem)]:items-end"
-                  : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
-              }
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               style={composerWidthStyle("overlay")}
             >
-              {isDraftHeroState ? null : <ComposerBackdropFade />}
+              <ComposerBackdropFade />
               <div
                 ref={draftHeroTransitionGroupRef}
                 className="chat-composer-lane w-full"
@@ -4242,31 +4272,8 @@ export default function ChatView(props: ChatViewProps) {
               >
                 <div
                   data-chat-composer-stack="true"
-                  className={cn(
-                    "group/composer-stack pointer-events-auto relative z-10 mx-auto w-full",
-                    isDraftHeroState
-                      ? "max-w-[min(48rem,var(--chat-content-max-width))]"
-                      : "max-w-(--chat-content-max-width)",
-                  )}
+                  className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
                 >
-                  {isDraftHeroState ? (
-                    <div className="absolute inset-x-0 bottom-full">
-                      <div
-                        className="pb-4 group-has-data-[composer-shoulder-tab]/composer-stack:pb-0"
-                        style={
-                          forceExpandedMobileComposer
-                            ? { viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME }
-                            : undefined
-                        }
-                      >
-                        <DraftHeroHeadline
-                          draftId={draftId}
-                          activeProjectRef={activeProjectRef}
-                          activeProjectTitle={activeProject?.title ?? null}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
                   <div
                     ref={draftHeroComposerAnchorRef}
                     className="relative z-10"
@@ -4401,7 +4408,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={
-                                  isDraftHeroState || composerBannerItems.length === 0
+                                  composerBannerItems.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
@@ -4610,14 +4617,6 @@ export default function ChatView(props: ChatViewProps) {
                           />
                         </div>
                       ) : null}
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
-                        // Out of flow, like the headline, so a notice never moves the centered composer.
-                        // Short windows pin the composer to the bottom, where an out-of-flow notice
-                        // would fall off-screen, so there it takes space and lifts the composer.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
-                        </div>
-                      ) : null}
                     </div>
                     <div
                       aria-hidden
@@ -4653,6 +4652,33 @@ export default function ChatView(props: ChatViewProps) {
 
                 {threadDetailsEnabled ? (
                   <ThreadDetailsPanel
+                    launcher={
+                      <ThreadSurfaceLauncher
+                        {...surfaceActions}
+                        onLaunch={() => {
+                          if (activeThreadRef)
+                            useRightPanelStore
+                              .getState()
+                              .setThreadPanelOpen(activeThreadRef, "popover", false);
+                        }}
+                        drawer={
+                          panelToggleControlProps.showTerminalControl &&
+                          panelToggleControlProps.terminalAvailable
+                            ? {
+                                toggle: toggleTerminalVisibilityStable,
+                                shortcut: panelToggleControlProps.terminalShortcutLabel,
+                                open: terminalUiState.terminalOpen,
+                              }
+                            : undefined
+                        }
+                        onRestore={
+                          !rightPanelOpen && rightPanelState.surfaces.length
+                            ? toggleRightPanelStable
+                            : undefined
+                        }
+                        shortcut={panelToggleControlProps.rightPanelShortcutLabel}
+                      />
+                    }
                     anchor={threadPanelPopoverAnchorRef}
                     handle={threadPanelPopoverHandle}
                     forceNewWorktree={multipleModelSelections !== null}
@@ -4813,29 +4839,7 @@ export default function ChatView(props: ChatViewProps) {
           onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
           onMoveSurface={moveRightPanelSurfaceStable}
           onCopyFilePath={copyRightPanelFilePathStable}
-          onAddBrowser={() => createBrowserSurface()}
-          onAddBrowserInProfile={createBrowserSurfaceStable}
-          onAddTerminal={addTerminalSurfaceStable}
-          onAddDiff={addDiffSurfaceStable}
-          onAddFiles={addFilesSurfaceStable}
-          onAddPullRequest={addPullRequestSurfaceStable}
-          onAddPullRequests={addPullRequestsSurfaceStable}
-          onAddDevice={addDeviceSurfaceStable}
-          onAddFeatureSurface={addFeatureSurfaceStable}
-          hiddenFeatureSurfaceIds={hiddenFeatureSurfaceIdsForMode(botMode !== undefined)}
-          onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
-          onAddFleetBoard={activeFleetBatch ? addFleetBoardSurfaceStable : undefined}
-          browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={
-            activeProject !== null && canOperateTerminal && !hideSingleRepoControls
-          }
-          diffAvailable={isServerThread && isGitRepo && !hideSingleRepoControls}
-          filesAvailable={activeProject !== null}
-          pullRequestAvailable={pullRequestSurfaceAvailable}
-          pullRequestsAvailable={linkedItemsSurfaceAvailable}
-          deviceAvailable={activeThreadRef !== null}
-          sideChatAvailable={sideChat.available}
-          sideChatDisabledReason={sideChatDisabledReason}
+          {...surfaceActions}
         >
           {rightPanelContent}
         </ChatRightPanel>

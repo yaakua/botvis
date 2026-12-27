@@ -7,6 +7,7 @@ import {
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
   normalizeStoreLocale,
+  pickRecommendedStoreApps,
   resolveStorePublisherType,
   resolveStoreTemplateCategory,
   type CloudStoreListingLike,
@@ -144,5 +145,66 @@ describe("botStore shared catalog logic", () => {
     expect(meta?.os).toEqual(["darwin", "linux"]);
     expect(meta?.recommendedModelTier).toBe("coding");
     expect(meta?.skills).toHaveLength(1);
+  });
+
+  it("picks published recommended store apps prioritizing locale, official source, and installs without fabricating items", () => {
+    expect(pickRecommendedStoreApps([], { locale: "zh", limit: 3 })).toEqual([]);
+
+    const listings = [
+      makeListing({
+        id: "botlst_dev_high",
+        slug: "dev-popular",
+        name: "Developer Popular",
+        publisherType: "developer",
+        installCount: 500,
+        manifest: { supportedLocales: ["zh", "en"] },
+      }),
+      makeListing({
+        id: "botlst_off_low",
+        slug: "official-starter",
+        name: "Official Starter",
+        publisherType: "official",
+        installCount: 10,
+        manifest: { supportedLocales: ["zh", "en"] },
+      }),
+      makeListing({
+        id: "botlst_off_high",
+        slug: "official-top",
+        name: "Official Top",
+        publisherType: "official",
+        installCount: 120,
+        manifest: { supportedLocales: ["zh"] },
+      }),
+      makeListing({
+        id: "botlst_en_only",
+        slug: "english-only",
+        name: "English Only Official",
+        publisherType: "official",
+        installCount: 999,
+        manifest: { supportedLocales: ["en"] },
+      }),
+      makeListing({
+        id: "botlst_unpublished",
+        slug: "hidden-draft",
+        name: "Hidden Draft",
+        status: "unpublished",
+        installCount: 1000,
+      }),
+    ];
+
+    expect(
+      pickRecommendedStoreApps(listings, {
+        locale: "zh",
+        limit: 3,
+      }).map((item) => item.storeSlug),
+    ).toEqual(["official-top", "official-starter", "dev-popular"]);
+
+    expect(
+      pickRecommendedStoreApps(listings, {
+        locale: "zh",
+        limit: 2,
+        excludeSlugs: ["official-top"],
+      }).map((item) => item.storeSlug),
+    ).toEqual(["official-starter", "dev-popular"]);
   });
 });

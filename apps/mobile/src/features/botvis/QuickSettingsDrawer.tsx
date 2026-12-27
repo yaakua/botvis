@@ -31,6 +31,7 @@ import { AppDiagnosticsSheet } from "./AppDiagnosticsSheet";
 import { DeveloperCenterSheet } from "./DeveloperCenterSheet";
 import { useBotvisMobileText } from "./i18n";
 import {
+  resolveMobileDrawerWorkspaceTabs,
   resolveMobileSidebarViewPlacement,
   type MobileWorkspacePrimaryTab,
 } from "./sidebarAppearance.logic";
@@ -39,7 +40,6 @@ import {
   useBotvisMobileAppearance,
   usePrimaryBotvisEnvironment,
   useQuickSettingsDrawerOpen,
-  useWorkspaceTabStatusBadges,
 } from "./state";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 
@@ -269,7 +269,6 @@ function QuickSettingsDrawerContent(props: {
   const primaryEnv = usePrimaryBotvisEnvironment();
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
-  const tabBadges = useWorkspaceTabStatusBadges();
   const workspace = useWorkspaceTabs();
   const selectWorkspaceTab = useSelectWorkspaceTab();
   const activeTab: MobileWorkspacePrimaryTab =
@@ -280,6 +279,7 @@ function QuickSettingsDrawerContent(props: {
         : workspace?.state.selectedTab === "threads"
           ? "threads"
           : "bots";
+  const drawerWorkspaceTabs = resolveMobileDrawerWorkspaceTabs(viewPlacement, activeTab);
   const languagePreference = useLanguagePreference();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const { selectedTargets } = useSettingsEnvironmentFilter();
@@ -522,8 +522,8 @@ function QuickSettingsDrawerContent(props: {
                   </Pressable>
                 </View>
 
-                {/* Relocated Workspace Views (when bottom navigation tabs are hidden in PC Appearance) */}
-                {viewPlacement.drawerTabs.length > 0 ? (
+                {/* Relocated Workspace Views (when optional tabs are hidden in PC Appearance) */}
+                {drawerWorkspaceTabs.length > 0 ? (
                   <View className="gap-1.5">
                     <Text
                       textRole="caption"
@@ -532,11 +532,10 @@ function QuickSettingsDrawerContent(props: {
                       {t("WORKSPACE VIEWS", "工作区视图")}
                     </Text>
                     <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
-                      {viewPlacement.drawerTabs.map((tab, index) => {
+                      {drawerWorkspaceTabs.map((tab, index) => {
                         const meta = viewTabMeta[tab];
                         const selected = !workspace?.settingsOpen && activeTab === tab;
-                        const badge = tabBadges[tab];
-                        const isLastRow = index === viewPlacement.drawerTabs.length - 1;
+                        const isLastRow = index === drawerWorkspaceTabs.length - 1;
                         return (
                           <Pressable
                             key={tab}
@@ -568,23 +567,6 @@ function QuickSettingsDrawerContent(props: {
                             >
                               {meta.label}
                             </Text>
-                            {badge.badgeText ? (
-                              <View
-                                style={
-                                  badge.badgeColor
-                                    ? { backgroundColor: badge.badgeColor }
-                                    : undefined
-                                }
-                                className="min-w-[20px] items-center justify-center rounded-full bg-primary px-1.5 py-0.5"
-                              >
-                                <Text
-                                  textRole="micro"
-                                  className="font-t3-bold text-primary-foreground"
-                                >
-                                  {badge.badgeText}
-                                </Text>
-                              </View>
-                            ) : null}
                             {selected ? (
                               <SymbolView
                                 name="checkmark"

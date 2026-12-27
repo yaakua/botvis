@@ -2157,9 +2157,6 @@
   "15c9950e298371ef": "View all scheduled tasks managed by this Bot",
   "f5d8bc6394907645": "Bot's All",
   "1e66fd3a60fe2d6f": "Toggle main sidebar",
-  "f8044942cddb96a6": "Create your own Bot",
-  "b038c4a8165c6986": "Build custom Bots with dedicated instructions, skills, schedules, and project scopes.",
-  "bf9226ed31234776": "You can also use the default Bot above anytime for everyday chat, quick tasks, and daily workflows.",
   "6a79abf40690e3df": "Create Bot",
   "80e172c7042adfb2": "Collapse right panel",
   "606e9e320ccc2869": "Expand right panel",
@@ -14710,5 +14707,12 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "22a4ccf49539e49a": "Ready-to-Use Apps",
+  "a82177ea91160367": "Install from the App Store and open to use right away.",
+  "f0f7d7a3e9e941e4": "Open and use right away",
+  "5c403d5e012721d1": "Browse App Store",
+  "655c16ac37b7b7c2": "For Developers",
+  "47af364c13c5372a": "Create a custom Bot or import your own project.",
+  "c2d869c89f590e99": "Import Project"
 }

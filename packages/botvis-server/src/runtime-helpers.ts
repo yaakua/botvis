@@ -208,7 +208,7 @@ export const DEFAULT_BOT_SIDEBAR_APPEARANCE: BotSidebarAppearancePreferences = {
   sessionCenterMode: "status_bar",
   recentSessionsEnabled: true,
   hostSwitcherEnabled: false,
-  viewSwitcherEnabled: true,
+  viewSwitcherEnabled: false,
   hiddenViewModes: [],
 };
 

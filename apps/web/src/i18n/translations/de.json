@@ -2157,9 +2157,6 @@
   "15c9950e298371ef": "Alle von diesem Bot verwalteten Zeitpläne anzeigen",
   "f5d8bc6394907645": "Alle des Bots",
   "1e66fd3a60fe2d6f": "Hauptseitenleiste umschalten",
-  "f8044942cddb96a6": "Eigenen Bot erstellen",
-  "b038c4a8165c6986": "Erstelle eigene Bots mit dedizierten Anweisungen, Skills, Zeitplänen und Projektbereichen.",
-  "bf9226ed31234776": "Du kannst jederzeit auch den Standard-Bot oben für alltägliche Chats, schnelle Aufgaben und tägliche Workflows nutzen.",
   "6a79abf40690e3df": "Bot erstellen",
   "80e172c7042adfb2": "Rechtes Panel einklappen",
   "606e9e320ccc2869": "Rechtes Panel ausklappen",
@@ -14701,5 +14698,12 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "22a4ccf49539e49a": "Sofort nutzbare Apps",
+  "a82177ea91160367": "Aus dem App Store installieren und direkt öffnen und nutzen.",
+  "f0f7d7a3e9e941e4": "Direkt öffnen und nutzen",
+  "5c403d5e012721d1": "App Store durchsuchen",
+  "655c16ac37b7b7c2": "Für Entwickler",
+  "47af364c13c5372a": "Erstelle einen eigenen Bot oder importiere dein Projekt.",
+  "c2d869c89f590e99": "Projekt importieren"
 }

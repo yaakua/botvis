@@ -11,20 +11,23 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
 import { useGT } from "gt-react";
 import {
-  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  Code2Icon,
   FolderIcon,
   FolderOpenIcon,
+  FolderPlusIcon,
   MessageSquareTextIcon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
   PlusIcon,
   SearchIcon,
+  StoreIcon,
 } from "lucide-react";
 
 import {
@@ -2035,41 +2038,26 @@ function BotvisBotsSidebarSection() {
           ) : null}
 
           {bots.length > 0 && !hasCustomBots ? (
-            <div
-              data-botvis-empty-custom-bots=""
-              className={`mx-0.5 flex flex-col gap-3 rounded-xl border border-dashed border-sidebar-border/80 bg-sidebar-row-hover/30 px-3.5 py-4 text-left ${
-                level1Groups.length > 0 ? "mt-2" : "mt-1"
-              }`}
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
-                  <BotIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-                  <span>{gt("Create your own Bot")}</span>
-                </div>
-                <p className="text-[11.5px] leading-relaxed text-sidebar-muted-foreground">
-                  {gt(
-                    "Build custom Bots with dedicated instructions, skills, schedules, and project scopes.",
-                  )}
-                </p>
-                <p className="text-[11.5px] leading-relaxed text-sidebar-muted-foreground/85">
-                  {gt(
-                    "You can also use the default Bot above anytime for everyday chat, quick tasks, and daily workflows.",
-                  )}
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="botvis-sidebar-empty-create-bot"
-                data-track="sidebar.botvis.empty_create_bot"
-                onClick={createBot}
-                className="w-full justify-center gap-1.5 text-xs"
-              >
-                <PlusIcon className="size-3.5" />
-                <span>{gt("Create Bot")}</span>
-              </Button>
-            </div>
+            <SidebarNewUserGuide
+              hasGroups={level1Groups.length > 0}
+              onCreateBot={createBot}
+              onImportProject={() => {
+                if (isMobile) setOpenMobile(false);
+                openCommandPalette({ open: "add-project" });
+              }}
+              onOpenStore={(templateId) => {
+                if (isMobile) setOpenMobile(false);
+                if (templateId) {
+                  void navigate({
+                    to: "/$",
+                    params: { _splat: "bot-store" },
+                    state: { botStoreTemplateId: templateId },
+                  });
+                } else {
+                  void navigate({ to: "/$", params: { _splat: "bot-store" } });
+                }
+              }}
+            />
           ) : null}
 
           {bots.length === 0 ? (
@@ -2080,6 +2068,162 @@ function BotvisBotsSidebarSection() {
         </div>
       </ScrollArea>
       {allDialogs}
+    </div>
+  );
+}
+
+function SidebarNewUserGuide(props: {
+  readonly hasGroups: boolean;
+  readonly onCreateBot: () => void;
+  readonly onImportProject: () => void;
+  readonly onOpenStore: (templateId?: string) => void;
+}) {
+  const api = useBotvisApi();
+  const gt = useGT();
+  const locale = useBotvisLocale();
+  const [recommendedApps, setRecommendedApps] = useState<ReadonlyArray<StoreCatalogItem>>([]);
+  const [loadedLocale, setLoadedLocale] = useState<string | null>(null);
+  const loadingApps = loadedLocale !== locale;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live Store catalog recommendations from the backend when the new-user onboarding card mounts
+  useEffect(() => {
+    let active = true;
+    const load = api.listCloudBotStoreListings
+      ? api.listCloudBotStoreListings({ limit: 12 }).catch(() => null)
+      : Promise.resolve(null);
+    void load.then((result) => {
+      if (!active) return;
+      const items = result?.items
+        ? pickRecommendedStoreApps(result.items, { locale, limit: 3 })
+        : [];
+      setRecommendedApps(items);
+      setLoadedLocale(locale);
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, locale]);
+
+  return (
+    <div
+      data-botvis-empty-custom-bots=""
+      className={cn(
+        "mx-0.5 flex flex-col gap-3 rounded-xl border border-sidebar-border/80 bg-sidebar-row-hover/35 p-3 text-left",
+        props.hasGroups ? "mt-2" : "mt-1.5",
+      )}
+    >
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
+            <StoreIcon className="size-3.5 shrink-0 text-primary" />
+            <span className="truncate">{gt("Ready-to-Use Apps")}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => props.onOpenStore()}
+            className="shrink-0 cursor-pointer text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
+          >
+            {gt("All")}
+          </button>
+        </div>
+        <p className="text-[11px] leading-relaxed text-sidebar-muted-foreground">
+          {gt("Install from the App Store and open to use right away.")}
+        </p>
+
+        {loadingApps ? (
+          <div className="flex flex-col gap-1.5" aria-hidden="true">
+            <div className="h-11 animate-pulse rounded-lg bg-sidebar-row-hover/70" />
+            <div className="h-11 animate-pulse rounded-lg bg-sidebar-row-hover/50" />
+          </div>
+        ) : recommendedApps.length > 0 ? (
+          <div className="flex flex-col gap-1.5" data-testid="botvis-sidebar-recommended-apps">
+            {recommendedApps.map((app) => (
+              <button
+                key={app.id}
+                type="button"
+                data-testid="botvis-sidebar-recommended-app"
+                data-track={`sidebar.botvis.recommended_app.${app.storeSlug}`}
+                onClick={() => props.onOpenStore(app.id)}
+                className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-sidebar-border/70 bg-background/70 px-2 py-2 text-left transition-colors hover:border-primary/40 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <BotvisBotAvatar
+                  avatar={app.avatar}
+                  botId={app.id}
+                  size={28}
+                  state="idle"
+                  storeApp
+                  decorative
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-sidebar-foreground">
+                    {app.name}
+                  </div>
+                  <div className="truncate text-[10.5px] text-sidebar-muted-foreground">
+                    {app.description || app.customRoleLabel || gt("Open and use right away")}
+                  </div>
+                </div>
+                <ChevronRightIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-sidebar-foreground" />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <Button
+          type="button"
+          size="sm"
+          variant={recommendedApps.length > 0 ? "ghost" : "outline"}
+          data-testid="botvis-sidebar-empty-open-store"
+          data-track="sidebar.botvis.empty_open_store"
+          onClick={() => props.onOpenStore()}
+          className={cn(
+            "w-full justify-center gap-1.5 text-xs",
+            recommendedApps.length > 0 && "h-7 text-[11.5px] text-sidebar-muted-foreground",
+          )}
+        >
+          <StoreIcon className="size-3.5 shrink-0" />
+          <span>{gt("Browse App Store")}</span>
+        </Button>
+      </div>
+
+      <div className="border-t border-sidebar-border/60" />
+
+      <div className="flex flex-col gap-2">
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
+            <Code2Icon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            <span>{gt("For Developers")}</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-sidebar-muted-foreground">
+            {gt("Create a custom Bot or import your own project.")}
+          </p>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="botvis-sidebar-empty-create-bot"
+            data-track="sidebar.botvis.empty_create_bot"
+            onClick={props.onCreateBot}
+            className="w-full justify-start gap-2 text-xs"
+          >
+            <PlusIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            <span>{gt("Create Bot")}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="botvis-sidebar-empty-import-project"
+            data-track="sidebar.botvis.empty_import_project"
+            onClick={props.onImportProject}
+            className="w-full justify-start gap-2 text-xs"
+          >
+            <FolderPlusIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            <span>{gt("Import Project")}</span>
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }

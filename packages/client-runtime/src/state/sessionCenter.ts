@@ -1,6 +1,29 @@
 export type SessionCenterDisplayMode = "status_bar" | "inline" | "hidden";
 export type SessionCenterStatusFilter = "all" | "attention" | "running" | "unread";
-export type SessionCenterGroupingMode = "recent" | "project" | "bot";
+export const sessionCenterShortcuts = ["recent", "project", "tasks"] as const;
+export const sessionCenterGroups = [...sessionCenterShortcuts, "bot"] as const;
+export type SessionCenterGroupingMode = (typeof sessionCenterGroups)[number];
+
+export function sessionCenterLabels(t: (en: string, zh: string) => string) {
+  return {
+    recent: t("Recent", "最近"),
+    project: t("Projects", "项目"),
+    tasks: t("Tasks", "任务"),
+    bot: t("By Bot", "按 Bot"),
+  };
+}
+
+export function resolveSessionIdentity<Bot, Project>(
+  item: Pick<SessionCenterItem, "botId" | "projectKey">,
+  bots: ReadonlyMap<string, Bot>,
+  projects: ReadonlyMap<string, Project>,
+) {
+  const bot = item.botId ? bots.get(item.botId) : undefined;
+  if (bot) return { bot };
+  const project = item.projectKey ? projects.get(item.projectKey) : undefined;
+  return project ? { project } : null;
+}
+
 export type SessionCenterSourceFilter = "all" | "chat" | "task" | "schedule";
 export type SessionCenterStatusKind = "attention" | "running" | "waiting" | "unread" | "idle";
 export type SessionCenterOwnerKind = "bot" | "project" | "task" | "schedule";

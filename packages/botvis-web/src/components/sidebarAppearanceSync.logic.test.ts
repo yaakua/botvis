@@ -22,7 +22,7 @@ describe("sidebarAppearanceSync.logic", () => {
       sidebarSessionCenterMode: "status_bar",
       sidebarRecentSessionsEnabled: true,
       sidebarHostSwitcherEnabled: false,
-      sidebarViewSwitcherEnabled: true,
+      sidebarViewSwitcherEnabled: false,
       sidebarHiddenViewModes: [],
     });
   });

@@ -56,6 +56,8 @@ import {
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
+  PanelBottomIcon,
+  PanelRightIcon,
 } from "lucide-react";
 import {
   type ComponentType,
@@ -394,7 +396,63 @@ function SurfaceMenuItem(props: {
   return <DisabledReasonTooltip reason={props.disabledReason} trigger={item} />;
 }
 
+export function ThreadSurfaceLauncher(
+  props: Omit<Parameters<typeof RightPanelEmptyState>[0], "browserProfiles" | "featureActions"> &
+    Pick<RightPanelTabsProps, "onAddFeatureSurface" | "hiddenFeatureSurfaceIds"> & {
+      drawer?: { toggle: () => void; shortcut: string | null; open: boolean } | undefined;
+      onRestore: (() => void) | undefined;
+      shortcut: string | null;
+    },
+) {
+  const gt = useGT();
+  const profiles = useBrowserDefaults().profiles;
+  const actions = featureSurfaceActions(
+    useShownProductRightPanelSurfaces(),
+    props.onAddFeatureSurface,
+    useMessages(),
+    props.hiddenFeatureSurfaceIds,
+  );
+  return (
+    <div className="border-b border-border/60 p-2">
+      {[
+        props.onRestore && {
+          icon: PanelRightIcon,
+          label: gt("Toggle right panel"),
+          toggle: props.onRestore,
+          shortcut: props.shortcut,
+          open: false,
+        },
+        props.drawer && {
+          icon: PanelBottomIcon,
+          label: gt("Toggle terminal drawer"),
+          ...props.drawer,
+        },
+      ].map(
+        (item) =>
+          item && (
+            <button
+              key={item.label}
+              type="button"
+              aria-pressed={item.open}
+              className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm hover:bg-accent aria-pressed:bg-accent"
+              onClick={() => {
+                props.onLaunch?.();
+                item.toggle();
+              }}
+            >
+              <item.icon className="size-4" />
+              <span className="flex-1 text-left">{item.label}</span>
+              {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
+            </button>
+          ),
+      )}
+      <RightPanelEmptyState {...props} browserProfiles={profiles} featureActions={actions} />
+    </div>
+  );
+}
+
 function RightPanelEmptyState(props: {
+  onLaunch?: () => void;
   onAddBrowser: () => void;
   onAddBrowserInProfile: (profileId: string) => void;
   browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
@@ -423,6 +481,11 @@ function RightPanelEmptyState(props: {
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
+  const compact = !!props.onLaunch;
+  const launch = (action: () => void) => {
+    props.onLaunch?.();
+    action();
+  };
   const coreActions = withoutHiddenProductSurfaces([
     {
       label: msg("Browser"),
@@ -524,17 +587,28 @@ function RightPanelEmptyState(props: {
     if (target instanceof Element && surfaceShortcutTargetsTypingContext(target)) return;
     event.preventDefault();
     event.stopPropagation();
-    action.onClick();
+    launch(action.onClick);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a capture-phase window keydown listener for surface shortcuts while the menu is mounted
   useEffect(() => {
+    if (compact) return;
     const handler = (event: KeyboardEvent) => handleShortcut(event);
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, []);
+  }, [compact]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (compact) {
+      if (!event.currentTarget.contains(event.target as Node)) return;
+      const action = surfaceShortcutActionForKey(availableActions, event.nativeEvent);
+      if (action) {
+        event.preventDefault();
+        event.stopPropagation();
+        launch(action.onClick);
+      }
+      return;
+    }
     if (availableActions.length === 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowRight") {
       event.preventDefault();
@@ -555,7 +629,7 @@ function RightPanelEmptyState(props: {
       const action = availableActions[highlightIndex];
       if (!action) return;
       event.preventDefault();
-      action.onClick();
+      launch(action.onClick);
     }
   };
 
@@ -579,15 +653,29 @@ function RightPanelEmptyState(props: {
       aria-label={gt("Open a surface")}
       data-surface-launcher-keys={availableActions.map((action) => action.shortcut).join("")}
       className={cn(
-        "scrollbar-gutter-both flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 outline-none",
-        "pb-(--workspace-topbar-height)",
+        "scrollbar-gutter-both outline-none",
+        compact
+          ? "rounded-md focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          : "flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pb-(--workspace-topbar-height)",
       )}
     >
-      <div className="w-full max-w-xs py-6">
-        <h3 className="mb-3 text-center font-medium text-foreground text-sm">
+      <div className={compact ? undefined : "w-full max-w-xs py-6"}>
+        <h3
+          className={
+            compact
+              ? "px-2 py-1 text-xs font-medium text-muted-foreground"
+              : "mb-3 text-center font-medium text-foreground text-sm"
+          }
+        >
           <T>Open a surface</T>
         </h3>
-        <div className="flex flex-col gap-0.5">
+        <div
+          className={
+            compact
+              ? "flex flex-col [&>div>button:first-child]:h-7 [&_kbd]:text-3xs"
+              : "flex flex-col gap-0.5"
+          }
+        >
           {actions.map((action) =>
             action.available ? (
               <div
@@ -602,7 +690,7 @@ function RightPanelEmptyState(props: {
               >
                 <button
                   type="button"
-                  onClick={action.onClick}
+                  onClick={() => launch(action.onClick)}
                   className={cn(
                     "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors group-hover:bg-accent/60",
                     isHighlighted(action) && "bg-accent/60",
@@ -637,7 +725,7 @@ function RightPanelEmptyState(props: {
                       {props.browserProfiles.map((profile) => (
                         <MenuItem
                           key={profile.id}
-                          onClick={() => props.onAddBrowserInProfile(profile.id)}
+                          onClick={() => launch(() => props.onAddBrowserInProfile(profile.id))}
                         >
                           <span className="min-w-0 truncate">{profile.name}</span>
                         </MenuItem>

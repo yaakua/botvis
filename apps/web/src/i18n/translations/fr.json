@@ -2157,9 +2157,6 @@
   "15c9950e298371ef": "Voir toutes les tâches planifiées gérées par ce Bot",
   "f5d8bc6394907645": "Tout ce Bot",
   "1e66fd3a60fe2d6f": "Afficher/masquer la barre latérale principale",
-  "f8044942cddb96a6": "Créez votre propre Bot",
-  "b038c4a8165c6986": "Créez des Bots personnalisés avec leurs propres instructions, compétences, planifications et périmètres de projet.",
-  "bf9226ed31234776": "Vous pouvez aussi utiliser le Bot par défaut ci-dessus à tout moment pour vos échanges courants, tâches rapides et flux de travail quotidiens.",
   "6a79abf40690e3df": "Créer un Bot",
   "80e172c7042adfb2": "Réduire le panneau droit",
   "606e9e320ccc2869": "Déplier le panneau droit",
@@ -14701,5 +14698,12 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "22a4ccf49539e49a": "Apps prêtes à l’emploi",
+  "a82177ea91160367": "Installez depuis la boutique et ouvrez-les pour les utiliser tout de suite.",
+  "f0f7d7a3e9e941e4": "Ouvrez et utilisez tout de suite",
+  "5c403d5e012721d1": "Parcourir la boutique",
+  "655c16ac37b7b7c2": "Pour les développeurs",
+  "47af364c13c5372a": "Créez un Bot personnalisé ou importez votre projet.",
+  "c2d869c89f590e99": "Importer un projet"
 }

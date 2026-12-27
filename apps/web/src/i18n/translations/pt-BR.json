@@ -2157,9 +2157,6 @@
   "15c9950e298371ef": "Ver todas as tarefas agendadas gerenciadas por este Bot",
   "f5d8bc6394907645": "Tudo deste Bot",
   "1e66fd3a60fe2d6f": "Alternar barra lateral principal",
-  "f8044942cddb96a6": "Crie seu próprio Bot",
-  "b038c4a8165c6986": "Crie Bots personalizados com instruções, habilidades, agendamentos e escopos de projeto dedicados.",
-  "bf9226ed31234776": "Você também pode usar o Bot padrão acima a qualquer momento para conversas do dia a dia, tarefas rápidas e fluxos diários.",
   "6a79abf40690e3df": "Criar Bot",
   "80e172c7042adfb2": "Recolher painel direito",
   "606e9e320ccc2869": "Expandir painel direito",
@@ -14700,5 +14697,12 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "22a4ccf49539e49a": "Apps prontos para usar",
+  "a82177ea91160367": "Instale da loja de apps e abra para usar imediatamente.",
+  "f0f7d7a3e9e941e4": "Abra e use imediatamente",
+  "5c403d5e012721d1": "Explorar loja de apps",
+  "655c16ac37b7b7c2": "Para desenvolvedores",
+  "47af364c13c5372a": "Crie um Bot personalizado ou importe seu próprio projeto.",
+  "c2d869c89f590e99": "Importar projeto"
 }

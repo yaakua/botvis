@@ -8,7 +8,9 @@ import { cn } from "../../../../lib/cn";
 import { useBotvisMobileText } from "../../../botvis/i18n";
 import {
   ALL_PC_SIDEBAR_VIEW_TABS,
+  isMobileRequiredPcViewTab,
   resolveMobileSidebarViewPlacement,
+  toggleMobileHiddenViewMode,
 } from "../../../botvis/sidebarAppearance.logic";
 import {
   updateBotvisMobileSidebarPreferences,
@@ -101,9 +103,8 @@ export function WorkspaceLayoutAppearanceSection() {
   };
 
   const toggleViewTab = (tab: BotSidebarViewTab) => {
-    const nextHidden = hiddenSet.has(tab)
-      ? appearance.hiddenViewModes.filter((entry) => entry !== tab)
-      : [...appearance.hiddenViewModes, tab];
+    if (isMobileRequiredPcViewTab(tab)) return;
+    const nextHidden = toggleMobileHiddenViewMode(appearance.hiddenViewModes, tab);
     patchAppearance({ hiddenViewModes: nextHidden });
   };
 
@@ -112,7 +113,7 @@ export function WorkspaceLayoutAppearanceSection() {
     { readonly icon: AppSymbolName; readonly label: string }
   > = {
     bots: { icon: "robot", label: t("Bots", "Bot") },
-    projects: { icon: "folder", label: t("Projects & Sessions", "项目与会话") },
+    projects: { icon: "text.bubble", label: t("Sessions", "会话") },
     tasks: { icon: "calendar.badge.clock", label: t("Schedules", "定时任务") },
   };
 
@@ -172,77 +173,89 @@ export function WorkspaceLayoutAppearanceSection() {
         <SettingsSwitchRow
           label={t("Bottom navigation tabs", "底部导航栏")}
           subtitle={t(
-            "Show workspace view tabs at the bottom. Hidden views automatically move into Quick Settings.",
-            "在底部显示工作区视图切换栏；关闭或隐藏的视图会自动收进左上角快捷抽屉。",
+            "Syncs with PC. Mobile always keeps Bots and Sessions in the bottom bar; turning this off moves extra views into Quick Settings.",
+            "与 PC 端同步。移动端底部始终保留「Bot」与「会话」，关闭后将其余视图收进左上角快捷抽屉。",
           )}
           value={appearance.viewSwitcherEnabled}
           disabled={disabled}
           onValueChange={(value) => patchAppearance({ viewSwitcherEnabled: value })}
         />
 
-        {appearance.viewSwitcherEnabled ? (
-          <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
-            <View className="flex-row flex-wrap gap-2">
-              {ALL_PC_SIDEBAR_VIEW_TABS.map((tab) => {
-                const { icon, label } = viewTabMeta[tab];
-                const shown = !hiddenSet.has(tab);
-                return (
-                  <Pressable
-                    key={tab}
-                    accessibilityRole="switch"
-                    accessibilityState={{ checked: shown, disabled }}
-                    disabled={disabled}
-                    onPress={() => toggleViewTab(tab)}
+        <View className="gap-2.5 border-t border-border-subtle px-4 py-3">
+          <View className="flex-row flex-wrap gap-2">
+            {ALL_PC_SIDEBAR_VIEW_TABS.map((tab) => {
+              const { icon, label } = viewTabMeta[tab];
+              const required = isMobileRequiredPcViewTab(tab);
+              const shown = required || (appearance.viewSwitcherEnabled && !hiddenSet.has(tab));
+              const tabDisabled = disabled || required || !appearance.viewSwitcherEnabled;
+              return (
+                <Pressable
+                  key={tab}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: shown, disabled: tabDisabled }}
+                  accessibilityHint={
+                    required
+                      ? t(
+                          "Always kept in the mobile bottom bar",
+                          "移动端底部导航栏默认必显，不可隐藏",
+                        )
+                      : undefined
+                  }
+                  disabled={tabDisabled}
+                  onPress={() => toggleViewTab(tab)}
+                  className={cn(
+                    "flex-row items-center gap-1.5 rounded-xl border px-3 py-2 active:opacity-75",
+                    shown ? "border-primary/50 bg-primary/10" : "border-border-subtle bg-subtle/60",
+                    (disabled || (!required && !appearance.viewSwitcherEnabled)) && "opacity-50",
+                  )}
+                >
+                  <SymbolView
+                    name={icon}
+                    size={14}
+                    tintColorClassName={shown ? "accent-primary-text" : "accent-icon-muted"}
+                  />
+                  <Text
+                    textRole="footnote"
                     className={cn(
-                      "flex-row items-center gap-1.5 rounded-xl border px-3 py-2 active:opacity-75",
-                      shown
-                        ? "border-primary/50 bg-primary/10"
-                        : "border-border-subtle bg-subtle/60",
-                      disabled && "opacity-50",
+                      shown ? "font-t3-semibold text-foreground" : "text-foreground-muted",
                     )}
                   >
+                    {label}
+                  </Text>
+                  {required ? (
                     <SymbolView
-                      name={icon}
-                      size={14}
-                      tintColorClassName={shown ? "accent-primary-text" : "accent-icon-muted"}
+                      name={{ ios: "lock", android: "lock" }}
+                      size={11}
+                      tintColorClassName="accent-primary-text"
                     />
-                    <Text
-                      textRole="footnote"
-                      className={cn(
-                        shown ? "font-t3-semibold text-foreground" : "text-foreground-muted",
-                      )}
-                    >
-                      {label}
-                    </Text>
-                    {shown ? (
-                      <SymbolView
-                        name="checkmark"
-                        size={11}
-                        tintColorClassName="accent-primary-text"
-                      />
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </View>
-            <Text textRole="caption" className="text-foreground-muted">
-              {!placement.showBottomBar
-                ? t(
-                    "Fewer than two tabs are selected, so the bottom bar is hidden and all views appear in Quick Settings.",
-                    "已勾选少于 2 个视图，底部导航栏会自动隐藏，全部视图收进左上角快捷抽屉。",
-                  )
-                : placement.drawerTabs.length > 0
-                  ? t(
-                      "Hidden views automatically move into Quick Settings.",
-                      "已隐藏的视图会自动收进左上角快捷抽屉。",
-                    )
-                  : t(
-                      "Turn off individual views to move them into Quick Settings without losing access.",
-                      "可取消勾选任意视图，将其移入左上角快捷抽屉，仍可随时访问。",
-                    )}
-            </Text>
+                  ) : shown ? (
+                    <SymbolView
+                      name="checkmark"
+                      size={11}
+                      tintColorClassName="accent-primary-text"
+                    />
+                  ) : null}
+                </Pressable>
+              );
+            })}
           </View>
-        ) : null}
+          <Text textRole="caption" className="text-foreground-muted">
+            {!appearance.viewSwitcherEnabled
+              ? t(
+                  "PC sidebar view tabs are off. Mobile still keeps Bots and Sessions in the bottom bar, and moves Schedules into Quick Settings.",
+                  "已关闭 PC 端底部视图栏，移动端仍默认保留「Bot」与「会话」，「定时任务」已收进左上角快捷抽屉。",
+                )
+              : placement.drawerTabs.length > 0
+                ? t(
+                    "Bots and Sessions always stay in the bottom bar on mobile. Hidden views move into Quick Settings.",
+                    "移动端底部始终保留「Bot」与「会话」，已隐藏的视图会自动收进左上角快捷抽屉。",
+                  )
+                : t(
+                    "Bots and Sessions always stay in the bottom bar on mobile. Turn off Schedules to move it into Quick Settings.",
+                    "移动端底部始终保留「Bot」与「会话」，可取消勾选「定时任务」将其收进左上角快捷抽屉。",
+                  )}
+          </Text>
+        </View>
       </SettingsSection>
 
       <Text className="px-2 text-sm text-foreground-muted">

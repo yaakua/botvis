@@ -216,6 +216,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     ...DEFAULT_CLIENT_SETTINGS,
     // UpComputer: issue badges are on upstream's detailed rows, not our compact ones.
     sidebarThreadList: "detailed",
+    sidebarViewSwitcherEnabled: true,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(1400, 900);
@@ -832,8 +833,8 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   });
   const composer = page.getByTestId("composer-editor");
   const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
+  await composer.click();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await composer.click();
   await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
@@ -841,7 +842,7 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await userEvent.keyboard("{Escape}");
   await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(toggle).not.toBeInTheDocument();
 });
 
 it("selecting a side-chat tab focuses that side chat's composer", async () => {

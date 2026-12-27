@@ -1,3 +1,6 @@
+import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   applyStickyReadRetention,
@@ -8,6 +11,8 @@ import {
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  sessionCenterGroups,
+  sessionCenterLabels,
   type SessionCenterGroupingMode,
   type SessionCenterItem,
   type SessionCenterStatusFilter,
@@ -35,6 +40,7 @@ import { SearchField } from "../../components/ui/SearchField";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
+import { SchedulesTabScreen } from "./SchedulesTabScreen";
 import { botvisMobileApi } from "./api";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
@@ -147,19 +153,43 @@ function StatusPill({
   return null;
 }
 
+function SessionProjectIcon({
+  project,
+  size,
+}: {
+  readonly project: MobileSessionCenterProjectEntry;
+  readonly size: number;
+}) {
+  const raw = project.rawProject;
+  if (!raw) return <SymbolView name="folder" size={size} tintColorClassName="accent-icon" />;
+  return (
+    <ProjectFavicon
+      environmentId={raw.environmentId}
+      projectTitle={raw.title}
+      workspaceRoot={raw.workspaceRoot}
+      faviconPath={raw.faviconPath}
+      projectIcon={raw.projectIcon}
+      size={size}
+    />
+  );
+}
+
 function SessionRow({
   item,
+  identityFor,
   locale,
   t,
   compact = false,
   onPress,
 }: {
   readonly item: SessionCenterItem;
+  readonly identityFor: ReturnType<typeof useMobileSessionCenter>["identityFor"];
   readonly locale: "zh" | "en";
   readonly t: (en: string, zh: string) => string;
   readonly compact?: boolean | undefined;
   readonly onPress: (item: SessionCenterItem) => void;
 }) {
+  const identity = compact ? null : identityFor(item);
   const metaParts: string[] = [];
   if (item.sourceKind === "task") metaParts.push(t("Task", "任务"));
   else if (item.sourceKind === "schedule") {
@@ -181,21 +211,38 @@ function SessionRow({
       accessibilityRole="button"
       onPress={() => onPress(item)}
       style={{ minHeight: MIN_TOUCH }}
-      className="flex-row items-center gap-2.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5 active:opacity-75"
+      className={
+        compact
+          ? "flex-row items-center rounded-lg px-2 active:bg-subtle"
+          : "flex-row items-center gap-2.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5 active:opacity-75"
+      }
     >
-      <View className="size-8 items-center justify-center rounded-lg bg-subtle">
-        <SymbolView
-          name={
-            item.sourceKind === "schedule"
-              ? "calendar.badge.clock"
-              : item.projectName && !item.botId
-                ? "folder"
-                : "bubble.left.and.bubble.right"
-          }
-          size={15}
-          tintColorClassName="accent-icon"
-        />
-      </View>
+      {!compact ? (
+        <View className="size-8 items-center justify-center rounded-lg bg-subtle">
+          {identity?.bot ? (
+            <BotvisMobileBotAvatar
+              botId={identity.bot.id}
+              avatar={identity.bot.avatar}
+              size={26}
+              storeApp={isStoreInstalledAiApp(identity.bot)}
+            />
+          ) : identity?.project ? (
+            <SessionProjectIcon project={identity.project} size={22} />
+          ) : (
+            <SymbolView
+              name={
+                item.sourceKind === "schedule"
+                  ? "calendar.badge.clock"
+                  : item.projectName && !item.botId
+                    ? "folder"
+                    : "bubble.left.and.bubble.right"
+              }
+              size={15}
+              tintColorClassName="accent-icon"
+            />
+          )}
+        </View>
+      ) : null}
       <View className="min-w-0 flex-1 gap-0.5">
         <View className="flex-row items-center justify-between gap-2">
           <Text
@@ -212,7 +259,7 @@ function SessionRow({
           </Text>
           <StatusPill item={item} t={t} />
         </View>
-        {metaParts.length > 0 ? (
+        {!compact && metaParts.length > 0 ? (
           <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
             {metaParts.join(" · ")}
           </Text>
@@ -240,6 +287,9 @@ export function SessionCenterScreen(props: {
     const base = getPersistedMobileSessionCenterState();
     return {
       ...base,
+      ...(props.initialGroupingMode
+        ? { sourceFilter: "all" as const, searchQuery: "", historyMode: false }
+        : {}),
       ...(props.initialStatusFilter !== undefined
         ? { statusFilter: props.initialStatusFilter }
         : {}),
@@ -540,6 +590,7 @@ export function SessionCenterScreen(props: {
     });
   };
 
+  const [limits, setLimits] = useState<Record<string, number>>({});
   const renderProjectRow = (
     project: MobileSessionCenterProjectEntry,
     projectItems: ReadonlyArray<SessionCenterItem>,
@@ -551,6 +602,7 @@ export function SessionCenterScreen(props: {
   ) => {
     const expanded =
       hasActiveFilter || filterState.expandedProjectKeys.includes(project.projectKey);
+    const limit = limits[project.projectKey] ?? 5;
     const sublabel = options?.isDuplicateTitle
       ? [project.environmentLabel, compressBreadcrumbPath(project.path, 3)]
           .filter(Boolean)
@@ -575,7 +627,7 @@ export function SessionCenterScreen(props: {
               size={12}
               tintColorClassName="accent-icon-muted"
             />
-            <SymbolView name="folder" size={15} tintColorClassName="accent-icon" />
+            <SessionProjectIcon project={project} size={22} />
             <View className="min-w-0 flex-1">
               <Text
                 textRole="footnote"
@@ -639,17 +691,39 @@ export function SessionCenterScreen(props: {
                 {t("No matching sessions yet", "暂无匹配会话")}
               </Text>
             ) : (
-              projectItems.map((item) => (
-                <SessionRow
-                  key={item.id}
-                  item={item}
-                  locale={locale}
-                  t={t}
-                  compact
-                  onPress={(target) => void handleSelectItem(target)}
-                />
-              ))
+              projectItems
+                .slice(0, limit)
+                .map((item) => (
+                  <SessionRow
+                    identityFor={model.identityFor}
+                    key={item.id}
+                    item={item}
+                    locale={locale}
+                    t={t}
+                    compact
+                    onPress={(target) => void handleSelectItem(target)}
+                  />
+                ))
             )}
+            {projectItems.length > 5 ? (
+              <Pressable
+                accessibilityRole="button"
+                style={{ minHeight: MIN_TOUCH }}
+                className="justify-center px-2"
+                onPress={() =>
+                  setLimits((prev) => ({
+                    ...prev,
+                    [project.projectKey]: limit < projectItems.length ? limit + 20 : 5,
+                  }))
+                }
+              >
+                <Text textRole="caption" className="text-foreground-muted">
+                  {limit < projectItems.length
+                    ? t("Show more", "查看更多会话")
+                    : t("Collapse", "收起历史会话")}
+                </Text>
+              </Pressable>
+            ) : null}
             {showAllLink ? (
               <Pressable
                 accessibilityRole="button"
@@ -678,8 +752,9 @@ export function SessionCenterScreen(props: {
     );
   };
 
-  return (
-    <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
+  const labels = sessionCenterLabels(t);
+  const header = (
+    <>
       <AppBar
         title={t("Session Center", "会话中心")}
         onBack={() => {
@@ -688,6 +763,58 @@ export function SessionCenterScreen(props: {
         }}
         hideBottomBorder
       />
+      {!filterState.historyMode ? (
+        <View className="px-3.5 pt-2">
+          <View className="flex-row rounded-xl bg-subtle p-1">
+            {sessionCenterGroups.map((id) => {
+              const active = filterState.groupingMode === id;
+              return (
+                <Pressable
+                  key={id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() =>
+                    updateFilter({
+                      groupingMode: id,
+                      sourceFilter: "all",
+                      statusFilter: "all",
+                      searchQuery: "",
+                    })
+                  }
+                  style={{ minHeight: MIN_TOUCH }}
+                  className={cn(
+                    "flex-1 items-center justify-center rounded-lg",
+                    active && "bg-card",
+                  )}
+                >
+                  <Text
+                    textRole="caption"
+                    className={cn(
+                      active
+                        ? "font-t3-bold text-foreground"
+                        : "font-t3-medium text-foreground-muted",
+                    )}
+                  >
+                    {labels[id]}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+    </>
+  );
+  if (!filterState.historyMode && filterState.groupingMode === "tasks")
+    return (
+      <View className="flex-1 bg-screen">
+        {header}
+        <SchedulesTabScreen embedded />
+      </View>
+    );
+  return (
+    <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
+      {header}
       {/* Search + Mode Toggle + Filters */}
       <View className="gap-2.5 border-b border-border-subtle px-3.5 pt-2 pb-3">
         <View className="flex-row items-center gap-2">
@@ -722,119 +849,85 @@ export function SessionCenterScreen(props: {
 
         {!filterState.historyMode ? (
           <>
-            {/* Status Chips */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ flexGrow: 0 }}
-              contentContainerClassName="gap-1.5"
-            >
-              {(
-                [
-                  {
-                    id: "attention",
-                    label: t(
-                      `Action ${model.counts.attentionCount}`,
-                      `待我处理 ${model.counts.attentionCount}`,
-                    ),
-                  },
-                  {
-                    id: "running",
-                    label: t(
-                      `Running ${model.counts.runningCount}`,
-                      `运行中 ${model.counts.runningCount}`,
-                    ),
-                  },
-                  {
-                    id: "unread",
-                    label: t(
-                      `Unread ${model.counts.unreadCount}`,
-                      `未读 ${model.counts.unreadCount}`,
-                    ),
-                  },
-                ] as const
-              ).map((pill) => {
-                const active = filterState.statusFilter === pill.id;
-                return (
+            {filterState.statusFilter !== "all" ||
+            model.counts.attentionCount + model.counts.runningCount + model.counts.unreadCount >
+              0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0 }}
+                contentContainerClassName="gap-1.5"
+              >
+                {(
+                  [
+                    {
+                      id: "attention",
+                      label: t(
+                        `Action ${model.counts.attentionCount}`,
+                        `待我处理 ${model.counts.attentionCount}`,
+                      ),
+                    },
+                    {
+                      id: "running",
+                      label: t(
+                        `Running ${model.counts.runningCount}`,
+                        `运行中 ${model.counts.runningCount}`,
+                      ),
+                    },
+                    {
+                      id: "unread",
+                      label: t(
+                        `Unread ${model.counts.unreadCount}`,
+                        `未读 ${model.counts.unreadCount}`,
+                      ),
+                    },
+                  ] as const
+                ).map((pill) => {
+                  const active = filterState.statusFilter === pill.id;
+                  return (
+                    <Pressable
+                      key={pill.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        setRetainedIds(new Set());
+                        updateFilter({ statusFilter: active ? "all" : pill.id });
+                      }}
+                      style={{ minHeight: 36 }}
+                      className={cn(
+                        "justify-center rounded-full px-3",
+                        active ? "bg-foreground" : "bg-subtle",
+                      )}
+                    >
+                      <Text
+                        textRole="caption"
+                        className={cn(
+                          "font-t3-medium tabular-nums",
+                          active ? "text-background" : "text-foreground-muted",
+                        )}
+                      >
+                        {pill.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {filterState.statusFilter !== "all" ? (
                   <Pressable
-                    key={pill.id}
                     accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
                     onPress={() => {
                       setRetainedIds(new Set());
-                      updateFilter({ statusFilter: active ? "all" : pill.id });
+                      updateFilter({ statusFilter: "all" });
                     }}
                     style={{ minHeight: 36 }}
-                    className={cn(
-                      "justify-center rounded-full px-3",
-                      active ? "bg-foreground" : "bg-subtle",
-                    )}
+                    className="justify-center rounded-full px-3"
                   >
-                    <Text
-                      textRole="caption"
-                      className={cn(
-                        "font-t3-medium tabular-nums",
-                        active ? "text-background" : "text-foreground-muted",
-                      )}
-                    >
-                      {pill.label}
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {t("Clear", "取消筛选")}
                     </Text>
                   </Pressable>
-                );
-              })}
-              {filterState.statusFilter !== "all" ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => {
-                    setRetainedIds(new Set());
-                    updateFilter({ statusFilter: "all" });
-                  }}
-                  style={{ minHeight: 36 }}
-                  className="justify-center rounded-full px-3"
-                >
-                  <Text textRole="caption" className="text-foreground-muted">
-                    {t("Clear", "取消筛选")}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </ScrollView>
-
-            {/* 3-Way Grouping Tabs */}
-            <View className="flex-row rounded-xl bg-subtle p-1">
-              {(
-                [
-                  { id: "recent", label: t("Recent", "最近") },
-                  { id: "project", label: t("By project", "按项目") },
-                  { id: "bot", label: t("By Bot", "按 Bot") },
-                ] as const
-              ).map((tab) => {
-                const active = filterState.groupingMode === tab.id;
-                return (
-                  <Pressable
-                    key={tab.id}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => updateFilter({ groupingMode: tab.id })}
-                    style={{ minHeight: 36 }}
-                    className={cn(
-                      "flex-1 items-center justify-center rounded-lg",
-                      active && "bg-card",
-                    )}
-                  >
-                    <Text
-                      textRole="caption"
-                      className={cn(
-                        active
-                          ? "font-t3-bold text-foreground"
-                          : "font-t3-medium text-foreground-muted",
-                      )}
-                    >
-                      {tab.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                ) : null}
+              </ScrollView>
+            ) : null}
           </>
         ) : (
           <View className="flex-row flex-wrap items-center gap-1.5">
@@ -885,46 +978,47 @@ export function SessionCenterScreen(props: {
           </View>
         )}
 
-        {/* Source Chips */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0 }}
-          contentContainerClassName="gap-1.5"
-        >
-          {(
-            [
-              { id: "all", label: t("All", "全部") },
-              { id: "chat", label: t("Chats", "对话") },
-              { id: "task", label: t("Tasks", "任务") },
-              { id: "schedule", label: t("Schedules", "定时") },
-            ] as const
-          ).map((src) => {
-            const active = filterState.sourceFilter === src.id;
-            return (
-              <Pressable
-                key={src.id}
-                accessibilityRole="button"
-                onPress={() => {
-                  setRetainedIds(new Set());
-                  updateFilter({ sourceFilter: src.id });
-                }}
-                style={{ minHeight: 32 }}
-                className={cn(
-                  "justify-center rounded-lg px-2.5",
-                  active ? "bg-primary/15" : "bg-transparent",
-                )}
-              >
-                <Text
-                  textRole="micro"
-                  className={active ? "font-t3-bold text-primary-text" : "text-foreground-muted"}
+        {filterState.groupingMode !== "project" || filterState.historyMode ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0 }}
+            contentContainerClassName="gap-1.5"
+          >
+            {(
+              [
+                { id: "all", label: t("All", "全部") },
+                { id: "chat", label: t("Chats", "对话") },
+                { id: "task", label: t("Tasks", "任务") },
+                { id: "schedule", label: t("Schedules", "定时") },
+              ] as const
+            ).map((src) => {
+              const active = filterState.sourceFilter === src.id;
+              return (
+                <Pressable
+                  key={src.id}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setRetainedIds(new Set());
+                    updateFilter({ sourceFilter: src.id });
+                  }}
+                  style={{ minHeight: 32 }}
+                  className={cn(
+                    "justify-center rounded-lg px-2.5",
+                    active ? "bg-primary/15" : "bg-transparent",
+                  )}
                 >
-                  {src.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    textRole="micro"
+                    className={active ? "font-t3-bold text-primary-text" : "text-foreground-muted"}
+                  >
+                    {src.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
       </View>
 
       {/* Content */}
@@ -980,6 +1074,7 @@ export function SessionCenterScreen(props: {
               if (entry.kind === "item") {
                 return (
                   <SessionRow
+                    identityFor={model.identityFor}
                     key={entry.item.id}
                     item={entry.item}
                     locale={locale}
@@ -1027,6 +1122,7 @@ export function SessionCenterScreen(props: {
                     <View className="gap-1.5 border-t border-border-subtle p-2">
                       {entry.runs.map((run) => (
                         <SessionRow
+                          identityFor={model.identityFor}
                           key={run.id}
                           item={run}
                           locale={locale}
@@ -1070,6 +1166,7 @@ export function SessionCenterScreen(props: {
                   {grouped.map((entry) =>
                     entry.kind === "item" ? (
                       <SessionRow
+                        identityFor={model.identityFor}
                         key={entry.item.id}
                         item={entry.item}
                         locale={locale}
@@ -1086,6 +1183,7 @@ export function SessionCenterScreen(props: {
                         </Text>
                         {entry.independentParentItem ? (
                           <SessionRow
+                            identityFor={model.identityFor}
                             item={entry.independentParentItem}
                             locale={locale}
                             t={t}
@@ -1094,6 +1192,7 @@ export function SessionCenterScreen(props: {
                         ) : null}
                         {entry.children.map((child) => (
                           <SessionRow
+                            identityFor={model.identityFor}
                             key={child.id}
                             item={child}
                             locale={locale}
@@ -1146,6 +1245,7 @@ export function SessionCenterScreen(props: {
                 </Text>
                 {projectGrouping.crossProjectItems.map((item) => (
                   <SessionRow
+                    identityFor={model.identityFor}
                     key={item.id}
                     item={item}
                     locale={locale}
@@ -1162,6 +1262,7 @@ export function SessionCenterScreen(props: {
                 </Text>
                 {projectGrouping.noProjectItems.map((item) => (
                   <SessionRow
+                    identityFor={model.identityFor}
                     key={item.id}
                     item={item}
                     locale={locale}
@@ -1257,6 +1358,12 @@ export function SessionCenterScreen(props: {
                         size={12}
                         tintColorClassName="accent-icon-muted"
                       />
+                      <BotvisMobileBotAvatar
+                        botId={bucket.botId}
+                        avatar={bucket.bot.avatar}
+                        size={26}
+                        storeApp={isStoreInstalledAiApp(bucket.bot)}
+                      />
                       <Text
                         textRole="footnote"
                         numberOfLines={1}
@@ -1287,6 +1394,7 @@ export function SessionCenterScreen(props: {
                     <View className="ml-3 gap-1.5 border-l border-border-subtle pl-2.5">
                       {bucket.directItems.map((item) => (
                         <SessionRow
+                          identityFor={model.identityFor}
                           key={item.id}
                           item={item}
                           locale={locale}
@@ -1297,6 +1405,7 @@ export function SessionCenterScreen(props: {
                       ))}
                       {bucket.crossProjectItems.map((item) => (
                         <SessionRow
+                          identityFor={model.identityFor}
                           key={item.id}
                           item={item}
                           locale={locale}
@@ -1331,6 +1440,7 @@ export function SessionCenterScreen(props: {
                     <View key="direct:no-project" className="gap-1.5">
                       {group.items.map((item) => (
                         <SessionRow
+                          identityFor={model.identityFor}
                           key={item.id}
                           item={item}
                           locale={locale}

@@ -16,6 +16,14 @@ export const ALL_MOBILE_PRIMARY_TABS: readonly MobileWorkspacePrimaryTab[] = [
   "schedules",
 ];
 
+/** Mobile keeps Bots (`bots`) and Sessions (`threads`, synced from PC `projects`) pinned in the bottom bar. */
+export const MOBILE_REQUIRED_PC_VIEW_TABS: readonly BotSidebarViewTab[] = ["bots", "projects"];
+
+export const MOBILE_REQUIRED_PRIMARY_TABS: readonly MobileWorkspacePrimaryTab[] = [
+  "bots",
+  "threads",
+];
+
 const VALID_BOT_LAYOUT_MODES = new Set<BotSidebarBotLayoutMode>(["hybrid", "list", "cards"]);
 const VALID_SESSION_CENTER_MODES = new Set<BotSidebarSessionCenterMode>([
   "status_bar",
@@ -23,13 +31,30 @@ const VALID_SESSION_CENTER_MODES = new Set<BotSidebarSessionCenterMode>([
   "hidden",
 ]);
 const VALID_PC_VIEW_TABS = new Set<BotSidebarViewTab>(ALL_PC_SIDEBAR_VIEW_TABS);
+const MOBILE_REQUIRED_PC_VIEW_TAB_SET = new Set<BotSidebarViewTab>(MOBILE_REQUIRED_PC_VIEW_TABS);
+
+export function isMobileRequiredPcViewTab(tab: BotSidebarViewTab): boolean {
+  return MOBILE_REQUIRED_PC_VIEW_TAB_SET.has(tab);
+}
+
+export function toggleMobileHiddenViewMode(
+  currentHidden: ReadonlyArray<BotSidebarViewTab>,
+  tab: BotSidebarViewTab,
+): BotSidebarViewTab[] {
+  if (isMobileRequiredPcViewTab(tab)) {
+    return [...currentHidden];
+  }
+  return currentHidden.includes(tab)
+    ? currentHidden.filter((entry) => entry !== tab)
+    : [...currentHidden, tab];
+}
 
 export const DEFAULT_BOT_SIDEBAR_APPEARANCE: BotSidebarAppearancePreferences = {
   botLayout: "hybrid",
   sessionCenterMode: "status_bar",
   recentSessionsEnabled: true,
   hostSwitcherEnabled: false,
-  viewSwitcherEnabled: true,
+  viewSwitcherEnabled: false,
   hiddenViewModes: [],
 };
 
@@ -135,43 +160,48 @@ export function mergeBotSidebarAppearancePatch(
 }
 
 export interface MobileSidebarViewPlacement {
-  /** Tabs rendered in the mobile bottom tab bar (empty when hidden). */
+  /** Tabs rendered in the mobile bottom tab bar (always keeps Bots and Sessions). */
   readonly bottomTabs: readonly MobileWorkspacePrimaryTab[];
-  /** Tabs relocated into the Quick Settings drawer so every view remains reachable. */
+  /** Optional tabs relocated into the Quick Settings drawer so every view remains reachable. */
   readonly drawerTabs: readonly MobileWorkspacePrimaryTab[];
-  /** Whether the bottom tab bar renders (requires switcher enabled and at least 2 visible tabs). */
+  /** Whether the bottom tab bar renders (always true on mobile so Bots and Sessions stay one tap away). */
   readonly showBottomBar: boolean;
 }
 
-/**
- * Mirrors PC's `resolveSidebarViewModePlacement`:
- * - When `viewSwitcherEnabled` is off, hide the bottom bar and expose all views in the drawer.
- * - When fewer than 2 tabs remain visible, hide the bottom bar and expose all views in the drawer.
- * - Otherwise show the visible tabs in the bottom bar and move hidden tabs into the drawer.
- */
+/** Keeps Bots and Sessions in the mobile bottom bar even when PC hides them or disables the switcher. */
 export function resolveMobileSidebarViewPlacement(
   appearance: Pick<BotSidebarAppearancePreferences, "viewSwitcherEnabled" | "hiddenViewModes">,
 ): MobileSidebarViewPlacement {
   if (!appearance.viewSwitcherEnabled) {
+    const bottomPcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter((tab) => isMobileRequiredPcViewTab(tab));
+    const drawerPcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter((tab) => !isMobileRequiredPcViewTab(tab));
     return {
-      bottomTabs: [],
-      drawerTabs: ALL_MOBILE_PRIMARY_TABS,
-      showBottomBar: false,
+      bottomTabs: bottomPcTabs.map(pcViewTabToMobileTab),
+      drawerTabs: drawerPcTabs.map(pcViewTabToMobileTab),
+      showBottomBar: true,
     };
   }
   const hiddenSet = new Set<BotSidebarViewTab>(appearance.hiddenViewModes);
-  const visiblePcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter((tab) => !hiddenSet.has(tab));
-  if (visiblePcTabs.length < 2) {
-    return {
-      bottomTabs: [],
-      drawerTabs: ALL_MOBILE_PRIMARY_TABS,
-      showBottomBar: false,
-    };
-  }
-  const hiddenPcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter((tab) => hiddenSet.has(tab));
+  const visiblePcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter(
+    (tab) => isMobileRequiredPcViewTab(tab) || !hiddenSet.has(tab),
+  );
+  const hiddenPcTabs = ALL_PC_SIDEBAR_VIEW_TABS.filter(
+    (tab) => !isMobileRequiredPcViewTab(tab) && hiddenSet.has(tab),
+  );
   return {
     bottomTabs: visiblePcTabs.map(pcViewTabToMobileTab),
     drawerTabs: hiddenPcTabs.map(pcViewTabToMobileTab),
     showBottomBar: true,
   };
+}
+
+/** Expose all views in the drawer while viewing a drawer-only tab so iOS/Android users can return in one tap. */
+export function resolveMobileDrawerWorkspaceTabs(
+  placement: Pick<MobileSidebarViewPlacement, "drawerTabs">,
+  activeTab: MobileWorkspacePrimaryTab,
+): readonly MobileWorkspacePrimaryTab[] {
+  if (placement.drawerTabs.length === 0) {
+    return [];
+  }
+  return placement.drawerTabs.includes(activeTab) ? ALL_MOBILE_PRIMARY_TABS : placement.drawerTabs;
 }

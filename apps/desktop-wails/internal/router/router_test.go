@@ -850,7 +850,7 @@ func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
 		withAppearance.Appearance.SessionCenterMode != "hidden" ||
 		withAppearance.Appearance.RecentSessionsEnabled != false ||
 		withAppearance.Appearance.HostSwitcherEnabled != false ||
-		withAppearance.Appearance.ViewSwitcherEnabled != true ||
+		withAppearance.Appearance.ViewSwitcherEnabled != false ||
 		len(withAppearance.Appearance.HiddenViewModes) != 1 ||
 		withAppearance.Appearance.HiddenViewModes[0] != "tasks" {
 		t.Fatalf("unexpected appearance after first write: %+v", withAppearance.Appearance)

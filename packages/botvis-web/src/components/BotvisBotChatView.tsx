@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NewBotScheduleDialog } from "./NewBotScheduleDialog.tsx";
+import { openCommandPalette } from "~/commandPaletteBus";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  CalendarClockIcon,
+  FolderOpenIcon,
+  StoreIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowRightIcon,
@@ -166,6 +171,7 @@ export function BotvisBotChatView({
   const api = useBotvisApi();
   const navigate = useNavigate();
   const primaryEnvId = useBotvisEnvironmentId();
+  const [creatingSchedule, setCreatingSchedule] = useState(false);
   const executorCtx = useScheduleExecutorContext();
   const { accountSummary } = useBotvisStore();
   const accountProbeAttemptedRef = useRef(false);
@@ -844,6 +850,35 @@ export function BotvisBotChatView({
               <p className="text-balance text-sm leading-relaxed text-muted-foreground">
                 {resolveDefaultBotWelcomeIntro(locale)}
               </p>
+              <div className="flex flex-wrap justify-center gap-2 pt-3">
+                {[
+                  {
+                    label: t("Open local project", "打开本地项目"),
+                    Icon: FolderOpenIcon,
+                    run: () => openCommandPalette({ open: "add-project" }),
+                  },
+                  {
+                    label: t("Create schedule", "创建定时任务"),
+                    Icon: CalendarClockIcon,
+                    run: () => setCreatingSchedule(true),
+                  },
+                  {
+                    label: t("Bot Store", "Bot 商店"),
+                    Icon: StoreIcon,
+                    run: () => void navigate({ to: "/$", params: { _splat: "bot-store" } }),
+                  },
+                ].map(({ label, Icon, run }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={run}
+                    className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent"
+                  >
+                    <Icon className="size-4 text-primary" />
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-2.5 pt-2 pb-4 text-left sm:grid-cols-2">
@@ -989,6 +1024,7 @@ export function BotvisBotChatView({
     activeBot.name,
     activeBotCharacterState,
     applyStarterPrompt,
+    navigate,
     defaultBotGuidedEntries,
     effectiveChatIntro,
     effectiveStarterPrompts,
@@ -1254,6 +1290,13 @@ export function BotvisBotChatView({
       onKeyDownCapture={handleConversationInteract}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {creatingSchedule ? (
+          <NewBotScheduleDialog
+            environmentId={primaryEnvId}
+            botId={activeBot.id}
+            onClose={() => setCreatingSchedule(false)}
+          />
+        ) : null}
         <RunStreamResumeStrip progress={resumedRunProgress} />
         {isDotCompanion && dotBinding ? (
           <>

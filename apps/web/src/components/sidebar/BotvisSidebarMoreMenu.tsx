@@ -22,12 +22,10 @@ import { T, useGT } from "gt-react";
 import { type ReactNode, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { SidebarViewStatusBadge } from "~/sidebarViewMode/SidebarViewStatusBadge";
 import {
   type SidebarViewMode,
   useSidebarFeedbackUnreadCount,
   useSidebarViewMode,
-  useSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
 import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
@@ -102,7 +100,6 @@ export function BotvisSidebarMoreMenu({
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
   const [currentViewMode, setViewMode] = useSidebarViewMode();
-  const viewUnreadCounts = useSidebarViewUnreadCounts();
   const { account, refreshing, refresh } = useBotvisAccountBalance(primaryEnvironmentId, {
     pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
   });
@@ -329,12 +326,6 @@ export function BotvisSidebarMoreMenu({
                       className={cn("size-3.5 shrink-0", active && "text-primary")}
                     />
                     <span className="truncate">{viewModeLabels[mode]}</span>
-                    <SidebarViewStatusBadge
-                      category={mode}
-                      counts={viewUnreadCounts[mode]}
-                      prominent
-                      testIdPrefix="sidebar-more-view-mode"
-                    />
                   </button>
                 );
               })}
@@ -343,9 +334,6 @@ export function BotvisSidebarMoreMenu({
             moreMenuViewModes.map((mode) => {
               const Icon = viewModeIcons[mode];
               const active = currentViewMode === mode;
-              const counts = viewUnreadCounts[mode];
-              const hasAttention = counts.pendingApproval > 0;
-              const hasUnread = counts.unread > 0;
               return (
                 <button
                   key={mode}
@@ -358,33 +346,17 @@ export function BotvisSidebarMoreMenu({
                     "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     active
                       ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
-                      : hasAttention
-                        ? "bg-warning/[0.08] font-medium text-foreground hover:bg-warning/[0.14]"
-                        : hasUnread
-                          ? "bg-success/[0.06] font-medium text-foreground hover:bg-success/[0.11]"
-                          : "font-medium text-foreground hover:bg-muted/70",
+                      : "font-medium text-foreground hover:bg-muted/70",
                   )}
                 >
                   <Icon
                     aria-hidden
                     className={cn(
                       "size-3.5 shrink-0",
-                      active
-                        ? "text-primary"
-                        : hasAttention
-                          ? "text-warning-foreground"
-                          : hasUnread
-                            ? "text-success-foreground"
-                            : "text-muted-foreground",
+                      active ? "text-primary" : "text-muted-foreground",
                     )}
                   />
                   <span className="min-w-0 flex-1 truncate">{viewModeLabels[mode]}</span>
-                  <SidebarViewStatusBadge
-                    category={mode}
-                    counts={counts}
-                    prominent
-                    testIdPrefix="sidebar-more-view-mode"
-                  />
                   {active ? (
                     <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
                   ) : null}

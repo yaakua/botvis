@@ -1,6 +1,10 @@
+import { ProjectFavicon } from "~/components/ProjectFavicon";
+import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useContext,
   useCallback,
   useEffect,
   useMemo,
@@ -18,7 +22,8 @@ import {
   groupSessionCenterByProject,
   type SessionCenterBotBucket,
   type SessionCenterBotGroupNode,
-  type SessionCenterGroupingMode,
+  sessionCenterGroups,
+  sessionCenterLabels,
   type SessionCenterItem,
   type SessionCenterSourceFilter,
 } from "@t3tools/client-runtime/state/session-center";
@@ -44,6 +49,9 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { ProjectListTargetContext } from "~/components/sidebar/projectListTarget";
+import { useSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
+import { BotvisTasksSidebarSection } from "./BotvisTasksSidebarSection.tsx";
 import { useSidebar } from "~/components/ui/sidebar";
 import { toastManager } from "~/components/ui/toast";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
@@ -104,12 +112,14 @@ function formatStartClock(iso: string | null | undefined, locale: "en" | "zh"): 
 
 function SessionRowItem({
   item,
+  identityFor,
   locale,
   t,
   onSelect,
   compact = false,
 }: {
   readonly item: SessionCenterItem;
+  readonly identityFor: ReturnType<typeof useSessionCenterModel>["identityFor"];
   readonly locale: "en" | "zh";
   readonly t: (en: string, zh: string) => string;
   readonly onSelect: (item: SessionCenterItem) => void;
@@ -168,6 +178,7 @@ function SessionRowItem({
     ) : null;
   })();
 
+  const identity = compact ? null : identityFor(item);
   const metaParts: string[] = [];
   if (item.sourceKind === "task") {
     metaParts.push(t("Task", "任务"));
@@ -213,17 +224,30 @@ function SessionRowItem({
           : "hover:bg-sidebar-row-hover",
       )}
     >
-      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground">
-        {item.sourceKind === "schedule" ? (
-          <CalendarClockIcon className="size-3" />
-        ) : item.sourceKind === "task" ? (
-          <ListTodoIcon className="size-3" />
-        ) : item.projectName && !item.botId ? (
-          <FolderIcon className="size-3" />
-        ) : (
-          <MessagesSquareIcon className="size-3" />
-        )}
-      </span>
+      {!compact ? (
+        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground">
+          {identity?.bot ? (
+            <BotvisBotAvatar
+              botId={identity.bot.id}
+              avatar={identity.bot.avatar}
+              state="idle"
+              size={20}
+              decorative
+              storeApp={isStoreInstalledAiApp(identity.bot)}
+            />
+          ) : identity?.project?.rawEnvironmentProject ? (
+            <ProjectFavicon project={identity.project.rawEnvironmentProject} className="size-4" />
+          ) : item.sourceKind === "schedule" ? (
+            <CalendarClockIcon className="size-3" />
+          ) : item.sourceKind === "task" ? (
+            <ListTodoIcon className="size-3" />
+          ) : item.projectName && !item.botId ? (
+            <FolderIcon className="size-3" />
+          ) : (
+            <MessagesSquareIcon className="size-3" />
+          )}
+        </span>
+      ) : null}
       <span className="min-w-0 flex-1">
         <span className="flex items-center justify-between gap-1.5">
           <span
@@ -238,7 +262,7 @@ function SessionRowItem({
           </span>
           {badge}
         </span>
-        {metaParts.length > 0 ? (
+        {!compact && metaParts.length > 0 ? (
           <span className="mt-0.5 block truncate text-[10.5px] text-sidebar-muted-foreground">
             {metaParts.join(" · ")}
           </span>
@@ -259,6 +283,16 @@ export function SessionCenterSidebar() {
   const locale = useBotvisLocale();
   const { isMobile } = useSidebar();
   const state = useSessionCenterState();
+  const [primaryView] = useSidebarViewMode();
+  const setProjectListTarget = useContext(ProjectListTargetContext);
+  const labels = sessionCenterLabels(t);
+  const showProjectList =
+    state.groupingMode === "project" &&
+    !isMobile &&
+    primaryView === "bots" &&
+    !state.focusedProjectKey;
+  const showTasks = state.groupingMode === "tasks";
+  const showFilters = !showProjectList && !showTasks;
   const model = useSessionCenterModel();
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
@@ -303,7 +337,7 @@ export function SessionCenterSidebar() {
       if (document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')) {
         return;
       }
-      if (state.searchQuery.trim().length > 0) {
+      if (showFilters && state.searchQuery.trim().length > 0) {
         event.preventDefault();
         setSessionCenterSearchQuery("");
         return;
@@ -315,7 +349,7 @@ export function SessionCenterSidebar() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.open, state.pinned, state.searchQuery]);
+  }, [showFilters, state.open, state.pinned, state.searchQuery]);
 
   // Restore scroll position & scroll focused project into view.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved scroll offset and scrolls focused project into view
@@ -539,7 +573,11 @@ export function SessionCenterSidebar() {
             ) : (
               <ChevronRightIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
             )}
-            <FolderIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            {project.rawEnvironmentProject ? (
+              <ProjectFavicon project={project.rawEnvironmentProject} className="size-4 shrink-0" />
+            ) : (
+              <FolderIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+            )}
             <span className="min-w-0 flex-1">
               <span className="flex items-center gap-1">
                 <span className="truncate text-[12.5px] font-medium text-sidebar-foreground">
@@ -638,6 +676,7 @@ export function SessionCenterSidebar() {
             ) : (
               projectItems.map((item) => (
                 <SessionRowItem
+                  identityFor={model.identityFor}
                   key={item.id}
                   item={item}
                   locale={locale}
@@ -690,6 +729,14 @@ export function SessionCenterSidebar() {
             ) : (
               <ChevronRightIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
             )}
+            <BotvisBotAvatar
+              botId={bucket.botId}
+              avatar={bucket.bot.avatar}
+              state="idle"
+              size={20}
+              decorative
+              storeApp={isStoreInstalledAiApp(bucket.bot)}
+            />
             <span className="truncate text-[12.5px] font-semibold text-sidebar-foreground">
               {bucket.bot.name}
             </span>
@@ -734,6 +781,7 @@ export function SessionCenterSidebar() {
                 </div>
                 {bucket.directItems.map((item) => (
                   <SessionRowItem
+                    identityFor={model.identityFor}
                     key={item.id}
                     item={item}
                     locale={locale}
@@ -752,6 +800,7 @@ export function SessionCenterSidebar() {
                 </div>
                 {bucket.crossProjectItems.map((item) => (
                   <SessionRowItem
+                    identityFor={model.identityFor}
                     key={item.id}
                     item={item}
                     locale={locale}
@@ -815,6 +864,7 @@ export function SessionCenterSidebar() {
             if (entry.kind === "item") {
               return (
                 <SessionRowItem
+                  identityFor={model.identityFor}
                   key={entry.item.id}
                   item={entry.item}
                   locale={locale}
@@ -850,6 +900,7 @@ export function SessionCenterSidebar() {
                 </div>
                 {entry.independentParentItem ? (
                   <SessionRowItem
+                    identityFor={model.identityFor}
                     item={entry.independentParentItem}
                     locale={locale}
                     t={t}
@@ -858,6 +909,7 @@ export function SessionCenterSidebar() {
                 ) : null}
                 {entry.children.map((child) => (
                   <SessionRowItem
+                    identityFor={model.identityFor}
                     key={child.id}
                     item={child}
                     locale={locale}
@@ -998,127 +1050,21 @@ export function SessionCenterSidebar() {
 
       {/* Filters & Search */}
       <div className="shrink-0 space-y-2 border-b border-sidebar-border/60 px-2.5 py-2">
-        {/* Status Filter Pills */}
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              {
-                id: "attention",
-                label: t(
-                  `Action ${model.counts.attentionCount}`,
-                  `待我处理 ${model.counts.attentionCount}`,
-                ),
-                count: model.counts.attentionCount,
-              },
-              {
-                id: "running",
-                label: t(
-                  `Running ${model.counts.runningCount}`,
-                  `运行中 ${model.counts.runningCount}`,
-                ),
-                count: model.counts.runningCount,
-              },
-              {
-                id: "unread",
-                label: t(`Unread ${model.counts.unreadCount}`, `未读 ${model.counts.unreadCount}`),
-                count: model.counts.unreadCount,
-              },
-            ] as const
-          ).map((pill) => {
-            const active = state.statusFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                aria-pressed={active}
-                data-testid={`session-center-filter-${pill.id}`}
-                onClick={() => setSessionCenterStatusFilter(active ? "all" : pill.id)}
-                className={cn(
-                  "cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors",
-                  active
-                    ? "bg-foreground text-background"
-                    : "bg-sidebar-row-hover/70 text-sidebar-muted-foreground hover:text-sidebar-foreground",
-                )}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
-          {state.statusFilter !== "all" ? (
-            <button
-              type="button"
-              onClick={() => setSessionCenterStatusFilter("all")}
-              className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-            >
-              {t("Clear", "取消筛选")}
-            </button>
-          ) : null}
-          {state.pinned && activeBotName ? (
-            <button
-              type="button"
-              aria-pressed={state.onlyCurrentBot}
-              onClick={() => setSessionCenterOnlyCurrentBot(!state.onlyCurrentBot)}
-              className={cn(
-                "cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
-                state.onlyCurrentBot
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-primary/10 text-primary hover:bg-primary/18",
-              )}
-            >
-              {t(`Only ${activeBotName}`, `只看 ${activeBotName}`)}
-            </button>
-          ) : null}
-        </div>
-
-        {/* Search Input */}
-        <div className="relative">
-          <SearchIcon
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-sidebar-muted-foreground"
-          />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={state.searchQuery}
-            onChange={(event) => setSessionCenterSearchQuery(event.target.value)}
-            placeholder={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
-            aria-label={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
-            className="h-8 w-full rounded-lg border border-sidebar-border/80 bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-sidebar-muted-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-          {state.searchQuery.length > 0 ? (
-            <button
-              type="button"
-              aria-label={t("Clear search", "清空搜索")}
-              onClick={() => setSessionCenterSearchQuery("")}
-              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-sidebar-muted-foreground hover:text-sidebar-foreground"
-            >
-              <XIcon className="size-3" />
-            </button>
-          ) : null}
-        </div>
-
-        {/* 3-way Grouping Tabs */}
         <div
           role="tablist"
           aria-label={t("Group sessions by", "会话分组方式")}
-          className="grid grid-cols-3 gap-0.5 rounded-lg bg-sidebar-control-surface/80 p-0.5"
+          className="grid grid-cols-4 gap-0.5 rounded-lg bg-sidebar-control-surface/80 p-0.5"
         >
-          {(
-            [
-              { id: "recent", label: t("Recent", "最近") },
-              { id: "project", label: t("By project", "按项目") },
-              { id: "bot", label: t("By Bot", "按 Bot") },
-            ] as const
-          ).map((tab) => {
-            const active = state.groupingMode === tab.id;
+          {sessionCenterGroups.map((id) => {
+            const active = state.groupingMode === id;
             return (
               <button
-                key={tab.id}
+                key={id}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                data-testid={`session-center-grouping-${tab.id}`}
-                onClick={() => setSessionCenterGroupingMode(tab.id as SessionCenterGroupingMode)}
+                data-testid={`session-center-grouping-${id}`}
+                onClick={() => setSessionCenterGroupingMode(id)}
                 className={cn(
                   "h-7 cursor-pointer rounded-md text-[11.5px] transition-colors",
                   active
@@ -1126,271 +1072,394 @@ export function SessionCenterSidebar() {
                     : "font-medium text-sidebar-muted-foreground hover:text-sidebar-foreground",
                 )}
               >
-                {tab.label}
+                {labels[id]}
               </button>
             );
           })}
         </div>
 
-        {/* Source Filter Chips */}
-        <div className="flex flex-wrap items-center gap-1">
-          {(
-            [
-              { id: "all", label: t("All", "全部") },
-              { id: "chat", label: t("Chats", "对话") },
-              { id: "task", label: t("Tasks", "任务") },
-              { id: "schedule", label: t("Schedules", "定时") },
-            ] as const
-          ).map((source) => {
-            const active = state.sourceFilter === source.id;
-            return (
-              <button
-                key={source.id}
-                type="button"
-                aria-pressed={active}
-                data-testid={`session-center-source-${source.id}`}
-                onClick={() => setSessionCenterSourceFilter(source.id as SessionCenterSourceFilter)}
-                className={cn(
-                  "cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
-                  active
-                    ? "bg-primary/14 text-primary"
-                    : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                )}
-              >
-                {source.label}
-              </button>
-            );
-          })}
-        </div>
+        {showFilters ? (
+          <>
+            {" "}
+            {/* Status Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  {
+                    id: "attention",
+                    label: t(
+                      `Action ${model.counts.attentionCount}`,
+                      `待我处理 ${model.counts.attentionCount}`,
+                    ),
+                    count: model.counts.attentionCount,
+                  },
+                  {
+                    id: "running",
+                    label: t(
+                      `Running ${model.counts.runningCount}`,
+                      `运行中 ${model.counts.runningCount}`,
+                    ),
+                    count: model.counts.runningCount,
+                  },
+                  {
+                    id: "unread",
+                    label: t(
+                      `Unread ${model.counts.unreadCount}`,
+                      `未读 ${model.counts.unreadCount}`,
+                    ),
+                    count: model.counts.unreadCount,
+                  },
+                ] as const
+              ).map((pill) => {
+                const active = state.statusFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`session-center-filter-${pill.id}`}
+                    onClick={() => setSessionCenterStatusFilter(active ? "all" : pill.id)}
+                    className={cn(
+                      "cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums transition-colors",
+                      active
+                        ? "bg-foreground text-background"
+                        : "bg-sidebar-row-hover/70 text-sidebar-muted-foreground hover:text-sidebar-foreground",
+                    )}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+              {state.statusFilter !== "all" ? (
+                <button
+                  type="button"
+                  onClick={() => setSessionCenterStatusFilter("all")}
+                  className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                >
+                  {t("Clear", "取消筛选")}
+                </button>
+              ) : null}
+              {state.pinned && activeBotName ? (
+                <button
+                  type="button"
+                  aria-pressed={state.onlyCurrentBot}
+                  onClick={() => setSessionCenterOnlyCurrentBot(!state.onlyCurrentBot)}
+                  className={cn(
+                    "cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    state.onlyCurrentBot
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-primary/10 text-primary hover:bg-primary/18",
+                  )}
+                >
+                  {t(`Only ${activeBotName}`, `只看 ${activeBotName}`)}
+                </button>
+              ) : null}
+            </div>
+            {/* Search Input */}
+            <div className="relative">
+              <SearchIcon
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-sidebar-muted-foreground"
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={state.searchQuery}
+                onChange={(event) => setSessionCenterSearchQuery(event.target.value)}
+                placeholder={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
+                aria-label={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
+                className="h-8 w-full rounded-lg border border-sidebar-border/80 bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-sidebar-muted-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+              {state.searchQuery.length > 0 ? (
+                <button
+                  type="button"
+                  aria-label={t("Clear search", "清空搜索")}
+                  onClick={() => setSessionCenterSearchQuery("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-sidebar-muted-foreground hover:text-sidebar-foreground"
+                >
+                  <XIcon className="size-3" />
+                </button>
+              ) : null}
+            </div>
+            {/* Source Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all", label: t("All", "全部") },
+                  { id: "chat", label: t("Chats", "对话") },
+                  { id: "task", label: t("Tasks", "任务") },
+                  { id: "schedule", label: t("Schedules", "定时") },
+                ] as const
+              ).map((source) => {
+                const active = state.sourceFilter === source.id;
+                return (
+                  <button
+                    key={source.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`session-center-source-${source.id}`}
+                    onClick={() =>
+                      setSessionCenterSourceFilter(source.id as SessionCenterSourceFilter)
+                    }
+                    className={cn(
+                      "cursor-pointer rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                      active
+                        ? "bg-primary/14 text-primary"
+                        : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                    )}
+                  >
+                    {source.label}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : null}
       </div>
 
-      {/* Main Content */}
-      <div
-        ref={scrollContainerRef}
-        onScroll={(event) => setSessionCenterScrollTop(event.currentTarget.scrollTop)}
-        className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-2"
-      >
-        {state.groupingMode === "recent" ? (
-          <>
-            {renderRecentGroup(
-              "attention",
-              t("Needs action", "待我处理"),
-              "bg-amber-500",
-              recentSections.attention,
-            )}
-            {renderRecentGroup(
-              "running",
-              t("Running", "运行中"),
-              "bg-sky-500",
-              recentSections.running,
-            )}
-            {renderRecentGroup(
-              "unread",
-              t("Unread", "未读"),
-              "bg-emerald-500",
-              recentSections.unread,
-            )}
-            {renderRecentGroup(
-              "waiting",
-              t("Queued", "排队中"),
-              "bg-muted-foreground",
-              recentSections.waiting,
-            )}
-            {renderRecentGroup(
-              "read",
-              t("Recently viewed", "最近看过"),
-              "bg-muted-foreground/50",
-              recentSections.recentRead,
-              recentSections.hiddenReadCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setSessionCenterExpandedRead(true)}
-                  className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                >
-                  {t(
-                    `Show ${recentSections.hiddenReadCount} more`,
-                    `展开其余 ${recentSections.hiddenReadCount} 条`,
-                  )}
-                </button>
-              ) : null,
-            )}
-            {filteredItems.length === 0 ? (
-              <div className="space-y-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
-                <p>
-                  {hasActiveFilter
-                    ? t("No sessions match the current filters.", "没有符合当前筛选条件的会话。")
-                    : t("No active sessions right now.", "当前暂无活跃会话。")}
-                </p>
-                {hasActiveFilter ? (
+      {showTasks ? (
+        <BotvisTasksSidebarSection embedded />
+      ) : showProjectList ? (
+        <div
+          ref={setProjectListTarget}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          data-session-center-project-list=""
+        />
+      ) : (
+        <>
+          <div
+            ref={scrollContainerRef}
+            onScroll={(event) => setSessionCenterScrollTop(event.currentTarget.scrollTop)}
+            className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-2"
+          >
+            {state.groupingMode === "recent" ? (
+              <>
+                {renderRecentGroup(
+                  "attention",
+                  t("Needs action", "待我处理"),
+                  "bg-amber-500",
+                  recentSections.attention,
+                )}
+                {renderRecentGroup(
+                  "running",
+                  t("Running", "运行中"),
+                  "bg-sky-500",
+                  recentSections.running,
+                )}
+                {renderRecentGroup(
+                  "unread",
+                  t("Unread", "未读"),
+                  "bg-emerald-500",
+                  recentSections.unread,
+                )}
+                {renderRecentGroup(
+                  "waiting",
+                  t("Queued", "排队中"),
+                  "bg-muted-foreground",
+                  recentSections.waiting,
+                )}
+                {renderRecentGroup(
+                  "read",
+                  t("Recently viewed", "最近看过"),
+                  "bg-muted-foreground/50",
+                  recentSections.recentRead,
+                  recentSections.hiddenReadCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSessionCenterExpandedRead(true)}
+                      className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                    >
+                      {t(
+                        `Show ${recentSections.hiddenReadCount} more`,
+                        `展开其余 ${recentSections.hiddenReadCount} 条`,
+                      )}
+                    </button>
+                  ) : null,
+                )}
+                {filteredItems.length === 0 ? (
+                  <div className="space-y-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
+                    <p>
+                      {hasActiveFilter
+                        ? t(
+                            "No sessions match the current filters.",
+                            "没有符合当前筛选条件的会话。",
+                          )
+                        : t("No active sessions right now.", "当前暂无活跃会话。")}
+                    </p>
+                    {hasActiveFilter ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSessionCenterStatusFilter("all");
+                          setSessionCenterSourceFilter("all");
+                          setSessionCenterOnlyCurrentBot(false);
+                          setSessionCenterSearchQuery("");
+                        }}
+                        className="cursor-pointer rounded-md border border-sidebar-border px-2.5 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+                      >
+                        {t("Clear filters", "清除筛选")}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            ) : state.groupingMode === "project" ? (
+              <div className="space-y-1.5">
+                {projectGrouping.projectBuckets.map((bucket) =>
+                  renderProjectRow(bucket.project, bucket.items, {
+                    isDuplicateTitle: bucket.isDuplicateTitle,
+                  }),
+                )}
+
+                {projectGrouping.crossProjectItems.length > 0 ? (
+                  <div className="space-y-0.5 pt-1">
+                    <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
+                      {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
+                    </div>
+                    {projectGrouping.crossProjectItems.map((item) => (
+                      <SessionRowItem
+                        identityFor={model.identityFor}
+                        key={item.id}
+                        item={item}
+                        locale={locale}
+                        t={t}
+                        onSelect={(target) => void model.selectItem(target)}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                {projectGrouping.noProjectItems.length > 0 ? (
+                  <div className="space-y-0.5 pt-1">
+                    <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
+                      {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
+                    </div>
+                    {projectGrouping.noProjectItems.map((item) => (
+                      <SessionRowItem
+                        identityFor={model.identityFor}
+                        key={item.id}
+                        item={item}
+                        locale={locale}
+                        t={t}
+                        onSelect={(target) => void model.selectItem(target)}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                {projectGrouping.emptyProjects.length > 0 ? (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      data-testid="session-center-toggle-empty-projects"
+                      onClick={() => setSessionCenterShowEmptyProjects(!state.showEmptyProjects)}
+                      className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                      {state.showEmptyProjects ? (
+                        <ChevronDownIcon className="size-3.5" />
+                      ) : (
+                        <ChevronRightIcon className="size-3.5" />
+                      )}
+                      <span>
+                        {t(
+                          `Projects without sessions (${projectGrouping.emptyProjects.length})`,
+                          `暂无会话的项目（${projectGrouping.emptyProjects.length}）`,
+                        )}
+                      </span>
+                    </button>
+                    {state.showEmptyProjects ? (
+                      <div className="mt-1 space-y-1">
+                        {projectGrouping.emptyProjects.map((project) =>
+                          renderProjectRow(project, [], {
+                            isDuplicateTitle: projectGrouping.duplicateTitleKeys.has(
+                              project.projectKey,
+                            ),
+                          }),
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap gap-1.5 border-t border-sidebar-border/60 pt-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSessionCenterStatusFilter("all");
-                      setSessionCenterSourceFilter("all");
-                      setSessionCenterOnlyCurrentBot(false);
-                      setSessionCenterSearchQuery("");
-                    }}
-                    className="cursor-pointer rounded-md border border-sidebar-border px-2.5 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+                    onClick={model.addProject}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
                   >
-                    {t("Clear filters", "清除筛选")}
+                    <FolderPlusIcon className="size-3" />
+                    <span>{t("Add project", "添加项目")}</span>
                   </button>
-                ) : null}
-              </div>
-            ) : null}
-          </>
-        ) : state.groupingMode === "project" ? (
-          <div className="space-y-1.5">
-            {projectGrouping.projectBuckets.map((bucket) =>
-              renderProjectRow(bucket.project, bucket.items, {
-                isDuplicateTitle: bucket.isDuplicateTitle,
-              }),
-            )}
-
-            {projectGrouping.crossProjectItems.length > 0 ? (
-              <div className="space-y-0.5 pt-1">
-                <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                  {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
+                  <button
+                    type="button"
+                    onClick={() => void model.newScratchSession()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                  >
+                    <PlusIcon className="size-3" />
+                    <span>{t("New without project", "不关联项目新建")}</span>
+                  </button>
                 </div>
-                {projectGrouping.crossProjectItems.map((item) => (
-                  <SessionRowItem
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    onSelect={(target) => void model.selectItem(target)}
-                  />
-                ))}
               </div>
-            ) : null}
+            ) : (
+              <div className="space-y-1.5">
+                {botGrouping.pinnedBots.map(renderBotBucket)}
+                {botGrouping.groupNodes.map(renderBotGroupNode)}
+                {botGrouping.ungroupedBots.map(renderBotBucket)}
 
-            {projectGrouping.noProjectItems.length > 0 ? (
-              <div className="space-y-0.5 pt-1">
-                <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                  {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
-                </div>
-                {projectGrouping.noProjectItems.map((item) => (
-                  <SessionRowItem
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    onSelect={(target) => void model.selectItem(target)}
-                  />
-                ))}
-              </div>
-            ) : null}
-
-            {projectGrouping.emptyProjects.length > 0 ? (
-              <div className="pt-1">
-                <button
-                  type="button"
-                  data-testid="session-center-toggle-empty-projects"
-                  onClick={() => setSessionCenterShowEmptyProjects(!state.showEmptyProjects)}
-                  className="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                >
-                  {state.showEmptyProjects ? (
-                    <ChevronDownIcon className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon className="size-3.5" />
-                  )}
-                  <span>
-                    {t(
-                      `Projects without sessions (${projectGrouping.emptyProjects.length})`,
-                      `暂无会话的项目（${projectGrouping.emptyProjects.length}）`,
-                    )}
-                  </span>
-                </button>
-                {state.showEmptyProjects ? (
-                  <div className="mt-1 space-y-1">
-                    {projectGrouping.emptyProjects.map((project) =>
-                      renderProjectRow(project, [], {
-                        isDuplicateTitle: projectGrouping.duplicateTitleKeys.has(
-                          project.projectKey,
-                        ),
-                      }),
+                {botGrouping.directProjectGroups.length > 0 ? (
+                  <div className="space-y-1 border-t border-sidebar-border/60 pt-2">
+                    <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
+                      {t("Direct project sessions", "直接项目会话")}
+                    </div>
+                    {botGrouping.directProjectGroups.map((group) =>
+                      group.project ? (
+                        renderProjectRow(group.project, group.items, {
+                          isDuplicateTitle: group.isDuplicateTitle,
+                        })
+                      ) : (
+                        <div key="direct:no-project" className="space-y-0.5">
+                          {group.items.map((item) => (
+                            <SessionRowItem
+                              identityFor={model.identityFor}
+                              key={item.id}
+                              item={item}
+                              locale={locale}
+                              t={t}
+                              onSelect={(target) => void model.selectItem(target)}
+                            />
+                          ))}
+                        </div>
+                      ),
                     )}
                   </div>
                 ) : null}
               </div>
-            ) : null}
-
-            <div className="flex flex-wrap gap-1.5 border-t border-sidebar-border/60 pt-2">
-              <button
-                type="button"
-                onClick={model.addProject}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-              >
-                <FolderPlusIcon className="size-3" />
-                <span>{t("Add project", "添加项目")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void model.newScratchSession()}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              >
-                <PlusIcon className="size-3" />
-                <span>{t("New without project", "不关联项目新建")}</span>
-              </button>
-            </div>
+            )}
           </div>
-        ) : (
-          <div className="space-y-1.5">
-            {botGrouping.pinnedBots.map(renderBotBucket)}
-            {botGrouping.groupNodes.map(renderBotGroupNode)}
-            {botGrouping.ungroupedBots.map(renderBotBucket)}
-
-            {botGrouping.directProjectGroups.length > 0 ? (
-              <div className="space-y-1 border-t border-sidebar-border/60 pt-2">
-                <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                  {t("Direct project sessions", "直接项目会话")}
-                </div>
-                {botGrouping.directProjectGroups.map((group) =>
-                  group.project ? (
-                    renderProjectRow(group.project, group.items, {
-                      isDuplicateTitle: group.isDuplicateTitle,
-                    })
-                  ) : (
-                    <div key="direct:no-project" className="space-y-0.5">
-                      {group.items.map((item) => (
-                        <SessionRowItem
-                          key={item.id}
-                          item={item}
-                          locale={locale}
-                          t={t}
-                          onSelect={(target) => void model.selectItem(target)}
-                        />
-                      ))}
-                    </div>
-                  ),
-                )}
-              </div>
-            ) : null}
-          </div>
-        )}
-      </div>
-
-      {/* Fixed Footer */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-sidebar-border/70 px-2.5 py-2">
-        <button
-          type="button"
-          data-testid="session-center-all-sessions"
-          onClick={openBotvisAllSessionsDialog}
-          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-        >
-          <HistoryIcon className="size-3.5" />
-          <span>{t("All Sessions", "所有会话")}</span>
-        </button>
-        <button
-          type="button"
-          data-testid="session-center-manage-projects"
-          onClick={model.manageProjects}
-          className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-        >
-          <FolderCogIcon className="size-3.5" />
-          <span>{t("Manage Projects", "管理项目")}</span>
-        </button>
-      </div>
-
+        </>
+      )}
+      {!showTasks ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-sidebar-border/70 px-2.5 py-2">
+          <button
+            type="button"
+            data-testid="session-center-all-sessions"
+            onClick={openBotvisAllSessionsDialog}
+            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+          >
+            <HistoryIcon className="size-3.5" />
+            <span>{t("All Sessions", "所有会话")}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="session-center-manage-projects"
+            onClick={model.manageProjects}
+            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+          >
+            <FolderCogIcon className="size-3.5" />
+            <span>{t("Manage Projects", "管理项目")}</span>
+          </button>
+        </div>
+      ) : null}
       {/* Resize Handle (side-by-side mode only) */}
       {!isOverlayMode ? (
         <div

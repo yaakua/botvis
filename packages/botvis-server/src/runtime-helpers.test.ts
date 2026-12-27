@@ -820,7 +820,7 @@ describe("botSidebarPreferences appearance sync", () => {
       sessionCenterMode: "hidden",
       recentSessionsEnabled: false,
       hostSwitcherEnabled: false,
-      viewSwitcherEnabled: true,
+      viewSwitcherEnabled: false,
       hiddenViewModes: ["tasks"],
     });
 

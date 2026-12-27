@@ -45,7 +45,7 @@ export function workspaceTabOf(
   params?: unknown,
   currentTab?: WorkspaceTab,
 ): WorkspaceTab {
-  if (routeName === "DemoConversation") return "bots";
+  if (routeName === undefined || routeName === "DemoConversation") return "bots";
   if (routeName === "ScheduleDetail") return "schedules";
   if (routeName === "Thread") {
     if (currentTab !== undefined) {
