@@ -164,6 +164,10 @@ export function parseClaudeCustomEndpointModelsResponse(
       ...(meta.rateMultiplier !== undefined ? { rateMultiplier: meta.rateMultiplier } : {}),
       ...(meta.rateDescription ? { rateDescription: meta.rateDescription } : {}),
       ...(meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
+      ...(meta.channelRouteKey ? { channelRouteKey: meta.channelRouteKey } : {}),
+      ...(meta.channelBaseModel ? { channelBaseModel: meta.channelBaseModel } : {}),
+      ...(meta.channelDescription ? { channelDescription: meta.channelDescription } : {}),
+      ...(meta.isDefaultChannel !== undefined ? { isDefaultChannel: meta.isDefaultChannel } : {}),
       ...(builtIn?.isDefault && baseModel === slug ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
@@ -198,6 +202,7 @@ function parseClaudeGetTokenModelChannelsResponse(
       ...(item.channel ? { channelLabel: item.channel } : {}),
       ...(item.routeKey ? { channelRouteKey: item.routeKey } : {}),
       ...(!item.isDefaultChannel ? { channelBaseModel: item.baseModel } : {}),
+      ...(item.isDefaultChannel ? { isDefaultChannel: true } : {}),
       ...(item.isDefaultChannel && builtIn?.isDefault ? { isDefault: true } : {}),
       capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
     });
@@ -306,6 +311,12 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
             ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
             ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
             ...(item.channelLabel ? { channelLabel: item.channelLabel } : {}),
+            ...(item.channelRouteKey ? { channelRouteKey: item.channelRouteKey } : {}),
+            ...(item.channelBaseModel ? { channelBaseModel: item.channelBaseModel } : {}),
+            ...(item.channelDescription ? { channelDescription: item.channelDescription } : {}),
+            ...(item.isDefaultChannel !== undefined
+              ? { isDefaultChannel: item.isDefaultChannel }
+              : {}),
             ...(builtIn?.isDefault && baseModel === item.slug ? { isDefault: true } : {}),
             capabilities: builtIn?.capabilities ?? DEFAULT_CUSTOM_MODEL_CAPABILITIES,
           });
@@ -379,11 +390,9 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
             parseModelPricingTableMetadata,
           );
           if (pricingTableMeta) {
-            return stripModelChannelLabels(
-              applyModelPlazaMetadata(
-                filterModelsByPricingCatalog(models, pricingTableMeta),
-                pricingTableMeta,
-              ),
+            return applyModelPlazaMetadata(
+              filterModelsByPricingCatalog(models, pricingTableMeta),
+              pricingTableMeta,
             );
           }
           const plazaMeta = yield* fetchPublicJson(

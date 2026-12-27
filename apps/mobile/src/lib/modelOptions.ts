@@ -58,6 +58,8 @@ export type ModelOption = {
   readonly channelRouteKey?: string | undefined;
   readonly channelBaseModel?: string | undefined;
   readonly channelLabel?: string | undefined;
+  readonly channelDescription?: string | undefined;
+  readonly isDefaultChannel?: boolean | undefined;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly providerIconUrl?: string | undefined;
   readonly providerBadge?: {
@@ -449,6 +451,10 @@ export function buildModelOptions(
         ...(model.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
         ...(model.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
         ...(model.channelLabel ? { channelLabel: model.channelLabel } : {}),
+        ...(model.channelDescription ? { channelDescription: model.channelDescription } : {}),
+        ...(model.isDefaultChannel !== undefined
+          ? { isDefaultChannel: model.isDefaultChannel }
+          : {}),
         providerBadge,
         ...(provider.supportedRuntimeModes === undefined
           ? {}
@@ -536,6 +542,10 @@ export function buildModelOptions(
         ...(model?.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
         ...(model?.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
         ...(model?.channelLabel ? { channelLabel: model.channelLabel } : {}),
+        ...(model?.channelDescription ? { channelDescription: model.channelDescription } : {}),
+        ...(model?.isDefaultChannel !== undefined
+          ? { isDefaultChannel: model.isDefaultChannel }
+          : {}),
         providerBadge: providerBadgeFor(fallbackModelSelection.instanceId),
         isDefault: false,
         isLegacy: model?.isLegacy === true,

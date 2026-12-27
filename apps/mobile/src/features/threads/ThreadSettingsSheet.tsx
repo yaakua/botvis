@@ -2305,19 +2305,19 @@ function buildCompactCatalogItems(
       relayKind === "gettoken" &&
       session.environmentId !== null &&
       session.getTokenGatewayInfo.account !== undefined;
+    const supportsMultiChannels = relayKind === "gettoken" || relayKind === "botvis";
     const items: ThreadSettingsCatalogItem[] = [];
     for (const [index, option] of orderedModels.entries()) {
       const baseModel = getTokenBaseModelForOption(option);
-      const channels =
-        relayKind === "gettoken"
-          ? (session.relayCatalog.channelsByBaseModel.get(baseModel) ?? [])
-          : [];
+      const channels = supportsMultiChannels
+        ? (session.relayCatalog.channelsByBaseModel.get(baseModel) ?? [])
+        : [];
       const routeLabel =
-        relayKind === "gettoken"
+        relayKind === "gettoken" || (relayKind === "botvis" && channels.length > 1)
           ? (getTokenRouteLabelForOption(option) ?? gt("Default"))
           : undefined;
       const expanded =
-        relayKind === "gettoken" &&
+        supportsMultiChannels &&
         channels.length > 1 &&
         session.expandedChannelBaseModel === baseModel;
       items.push({
@@ -2519,33 +2519,50 @@ function ModelListPane() {
         channelRouteKey: item.option.channelRouteKey,
         channelBaseModel: item.option.channelBaseModel,
       });
+      const showChannelMonitor =
+        session.activeAgent?.relayKind === "gettoken" &&
+        Boolean(session.getTokenGatewayInfo.account);
       content = (
         <Pressable
           accessibilityRole="radio"
           accessibilityState={{ checked: item.selected }}
           onPress={() => session.selectModel(item.option)}
-          className="ml-6 mr-2 my-0.5 min-h-9 flex-row items-center gap-2 rounded-lg border-l-2 border-border-subtle bg-subtle/40 px-2.5 py-1.5 active:bg-subtle"
+          className="ml-6 mr-2 my-0.5 min-h-9 flex-col gap-0.5 rounded-lg border-l-2 border-border-subtle bg-subtle/40 px-2.5 py-1.5 active:bg-subtle"
         >
-          <View className="w-3.5 items-center justify-center">
-            {item.selected ? (
-              <SymbolView
-                name="checkmark"
-                size={12}
-                tintColorClassName="accent-primary"
-                type="monochrome"
-              />
+          <View className="flex-row items-center gap-2">
+            <View className="w-3.5 items-center justify-center">
+              {item.selected ? (
+                <SymbolView
+                  name="checkmark"
+                  size={12}
+                  tintColorClassName="accent-primary"
+                  type="monochrome"
+                />
+              ) : null}
+            </View>
+            <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <Text className="shrink text-xs font-t3-medium text-foreground" numberOfLines={1}>
+                {item.routeLabel}
+              </Text>
+              {item.option.isDefaultChannel && session.activeAgent?.relayKind === "botvis" ? (
+                <Text className="shrink-0 rounded bg-subtle px-1 py-0.5 text-3xs font-t3-medium text-foreground-muted">
+                  {gt("Default")}
+                </Text>
+              ) : null}
+            </View>
+            {rate ? (
+              <Text className="shrink-0 text-3xs font-t3-medium text-foreground-muted tabular-nums">
+                {rate.label}
+              </Text>
+            ) : null}
+            {showChannelMonitor ? (
+              <MobileGetTokenMonitorBadge monitor={session.getTokenMonitor} item={statsItem} />
             ) : null}
           </View>
-          <Text className="min-w-0 flex-1 text-xs font-t3-medium text-foreground" numberOfLines={1}>
-            {item.routeLabel}
-          </Text>
-          {rate ? (
-            <Text className="shrink-0 text-3xs font-t3-medium text-foreground-muted tabular-nums">
-              {rate.label}
+          {item.option.channelDescription ? (
+            <Text className="pl-5 text-3xs text-foreground-muted" numberOfLines={2}>
+              {item.option.channelDescription}
             </Text>
-          ) : null}
-          {session.getTokenGatewayInfo.account ? (
-            <MobileGetTokenMonitorBadge monitor={session.getTokenMonitor} item={statsItem} />
           ) : null}
         </Pressable>
       );

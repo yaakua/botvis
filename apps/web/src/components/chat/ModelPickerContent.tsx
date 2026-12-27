@@ -128,6 +128,8 @@ type ModelPickerItem = {
   channelLabel?: string;
   channelRouteKey?: string;
   channelBaseModel?: string;
+  channelDescription?: string;
+  isDefaultChannel?: boolean;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   instanceDisplayName: string;
@@ -873,6 +875,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.channelLabel ? { channelLabel: model.channelLabel } : {}),
           ...(model.channelBaseModel ? { channelBaseModel: model.channelBaseModel } : {}),
           ...(model.channelRouteKey ? { channelRouteKey: model.channelRouteKey } : {}),
+          ...(model.channelDescription ? { channelDescription: model.channelDescription } : {}),
+          ...(model.isDefaultChannel !== undefined
+            ? { isDefaultChannel: model.isDefaultChannel }
+            : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
@@ -1921,28 +1927,42 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       disabled={Boolean(getModelDisabledReason?.(route.instanceId, route.slug))}
                       className="cursor-pointer"
                     >
-                      <span className="ml-4 flex min-w-0 flex-1 items-center gap-2 border-l border-border pl-2 text-xs">
-                        <span className="flex size-3 shrink-0 items-center text-primary">
-                          {selected ? <CheckIcon className="size-3" /> : null}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate">
-                          {getTokenLabel(route) ?? gt("Default")}
-                        </span>
-                        {rate ? (
-                          <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
-                            {rate.label}
+                      <span className="ml-4 flex min-w-0 flex-1 flex-col gap-0.5 border-l border-border pl-2 text-xs">
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span className="flex size-3 shrink-0 items-center text-primary">
+                            {selected ? <CheckIcon className="size-3" /> : null}
                           </span>
-                        ) : null}
-                        {getTokenMonitorEnabled ? (
-                          <GetTokenMonitorBadges
-                            stats={getTokenMonitor.stats}
-                            checkedAtMs={getTokenMonitor.checkedAtMs}
-                            item={routeStatsItem}
-                            loading={getTokenMonitor.loading}
-                            error={getTokenMonitor.error}
-                            compact={!widePicker}
-                            sparklineWidthClass="w-12"
-                          />
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span className="truncate">
+                              {getTokenLabel(route) ?? gt("Default")}
+                            </span>
+                            {route.isDefaultChannel && relay === "botvis" ? (
+                              <span className="shrink-0 rounded border border-border/70 bg-muted/70 px-1 py-0 text-3xs font-medium text-muted-foreground">
+                                {gt("Default")}
+                              </span>
+                            ) : null}
+                          </span>
+                          {rate ? (
+                            <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                              {rate.label}
+                            </span>
+                          ) : null}
+                          {getTokenMonitorEnabled ? (
+                            <GetTokenMonitorBadges
+                              stats={getTokenMonitor.stats}
+                              checkedAtMs={getTokenMonitor.checkedAtMs}
+                              item={routeStatsItem}
+                              loading={getTokenMonitor.loading}
+                              error={getTokenMonitor.error}
+                              compact={!widePicker}
+                              sparklineWidthClass="w-12"
+                            />
+                          ) : null}
+                        </span>
+                        {route.channelDescription ? (
+                          <span className="pl-5 text-2xs leading-snug text-muted-foreground whitespace-normal">
+                            {route.channelDescription}
+                          </span>
                         ) : null}
                       </span>
                     </ComboboxItem>
@@ -1958,6 +1978,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   getTokenMonitorEnabled && !globalSearch && selectedInstanceId !== "favorites"
                     ? findGetTokenChannelStatsItem(getTokenMonitor.stats, model)
                     : null;
+                const modelChannelCount = channelsByModel.get(getTokenBaseModel(model))?.length;
                 return (
                   <ModelListRow
                     key={modelKey}
@@ -1970,9 +1991,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     rateDescription={model.rateDescription}
                     channelLabel={model.channelLabel}
                     routeLabel={
-                      relay === "gettoken" ? (getTokenLabel(model) ?? gt("Default")) : undefined
+                      relay === "gettoken" || (relay === "botvis" && (modelChannelCount ?? 0) > 1)
+                        ? (getTokenLabel(model) ?? gt("Default"))
+                        : undefined
                     }
-                    channelCount={channelsByModel.get(getTokenBaseModel(model))?.length}
+                    channelCount={modelChannelCount}
                     expanded={getTokenBaseModel(model) === expandedModel}
                     onToggleChannels={() =>
                       setExpandedModel(

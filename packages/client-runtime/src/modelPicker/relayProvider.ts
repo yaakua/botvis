@@ -249,6 +249,7 @@ export function formatModelPickerSourceLabel(input: {
   if (input.relayProvider === "botvis") {
     pushUniqueSourcePart(parts, "Botvis");
     pushUniqueSourcePart(parts, driverLabel);
+    pushUniqueSourcePart(parts, channel);
     pushUniqueSourcePart(parts, input.subProvider);
     return parts.join(" · ");
   }
@@ -307,6 +308,8 @@ export interface RelayCatalogModelLike {
   readonly channelLabel?: string | undefined;
   readonly channelRouteKey?: string | undefined;
   readonly channelBaseModel?: string | undefined;
+  readonly channelDescription?: string | undefined;
+  readonly isDefaultChannel?: boolean | undefined;
 }
 
 export interface BuildUnifiedRelayCatalogInput<T extends RelayCatalogModelLike> {
@@ -362,6 +365,16 @@ function mergeRelayModelMetadata<T extends RelayCatalogModelLike>(winner: T, don
       ? {}
       : donor.channelBaseModel
         ? { channelBaseModel: donor.channelBaseModel }
+        : {}),
+    ...(winner.channelDescription
+      ? {}
+      : donor.channelDescription
+        ? { channelDescription: donor.channelDescription }
+        : {}),
+    ...(winner.isDefaultChannel !== undefined
+      ? {}
+      : donor.isDefaultChannel !== undefined
+        ? { isDefaultChannel: donor.isDefaultChannel }
         : {}),
   };
 }
@@ -457,9 +470,14 @@ export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
 
   const channelsByBaseModel = new Map<string, T[]>();
 
-  if (input.relayKind === "gettoken") {
+  const isDefaultRouteCandidate = (model: T, baseKey: string): boolean =>
+    model.isDefaultChannel === true ||
+    model.channelRouteKey?.trim().toLowerCase() === "default" ||
+    model.slug.trim().toLowerCase() === baseKey;
+
+  const groupRoutedModels = (items: ReadonlyArray<T>): T[] => {
     const rawByBase = new Map<string, T[]>();
-    for (const item of deduped) {
+    for (const item of items) {
       const baseKey = getTokenBaseModelKey(item);
       const routes = rawByBase.get(baseKey);
       if (routes) {
@@ -498,28 +516,50 @@ export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
         byRoute.set(routeKey, mergeRelayModelMetadata(winner, donor));
       }
 
-      const dedupedRoutes = [...byRoute.values()];
+      const dedupedRoutes =
+        input.relayKind === "gettoken"
+          ? [...byRoute.values()]
+          : [...byRoute.values()].sort((a, b) => {
+              const aDefault = isDefaultRouteCandidate(a, baseKey) ? 0 : 1;
+              const bDefault = isDefaultRouteCandidate(b, baseKey) ? 0 : 1;
+              return aDefault - bDefault;
+            });
       channelsByBaseModel.set(baseKey, dedupedRoutes);
 
       const representative =
         dedupedRoutes.find(isActiveSelection) ??
         dedupedRoutes.find(
-          (item) =>
-            item.driverKind === preferredDriver && item.slug.trim().toLowerCase() === baseKey,
+          (item) => item.driverKind === preferredDriver && isDefaultRouteCandidate(item, baseKey),
         ) ??
         dedupedRoutes.find((item) => item.driverKind === preferredDriver) ??
-        dedupedRoutes.find((item) => item.slug.trim().toLowerCase() === baseKey) ??
+        dedupedRoutes.find((item) => isDefaultRouteCandidate(item, baseKey)) ??
         dedupedRoutes[0]!;
       representatives.push(representative);
     }
+    return representatives;
+  };
 
-    return { models: representatives, channelsByBaseModel };
+  if (input.relayKind === "gettoken") {
+    return { models: groupRoutedModels(deduped), channelsByBaseModel };
   }
 
-  // Pass 3 (non-GetToken relays such as Botvis): Collapse alias slugs that share the same
-  // vendor and display label (e.g. `deepseek-v4.1-flash` and `deepseek-v4.1-flash-1214`).
+  // Pass 3 (non-GetToken relays such as Botvis):
+  // - Models carrying explicit multi-route metadata (`channelRouteKey` / `channelBaseModel`)
+  //   group into `channelsByBaseModel` with the default route first.
+  // - Single-route models continue collapsing alias slugs sharing vendor + display label.
+  const routedModels: T[] = [];
+  const plainModels: T[] = [];
+  for (const item of deduped) {
+    if (item.channelRouteKey || item.channelBaseModel) {
+      routedModels.push(item);
+    } else {
+      plainModels.push(item);
+    }
+  }
+  const routedRepresentatives = routedModels.length > 0 ? groupRoutedModels(routedModels) : [];
+
   const byDisplayIdentity = new Map<string, T>();
-  for (const candidate of deduped) {
+  for (const candidate of plainModels) {
     const normalizedLabel = normalizeRelayDisplayLabel(candidate.label);
     const identityKey =
       normalizedLabel.length > 0
@@ -556,5 +596,8 @@ export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
     byDisplayIdentity.set(identityKey, mergeRelayModelMetadata(winner, donor));
   }
 
-  return { models: [...byDisplayIdentity.values()], channelsByBaseModel };
+  return {
+    models: [...routedRepresentatives, ...byDisplayIdentity.values()],
+    channelsByBaseModel,
+  };
 }

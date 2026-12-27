@@ -387,6 +387,79 @@ describe("buildUnifiedRelayCatalog", () => {
     });
     expect(getToken.channelsByBaseModel.get("gpt-6-sol")).toHaveLength(2);
   });
+  it("groups multi-route Botvis channels with default route first while keeping single-route alias collapse", () => {
+    const result = buildUnifiedRelayCatalog({
+      relayKind: "botvis",
+      models: [
+        {
+          slug: "stable/claude-sonnet-4-6",
+          label: "Claude Sonnet 4.6",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+          vendor: "anthropic",
+          rateMultiplier: 1.3,
+          channelRouteKey: "stable",
+          channelBaseModel: "claude-sonnet-4-6",
+          channelLabel: "高稳线",
+          channelDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+          isDefaultChannel: false,
+        },
+        {
+          slug: "claude-sonnet-4-6",
+          label: "Claude Sonnet 4.6",
+          instanceId: "claudeAgent_botvis_official",
+          driverKind: "claudeAgent",
+          vendor: "anthropic",
+          rateMultiplier: 0.6,
+          channelRouteKey: "default",
+          channelBaseModel: "claude-sonnet-4-6",
+          channelLabel: "经济线",
+          channelDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+          isDefaultChannel: true,
+        },
+        {
+          slug: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+          vendor: "deepseek",
+          rateMultiplier: 0.2,
+        },
+        {
+          slug: "deepseek-v4.1-flash-1214",
+          label: "DeepSeek V4.1 Flash",
+          instanceId: "codex_botvis_official",
+          driverKind: "codex",
+          vendor: "deepseek",
+          rateMultiplier: 0.2,
+        },
+      ],
+    });
+
+    expect(result.models.map((m) => m.slug)).toEqual([
+      "claude-sonnet-4-6",
+      "deepseek-v4.1-flash",
+    ]);
+    expect(result.channelsByBaseModel.get("claude-sonnet-4-6")?.map((m) => ({
+      slug: m.slug,
+      channelLabel: m.channelLabel,
+      isDefaultChannel: m.isDefaultChannel,
+      channelDescription: m.channelDescription,
+    }))).toEqual([
+      {
+        slug: "claude-sonnet-4-6",
+        channelLabel: "经济线",
+        isDefaultChannel: true,
+        channelDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+      },
+      {
+        slug: "stable/claude-sonnet-4-6",
+        channelLabel: "高稳线",
+        isDefaultChannel: false,
+        channelDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+      },
+    ]);
+  });
 });
 
 describe("relay detection, grouping, labels, and vendor sorting", () => {

@@ -266,10 +266,20 @@ function parseCodexCatalogModelArray(
           })
         : null;
 
+    const meta = extractCustomModelPricingMetadata(item);
+
     models.push({
       slug,
       name,
       isCustom: false,
+      ...(meta.vendor ? { vendor: meta.vendor } : {}),
+      ...(meta.rateMultiplier !== undefined ? { rateMultiplier: meta.rateMultiplier } : {}),
+      ...(meta.rateDescription ? { rateDescription: meta.rateDescription } : {}),
+      ...(meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
+      ...(meta.channelRouteKey ? { channelRouteKey: meta.channelRouteKey } : {}),
+      ...(meta.channelBaseModel ? { channelBaseModel: meta.channelBaseModel } : {}),
+      ...(meta.channelDescription ? { channelDescription: meta.channelDescription } : {}),
+      ...(meta.isDefaultChannel !== undefined ? { isDefaultChannel: meta.isDefaultChannel } : {}),
       ...(native?.isDefault ? { isDefault: true } : {}),
       capabilities: catalogCapabilities ?? native?.capabilities ?? fallbackCapabilities,
     });
@@ -305,6 +315,10 @@ function parseOpenAiModelListArray(
       ...(meta.rateMultiplier !== undefined ? { rateMultiplier: meta.rateMultiplier } : {}),
       ...(meta.rateDescription ? { rateDescription: meta.rateDescription } : {}),
       ...(meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
+      ...(meta.channelRouteKey ? { channelRouteKey: meta.channelRouteKey } : {}),
+      ...(meta.channelBaseModel ? { channelBaseModel: meta.channelBaseModel } : {}),
+      ...(meta.channelDescription ? { channelDescription: meta.channelDescription } : {}),
+      ...(meta.isDefaultChannel !== undefined ? { isDefaultChannel: meta.isDefaultChannel } : {}),
       ...(native?.isDefault ? { isDefault: true } : {}),
       capabilities: native?.capabilities ?? fallbackCapabilities,
     });
@@ -441,6 +455,7 @@ function parseCodexGetTokenModelChannelsResponse(
       ...(item.channel ? { channelLabel: item.channel } : {}),
       ...(item.routeKey ? { channelRouteKey: item.routeKey } : {}),
       ...(!item.isDefaultChannel ? { channelBaseModel: item.baseModel } : {}),
+      ...(item.isDefaultChannel ? { isDefaultChannel: true } : {}),
       ...(item.isDefaultChannel && native?.isDefault ? { isDefault: true } : {}),
       capabilities: native?.capabilities ?? fallbackCapabilities,
     });
@@ -553,6 +568,12 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             ...(item.rateMultiplier !== undefined ? { rateMultiplier: item.rateMultiplier } : {}),
             ...(item.rateDescription ? { rateDescription: item.rateDescription } : {}),
             ...(item.channelLabel ? { channelLabel: item.channelLabel } : {}),
+            ...(item.channelRouteKey ? { channelRouteKey: item.channelRouteKey } : {}),
+            ...(item.channelBaseModel ? { channelBaseModel: item.channelBaseModel } : {}),
+            ...(item.channelDescription ? { channelDescription: item.channelDescription } : {}),
+            ...(item.isDefaultChannel !== undefined
+              ? { isDefaultChannel: item.isDefaultChannel }
+              : {}),
             ...(native?.isDefault ? { isDefault: true } : {}),
             capabilities: native?.capabilities ?? fallbackCapabilities,
           };
@@ -630,11 +651,9 @@ export const discoverCodexCustomEndpointModels = Effect.fn("discoverCodexCustomE
             parseModelPricingTableMetadata,
           );
           if (pricingTableMeta) {
-            return stripModelChannelLabels(
-              applyModelPlazaMetadata(
-                filterModelsByPricingCatalog(models, pricingTableMeta),
-                pricingTableMeta,
-              ),
+            return applyModelPlazaMetadata(
+              filterModelsByPricingCatalog(models, pricingTableMeta),
+              pricingTableMeta,
             );
           }
           const plazaMeta = yield* fetchPublicJson(
