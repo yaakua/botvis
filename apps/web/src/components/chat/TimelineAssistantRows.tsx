@@ -49,7 +49,13 @@ import { vcsEnvironment } from "../../state/vcs";
 
 const NO_VCS_STATUS = Atom.make(AsyncResult.initial());
 
-export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+export function AssistantTimelineRow({
+  row,
+  showTurnHeader,
+}: {
+  row: Extract<TimelineRow, { kind: "message" }>;
+  showTurnHeader: boolean;
+}) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
@@ -61,9 +67,6 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const messageText =
     text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
   const runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
-  const showTurnHeader = ctx.assistantMessageRowIdsWithHeader
-    ? ctx.assistantMessageRowIdsWithHeader.has(row.id)
-    : Boolean(row.showAssistantMeta || row.message.streaming);
 
   return (
     <>

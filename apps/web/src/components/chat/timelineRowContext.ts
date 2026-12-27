@@ -71,8 +71,6 @@ export interface TimelineRowSharedState {
     | Pick<AssistantMetaRun, "providerInstanceId" | "modelSelection">
     | null
     | undefined;
-  turnFoldRunIdsWithHeader?: ReadonlySet<RunId> | undefined;
-  assistantMessageRowIdsWithHeader?: ReadonlySet<string> | undefined;
   finishedRunElapsedMs?: ReadonlyMap<RunId, number> | undefined;
   providerInstanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
   contextWindow?: ContextWindowSnapshot | null | undefined;

@@ -16,10 +16,12 @@ import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { __setClientSettingsForTests, getClientSettings } from "~/hooks/useSettings";
+import { isProductFeatureShown } from "~/product/productFlags";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter, type AppRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { getSidebarViewMode, resetSidebarViewModeForTest } from "~/sidebarViewMode/sidebarViewMode";
 import { vcsEnvironment } from "~/state/vcs";
 import {
   ENVIRONMENT_ID,
@@ -147,6 +149,19 @@ __setClientSettingsForTests({
   ...DEFAULT_CLIENT_SETTINGS,
   onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
 });
+
+function detailedProjectSidebar() {
+  const mode = getSidebarViewMode();
+  const settings = getClientSettings();
+  resetSidebarViewModeForTest("projects");
+  __setClientSettingsForTests({ ...settings, sidebarThreadList: "detailed" });
+  return {
+    [Symbol.dispose]() {
+      resetSidebarViewModeForTest(mode);
+      __setClientSettingsForTests(settings);
+    },
+  };
+}
 
 async function quiet() {
   let seen = -1;
@@ -300,6 +315,7 @@ it("app-stream-assistant-turn", async () => {
 });
 
 it("app-terminal-updates-in-other-thread", async () => {
+  using _sidebar = detailedProjectSidebar();
   using _clock = frozenClock();
   await using _app = (await openThread(A)).screen;
   const counted = await measure(async () => {
@@ -326,7 +342,9 @@ it("app-terminal-updates-in-other-thread", async () => {
   });
   // Only thread B's sidebar row shows these updates.
   expect(counted.components.ChatView).toBeUndefined();
-  expect(counted.components.SidebarThreadRow).toBe(TERMINAL_UPDATES);
+  expect(counted.components.SidebarThreadRow).toBe(
+    isProductFeatureShown("terminal") ? TERMINAL_UPDATES : undefined,
+  );
   await report("app-terminal-updates-in-other-thread", [counted]);
 });
 
@@ -341,6 +359,8 @@ it("app-type-in-composer", async () => {
   });
   // The footer controls re-render for the first character only, not per keystroke.
   expect(counted.components.ComposerControlsBar).toBe(1);
+  expect(counted.components.UserTimelineRow).toBeUndefined();
+  expect(counted.components.AssistantTimelineRow).toBeUndefined();
   await report("app-type-in-composer", [counted]);
 });
 
@@ -364,6 +384,7 @@ it("app-answer-question", async () => {
 });
 
 it("app-switch-thread", async () => {
+  using _sidebar = detailedProjectSidebar();
   using _clock = frozenClock();
   const { screen, router } = await openThread(A);
   await using _app = screen;
@@ -376,6 +397,7 @@ it("app-switch-thread", async () => {
 // A row reads whether a thread is open only when its PR badge is clicked, so opening a thread
 // from a draft changes only the row that gains the highlight.
 it("app-open-thread-from-draft", async () => {
+  using _sidebar = detailedProjectSidebar();
   using _clock = frozenClock();
   const drafts = useComposerDraftStore.getState();
   const draftId = DraftId.make("draft-render");

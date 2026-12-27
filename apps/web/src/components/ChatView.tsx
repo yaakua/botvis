@@ -1425,11 +1425,11 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
-  const providerStatuses = resolveProvidersForCwd(
-    (providerEnvironmentId === undefined
-      ? undefined
-      : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
+  const { providerStatuses, providerInstanceEntries } = useChatProviders(
+    providerEnvironmentId,
     gitCwd,
+    settings,
+    activeProject?.id ?? null,
   );
   const composerModelSelectionApplies = draftModelSelectionApplies(
     { modelSelectionExplicit: composerModelSelectionExplicit },
@@ -1503,11 +1503,6 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
-  const providerInstanceEntries = providerInstanceEntriesFor(
-    providerStatuses,
-    settings,
-    activeProject?.id ?? null,
-  );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
   const preferUnstartedAutoSwitch =
     !threadHasStarted(activeThread) && !composerModelSelectionExplicit;
@@ -4880,4 +4875,21 @@ function preventMiddleClickPasteOutsideEditable(event: ReactMouseEvent) {
 function PreviewSessionSync(props: { readonly threadRef: ScopedThreadRef }) {
   usePreviewSession(props.threadRef);
   return null;
+}
+
+function useChatProviders(
+  providerEnvironmentId: EnvironmentId | undefined,
+  gitCwd: string | null,
+  settings: Parameters<typeof providerInstanceEntriesFor>[1],
+  projectId: Parameters<typeof providerInstanceEntriesFor>[2],
+) {
+  const providersByEnvironment = useEnvironmentProviders();
+  const providerStatuses = resolveProvidersForCwd(
+    (providerEnvironmentId === undefined
+      ? undefined
+      : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
+    gitCwd,
+  );
+  const providerInstanceEntries = providerInstanceEntriesFor(providerStatuses, settings, projectId);
+  return { providerStatuses, providerInstanceEntries };
 }

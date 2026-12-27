@@ -1305,8 +1305,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     skills,
     runs,
     activeTurnHeaderRun,
-    turnFoldRunIdsWithHeader: turnHeaderOwnership.turnFoldRunIdsWithHeader,
-    assistantMessageRowIdsWithHeader: turnHeaderOwnership.assistantMessageRowIdsWithHeader,
     finishedRunElapsedMs,
     providerInstanceEntries,
     contextWindow,
@@ -1593,13 +1591,26 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            <TimelineRowContent
+              row={item}
+              showTurnHeader={
+                item.kind === "turn-fold"
+                  ? turnHeaderOwnership.turnFoldRunIdsWithHeader.has(item.runId)
+                  : item.kind === "message" &&
+                    turnHeaderOwnership.assistantMessageRowIdsWithHeader.has(item.id)
+              }
+            />
           </AudioPreviewUnmountContext>
         </div>
       </div>
     </TimelineRowCtx>
   );
-  const listExtraData = { identity: listIdentityKey, rowCount: rows.length, sharedState };
+  const listExtraData = {
+    identity: listIdentityKey,
+    rowCount: rows.length,
+    sharedState,
+    turnHeaderOwnership,
+  };
   const timelineListFooter = (
     <TimelineListFooter
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
@@ -1894,7 +1905,13 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+const TimelineRowContent = memo(function TimelineRowContent({
+  row,
+  showTurnHeader,
+}: {
+  row: TimelineRow;
+  showTurnHeader: boolean;
+}) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -1964,12 +1981,14 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
-      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+      {row.kind === "turn-fold" ? (
+        <TurnFoldTimelineRow key={row.id} row={row} showTurnHeader={showTurnHeader} />
+      ) : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
-        <AssistantTimelineRow row={row} />
+        <AssistantTimelineRow row={row} showTurnHeader={showTurnHeader} />
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
@@ -2130,12 +2149,17 @@ function WorkHistorySkeleton() {
   );
 }
 
-function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
+function TurnFoldTimelineRow({
+  row,
+  showTurnHeader,
+}: {
+  row: Extract<TimelineRow, { kind: "turn-fold" }>;
+  showTurnHeader: boolean;
+}) {
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
-  const showTurnHeader = ctx.turnFoldRunIdsWithHeader?.has(row.runId) ?? false;
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
