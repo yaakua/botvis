@@ -5,14 +5,18 @@ import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // App Store 1.1.34 (9) and 2.0.0 (10) have distinct embedded EXUpdates fingerprints.
 // v2.0.0 (36ffa119ca) published Botvis-2.0.0-android-universal.apk with runtime a3d847cf93a3d4b857764d624fa1929914fe6c0c;
-// changes up to v2.0.10 (25f2feac92) only added non-mobile server dependencies (playwright-core, @modelcontextprotocol/sdk) and kept native bridges compatible.
-const reviewedCommit = "25f2feac9231d24c464f3ee37b9b24cafcf7d94e";
+// v26.1227.5 (f0536f6a3f) published Botvis-26.1227.5-android-universal.apk with runtime 7dc2936e5aa1e2e61c1c29855a15680097513f86
+// (Android-only measure-cache & CN compliance plugins; no JS-to-native bridge or iOS native changes).
+const reviewedCommit = "f0536f6a3f6c51f1a2b51b3b5bf988d0de45b84c";
 const runtimes = {
   "ios-runtime": [
     "fc4b76790a210a098b87589161b14ad532d2b993",
     "97791e9832f38f8f481656b4e3de7c9d11c06050",
   ],
-  "android-runtime": ["a3d847cf93a3d4b857764d624fa1929914fe6c0c"],
+  "android-runtime": [
+    "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
+    "7dc2936e5aa1e2e61c1c29855a15680097513f86",
+  ],
 };
 
 function changesSinceReview() {

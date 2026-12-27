@@ -187,6 +187,7 @@ NodeTest.test(
       ]);
       NodeAssert.deepEqual(approved["android-runtime"], [
         "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
+        "7dc2936e5aa1e2e61c1c29855a15680097513f86",
       ]);
     }
     for (const file of [
