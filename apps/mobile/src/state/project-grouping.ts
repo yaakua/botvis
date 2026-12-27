@@ -10,8 +10,12 @@ import {
 export * from "./project-grouping.logic";
 
 export function useMobileProjectGroupingSettings() {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(preferencesResult)
-    ? resolveMobileProjectGroupingSettings(preferencesResult.value)
+  const projectGroupingMode = useAtomValue(mobilePreferencesAtom, (preferencesResult) =>
+    AsyncResult.isSuccess(preferencesResult)
+      ? preferencesResult.value.projectGroupingMode
+      : undefined,
+  );
+  return projectGroupingMode !== undefined
+    ? resolveMobileProjectGroupingSettings({ projectGroupingMode })
     : DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS;
 }

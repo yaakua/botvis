@@ -6,6 +6,7 @@ import {
   partitionSidebarProjectThreads,
   searchSidebarProjects,
   SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT,
+  SIDEBAR_PROJECT_THREAD_MAX_LIMIT,
   SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
 } from "./Sidebar.logic";
 
@@ -146,5 +147,21 @@ describe("partitionSidebarProjectThreads", () => {
     });
     expect(result.visibleThreads).toHaveLength(SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT);
     expect(result.hiddenCount).toBe(0);
+  });
+
+  it("caps expanded project threads at maxLimit while keeping priority/active threads visible", () => {
+    const threads = makeThreads(30);
+    const capped = partitionSidebarProjectThreads({
+      threads,
+      showAll: true,
+      maxLimit: SIDEBAR_PROJECT_THREAD_MAX_LIMIT,
+      routeThreadKey: `${envId}:thread-28`,
+      alwaysVisible: (thread) => thread.id === "thread-25",
+    });
+
+    expect(capped.visibleThreads).toHaveLength(SIDEBAR_PROJECT_THREAD_MAX_LIMIT + 2);
+    expect(capped.visibleThreads.map((t) => t.id)).toContain("thread-25");
+    expect(capped.visibleThreads.map((t) => t.id)).toContain("thread-28");
+    expect(capped.hiddenCount).toBe(30 - (SIDEBAR_PROJECT_THREAD_MAX_LIMIT + 2));
   });
 });

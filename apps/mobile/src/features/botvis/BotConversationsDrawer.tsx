@@ -24,7 +24,8 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
-import { useThreadShells } from "../../state/entities";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { botvisMobileApi } from "./api";
 import {
   buildBotConversationsSummary,
@@ -160,6 +161,7 @@ function BotConversationsDrawerContent(
   const globalQuickSwitch = useMobileSessionQuickSwitch({
     environmentId: hasGlobalSwitcher ? props.environmentId : null,
     currentThreadId: props.currentThreadId ?? null,
+    enabled: props.visible && hasGlobalSwitcher,
   });
   const currentThreadKey =
     props.environmentId !== null && props.currentThreadId != null
@@ -180,7 +182,7 @@ function BotConversationsDrawerContent(
   const [proactiveSaving, setProactiveSaving] = useState(false);
 
   const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId);
-  const threadShells = useThreadShells();
+  const threadShells = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, props.visible);
 
   const loadConversations = useCallback(async () => {
     const botId = props.botId;

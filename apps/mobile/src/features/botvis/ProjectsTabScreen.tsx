@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -26,6 +25,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
 import {
@@ -220,7 +220,8 @@ export function ProjectsTabScreen(
 
   const workspaceProjects = useProjects();
   const serverConfigs = useServerConfigs();
-  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const homeVisible = useHomeRouteVisible();
+  const allThreads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, homeVisible);
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
   const effectiveThreads = applyLocalThreadVisits(allThreads, localVisitedAtByKey);
   const primaryEnv = usePrimaryBotvisEnvironment();

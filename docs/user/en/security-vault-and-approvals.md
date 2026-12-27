@@ -26,14 +26,14 @@ Store API keys, cloud tokens, database passwords, and SSH credentials in **Vault
 
 Configure approval policies in **Approvals / Governance** for six high-impact action categories:
 
-| Action Category | Examples | Recommended Policy |
-| --- | --- | --- |
-| `modify_code` | Writing or patching repository files | Auto-allow in isolated worktrees, or require approval on protected repos |
-| `git_push` | Pushing branches or tags to remote | Require approval |
-| `deploy` | Running production deploy scripts or container rollouts | Require approval |
-| `delete_resource` | Removing files, cloud resources, or containers | Require approval |
-| `outbound_message` | Sending emails, webhooks, or external messages | Require approval |
-| `policy_change` | Modifying permissions, vault ACLs, or governance rules | Always require approval |
+| Action Category    | Examples                                                | Recommended Policy                                                       |
+| ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `modify_code`      | Writing or patching repository files                    | Auto-allow in isolated worktrees, or require approval on protected repos |
+| `git_push`         | Pushing branches or tags to remote                      | Require approval                                                         |
+| `deploy`           | Running production deploy scripts or container rollouts | Require approval                                                         |
+| `delete_resource`  | Removing files, cloud resources, or containers          | Require approval                                                         |
+| `outbound_message` | Sending emails, webhooks, or external messages          | Require approval                                                         |
+| `policy_change`    | Modifying permissions, vault ACLs, or governance rules  | Always require approval                                                  |
 
 Pending approvals appear in both the desktop **Approvals** panel and the mobile app over Relay.
 

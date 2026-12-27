@@ -171,10 +171,7 @@ describe("sortRelayNodes", () => {
       },
     ];
 
-    expect(sortRelayNodes(nodes, "global-1").map((node) => node.id)).toEqual([
-      "global-1",
-      "hk-1",
-    ]);
+    expect(sortRelayNodes(nodes, "global-1").map((node) => node.id)).toEqual(["global-1", "hk-1"]);
     expect(sortRelayNodes(nodes).map((node) => node.id)).toEqual(["hk-1", "global-1"]);
   });
 });
@@ -248,14 +245,16 @@ describe("pairing helpers and region labels", () => {
       parseRemotePairingResult({
         code: "ABCD1234EFGH5678",
         pairingUrl: "https://hk.relay.botvis.dev/m/m1#token=ABCD1234EFGH5678",
-        qrPayload: "botvis://pair?pairingUrl=https%3A%2F%2Fhk.relay.botvis.dev%2Fm%2Fm1%23token%3DABCD1234EFGH5678",
+        qrPayload:
+          "botvis://pair?pairingUrl=https%3A%2F%2Fhk.relay.botvis.dev%2Fm%2Fm1%23token%3DABCD1234EFGH5678",
         expiresAt: "2026-12-08T12:00:00Z",
         publicUrl: "https://hk.relay.botvis.dev/m/m1",
       }),
     ).toEqual({
       code: "ABCD1234EFGH5678",
       pairingUrl: "https://hk.relay.botvis.dev/m/m1#token=ABCD1234EFGH5678",
-      qrPayload: "botvis://pair?pairingUrl=https%3A%2F%2Fhk.relay.botvis.dev%2Fm%2Fm1%23token%3DABCD1234EFGH5678",
+      qrPayload:
+        "botvis://pair?pairingUrl=https%3A%2F%2Fhk.relay.botvis.dev%2Fm%2Fm1%23token%3DABCD1234EFGH5678",
       expiresAt: "2026-12-08T12:00:00Z",
       publicUrl: "https://hk.relay.botvis.dev/m/m1",
     });

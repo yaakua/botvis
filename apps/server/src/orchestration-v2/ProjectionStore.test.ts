@@ -3350,29 +3350,36 @@ it.effect(
 
       const seedThread = (input: {
         readonly name: string;
+        readonly rawThreadId?: string;
         readonly project?: string;
         readonly updatedHoursAgo: number;
         readonly lastVisitedHoursAgo?: number | null;
+        readonly snoozedFutureHours?: number;
         readonly pinned?: boolean;
         readonly settled?: boolean;
         readonly runStatus?: "running" | "completed" | "failed";
         readonly hasApproval?: boolean;
       }) =>
         Effect.gen(function* () {
+          const threadId = input.rawThreadId ? ThreadId.make(input.rawThreadId) : id(input.name);
           const updatedAt = hoursAgo(input.updatedHoursAgo);
           const lastVisitedAt =
             input.lastVisitedHoursAgo === undefined || input.lastVisitedHoursAgo === null
               ? null
               : hoursAgo(input.lastVisitedHoursAgo);
+          const snoozedUntil =
+            input.snoozedFutureHours === undefined
+              ? null
+              : DateTime.makeUnsafe(nowMs + input.snoozedFutureHours * 60 * 60 * 1000);
           yield* store.apply({
             id: EventId.make(`event:qsession:${input.name}:create`),
             type: "thread.created",
-            threadId: id(input.name),
+            threadId,
             occurredAt: updatedAt,
             payload: {
               createdBy: "user",
               creationSource: "web",
-              id: id(input.name),
+              id: threadId,
               projectId: ProjectId.make(input.project ?? "project:a"),
               title: input.name,
               providerInstanceId,
@@ -3385,7 +3392,7 @@ it.effect(
               lineage: {
                 parentThreadId: null,
                 relationshipToParent: null,
-                rootThreadId: id(input.name),
+                rootThreadId: threadId,
               },
               forkedFrom: null,
               createdAt: updatedAt,
@@ -3394,6 +3401,7 @@ it.effect(
               pinnedAt: input.pinned === true ? updatedAt : null,
               settledOverride: input.settled === true ? "settled" : null,
               settledAt: input.settled === true ? updatedAt : null,
+              ...(snoozedUntil !== null ? { snoozedUntil } : {}),
               lastVisitedAt,
               deletedAt: null,
             },
@@ -3404,7 +3412,7 @@ it.effect(
             yield* store.apply({
               id: EventId.make(`event:qsession:${input.name}:run`),
               type: "run.created",
-              threadId: id(input.name),
+              threadId,
               runId,
               nodeId: rootNodeId,
               driver,
@@ -3412,7 +3420,7 @@ it.effect(
               occurredAt: updatedAt,
               payload: {
                 id: runId,
-                threadId: id(input.name),
+                threadId,
                 ordinal: 1,
                 providerInstanceId,
                 modelSelection,
@@ -3433,7 +3441,7 @@ it.effect(
             yield* store.apply({
               id: EventId.make(`event:qsession:${input.name}:approval`),
               type: "runtime-request.updated",
-              threadId: id(input.name),
+              threadId,
               occurredAt: updatedAt,
               payload: {
                 id: RuntimeRequestId.make(`req:qsession:${input.name}`),
@@ -3493,6 +3501,37 @@ it.effect(
         name: "unread-old",
         updatedHoursAgo: 200,
         lastVisitedHoursAgo: 220,
+        runStatus: "completed",
+      });
+      // Scheduled child conversation must be excluded from unified session counts & listings
+      yield* seedThread({
+        name: "sched-child",
+        rawThreadId: "botvis:conv:conv_sched_task1",
+        project: "botvis-chat-project",
+        updatedHoursAgo: 1,
+        lastVisitedHoursAgo: 2,
+        runStatus: "completed",
+      });
+      // Archived project thread must be excluded from unified session counts & listings
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, scripts_json, created_at, updated_at, archived_at
+        ) VALUES (
+          'project:archived',
+          'Archived',
+          '/tmp/archived',
+          '[]',
+          ${DateTime.formatIso(now)},
+          ${DateTime.formatIso(now)},
+          ${DateTime.formatIso(now)}
+        )
+      `;
+      yield* seedThread({
+        name: "archived-project-unread",
+        project: "project:archived",
+        updatedHoursAgo: 1,
+        lastVisitedHoursAgo: 2,
         runStatus: "completed",
       });
 
@@ -3557,6 +3596,26 @@ it.effect(
       });
       assert.deepEqual(projectB.threadIds, [id("unread-recent-2")]);
       assert.deepEqual(projectB.counts, { activeCount: 0, abnormalCount: 0, unreadCount: 1 });
+
+      // Snoozed thread with unseen completion must not inflate unreadCount
+      yield* seedThread({
+        name: "snoozed-unread",
+        updatedHoursAgo: 1,
+        lastVisitedHoursAgo: 2,
+        snoozedFutureHours: 24,
+        runStatus: "completed",
+      });
+      const unreadWithSnoozed = yield* store.queryThreadSessions({
+        timeRange: "all",
+        status: "unread",
+        limit: 10,
+      });
+      assert.equal(unreadWithSnoozed.counts.unreadCount, 3);
+      assert.deepEqual(unreadWithSnoozed.threadIds, [
+        id("unread-recent-1"),
+        id("unread-recent-2"),
+        id("unread-old"),
+      ]);
     }).pipe(Effect.provide(layerTest)),
 );
 

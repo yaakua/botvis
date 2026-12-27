@@ -133,9 +133,7 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
         case "missing_bearer":
         case "invalid_bearer":
           return [
-            msg(
-              "Your Botvis Connect sign-in is no longer valid. Sign in again, then reconnect.",
-            ),
+            msg("Your Botvis Connect sign-in is no longer valid. Sign in again, then reconnect."),
           ];
         case "invalid_dpop":
           return dpopFailureText(
@@ -143,9 +141,7 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
             error.dpopFailureReason,
           );
         case "not_authorized":
-          return [
-            msg("Botvis Connect didn't accept this request. Sign in again, then reconnect."),
-          ];
+          return [msg("Botvis Connect didn't accept this request. Sign in again, then reconnect.")];
       }
     case "RelayEnvironmentLinkProofExpiredError":
       return LINK_PROOF_CLOCK_TEXT;

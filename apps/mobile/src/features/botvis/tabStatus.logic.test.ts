@@ -65,15 +65,15 @@ function makeThread(overrides: Partial<EnvironmentThreadShell> = {}): Environmen
 }
 
 describe("tabStatus.logic", () => {
-  it("displays the count matching the active badge tone while preserving full breakdown in counts", () => {
+  it("sums pending approval, running, and unread counts while keeping highest-priority tone and breakdown", () => {
     const pending = resolveWorkspaceTabStatusBadge({
       running: 3,
       pendingApproval: 2,
       unread: 5,
     });
     expect(pending.status).toBe("pending_approval");
-    expect(pending.count).toBe(2);
-    expect(pending.badgeText).toBe("2");
+    expect(pending.count).toBe(10);
+    expect(pending.badgeText).toBe("10");
     expect(pending.badgeColor).toBe(TAB_STATUS_BADGE_COLORS.pending_approval);
     expect(pending.counts).toEqual({ pendingApproval: 2, running: 3, unread: 5 });
 
@@ -83,8 +83,8 @@ describe("tabStatus.logic", () => {
       unread: 5,
     });
     expect(running.status).toBe("running");
-    expect(running.count).toBe(3);
-    expect(running.badgeText).toBe("3");
+    expect(running.count).toBe(8);
+    expect(running.badgeText).toBe("8");
     expect(running.badgeColor).toBe(TAB_STATUS_BADGE_COLORS.running);
     expect(running.counts).toEqual({ pendingApproval: 0, running: 3, unread: 5 });
 

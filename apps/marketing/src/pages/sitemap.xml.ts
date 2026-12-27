@@ -12,7 +12,9 @@ const STATIC_PATHS = ["/", "/download/", "/atlas/", "/privacy/"];
 
 function renderAlternates(alternates: ReadonlyArray<{ hrefLang: string; href: string }>): string {
   return alternates
-    .map((alt) => `    <xhtml:link rel="alternate" hreflang="${alt.hrefLang}" href="${alt.href}" />`)
+    .map(
+      (alt) => `    <xhtml:link rel="alternate" hreflang="${alt.hrefLang}" href="${alt.href}" />`,
+    )
     .join("\n");
 }
 

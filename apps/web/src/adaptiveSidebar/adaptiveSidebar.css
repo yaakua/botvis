@@ -260,11 +260,11 @@
  * The compact icon rail uses a docked 3-zone layout: the titlebar/traffic-light
  * header stays fixed at top, the middle content scrolls independently inside its
  * own viewport (never colliding with macOS traffic lights), and the footer stays
- * pinned at the bottom.
+ * pinned at the bottom. Keep overflow visible on the inner shell so SidebarRail
+ * can straddle the right edge without being clipped.
  */
 [data-sidebar-compact="true"] [data-app-sidebar] [data-sidebar="sidebar"] {
   position: relative;
-  overflow: hidden;
 }
 [data-sidebar-compact="true"]
   [data-app-sidebar]
@@ -280,6 +280,7 @@
   :has(> [data-slot="scroll-area-viewport"] > [data-slot="sidebar-content"]) {
   flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
 }
 [data-sidebar-compact="true"]
   [data-app-sidebar]
@@ -431,9 +432,4 @@
   from {
     opacity: 0;
   }
-}
-
-/* The resize edge keeps its cursor but draws no thicker line on hover. */
-[data-sidebar-compact] [data-sidebar="rail"]:hover::after {
-  background-color: transparent;
 }

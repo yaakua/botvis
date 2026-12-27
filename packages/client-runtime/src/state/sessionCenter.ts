@@ -1,3 +1,5 @@
+import * as DateTime from "effect/DateTime";
+
 export type SessionCenterDisplayMode = "status_bar" | "inline" | "hidden";
 export type SessionCenterStatusFilter = "all" | "attention" | "running" | "unread";
 export const sessionCenterShortcuts = ["recent", "project", "tasks"] as const;
@@ -136,7 +138,13 @@ export interface SessionCenterParentTaskMeta {
 }
 
 const BOTVIS_CHAT_PROJECT_ID = "proj_botvis_chat";
-const DEFAULT_READ_LIMIT = 7;
+export const SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT = 7;
+export const SESSION_CENTER_RECENT_READ_MAX_LIMIT = 20;
+const SESSION_CENTER_GROUP_PREVIEW_LIMIT = 5;
+export const SESSION_CENTER_GROUP_MAX_LIMIT = 15;
+export const ALL_SESSIONS_DEFAULT_PAGE_SIZE = 20;
+export const ALL_SESSIONS_PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
+const DEFAULT_READ_LIMIT = SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT;
 
 export function resolveSessionCenterDisplayMode(input: {
   readonly sessionCenterMode?: string | null | undefined;
@@ -246,10 +254,35 @@ function compareIsoDesc(a: string | null | undefined, b: string | null | undefin
   return 0;
 }
 
+function sessionCenterStatusPriorityRank(
+  item: Pick<SessionCenterItem, "status" | "isSilent" | "stickySettledLabel">,
+): number {
+  if (item.stickySettledLabel === "completed") return 1;
+  if (item.stickySettledLabel === "read") return 2;
+  switch (item.status) {
+    case "attention":
+      return 0;
+    case "running":
+      return 1;
+    case "unread":
+      return item.isSilent ? 4 : 2;
+    case "waiting":
+      return 3;
+    case "idle":
+      return 4;
+  }
+}
+
 function sortByActivityDesc(a: SessionCenterItem, b: SessionCenterItem): number {
   const diff = compareIsoDesc(a.lastActivityAt, b.lastActivityAt);
   if (diff !== 0) return diff;
   return a.id.localeCompare(b.id);
+}
+
+function sortByStatusThenActivityDesc(a: SessionCenterItem, b: SessionCenterItem): number {
+  const rankDiff = sessionCenterStatusPriorityRank(a) - sessionCenterStatusPriorityRank(b);
+  if (rankDiff !== 0) return rankDiff;
+  return sortByActivityDesc(a, b);
 }
 
 function sortByVisitedDesc(a: SessionCenterItem, b: SessionCenterItem): number {
@@ -404,17 +437,22 @@ export interface RecentSessionCenterSections {
   readonly unread: ReadonlyArray<SessionCenterItem>;
   readonly waiting: ReadonlyArray<SessionCenterItem>;
   readonly recentRead: ReadonlyArray<SessionCenterItem>;
+  readonly totalReadCount: number;
   readonly hiddenReadCount: number;
+  readonly cappedReadCount: number;
+  readonly canExpandMoreInPlace: boolean;
 }
 
 export function buildRecentSessionCenterSections(
   items: ReadonlyArray<SessionCenterItem>,
   options?: {
     readonly readLimit?: number | undefined;
+    readonly maxReadLimit?: number | undefined;
     readonly expandedRead?: boolean | undefined;
   },
 ): RecentSessionCenterSections {
-  const readLimit = Math.max(0, options?.readLimit ?? DEFAULT_READ_LIMIT);
+  const maxReadLimit = Math.max(0, options?.maxReadLimit ?? SESSION_CENTER_RECENT_READ_MAX_LIMIT);
+  const readLimit = Math.min(Math.max(0, options?.readLimit ?? DEFAULT_READ_LIMIT), maxReadLimit);
   const expandedRead = options?.expandedRead === true;
 
   const attention: SessionCenterItem[] = [];
@@ -456,8 +494,11 @@ export function buildRecentSessionCenterSections(
   waiting.sort(sortByActivityDesc);
   read.sort(sortByVisitedDesc);
 
-  const visibleRead = expandedRead ? read : read.slice(0, readLimit);
+  const visibleRead = expandedRead ? read.slice(0, maxReadLimit) : read.slice(0, readLimit);
   const hiddenReadCount = Math.max(0, read.length - visibleRead.length);
+  const cappedReadCount = Math.max(0, read.length - maxReadLimit);
+  const canExpandMoreInPlace =
+    !expandedRead && read.length > visibleRead.length && visibleRead.length < maxReadLimit;
 
   return {
     attention,
@@ -465,7 +506,77 @@ export function buildRecentSessionCenterSections(
     unread,
     waiting,
     recentRead: visibleRead,
+    totalReadCount: read.length,
     hiddenReadCount,
+    cappedReadCount,
+    canExpandMoreInPlace,
+  };
+}
+
+export interface CappedSessionCenterBucketResult {
+  readonly visibleItems: ReadonlyArray<SessionCenterItem>;
+  readonly totalCount: number;
+  readonly hiddenCount: number;
+  readonly cappedCount: number;
+  readonly canExpandMoreInPlace: boolean;
+}
+
+function isPrioritySessionItem(item: SessionCenterItem): boolean {
+  return (
+    item.isCurrent ||
+    item.status === "attention" ||
+    item.status === "running" ||
+    item.status === "unread" ||
+    item.status === "waiting"
+  );
+}
+
+/**
+ * Caps project/Bot sidebar bucket lists so huge histories never flood the sidebar DOM.
+ * Always retains priority items (`attention`, `running`, `unread`, `waiting`, `isCurrent`)
+ * while capping additional historical items to `previewLimit` (collapsed) or `maxLimit` (expanded).
+ */
+export function capSessionCenterBucketItems(
+  items: ReadonlyArray<SessionCenterItem>,
+  options?: {
+    readonly previewLimit?: number | undefined;
+    readonly maxLimit?: number | undefined;
+    readonly expanded?: boolean | undefined;
+  },
+): CappedSessionCenterBucketResult {
+  const maxLimit = Math.max(0, options?.maxLimit ?? SESSION_CENTER_GROUP_MAX_LIMIT);
+  const previewLimit = Math.min(
+    Math.max(0, options?.previewLimit ?? SESSION_CENTER_GROUP_PREVIEW_LIMIT),
+    maxLimit,
+  );
+  const targetLimit = options?.expanded === true ? maxLimit : previewLimit;
+
+  if (items.length <= targetLimit) {
+    return {
+      visibleItems: items,
+      totalCount: items.length,
+      hiddenCount: 0,
+      cappedCount: Math.max(0, items.length - maxLimit),
+      canExpandMoreInPlace: false,
+    };
+  }
+
+  const visibleItems = items.filter(
+    (item, index) => index < targetLimit || isPrioritySessionItem(item),
+  );
+  const maxVisibleCount = items.filter(
+    (item, index) => index < maxLimit || isPrioritySessionItem(item),
+  ).length;
+  const hiddenCount = Math.max(0, items.length - visibleItems.length);
+  const cappedCount = Math.max(0, items.length - maxVisibleCount);
+  const canExpandMoreInPlace = options?.expanded !== true && visibleItems.length < maxVisibleCount;
+
+  return {
+    visibleItems,
+    totalCount: items.length,
+    hiddenCount,
+    cappedCount,
+    canExpandMoreInPlace,
   };
 }
 
@@ -668,7 +779,7 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
   for (const project of eligibleProjects) {
     const bucketItems = itemsByProjectKey.get(project.projectKey) ?? [];
     if (bucketItems.length > 0) {
-      bucketItems.sort(sortByActivityDesc);
+      bucketItems.sort(sortByStatusThenActivityDesc);
       projectBuckets.push({
         kind: "project",
         projectKey: project.projectKey,
@@ -698,8 +809,8 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
     }
   }
 
-  crossProjectItems.sort(sortByActivityDesc);
-  noProjectItems.sort(sortByActivityDesc);
+  crossProjectItems.sort(sortByStatusThenActivityDesc);
+  noProjectItems.sort(sortByStatusThenActivityDesc);
 
   return {
     projectBuckets,
@@ -896,7 +1007,7 @@ export function groupSessionCenterByBot<
       if (pruning && owned.length === 0 && !projectNameMatches) {
         continue;
       }
-      owned.sort(sortByActivityDesc);
+      owned.sort(sortByStatusThenActivityDesc);
       scopedProjects.push({
         projectKey: project.projectKey,
         project,
@@ -911,7 +1022,7 @@ export function groupSessionCenterByBot<
       if (seenProjectKeys.has(pk)) continue;
       const project = projectByKey.get(pk);
       if (!project) continue;
-      owned.sort(sortByActivityDesc);
+      owned.sort(sortByStatusThenActivityDesc);
       scopedProjects.push({
         projectKey: pk,
         project,
@@ -921,8 +1032,8 @@ export function groupSessionCenterByBot<
       });
     }
 
-    directItems.sort(sortByActivityDesc);
-    crossProjectItems.sort(sortByActivityDesc);
+    directItems.sort(sortByStatusThenActivityDesc);
+    crossProjectItems.sort(sortByStatusThenActivityDesc);
     const totalMatchedCount =
       directItems.length +
       crossProjectItems.length +
@@ -1068,7 +1179,7 @@ export function groupSessionCenterByBot<
 
   const directProjectGroups: SessionCenterDirectProjectBucket<TProject>[] = [];
   for (const [pk, list] of directByProjectKey) {
-    list.sort(sortByActivityDesc);
+    list.sort(sortByStatusThenActivityDesc);
     const project = pk ? (projectByKey.get(pk) ?? null) : null;
     directProjectGroups.push({
       projectKey: pk,
@@ -1080,7 +1191,12 @@ export function groupSessionCenterByBot<
   directProjectGroups.sort((a, b) => {
     if (a.project === null && b.project !== null) return 1;
     if (a.project !== null && b.project === null) return -1;
-    return compareIsoDesc(a.items[0]?.lastActivityAt, b.items[0]?.lastActivityAt);
+    const aFirst = a.items[0];
+    const bFirst = b.items[0];
+    if (aFirst && bFirst) {
+      return sortByStatusThenActivityDesc(aFirst, bFirst);
+    }
+    return compareIsoDesc(aFirst?.lastActivityAt, bFirst?.lastActivityAt);
   });
 
   return {
@@ -1176,4 +1292,337 @@ export function foldScheduleRunsForHistory(
   });
 
   return entries;
+}
+
+export type AllSessionsStatusFilter = "all" | SessionCenterStatusKind;
+export type AllSessionsSourceFilter = SessionCenterSourceFilter;
+export type AllSessionsOwnerFilter = "all" | SessionCenterOwnerKind;
+export type AllSessionsTimeRange = "all" | "1d" | "3d" | "7d" | "30d";
+export type AllSessionsSortBy = "activity_desc" | "activity_asc" | "visited_desc" | "title_asc";
+export type AllSessionsArchiveMode = "active" | "all" | "archived";
+
+export interface AllSessionsQueryFilter {
+  readonly query?: string | undefined;
+  readonly status?: AllSessionsStatusFilter | undefined;
+  readonly source?: AllSessionsSourceFilter | undefined;
+  readonly owner?: AllSessionsOwnerFilter | undefined;
+  readonly environmentId?: string | null | undefined;
+  readonly projectKey?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly botId?: string | null | undefined;
+  readonly timeRange?: AllSessionsTimeRange | undefined;
+  readonly archiveMode?: AllSessionsArchiveMode | undefined;
+  readonly sortBy?: AllSessionsSortBy | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+export interface AllSessionsStatusCounts {
+  readonly all: number;
+  readonly attention: number;
+  readonly running: number;
+  readonly unread: number;
+  readonly waiting: number;
+  readonly idle: number;
+}
+
+export interface AllSessionsPageResult<TItem extends SessionCenterItem = SessionCenterItem> {
+  readonly items: ReadonlyArray<TItem>;
+  readonly page: number;
+  readonly pageSize: number;
+  readonly totalItems: number;
+  readonly totalPages: number;
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly hasPrevPage: boolean;
+  readonly hasNextPage: boolean;
+  readonly counts: AllSessionsStatusCounts;
+}
+
+function allSessionsTimeRangeDays(range: AllSessionsTimeRange | undefined): number | null {
+  switch (range) {
+    case "1d":
+      return 1;
+    case "3d":
+      return 3;
+    case "7d":
+      return 7;
+    case "30d":
+      return 30;
+    default:
+      return null;
+  }
+}
+
+function matchesAllSessionsQuery(item: SessionCenterItem, rawQuery: string): boolean {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return true;
+  if (matchesSessionCenterQuery(item, query)) return true;
+  if (item.errorText && item.errorText.toLowerCase().includes(query)) return true;
+  return false;
+}
+
+function compareAllSessions(
+  a: SessionCenterItem,
+  b: SessionCenterItem,
+  sortBy: AllSessionsSortBy,
+): number {
+  switch (sortBy) {
+    case "activity_asc": {
+      const diff = compareIsoDesc(b.lastActivityAt, a.lastActivityAt);
+      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    }
+    case "visited_desc":
+      return sortByVisitedDesc(a, b);
+    case "title_asc": {
+      const diff = a.title.localeCompare(b.title);
+      return diff !== 0 ? diff : sortByActivityDesc(a, b);
+    }
+    case "activity_desc":
+    default:
+      return sortByActivityDesc(a, b);
+  }
+}
+
+/**
+ * Multi-dimensional filter, sort, status-count aggregation, and pagination engine shared by
+ * PC Web/Desktop (`/sessions` tab) and Mobile All Sessions views.
+ */
+export function queryAllSessionsPage<TItem extends SessionCenterItem>(
+  items: ReadonlyArray<TItem>,
+  filter: AllSessionsQueryFilter = {},
+  pagination: {
+    readonly page?: number | undefined;
+    readonly pageSize?: number | undefined;
+  } = {},
+): AllSessionsPageResult<TItem> {
+  const archiveMode: AllSessionsArchiveMode = filter.archiveMode ?? "active";
+  const statusFilter: AllSessionsStatusFilter = filter.status ?? "all";
+  const sourceFilter: AllSessionsSourceFilter = filter.source ?? "all";
+  const ownerFilter: AllSessionsOwnerFilter = filter.owner ?? "all";
+  const environmentId = filter.environmentId?.trim() || null;
+  const projectKey = filter.projectKey?.trim() || null;
+  const projectId = filter.projectId?.trim() || null;
+  const botId = filter.botId?.trim() || null;
+  const query = filter.query?.trim() ?? "";
+  const sortBy: AllSessionsSortBy = filter.sortBy ?? "activity_desc";
+  const rangeDays = allSessionsTimeRangeDays(filter.timeRange);
+  const nowMs = filter.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
+  const cutoffMs = rangeDays !== null ? nowMs - rangeDays * 24 * 60 * 60 * 1000 : null;
+
+  const baseMatched: TItem[] = [];
+  let attention = 0;
+  let running = 0;
+  let unread = 0;
+  let waiting = 0;
+  let idle = 0;
+
+  for (const item of items) {
+    if (item.isParentSummaryOnly && item.status !== "attention") continue;
+    if (archiveMode === "active" && item.isArchived) continue;
+    if (archiveMode === "archived" && !item.isArchived) continue;
+    if (environmentId && item.environmentId !== environmentId) continue;
+    if (projectKey) {
+      const matchesProjectKey =
+        item.projectKey === projectKey || item.linkedProjectKeys.includes(projectKey);
+      if (!matchesProjectKey) continue;
+    }
+    if (projectId) {
+      const matchesProjectId =
+        item.projectId === projectId ||
+        (item.projectKey !== null && item.projectKey.endsWith(`:${projectId}`)) ||
+        item.linkedProjectKeys.some((key) => key.endsWith(`:${projectId}`));
+      if (!matchesProjectId) continue;
+    }
+    if (botId && item.botId !== botId) continue;
+    if (sourceFilter !== "all" && item.sourceKind !== sourceFilter) continue;
+    if (ownerFilter !== "all" && item.ownerKind !== ownerFilter) continue;
+    if (cutoffMs !== null) {
+      const activityMs = parseMs(item.lastActivityAt);
+      if (Number.isFinite(activityMs) && activityMs < cutoffMs) continue;
+    }
+    if (query && !matchesAllSessionsQuery(item, query)) continue;
+
+    const effectiveStatus: SessionCenterStatusKind =
+      item.status === "unread" && item.isSilent ? "idle" : item.status;
+    if (effectiveStatus === "attention") attention += 1;
+    else if (effectiveStatus === "running") running += 1;
+    else if (effectiveStatus === "unread") unread += 1;
+    else if (effectiveStatus === "waiting") waiting += 1;
+    else idle += 1;
+
+    if (statusFilter !== "all" && effectiveStatus !== statusFilter) continue;
+    baseMatched.push(item);
+  }
+
+  baseMatched.sort((a, b) => compareAllSessions(a, b, sortBy));
+
+  const pageSize = Math.max(1, Math.floor(pagination.pageSize ?? ALL_SESSIONS_DEFAULT_PAGE_SIZE));
+  const totalItems = baseMatched.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const requestedPage = Math.max(1, Math.floor(pagination.page ?? 1));
+  const page = Math.min(requestedPage, totalPages);
+  const offset = (page - 1) * pageSize;
+  const pageItems = baseMatched.slice(offset, offset + pageSize);
+
+  return {
+    items: pageItems,
+    page,
+    pageSize,
+    totalItems,
+    totalPages,
+    startIndex: totalItems === 0 ? 0 : offset + 1,
+    endIndex: totalItems === 0 ? 0 : offset + pageItems.length,
+    hasPrevPage: page > 1,
+    hasNextPage: page < totalPages,
+    counts: {
+      all: attention + running + unread + waiting + idle,
+      attention,
+      running,
+      unread,
+      waiting,
+      idle,
+    },
+  };
+}
+
+export type PaginationToken = number | "ellipsis-left" | "ellipsis-right";
+
+/**
+ * Generates compact page number controls with ellipses (e.g. `[1, 'ellipsis-left', 4, 5, 6, 'ellipsis-right', 20]`).
+ */
+export function buildPaginationRange(
+  currentPage: number,
+  totalPages: number,
+  siblingCount = 1,
+): ReadonlyArray<PaginationToken> {
+  if (totalPages <= 1) return [1];
+  const clamped = Math.max(1, Math.min(currentPage, totalPages));
+  const maxVisible = siblingCount * 2 + 5;
+  if (totalPages <= maxVisible) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1);
+  }
+
+  const leftSibling = Math.max(clamped - siblingCount, 2);
+  const rightSibling = Math.min(clamped + siblingCount, totalPages - 1);
+  const showLeftEllipsis = leftSibling > 2;
+  const showRightEllipsis = rightSibling < totalPages - 1;
+
+  const tokens: PaginationToken[] = [1];
+  if (showLeftEllipsis) {
+    tokens.push("ellipsis-left");
+  } else {
+    for (let p = 2; p < leftSibling; p += 1) tokens.push(p);
+  }
+
+  for (let p = leftSibling; p <= rightSibling; p += 1) {
+    tokens.push(p);
+  }
+
+  if (showRightEllipsis) {
+    tokens.push("ellipsis-right");
+  } else {
+    for (let p = rightSibling + 1; p < totalPages; p += 1) tokens.push(p);
+  }
+
+  tokens.push(totalPages);
+  return tokens;
+}
+
+export type SessionCenterBotReadOverride =
+  | { readonly mode: "read"; readonly readAt: string }
+  | { readonly mode: "unread"; readonly targetCompletedAt: string };
+
+/**
+ * Finds the most recently active non-archived, non-silent, non-schedule conversation ID
+ * per Bot so unread fallbacks for never-read Bots never inflate across historical chats.
+ */
+export function buildLatestBotConversationIdMap(
+  conversations: ReadonlyArray<{
+    readonly id: string;
+    readonly botId?: string | null | undefined;
+    readonly archivedAt?: string | null | undefined;
+    readonly silent?: boolean | undefined;
+    readonly lastMessageAt?: string | null | undefined;
+    readonly updatedAt?: string | null | undefined;
+    readonly createdAt?: string | null | undefined;
+  }>,
+  options?: {
+    readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  },
+): ReadonlyMap<string, string> {
+  const bestByBotId = new Map<string, { readonly id: string; readonly ms: number }>();
+  for (const conv of conversations) {
+    if (!conv.botId || conv.archivedAt) continue;
+    if (conv.id.startsWith("conv_sched_")) continue;
+    if (conv.silent === true || options?.silentConversationIds?.has(conv.id)) continue;
+    let ms = 0;
+    for (const iso of [conv.lastMessageAt, conv.updatedAt, conv.createdAt]) {
+      const parsed = parseMs(iso);
+      if (Number.isFinite(parsed)) {
+        ms = parsed;
+        break;
+      }
+    }
+    const prev = bestByBotId.get(conv.botId);
+    if (!prev || ms > prev.ms) {
+      bestByBotId.set(conv.botId, { id: conv.id, ms });
+    }
+  }
+  return new Map(Array.from(bestByBotId.entries(), ([botId, entry]) => [botId, entry.id] as const));
+}
+
+/**
+ * Resolves whether a non-active, non-silent Bot conversation is unread in Session Center.
+ * Shared by PC and mobile so Bot-level read watermarks (`bot.lastReadAt` and local overrides)
+ * stay aligned with thread-level `lastVisitedAt` and never inflate historical conversations.
+ */
+export function isSessionCenterBotConversationUnread(input: {
+  readonly completedAt: string | null | undefined;
+  readonly completedStatus?: string | null | undefined;
+  readonly threadLastVisitedAt?: string | null | undefined;
+  readonly localThreadVisitedAt?: string | null | undefined;
+  readonly botLastReadAt?: string | null | undefined;
+  readonly botLocalReadOverride?: SessionCenterBotReadOverride | null | undefined;
+  readonly botCompletionUnread: boolean;
+  readonly isLatestBotConversation: boolean;
+}): boolean {
+  const { completedAt, completedStatus, botLocalReadOverride, isLatestBotConversation } = input;
+  if (!completedAt) return false;
+  if (
+    completedStatus === "interrupted" ||
+    completedStatus === "cancelled" ||
+    completedStatus === "failed"
+  ) {
+    return false;
+  }
+  const completedMs = parseMs(completedAt);
+  if (!Number.isFinite(completedMs)) return false;
+
+  if (
+    botLocalReadOverride?.mode === "unread" &&
+    isLatestBotConversation &&
+    botLocalReadOverride.targetCompletedAt === completedAt
+  ) {
+    return true;
+  }
+
+  const readCandidates = [
+    input.threadLastVisitedAt,
+    input.localThreadVisitedAt,
+    input.botLastReadAt,
+    botLocalReadOverride?.mode === "read" ? botLocalReadOverride.readAt : null,
+  ];
+  let latestReadMs = Number.NaN;
+  for (const iso of readCandidates) {
+    const ms = parseMs(iso);
+    if (Number.isFinite(ms) && (!Number.isFinite(latestReadMs) || ms > latestReadMs)) {
+      latestReadMs = ms;
+    }
+  }
+
+  if (Number.isFinite(latestReadMs)) {
+    return completedMs > latestReadMs;
+  }
+
+  return isLatestBotConversation && input.botCompletionUnread;
 }

@@ -35,6 +35,7 @@ import {
 } from "../api.ts";
 import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundTasks.logic.ts";
 import { sortBotsByCreatedAt } from "../sorting.ts";
+import type { BotvisAllSessionsPreset } from "../views/allSessionsRoute.ts";
 import { countPendingInboxDecisions } from "../views/botvisInbox.logic.ts";
 
 export type BotvisWorkspaceMode = "bot" | "assets" | "tasks" | "projects";
@@ -208,6 +209,11 @@ export interface BotvisAppDiagnosticModalTarget {
   readonly listingId?: string | undefined;
 }
 
+export interface BotvisAllSessionsNavigationRequest {
+  readonly nonce: number;
+  readonly preset?: BotvisAllSessionsPreset | undefined;
+}
+
 interface BotvisUiStoreState {
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly sseStatus: BotvisSseStatus;
@@ -233,6 +239,7 @@ interface BotvisUiStoreState {
   readonly attentionDrawerOpen: boolean;
   readonly createBotDialogOpen: boolean;
   readonly allSessionsDialogOpen: boolean;
+  readonly allSessionsNavigationRequest: BotvisAllSessionsNavigationRequest | null;
   readonly welcomeOnboardingOpen: boolean;
   readonly creditTopupModalOpen: boolean;
   readonly creditTopupModalOpenCount: number;
@@ -359,6 +366,7 @@ let storeState: BotvisUiStoreState = {
   attentionDrawerOpen: false,
   createBotDialogOpen: false,
   allSessionsDialogOpen: false,
+  allSessionsNavigationRequest: null,
   welcomeOnboardingOpen: false,
   creditTopupModalOpen: false,
   creditTopupModalOpenCount: 0,
@@ -1147,12 +1155,36 @@ export function closeBotvisCreateDialog() {
   );
 }
 
-export function openBotvisAllSessionsDialog() {
+let allSessionsNavigationNonce = 0;
+
+export function openBotvisAllSessionsPage(preset?: BotvisAllSessionsPreset) {
+  const nonce = ++allSessionsNavigationNonce;
   setStoreState((prev) => ({
     ...prev,
-    workspaceMode: "bot",
-    allSessionsDialogOpen: true,
+    allSessionsDialogOpen: false,
+    allSessionsNavigationRequest: {
+      nonce,
+      ...(preset ? { preset } : {}),
+    },
   }));
+}
+
+export function consumeBotvisAllSessionsNavigationRequest(): BotvisAllSessionsNavigationRequest | null {
+  const current = storeState.allSessionsNavigationRequest;
+  if (!current) return null;
+  setStoreState((prev) =>
+    prev.allSessionsNavigationRequest === null
+      ? prev
+      : { ...prev, allSessionsNavigationRequest: null },
+  );
+  return current;
+}
+
+/**
+ * Navigates to the real All Sessions workspace tab (`/sessions`) instead of opening a modal dialog.
+ */
+export function openBotvisAllSessionsDialog(preset?: BotvisAllSessionsPreset) {
+  openBotvisAllSessionsPage(preset);
 }
 
 export function closeBotvisAllSessionsDialog() {

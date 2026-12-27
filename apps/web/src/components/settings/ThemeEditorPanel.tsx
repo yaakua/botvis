@@ -31,6 +31,7 @@ import {
   type ThemeDefinition,
 } from "../../themePalette";
 import { useViewportSize } from "../../hooks/useViewportSize";
+import { lockResizeCursor } from "../../lib/resizeCursor";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -378,7 +379,15 @@ export function ThemeEditorPanel({
     simpleColorsDirtyByAppearance: Record<ThemeAppearance, boolean>;
     shouldRegenerateGuidedColors: boolean;
   } | null>(null);
-  const dragOffsetRef = useRef<{ dx: number; dy: number; width: number } | null>(null);
+  const dragOffsetRef = useRef<{
+    dx: number;
+    dy: number;
+    width: number;
+    pointerId: number;
+    target: HTMLDivElement;
+    releaseCursor: () => void;
+    onBlur: () => void;
+  } | null>(null);
   const resizeStartRef = useRef<{
     pointerX: number;
     pointerY: number;
@@ -386,6 +395,10 @@ export function ThemeEditorPanel({
     top: number;
     width: number;
     height: number;
+    pointerId: number;
+    target: HTMLDivElement;
+    releaseCursor: () => void;
+    onBlur: () => void;
   } | null>(null);
   // Seed during render so the first open frame cannot preview the previous session's colors.
   const [seededOpen, setSeededOpen] = useState(false);
@@ -1100,21 +1113,78 @@ export function ThemeEditorPanel({
     position &&
     clampPanelPosition(viewport, position.x, position.y, shownSize?.width ?? position.width);
 
+  const endDrag = () => {
+    const drag = dragOffsetRef.current;
+    if (!drag) return;
+    dragOffsetRef.current = null;
+    window.removeEventListener("blur", drag.onBlur);
+    drag.releaseCursor();
+    try {
+      if (drag.target.hasPointerCapture(drag.pointerId)) {
+        drag.target.releasePointerCapture(drag.pointerId);
+      }
+    } catch {}
+  };
+
+  const endResize = () => {
+    const start = resizeStartRef.current;
+    if (!start) return;
+    resizeStartRef.current = null;
+    window.removeEventListener("blur", start.onBlur);
+    start.releaseCursor();
+    try {
+      if (start.target.hasPointerCapture(start.pointerId)) {
+        start.target.releasePointerCapture(start.pointerId);
+      }
+    } catch {}
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases active panel drag/resize cursor locks on unmount
+  useEffect(() => {
+    return () => {
+      const drag = dragOffsetRef.current;
+      if (drag) {
+        dragOffsetRef.current = null;
+        window.removeEventListener("blur", drag.onBlur);
+        drag.releaseCursor();
+      }
+      const resize = resizeStartRef.current;
+      if (resize) {
+        resizeStartRef.current = null;
+        window.removeEventListener("blur", resize.onBlur);
+        resize.releaseCursor();
+      }
+    };
+  }, []);
+
   const handleDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
     if ((event.target as HTMLElement).closest("button, input, a")) return;
     const rect = panelRef.current?.getBoundingClientRect();
     if (!rect) return;
+    endDrag();
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
+    const onBlur = () => endDrag();
+    window.addEventListener("blur", onBlur);
+    const releaseCursor = lockResizeCursor("grabbing");
     dragOffsetRef.current = {
       dx: event.clientX - rect.x,
       dy: event.clientY - rect.y,
       width: rect.width,
+      pointerId,
+      target,
+      releaseCursor,
+      onBlur,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {}
   };
 
   const handleDragPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const offset = dragOffsetRef.current;
-    if (!offset) return;
+    if (!offset || offset.pointerId !== event.pointerId) return;
     const next = clampPanelPosition(
       readWindowViewport(),
       event.clientX - offset.dx,
@@ -1124,18 +1194,21 @@ export function ThemeEditorPanel({
     setPosition({ ...next, width: offset.width });
   };
 
-  const endDrag = () => {
-    dragOffsetRef.current = null;
-  };
-
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
     const rect = panelRef.current?.getBoundingClientRect();
     if (!rect) return;
     event.preventDefault();
+    endResize();
     // Resize from where the panel is drawn, so a position clamped after the window shrank, or bottom-right
     // parking, can't make the top-left corner slide.
     const next = clampPanelPosition(readWindowViewport(), rect.x, rect.y, rect.width);
     setPosition({ ...next, width: rect.width });
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
+    const onBlur = () => endResize();
+    window.addEventListener("blur", onBlur);
+    const releaseCursor = lockResizeCursor("se-resize");
     resizeStartRef.current = {
       pointerX: event.clientX,
       pointerY: event.clientY,
@@ -1143,13 +1216,19 @@ export function ThemeEditorPanel({
       top: rect.y,
       width: rect.width,
       height: rect.height,
+      pointerId,
+      target,
+      releaseCursor,
+      onBlur,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {}
   };
 
   const handleResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = resizeStartRef.current;
-    if (!start) return;
+    if (!start || start.pointerId !== event.pointerId) return;
     const maxWidth = Math.max(PANEL_MIN_WIDTH, window.innerWidth - PANEL_MARGIN - start.left);
     const maxHeight = Math.max(PANEL_MIN_HEIGHT, window.innerHeight - PANEL_MARGIN - start.top);
     setSize({
@@ -1162,10 +1241,6 @@ export function ThemeEditorPanel({
         maxHeight,
       ),
     });
-  };
-
-  const endResize = () => {
-    resizeStartRef.current = null;
   };
 
   return (
@@ -1196,6 +1271,7 @@ export function ThemeEditorPanel({
     >
       <div
         className="flex cursor-grab touch-none select-none items-center gap-1 border-b border-border/70 px-3 py-2 active:cursor-grabbing"
+        onLostPointerCapture={endDrag}
         onPointerCancel={endDrag}
         onPointerDown={handleDragPointerDown}
         onPointerMove={handleDragPointerMove}
@@ -1329,6 +1405,7 @@ export function ThemeEditorPanel({
           <div
             aria-hidden
             className="absolute bottom-0 right-0 z-10 flex size-5 cursor-se-resize touch-none select-none items-end justify-end p-1 text-muted-foreground/70"
+            onLostPointerCapture={endResize}
             onPointerCancel={endResize}
             onPointerDown={handleResizePointerDown}
             onPointerMove={handleResizePointerMove}

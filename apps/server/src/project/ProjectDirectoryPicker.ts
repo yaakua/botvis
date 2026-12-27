@@ -207,7 +207,9 @@ export const pickProjectDirectory = Effect.fn("ProjectDirectoryPicker.pickDirect
     const zenityArgs = [
       "--file-selection",
       "--directory",
-      ...(initialDir ? [`--filename=${initialDir.endsWith("/") ? initialDir : `${initialDir}/`}`] : []),
+      ...(initialDir
+        ? [`--filename=${initialDir.endsWith("/") ? initialDir : `${initialDir}/`}`]
+        : []),
     ];
     const zenityResult = yield* Effect.promise(() => runCommand("zenity", zenityArgs, { env }));
     if (zenityResult.errorCode !== "ENOENT") {

@@ -228,21 +228,34 @@ export function AdaptiveWorkspaceLayout(props: {
   readonly workspaceRouteKey: string | undefined;
   readonly workspaceRouteName: string | undefined;
 }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferencesResult)) {
-    return AsyncResult.isFailure(preferencesResult) ? (
+  const loadState = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? "ready" : AsyncResult.isFailure(result) ? "failed" : "loading",
+  );
+  const projectGroupingModePref = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.projectGroupingMode : undefined,
+  );
+  const savedThreadListFilters = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.threadListFilters : undefined,
+  );
+  if (loadState === "loading") {
+    return null;
+  }
+  if (loadState === "failed") {
+    return (
       <AdaptiveWorkspaceLayoutContent
         {...props}
         projectGroupingMode={DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS.sidebarProjectGroupingMode}
       />
-    ) : null;
+    );
   }
-  const groupingSettings = resolveMobileProjectGroupingSettings(preferencesResult.value);
+  const groupingSettings = resolveMobileProjectGroupingSettings({
+    projectGroupingMode: projectGroupingModePref,
+  });
   return (
     <AdaptiveWorkspaceLayoutContent
       {...props}
       projectGroupingMode={groupingSettings.sidebarProjectGroupingMode}
-      savedThreadListFilters={preferencesResult.value.threadListFilters}
+      savedThreadListFilters={savedThreadListFilters}
     />
   );
 }

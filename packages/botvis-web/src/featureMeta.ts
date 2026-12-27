@@ -8,6 +8,7 @@ export const BOTVIS_WEB_FEATURE_META = {
   version: 1,
   routes: [
     { id: "botvis.hub", path: "/botvis" as const },
+    { id: "botvis.sessions", path: "/sessions" as const },
     { id: "botvis.inbox", path: "/inbox" as const },
     { id: "botvis.portfolio", path: "/portfolio" as const },
     { id: "botvis.schedules", path: "/schedules" as const },

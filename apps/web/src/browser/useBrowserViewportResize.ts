@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { useStableCallback } from "../hooks/useStableCallback";
+import { lockResizeCursor, type ResizeCursorKind } from "../lib/resizeCursor";
 import { type BrowserViewportTarget, commitBrowserViewportChange } from "./browserViewportActions";
 import {
   browserViewportSettingKey,
@@ -25,6 +26,23 @@ interface ViewportDrag extends PreviewViewportSize {
 }
 
 const KEYBOARD_RESIZE_COMMIT_DELAY_MS = 150;
+
+function cursorForResizeDirection(direction: BrowserViewportResizeDirection): ResizeCursorKind {
+  switch (direction) {
+    case "west":
+    case "east":
+      return "ew-resize";
+    case "north":
+    case "south":
+      return "ns-resize";
+    case "northeast":
+    case "southwest":
+      return "nesw-resize";
+    case "northwest":
+    case "southeast":
+      return "nwse-resize";
+  }
+}
 
 export function useBrowserViewportResize(options: {
   readonly target: BrowserViewportTarget;
@@ -180,6 +198,7 @@ export function useBrowserViewportResize(options: {
       height: startHeight,
       direction,
     });
+    const releaseCursor = lockResizeCursor(cursorForResizeDirection(direction));
     try {
       target.setPointerCapture(pointerId);
     } catch {}
@@ -213,6 +232,7 @@ export function useBrowserViewportResize(options: {
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", cancel);
       dragCleanupRef.current = null;
+      releaseCursor();
       try {
         target.releasePointerCapture(pointerId);
       } catch {

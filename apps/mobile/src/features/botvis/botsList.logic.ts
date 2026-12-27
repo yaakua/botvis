@@ -720,11 +720,21 @@ export function resolveMarkReadTimestamp(lastCompletedAt?: string | null): strin
 export function isBotCompletionUnread(
   bot: Pick<
     BotRosterItem,
-    "running" | "waiting" | "lastCompletedAt" | "lastReadAt" | "hasUnreadCompletion"
+    | "running"
+    | "waiting"
+    | "pendingConfirmations"
+    | "lastCompletedAt"
+    | "lastReadAt"
+    | "hasUnreadCompletion"
   >,
   localOverride?: BotLocalReadOverride | null,
 ): boolean {
-  if (bot.running > 0 || bot.waiting > 0 || !bot.lastCompletedAt) {
+  if (
+    bot.running > 0 ||
+    bot.waiting > 0 ||
+    (bot.pendingConfirmations ?? 0) > 0 ||
+    !bot.lastCompletedAt
+  ) {
     return false;
   }
   const completedMs = Date.parse(bot.lastCompletedAt);
@@ -768,6 +778,7 @@ export function resolveBotRowStatus(
     | "waiting"
     | "approvals"
     | "needsAction"
+    | "pendingConfirmations"
     | "lastCompletedAt"
     | "lastReadAt"
     | "hasUnreadCompletion"
@@ -795,7 +806,8 @@ export function resolveBotRowStatus(
 
   const approvals = Math.max(bot.approvals, counts?.approvals ?? 0);
   const needsAction = Math.max(bot.needsAction, counts?.needsAction ?? 0);
-  const attention = approvals + needsAction;
+  const pendingConfirmations = bot.pendingConfirmations ?? 0;
+  const attention = approvals + needsAction + pendingConfirmations;
   if (attention > 0) {
     return {
       kind: "attention",

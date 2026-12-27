@@ -31,15 +31,15 @@ Instead of opening ten separate windows for ten repositories, you talk to your d
 
 ## Key Differences from Single-Repo AI Tools
 
-| Capability | Traditional Repo-First IDE / GUI | Botvis Control Plane |
-| --- | --- | --- |
-| **Entry Point** | Open a single folder, start a thread | Start in **Bot Hub** with project-independent Bots |
-| **Multi-Repo Work** | Switch windows manually | Route via `@Project` or fan out across your Portfolio |
-| **Memory** | Flat per-thread prompt history | **5-layer memory** with governed evolution proposals + **Knowledge Ontology Graph** |
-| **Provider Lock-In** | One session bound to one provider | Decoupled `conversationId` with structured **Context Bundle Handoff** & multi-account failover |
-| **Secrets & Safety** | Plain `.env` files or ad-hoc prompts | Local **AES-256-GCM Secret Vault**, per-Bot/Skill ACLs, risk approvals, and audit trail |
-| **Desktop Runtime** | Heavy Electron + bundled Chromium | Native **Go + Wails v3** using OS WebView + embedded SQLite WAL |
-| **Mobile Access** | None or port-forwarding required | Zero-inbound-port **Relay & Mobile Protocol v1** with one-time pairing codes |
+| Capability           | Traditional Repo-First IDE / GUI     | Botvis Control Plane                                                                           |
+| -------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| **Entry Point**      | Open a single folder, start a thread | Start in **Bot Hub** with project-independent Bots                                             |
+| **Multi-Repo Work**  | Switch windows manually              | Route via `@Project` or fan out across your Portfolio                                          |
+| **Memory**           | Flat per-thread prompt history       | **5-layer memory** with governed evolution proposals + **Knowledge Ontology Graph**            |
+| **Provider Lock-In** | One session bound to one provider    | Decoupled `conversationId` with structured **Context Bundle Handoff** & multi-account failover |
+| **Secrets & Safety** | Plain `.env` files or ad-hoc prompts | Local **AES-256-GCM Secret Vault**, per-Bot/Skill ACLs, risk approvals, and audit trail        |
+| **Desktop Runtime**  | Heavy Electron + bundled Chromium    | Native **Go + Wails v3** using OS WebView + embedded SQLite WAL                                |
+| **Mobile Access**    | None or port-forwarding required     | Zero-inbound-port **Relay & Mobile Protocol v1** with one-time pairing codes                   |
 
 ## Supported Runtime Modes
 

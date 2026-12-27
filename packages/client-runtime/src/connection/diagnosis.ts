@@ -178,9 +178,7 @@ function steps(
   );
   switch (located.cause) {
     case "offline":
-      return [
-        resolve(msg("Connect this device to the internet. Botvis reconnects on its own.")),
-      ];
+      return [resolve(msg("Connect this device to the internet. Botvis reconnects on its own."))];
     case "session_pending":
       return [
         resolve(msg("Wait a moment. Botvis retries on its own.")),
@@ -224,10 +222,9 @@ function steps(
     case "key_mismatch":
       return [
         resolve(
-          msg(
-            "Open Botvis on {host}. Signed in to Botvis Connect, it reconnects on its own.",
-            { host },
-          ),
+          msg("Open Botvis on {host}. Signed in to Botvis Connect, it reconnects on its own.", {
+            host,
+          }),
         ),
         resolve(
           msg(
@@ -302,9 +299,7 @@ function steps(
         ? [resolve(msg("Sign out of Botvis Connect and sign in again."))]
         : [
             resolve(msg("Check this device's internet connection.")),
-            resolve(
-              msg("A VPN, firewall, or ad blocker on this device can block Botvis Connect."),
-            ),
+            resolve(msg("A VPN, firewall, or ad blocker on this device can block Botvis Connect.")),
           ];
     case "tunnel":
       return failure?.reason === "network" ||

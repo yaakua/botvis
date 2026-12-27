@@ -99,7 +99,12 @@ describe("pickProjectDirectory", () => {
           runCommand: async (command): Promise<PickerCommandResult> => {
             commands.push(command);
             if (command === "zenity") {
-              return { exitCode: null, stdout: "", stderr: "spawn zenity ENOENT", errorCode: "ENOENT" };
+              return {
+                exitCode: null,
+                stdout: "",
+                stderr: "spawn zenity ENOENT",
+                errorCode: "ENOENT",
+              };
             }
             return { exitCode: 0, stdout: "/home/demo/src\n", stderr: "" };
           },

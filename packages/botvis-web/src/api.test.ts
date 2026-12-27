@@ -35,6 +35,7 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
     const routePaths = BOTVIS_WEB_FEATURE_META.routes.map((route) => route.path);
     expect(routePaths).toEqual([
       "/botvis",
+      "/sessions",
       "/inbox",
       "/portfolio",
       "/schedules",

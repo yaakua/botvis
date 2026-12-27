@@ -654,6 +654,17 @@ describe("projectSessions.logic", () => {
       bots: [{ id: "bot-1", name: "Botvis", avatar: null } as never],
       conversations: [{ id: "conv-1", botId: "bot-1", title: "根据你对我的所有了解" }],
     });
+    const indexedBotBadge = resolveThreadBotBadge({
+      thread: botThread,
+      project: null,
+      bots: [],
+      conversations: [],
+      botById: new Map([["bot-1", { id: "bot-1", name: "Botvis", avatar: null } as never]]),
+      conversationById: new Map([
+        ["conv-1", { id: "conv-1", botId: "bot-1", title: "根据你对我的所有了解" }],
+      ]),
+    });
+    expect(indexedBotBadge).toEqual(botBadge);
     expect(botBadge?.conversationTitle).toBe("根据你对我的所有了解");
     expect(resolveUnifiedThreadDisplayTitle(botThread.title, botBadge)).toBe(
       "根据你对我的所有了解",

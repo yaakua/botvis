@@ -114,8 +114,7 @@ export const T3ProjectFile = Schema.Struct({
   scripts: Schema.optionalKey(
     Schema.Array(T3ProjectFileScript)
       .annotate({
-        description:
-          "Project scripts shared with everyone who opens this repository in Botvis.",
+        description: "Project scripts shared with everyone who opens this repository in Botvis.",
       })
       .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SCRIPTS)),
   ),

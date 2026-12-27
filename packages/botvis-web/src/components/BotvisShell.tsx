@@ -23,6 +23,7 @@ import { BotvisDocsHelpLink } from "./BotvisDocsHelpLink.tsx";
 
 export type BotvisSectionId =
   | "hub"
+  | "sessions"
   | "assets"
   | "bot-store"
   | "developer-center"
@@ -150,6 +151,7 @@ export function BotvisShell({
               {actions}
               <BotvisDocsHelpLink
                 topic={
+                  section === "sessions" ||
                   section === "assets" ||
                   section === "bot-store" ||
                   section === "developer-center" ||

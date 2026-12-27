@@ -49,6 +49,17 @@ it("keeps the recent session list open while switching between project threads i
   };
   const unreadOne = makeUnread("gamma");
   const unreadTwo = makeUnread("delta");
+  const historicalRead = Array.from({ length: 24 }, (_, index) => {
+    const base = threadWithHistory(`session-${String(index + 1).padStart(2, "0")}`, 1);
+    return {
+      ...base,
+      lastVisitedAt: DateTime.makeUnsafe("2026-03-17T20:00:00.000Z"),
+      runs: base.runs.map((entry) => ({
+        ...entry,
+        completedAt: DateTime.makeUnsafe("2026-03-17T19:00:00.000Z"),
+      })),
+    };
+  });
   using _environment = installFakeEnvironment(
     [
       ...[first, second].map((thread) => ({
@@ -57,6 +68,7 @@ it("keeps the recent session list open while switching between project threads i
       })),
       unreadOne,
       unreadTwo,
+      ...historicalRead,
     ],
     { acceptCommands: true },
   );
@@ -151,10 +163,13 @@ it("keeps the recent session list open while switching between project threads i
   await userEvent.hover(sessions);
   await expect.poll(() => Number.parseFloat(getComputedStyle(viewHistoryEl).opacity)).toBe(1);
   await userEvent.click(viewHistory);
-  const history = page.getByRole("dialog", { name: "All Sessions" });
-  await expect.element(history).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(history).not.toBeInTheDocument();
+  await expect.poll(() => router.state.location.pathname).toBe("/sessions");
+  await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
+  await expect.poll(() => document.querySelector("[data-botvis-all-sessions-page]")).not.toBeNull();
+  await router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId: first.id },
+  });
 
   await userEvent.click(screen.getByTestId("sidebar-view-mode-projects"));
   await expect.element(sessions).not.toBeInTheDocument();
@@ -163,14 +178,13 @@ it("keeps the recent session list open while switching between project threads i
   await userEvent.click(sessions);
   await expect.element(sessions).toHaveAttribute("aria-expanded", "false");
 
-  // Still reachable from the collapsed header on hover.
+  // Still reachable from the collapsed header on hover (navigates to real /sessions tab).
   await userEvent.hover(sessions);
   await expect
     .poll(() => Number.parseFloat(getComputedStyle(viewHistory.element() as HTMLElement).opacity))
     .toBe(1);
   await userEvent.click(viewHistory);
-  await expect.element(page.getByRole("dialog", { name: "All Sessions" })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => router.state.location.pathname).toBe("/sessions");
   await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
 });
 
@@ -291,4 +305,81 @@ it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, 
       document.querySelector("[data-botvis-sidebar-bots]")?.getAttribute("data-botvis-bot-layout"),
     )
     .toBe("cards");
+});
+
+it("caps Session Center recent list and paginates full history on the real /sessions tab", async () => {
+  const first = threadWithQuestion("alpha", "Confirm alpha?");
+  const second = threadWithQuestion("beta", "Confirm beta?");
+  const historicalRead = Array.from({ length: 24 }, (_, index) => {
+    const base = threadWithHistory(`session-${String(index + 1).padStart(2, "0")}`, 1);
+    return {
+      ...base,
+      lastVisitedAt: DateTime.makeUnsafe("2026-03-17T20:00:00.000Z"),
+      runs: base.runs.map((entry) => ({
+        ...entry,
+        completedAt: DateTime.makeUnsafe("2026-03-17T19:00:00.000Z"),
+      })),
+    };
+  });
+  using _environment = installFakeEnvironment(
+    [
+      ...[first, second].map((thread) => ({
+        ...thread,
+        pendingRuntimeRequest: thread.runtimeRequests![0]!,
+      })),
+      ...historicalRead,
+    ],
+    { acceptCommands: true },
+  );
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    sidebarSessionCenterMode: "status_bar",
+  });
+  await page.viewport(1440, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    router: false,
+  });
+
+  await userEvent.click(screen.getByTestId("botvis-sidebar-session-center-trigger"));
+  const panel = page.getByRole("complementary", { name: "Session Center" });
+  await expect.element(panel).toBeVisible();
+  await userEvent.click(screen.getByTestId("session-center-grouping-recent"));
+  await userEvent.click(screen.getByTestId("session-center-pin"));
+
+  // Recently viewed is capped at preview (7) initially and at most 20 after expanding, never dumping all 24+.
+  await expect
+    .poll(() => panel.element().querySelectorAll("[data-session-center-item]").length)
+    .toBeLessThanOrEqual(22);
+  const viewAllBtn = screen.getByTestId("session-center-recent-view-all");
+  await expect.element(viewAllBtn).toBeVisible();
+
+  // Clicking "View all" navigates to the real /sessions workspace tab with no modal dialog.
+  await userEvent.click(viewAllBtn);
+  await expect.poll(() => router.state.location.pathname).toBe("/sessions");
+  await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
+  await expect.poll(() => document.querySelector("[data-botvis-all-sessions-page]")).not.toBeNull();
+
+  // Page 1 shows 20 rows; clicking Next advances to page 2 with the remaining rows.
+  await expect.poll(() => document.querySelectorAll("[data-all-session-row]").length).toBe(20);
+  await userEvent.click(screen.getByTestId("all-sessions-next-page"));
+  await expect
+    .poll(() => {
+      const count = document.querySelectorAll("[data-all-session-row]").length;
+      return count > 0 && count < 20;
+    })
+    .toBe(true);
+
+  // Keyword search filters across all pages and resets to page 1.
+  const searchInput = screen.getByTestId("all-sessions-search");
+  await userEvent.fill(searchInput, "session-07");
+  await expect.poll(() => document.querySelectorAll("[data-all-session-row]").length).toBe(1);
+  await userEvent.click(screen.getByTestId("session-center-close"));
 });

@@ -565,10 +565,10 @@ interface BotProjectScope {
 }
 
 interface BotMemoryPolicy {
-  autoRecordRoutineFacts: boolean;      // 默认 true：常规低风险事实静默记录，可审计撤销
-  confirmOnConflictUpdate: boolean;     // 默认 true：冲突更新必须弹窗确认
-  confirmOnForget: boolean;             // 默认 true：主动遗忘必须弹窗确认
-  confirmOnCrossProjectPromote: boolean;// 默认 true：项目经验提升为 Bot 通用记忆/Skill 必须确认
+  autoRecordRoutineFacts: boolean; // 默认 true：常规低风险事实静默记录，可审计撤销
+  confirmOnConflictUpdate: boolean; // 默认 true：冲突更新必须弹窗确认
+  confirmOnForget: boolean; // 默认 true：主动遗忘必须弹窗确认
+  confirmOnCrossProjectPromote: boolean; // 默认 true：项目经验提升为 Bot 通用记忆/Skill 必须确认
 }
 
 interface BotProfile {
@@ -577,10 +577,10 @@ interface BotProfile {
   enabled: boolean;
   avatar: string | null;
   description: string;
-  instructions: string;                 // 用户自定义的 Bot 职责与行为准则
-  customRoleLabel?: string | null;      // 可选展示标签，不做硬编码权限/路由强约束
-  projectScope: BotProjectScope;        // 管辖项目范围（支持动态解析）
-  skillIds: string[];                   // 挂载的 Skill 列表
+  instructions: string; // 用户自定义的 Bot 职责与行为准则
+  customRoleLabel?: string | null; // 可选展示标签，不做硬编码权限/路由强约束
+  projectScope: BotProjectScope; // 管辖项目范围（支持动态解析）
+  skillIds: string[]; // 挂载的 Skill 列表
   toolWhitelist: string[];
   defaultProvider: string;
   defaultModel: string;
@@ -605,12 +605,12 @@ interface BotProfile {
 
 ```ts
 interface DynamicExecutorSpec {
-  roleHint?: string;                    // 例如 "frontend-fix"、"readonly-audit"、"release-check"
-  instructionsOverride?: string;        // 本次子任务的临时补充指令
-  provider?: string;                    // 覆盖 Bot 默认 Provider
-  model?: string;                       // 覆盖 Bot 默认 Model
+  roleHint?: string; // 例如 "frontend-fix"、"readonly-audit"、"release-check"
+  instructionsOverride?: string; // 本次子任务的临时补充指令
+  provider?: string; // 覆盖 Bot 默认 Provider
+  model?: string; // 覆盖 Bot 默认 Model
   permissionMode?: "read_only" | "workspace_write" | "approval_required" | "full";
-  skillIds?: string[];                  // 继承或裁剪 Bot 的 Skill
+  skillIds?: string[]; // 继承或裁剪 Bot 的 Skill
 }
 ```
 
@@ -820,7 +820,7 @@ interface ScheduleOccurrence {
   scheduleId: string;
   botId: string;
   rootTaskId: string;
-  resolvedProjectIds: string[];         // 本次触发实际解析出的项目快照
+  resolvedProjectIds: string[]; // 本次触发实际解析出的项目快照
   scheduledAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -1059,12 +1059,12 @@ interface AccountLease {
 
 Bot 的记忆按作用域严格分层存储，所有记忆都绑定归属 `botId`，并遵循最小注入原则：
 
-| 作用域 (`scope`) | 绑定维度 | 适用内容 | 注入时机 |
-| ---------------- | -------- | -------- | -------- |
-| `bot`（兼容原 `global`） | `botId` | 用户通用偏好、跨项目共性规范、通用踩坑结论、已确认的全局事实 | 该 Bot 的每次对话、每次派发任务、每次定时器触发均注入 |
-| `project` | `botId + projectId` | 单个项目的架构特性、环境差异、端口/部署细节、历史决策 | 严格隔离，仅当任务或对话明确绑定到该项目时注入 |
-| `conversation` | `botId + conversationId` | 当前对话的临时背景、讨论共识、阶段性限制 | 仅在当前会话有效，会话结束后可按需提炼或自然过期 |
-| `task` | `botId + taskId` | 单次任务的中间进展、Handoff 上下文与复盘摘要 | 仅在当前任务及跨 Agent 交接期间使用，不污染长期记忆 |
+| 作用域 (`scope`)         | 绑定维度                 | 适用内容                                                     | 注入时机                                              |
+| ------------------------ | ------------------------ | ------------------------------------------------------------ | ----------------------------------------------------- |
+| `bot`（兼容原 `global`） | `botId`                  | 用户通用偏好、跨项目共性规范、通用踩坑结论、已确认的全局事实 | 该 Bot 的每次对话、每次派发任务、每次定时器触发均注入 |
+| `project`                | `botId + projectId`      | 单个项目的架构特性、环境差异、端口/部署细节、历史决策        | 严格隔离，仅当任务或对话明确绑定到该项目时注入        |
+| `conversation`           | `botId + conversationId` | 当前对话的临时背景、讨论共识、阶段性限制                     | 仅在当前会话有效，会话结束后可按需提炼或自然过期      |
+| `task`                   | `botId + taskId`         | 单次任务的中间进展、Handoff 上下文与复盘摘要                 | 仅在当前任务及跨 Agent 交接期间使用，不污染长期记忆   |
 
 安全红线保持不变：项目机密、Provider 凭证、部署密钥、完整外部不可信消息和未审查的仓库内容禁止写入 `bot` 长期记忆；所有写入经过明文密钥扫描拦截，且保留完整来源与审计记录。
 
@@ -1080,7 +1080,7 @@ interface BotMemoryEntry {
   summary: string;
   sourceRef: string;
   contentRef: string;
-  userLocked: boolean;                  // 用户锁定后，Bot 不可自动覆盖或删除
+  userLocked: boolean; // 用户锁定后，Bot 不可自动覆盖或删除
   status: "active" | "superseded" | "forgotten";
   supersedesMemoryId: string | null;
   createdBy: "user" | "bot_auto" | "proposal_accepted";
@@ -1110,8 +1110,8 @@ interface MemoryProposal {
   action: "add" | "update" | "forget" | "promote_memory" | "promote_to_skill";
   targetScope: "bot" | "project" | "conversation" | "skill";
   targetProjectId: string | null;
-  targetMemoryId: string | null;        // update / forget / promote 时指向原记忆
-  targetSkillId: string | null;         // 涉及 Skill 更新或冲突时指向对应 Skill
+  targetMemoryId: string | null; // update / forget / promote 时指向原记忆
+  targetSkillId: string | null; // 涉及 Skill 更新或冲突时指向对应 Skill
   proposedContent: string;
   reason: string;
   status: "pending" | "accepted" | "rejected" | "edited";
@@ -1124,13 +1124,13 @@ interface MemoryProposal {
 
 Memory 和 Skill 同属 Bot 的自我成长资产，但职责严格区分：**Memory 管“是什么”，Skill 管“怎么做”**。
 
-| 维度 | Memory（记忆） | Skill（技能） |
-| ---- | -------------- | ------------- |
-| 性质 | 声明式（Declarative）：事实、偏好、约束、现状、环境差异 | 程序化（Procedural）：标准操作流程（SOP）、步骤清单、工具组合、输出模板 |
-| 典型例子 | “偏好中文回复”“所有站点优先用 pnpm”“项目 A 用 systemd 而非 Docker，端口 8080” | “站点发布上线 SOP（构建、推镜像、切换、健康检查、回滚）”“SEO 体检流程” |
-| 粒度与变化频率 | 轻量、单点事实，随对话持续新增、更新与遗忘 | 结构化、版本化文档/脚本，相对稳定，按版本演进 |
-| 加载方式 | 按作用域（`bot` + 当前 `project` + 当前 `conversation`）自动装配摘要 | 按需触发加载（命中任务意图或显式调用时注入，避免挤占上下文） |
-| 协同方式 | 为 Skill 提供可变参数、偏好和项目特例 | 引用 Memory 中的参数与特例，执行标准化动作 |
+| 维度           | Memory（记忆）                                                                | Skill（技能）                                                           |
+| -------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 性质           | 声明式（Declarative）：事实、偏好、约束、现状、环境差异                       | 程序化（Procedural）：标准操作流程（SOP）、步骤清单、工具组合、输出模板 |
+| 典型例子       | “偏好中文回复”“所有站点优先用 pnpm”“项目 A 用 systemd 而非 Docker，端口 8080” | “站点发布上线 SOP（构建、推镜像、切换、健康检查、回滚）”“SEO 体检流程”  |
+| 粒度与变化频率 | 轻量、单点事实，随对话持续新增、更新与遗忘                                    | 结构化、版本化文档/脚本，相对稳定，按版本演进                           |
+| 加载方式       | 按作用域（`bot` + 当前 `project` + 当前 `conversation`）自动装配摘要          | 按需触发加载（命中任务意图或显式调用时注入，避免挤占上下文）            |
+| 协同方式       | 为 Skill 提供可变参数、偏好和项目特例                                         | 引用 Memory 中的参数与特例，执行标准化动作                              |
 
 **推荐实践（参数化防冲突）**：编写 Skill 时，把固定步骤留在 Skill 中，把易变的环境参数、包管理器、目标主机和特例声明为可由 `Project Memory → Bot Memory → Skill 默认值` 覆盖的插槽，从根源减少 80% 的表面冲突。
 
@@ -1152,11 +1152,11 @@ Memory 和 Skill 同属 Bot 的自我成长资产，但职责严格区分：**Me
 
 冲突按影响面和风险级别分成三类，明确划分“何时由 Bot 自动处理，何时必须由用户拍板”：
 
-| 冲突类型 | 判定条件 | 决策主体 | 处理行为 |
-| -------- | -------- | -------- | -------- |
-| **类型 1：局部特例覆盖通用 Skill** | 当前指令或 `Project Memory` 与通用 `Skill` 默认值不同，且不涉及高风险操作 | **Bot 自动按优先级执行** | 严格遵循 `当前指令 > 项目级记忆 > Skill`，不打断用户，但在回复中透明说明“按项目 X 记忆使用 A 替代 Skill 默认的 B”。 |
+| 冲突类型                               | 判定条件                                                                                                            | 决策主体                         | 处理行为                                                                                                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **类型 1：局部特例覆盖通用 Skill**     | 当前指令或 `Project Memory` 与通用 `Skill` 默认值不同，且不涉及高风险操作                                           | **Bot 自动按优先级执行**         | 严格遵循 `当前指令 > 项目级记忆 > Skill`，不打断用户，但在回复中透明说明“按项目 X 记忆使用 A 替代 Skill 默认的 B”。                                                                                                                |
 | **类型 2：全局规范正面冲突（软冲突）** | `Bot 级记忆`（特别是 `userLocked` 或较新记录）与 `Skill` 规则矛盾，属于“记忆过时”或“Skill 过时”，且不涉及高风险操作 | **弹出冲突决策卡片，由用户拍板** | 展示冲突双方（记忆内容 vs Skill 段落）与更新时间，提供 3 个一键决策：<br>1. **以记忆为准，并同步更新该 Skill**（适合 Skill 过时）<br>2. **以 Skill 为准，更新或遗忘该记忆**（适合旧记忆过时）<br>3. **保留二者，仅本次按特例执行** |
-| **类型 3：高风险冲突** | 涉及生产部署目标、删除资源、权限放宽、外部发送、核心安全检查跳过等高风险动作，且记忆与 Skill 不一致 | **强制暂停，必须由用户审批决策** | 进入 `approval / conflict_resolution` 阻塞态，禁止 Bot 自行猜测继续执行，待用户明确选择并写入审计记录后恢复。 |
+| **类型 3：高风险冲突**                 | 涉及生产部署目标、删除资源、权限放宽、外部发送、核心安全检查跳过等高风险动作，且记忆与 Skill 不一致                 | **强制暂停，必须由用户审批决策** | 进入 `approval / conflict_resolution` 阻塞态，禁止 Bot 自行猜测继续执行，待用户明确选择并写入审计记录后恢复。                                                                                                                      |
 
 ### 12.5 生产部署编排
 
@@ -1176,15 +1176,15 @@ Memory 和 Skill 同属 Bot 的自我成长资产，但职责严格区分：**Me
 ```ts
 interface SecretMetadata {
   id: string;
-  key: string;                          // 逻辑引用键，如 "cloudflare/api-token"
+  key: string; // 逻辑引用键，如 "cloudflare/api-token"
   label: string;
   kind: "api_key" | "password" | "token" | "ssh_key" | "env_bundle" | "other";
   scope: "global" | "bot" | "project";
   botId: string | null;
   projectId: string | null;
-  allowedBotIds: string[];              // 允许读取该凭证的 Bot 白名单（空表示按 scope 默认校验）
-  allowedSkillIds: string[];            // 允许注入该凭证的 Skill 白名单（可选进一步收窄）
-  requireApproval: boolean;             // 高敏凭证可要求每次使用前弹审批
+  allowedBotIds: string[]; // 允许读取该凭证的 Bot 白名单（空表示按 scope 默认校验）
+  allowedSkillIds: string[]; // 允许注入该凭证的 Skill 白名单（可选进一步收窄）
+  requireApproval: boolean; // 高敏凭证可要求每次使用前弹审批
   createdAt: string;
   updatedAt: string;
   lastUsedAt: string | null;
@@ -1335,20 +1335,20 @@ Orca 的 Bot Group、Run、Task、Dispatch、Decision Gate 和远程 Worktree �
 
 第一版可以使用一个 Node.js 进程，但代码按下面的边界组织。每个边界都通过明确的输入、输出和事件交互，避免把所有逻辑塞入 Bot Prompt 或单个 Service。
 
-| 模块                    | 主要职责                                                        | 不负责的内容          |
-| ----------------------- | --------------------------------------------------------------- | --------------------- |
-| Conversation Gateway    | 接收消息、解析 `@`、维护时间线、提案卡片与流式输出              | 决定项目路径和账号    |
-| Bot Router              | 判断独立对话/单项目/全量派发，基于 Bot 管辖范围生成路由计划     | 直接执行 Shell 和 Git |
-| Bot Context Assembler   | 按优先级阶梯装配指令、Skills、四层记忆，执行冲突检测与提案生成  | 直接修改代码仓库      |
-| Project Registry        | 保存项目、根目录、标签、健康摘要和扫描证据                      | 执行 Agent 任务       |
-| Discovery Worker        | 扫描文件系统、识别仓库和框架、生成候选项目                      | 自动修改用户代码      |
-| Task Orchestrator       | 创建父子任务、动态派生执行者 Run、维护租约和重试                | 解析供应商原生协议    |
-| Provider Adapter        | 统一不同 Agent 的启动、暂停、事件、用量和恢复                   | 决定业务优先级        |
-| Account Broker          | 账号健康、额度快照、并发租约和候选排序                          | 保存明文凭证          |
-| Handoff Service         | checkpoint、Context Bundle、跨 Provider 交接和恢复              | 改写原始任务目标      |
-| Projection Worker       | 从事件生成 Bot 视图、Inbox、项目会话和 Schedule 视图            | 产生新的业务事实      |
-| Secret Vault            | 独立加密托管凭证、运行时临时解密注入、输出脱敏与加密导入导出    | 将明文暴露给模型上下文 |
-| Approval & Memory Guard | 高风险审批、明文密钥拦截、记忆锁保护、冲突决策与审计关联        | 绕过用户审批          |
+| 模块                    | 主要职责                                                       | 不负责的内容           |
+| ----------------------- | -------------------------------------------------------------- | ---------------------- |
+| Conversation Gateway    | 接收消息、解析 `@`、维护时间线、提案卡片与流式输出             | 决定项目路径和账号     |
+| Bot Router              | 判断独立对话/单项目/全量派发，基于 Bot 管辖范围生成路由计划    | 直接执行 Shell 和 Git  |
+| Bot Context Assembler   | 按优先级阶梯装配指令、Skills、四层记忆，执行冲突检测与提案生成 | 直接修改代码仓库       |
+| Project Registry        | 保存项目、根目录、标签、健康摘要和扫描证据                     | 执行 Agent 任务        |
+| Discovery Worker        | 扫描文件系统、识别仓库和框架、生成候选项目                     | 自动修改用户代码       |
+| Task Orchestrator       | 创建父子任务、动态派生执行者 Run、维护租约和重试               | 解析供应商原生协议     |
+| Provider Adapter        | 统一不同 Agent 的启动、暂停、事件、用量和恢复                  | 决定业务优先级         |
+| Account Broker          | 账号健康、额度快照、并发租约和候选排序                         | 保存明文凭证           |
+| Handoff Service         | checkpoint、Context Bundle、跨 Provider 交接和恢复             | 改写原始任务目标       |
+| Projection Worker       | 从事件生成 Bot 视图、Inbox、项目会话和 Schedule 视图           | 产生新的业务事实       |
+| Secret Vault            | 独立加密托管凭证、运行时临时解密注入、输出脱敏与加密导入导出   | 将明文暴露给模型上下文 |
+| Approval & Memory Guard | 高风险审批、明文密钥拦截、记忆锁保护、冲突决策与审计关联       | 绕过用户审批           |
 
 ### 13.7 核心状态机
 
@@ -1379,29 +1379,29 @@ stateDiagram-v2
 
 SQLite 和 PostgreSQL 共用逻辑模型，字段类型在迁移层适配。第一版至少需要以下表：
 
-| 表                     | 关键字段                                                         | 关键索引                                           |
-| ---------------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
-| `project_root_groups`  | `id`, `host_id`, `path`, `status`                                | `host_id, path` 唯一索引                           |
-| `project_candidates`   | `id`, `root_group_id`, `real_path`, `confidence`, `review_state` | `root_group_id, review_state`                      |
-| `projects`             | `id`, `stable_key`, `name`, `kind`, `status`, `logo_ref`         | `stable_key` 唯一索引，`status`                    |
-| `project_tags`         | `project_id`, `tag`, `source`                                    | `tag, project_id`                                  |
-| `bots`                 | `id`, `name`, `enabled`, `project_scope_json`, `memory_policy_json` | `enabled, updated_at`                           |
-| `bot_skills`           | `id`, `bot_id`, `name`, `version`, `content_ref`, `enabled`         | `bot_id, enabled`                               |
-| `bot_memories`         | `id`, `bot_id`, `scope`, `project_id`, `conversation_id`, `status`  | `bot_id, scope, project_id, status`             |
-| `bot_memory_proposals` | `id`, `bot_id`, `action`, `target_scope`, `status`, `created_at`    | `bot_id, status, created_at`                    |
-| `conversations`        | `id`, `bot_id`, `scope`, `project_id`                               | `bot_id, updated_at`                            |
-| `tasks`                | `id`, `parent_task_id`, `schedule_id`, `status`, `needs_action`     | `status, needs_action, updated_at`              |
-| `task_project_links`   | `task_id`, `project_id`, `relation`                                 | `project_id, task_id`                           |
-| `runs`                 | `id`, `task_id`, `provider`, `account_id`, `executor_spec_json`     | `task_id, created_at`                           |
-| `handoffs`             | `id`, `task_id`, `source_run_id`, `target_run_id`, `status`         | `task_id, created_at`                           |
-| `account_leases`       | `account_id`, `run_id`, `expires_at`, `released_at`                 | `account_id, released_at`                       |
-| `schedules`            | `id`, `bot_id`, `project_scope_mode`, `cron`, `timezone`, `enabled` | `bot_id, enabled, next_run_at`                  |
-| `schedule_occurrences` | `schedule_id`, `dedupe_key`, `status`                            | `schedule_id, scheduled_at`, `dedupe_key` 唯一索引 |
-| `events`               | `aggregate_type`, `aggregate_id`, `sequence`, `type`, `payload`  | `aggregate_id, sequence` 唯一索引                  |
-| `read_receipts`        | `task_id`, `user_id`, `read_at`                                  | `user_id, read_at`                                 |
-| `secret_metadata`      | `id`, `key`, `scope`, `bot_id`, `project_id`, `require_approval` | `key` 唯一索引，`scope, project_id`                |
-| `secret_access_logs`   | `id`, `secret_id`, `bot_id`, `skill_id`, `task_id`, `run_id`     | `secret_id, created_at`                            |
-| `audit_records`        | `actor`, `action`, `task_id`, `run_id`, `created_at`             | `task_id, created_at`                              |
+| 表                     | 关键字段                                                            | 关键索引                                           |
+| ---------------------- | ------------------------------------------------------------------- | -------------------------------------------------- |
+| `project_root_groups`  | `id`, `host_id`, `path`, `status`                                   | `host_id, path` 唯一索引                           |
+| `project_candidates`   | `id`, `root_group_id`, `real_path`, `confidence`, `review_state`    | `root_group_id, review_state`                      |
+| `projects`             | `id`, `stable_key`, `name`, `kind`, `status`, `logo_ref`            | `stable_key` 唯一索引，`status`                    |
+| `project_tags`         | `project_id`, `tag`, `source`                                       | `tag, project_id`                                  |
+| `bots`                 | `id`, `name`, `enabled`, `project_scope_json`, `memory_policy_json` | `enabled, updated_at`                              |
+| `bot_skills`           | `id`, `bot_id`, `name`, `version`, `content_ref`, `enabled`         | `bot_id, enabled`                                  |
+| `bot_memories`         | `id`, `bot_id`, `scope`, `project_id`, `conversation_id`, `status`  | `bot_id, scope, project_id, status`                |
+| `bot_memory_proposals` | `id`, `bot_id`, `action`, `target_scope`, `status`, `created_at`    | `bot_id, status, created_at`                       |
+| `conversations`        | `id`, `bot_id`, `scope`, `project_id`                               | `bot_id, updated_at`                               |
+| `tasks`                | `id`, `parent_task_id`, `schedule_id`, `status`, `needs_action`     | `status, needs_action, updated_at`                 |
+| `task_project_links`   | `task_id`, `project_id`, `relation`                                 | `project_id, task_id`                              |
+| `runs`                 | `id`, `task_id`, `provider`, `account_id`, `executor_spec_json`     | `task_id, created_at`                              |
+| `handoffs`             | `id`, `task_id`, `source_run_id`, `target_run_id`, `status`         | `task_id, created_at`                              |
+| `account_leases`       | `account_id`, `run_id`, `expires_at`, `released_at`                 | `account_id, released_at`                          |
+| `schedules`            | `id`, `bot_id`, `project_scope_mode`, `cron`, `timezone`, `enabled` | `bot_id, enabled, next_run_at`                     |
+| `schedule_occurrences` | `schedule_id`, `dedupe_key`, `status`                               | `schedule_id, scheduled_at`, `dedupe_key` 唯一索引 |
+| `events`               | `aggregate_type`, `aggregate_id`, `sequence`, `type`, `payload`     | `aggregate_id, sequence` 唯一索引                  |
+| `read_receipts`        | `task_id`, `user_id`, `read_at`                                     | `user_id, read_at`                                 |
+| `secret_metadata`      | `id`, `key`, `scope`, `bot_id`, `project_id`, `require_approval`    | `key` 唯一索引，`scope, project_id`                |
+| `secret_access_logs`   | `id`, `secret_id`, `bot_id`, `skill_id`, `task_id`, `run_id`        | `secret_id, created_at`                            |
+| `audit_records`        | `actor`, `action`, `task_id`, `run_id`, `created_at`                | `task_id, created_at`                              |
 
 `events` 表保存状态转换依据，投影表可以删除后重建。大文件、补丁、测试报告和上下文包只保存 `artifact_id`，正文放在本地 Artifact Store，避免数据库被单个运行日志占满。
 
@@ -1989,27 +1989,27 @@ POST   /migration/import            # 恢复 Bot、记忆、Skill 与注册表�
 
 ## 22. 当前默认决策
 
-| 决策项             | 当前选择                                                               |
-| ------------------ | ---------------------------------------------------------------------- |
-| 主基座             | Up.computer fork                                                       |
-| 产品入口           | Bot 列表和 Bot 独立对话                                                |
-| 默认 Bot 预置      | 不强制预置固定多角色编制；首次初始化仅一次性提供 1 个可编辑/可删除的默认个人 Bot（`Botvis`），删除后不复活；支持按需创建更多 Bot（提供可选模板） |
-| Bot 管辖范围       | 支持全量、按标签/根目录动态筛选或显式勾选，新扫描项目自动纳入          |
-| 任务执行者         | 单个 Bot 按需动态派发多执行者（模型/临时角色/权限），也支持多 Bot 协作 |
-| 记忆层级与演化     | 四层隔离（Bot/项目/会话/任务）；常规静默记，冲突/遗忘/跨项目提升弹确认 |
-| Memory vs Skill    | Memory 管声明式事实与偏好，Skill 管程序化流程；5 级优先级 + 3 类冲突策略 |
-| 定时器机制         | 归属 Bot，默认 `inherit_bot` 动态继承管辖项目、记忆与技能              |
-| 凭证与密钥管理     | 独立加密 Secret Vault，运行时临时解密注入与输出脱敏，支持口令加密迁移  |
-| 用户数据持久化     | 软件本体外独立外部数据目录（`~/.botvis` 可自定义），升级前自动快照     |
-| 部署方式           | 单用户、完全本地优先                                                   |
-| 项目发现           | 手动配置根目录，首次确认，后续增量扫描                                 |
-| 扫描深度           | 最多三层                                                               |
-| 不确定目录         | 待确认区                                                               |
-| 任务模型           | 一个任务实体，多处投影                                                 |
-| 跨项目任务         | 父任务加项目子任务                                                     |
-| 会话模型           | 稳定 Conversation 加可替换 Provider Run                                |
-| Agent 交接         | 原生 Resume 优先，跨 Provider 使用 Context Bundle                      |
-| 额度管理           | Account Broker、Quota Snapshot 和 Account Lease                        |
-| 任务存储           | MVP 使用 SQLite WAL                                                    |
-| 远程执行           | 后续增加 Host 和 Execution Node                                        |
-| 外部渠道           | 后续通过 MCP、Webhook、Telegram 或飞书接入                             |
+| 决策项          | 当前选择                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 主基座          | Up.computer fork                                                                                                                                 |
+| 产品入口        | Bot 列表和 Bot 独立对话                                                                                                                          |
+| 默认 Bot 预置   | 不强制预置固定多角色编制；首次初始化仅一次性提供 1 个可编辑/可删除的默认个人 Bot（`Botvis`），删除后不复活；支持按需创建更多 Bot（提供可选模板） |
+| Bot 管辖范围    | 支持全量、按标签/根目录动态筛选或显式勾选，新扫描项目自动纳入                                                                                    |
+| 任务执行者      | 单个 Bot 按需动态派发多执行者（模型/临时角色/权限），也支持多 Bot 协作                                                                           |
+| 记忆层级与演化  | 四层隔离（Bot/项目/会话/任务）；常规静默记，冲突/遗忘/跨项目提升弹确认                                                                           |
+| Memory vs Skill | Memory 管声明式事实与偏好，Skill 管程序化流程；5 级优先级 + 3 类冲突策略                                                                         |
+| 定时器机制      | 归属 Bot，默认 `inherit_bot` 动态继承管辖项目、记忆与技能                                                                                        |
+| 凭证与密钥管理  | 独立加密 Secret Vault，运行时临时解密注入与输出脱敏，支持口令加密迁移                                                                            |
+| 用户数据持久化  | 软件本体外独立外部数据目录（`~/.botvis` 可自定义），升级前自动快照                                                                               |
+| 部署方式        | 单用户、完全本地优先                                                                                                                             |
+| 项目发现        | 手动配置根目录，首次确认，后续增量扫描                                                                                                           |
+| 扫描深度        | 最多三层                                                                                                                                         |
+| 不确定目录      | 待确认区                                                                                                                                         |
+| 任务模型        | 一个任务实体，多处投影                                                                                                                           |
+| 跨项目任务      | 父任务加项目子任务                                                                                                                               |
+| 会话模型        | 稳定 Conversation 加可替换 Provider Run                                                                                                          |
+| Agent 交接      | 原生 Resume 优先，跨 Provider 使用 Context Bundle                                                                                                |
+| 额度管理        | Account Broker、Quota Snapshot 和 Account Lease                                                                                                  |
+| 任务存储        | MVP 使用 SQLite WAL                                                                                                                              |
+| 远程执行        | 后续增加 Host 和 Execution Node                                                                                                                  |
+| 外部渠道        | 后续通过 MCP、Webhook、Telegram 或飞书接入                                                                                                       |

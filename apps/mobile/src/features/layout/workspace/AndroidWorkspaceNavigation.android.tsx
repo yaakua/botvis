@@ -32,6 +32,7 @@ import {
 } from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
+import { useHomeRouteVisible } from "../../home/home-route-visibility";
 import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
@@ -90,9 +91,12 @@ export function AndroidWorkspaceNavigation(props: {
   const m = useMessages();
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
-  const tabBadges = useWorkspaceTabStatusBadges();
+  const homeVisible = useHomeRouteVisible();
   const syncedAppearance = useBotvisMobileAppearance();
   const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
+  const tabBadges = useWorkspaceTabStatusBadges({
+    enabled: viewPlacement.showBottomBar && homeVisible,
+  });
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const root = useAndroidWorkspaceRoot();

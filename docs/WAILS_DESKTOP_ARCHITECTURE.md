@@ -49,14 +49,14 @@ Botvis Desktop uses a single native Go + Wails v3 (`v3.1.0`) executable (`apps/d
 
 ## 2. Electron vs. Wails Comparison
 
-| Dimension | Electron (`apps/desktop`) | Wails v3 + Go (`apps/desktop-wails`) |
-| --- | --- | --- |
-| Web Rendering Engine | Bundled Chromium (separate main + renderer + GPU + helper processes) | OS-native WebView (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) |
-| Control Plane Runtime | Node.js subprocess + Electron main Node runtime | Embedded pure-Go control plane + SQLite (`modernc.org/sqlite`, WAL mode) in a single binary |
-| Cold-Start Overhead | Multi-process Chromium initialization + Node ESM module graph | Single Go binary startup + OS WebView attach |
-| Disk Bundle Footprint | Ships full Chromium + Electron frameworks (~200–350 MB app bundle) | Ships single Go binary + `apps/web/dist` static bundle (no bundled Chromium) |
-| Memory Footprint | Separate V8 + Blink + Chromium GPU/Network processes | Single Go runtime heap + shared OS WebView |
-| Native Integration | Electron IPC (`contextBridge`) | Pre-head bridge injection (`window.desktopBridge`) + nonce-protected `/__botvis_desktop_ipc/*` + Wails v3 native menus, tray, and dialogs |
+| Dimension             | Electron (`apps/desktop`)                                            | Wails v3 + Go (`apps/desktop-wails`)                                                                                                      |
+| --------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Web Rendering Engine  | Bundled Chromium (separate main + renderer + GPU + helper processes) | OS-native WebView (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux)                                                     |
+| Control Plane Runtime | Node.js subprocess + Electron main Node runtime                      | Embedded pure-Go control plane + SQLite (`modernc.org/sqlite`, WAL mode) in a single binary                                               |
+| Cold-Start Overhead   | Multi-process Chromium initialization + Node ESM module graph        | Single Go binary startup + OS WebView attach                                                                                              |
+| Disk Bundle Footprint | Ships full Chromium + Electron frameworks (~200–350 MB app bundle)   | Ships single Go binary + `apps/web/dist` static bundle (no bundled Chromium)                                                              |
+| Memory Footprint      | Separate V8 + Blink + Chromium GPU/Network processes                 | Single Go runtime heap + shared OS WebView                                                                                                |
+| Native Integration    | Electron IPC (`contextBridge`)                                       | Pre-head bridge injection (`window.desktopBridge`) + nonce-protected `/__botvis_desktop_ipc/*` + Wails v3 native menus, tray, and dialogs |
 
 ---
 
@@ -72,15 +72,19 @@ Botvis Desktop uses a single native Go + Wails v3 (`v3.1.0`) executable (`apps/d
 ## 4. Runtime Modes
 
 ### Standalone Mode (`--standalone`)
+
 Runs the pure-Go control plane, SQLite store, cron scheduler, local CLI provider execution, HTTP/SSE gateway, and Wails shell without spawning Node.js (`apps/server/dist/bin.mjs`).
+
 - Ideal for Botvis-native workflows, lightweight desktop usage, CI tests, and headless servers.
 - Non-Botvis upstream routes return clean `503`/`404` responses instead of proxying to Node.
 
 ### Full-Upstream Mode (Default when `apps/server/dist/bin.mjs` exists)
+
 - `internal/upstream` supervises Node `apps/server/dist/bin.mjs --bootstrap-fd 0`, writes the `DesktopBackendBootstrap` JSON payload to stdin, polls `/.well-known/t3/environment`, federates upstream providers into `execution.Service`, and proxies non-Botvis routes (`/ws`, `/api/auth/*`, `/.well-known/*`) via `httputil.ReverseProxy`.
 - On shutdown (`OnShutdown`, `SIGINT`, `SIGTERM`), sends `desktopShutdownRequest` and tears down child processes before closing SQLite.
 
 ### Headless Mode (`--headless`) & `botvis-server`
+
 - `botvis-desktop --headless` starts the full Gateway + `AssetHandler` HTTP server (including UI serving, bridge injection, and authenticated IPC) without creating a native GUI window — used for automated smoke tests and CI.
 - `botvis-server` (`cmd/botvis-server`) is the pure-Go headless server binary without any GUI/Wails window dependencies (`botvis-server` + `gateway` + `control-plane`).
 

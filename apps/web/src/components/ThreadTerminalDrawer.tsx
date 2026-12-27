@@ -48,6 +48,7 @@ import {
   useState,
 } from "react";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 import { Button } from "~/components/ui/button";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
@@ -1552,6 +1553,9 @@ export default function ThreadTerminalDrawer({
     startHeight: number;
     height: number;
     drawer: HTMLElement | null;
+    handle: HTMLDivElement;
+    releaseCursor: () => void;
+    onBlur: () => void;
   } | null>(null);
 
   const normalizedTerminalIds = (() => {
@@ -1725,16 +1729,64 @@ export default function ThreadTerminalDrawer({
     });
   };
 
+  const finishDrawerResize = (commit: boolean, pointerId?: number) => {
+    const resizeState = resizeStateRef.current;
+    if (!resizeState) return;
+    if (pointerId !== undefined && resizeState.pointerId !== pointerId) return;
+    resizeStateRef.current = null;
+    window.removeEventListener("blur", resizeState.onBlur);
+    resizeState.handle.removeAttribute("data-resizing");
+    resizeState.releaseCursor();
+    try {
+      if (resizeState.handle.hasPointerCapture(resizeState.pointerId)) {
+        resizeState.handle.releasePointerCapture(resizeState.pointerId);
+      }
+    } catch {
+      // Ignore release errors when capture was already lost.
+    }
+    resizeState.drawer?.style.removeProperty(DRAG_HEIGHT_PROPERTY);
+    if (!commit) return;
+    // A drag that ends where it started keeps the stored preference, which may
+    // be taller than the capped height the drag started from.
+    if (resizeState.height === resizeState.startHeight || resizeState.height === height) return;
+    onHeightChange(resizeState.height);
+  };
+
+  const endInterruptedDrawerResize = useEffectEvent(() => {
+    finishDrawerResize(false);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases active resize drag and global cursor lock on unmount
+  useEffect(() => {
+    return () => {
+      endInterruptedDrawerResize();
+    };
+  }, []);
+
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    finishDrawerResize(false);
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    try {
+      handle.setPointerCapture(pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not support capture.
+    }
+    const onBlur = () => finishDrawerResize(true, pointerId);
+    window.addEventListener("blur", onBlur);
+    const releaseCursor = lockResizeCursor("row-resize");
+    handle.setAttribute("data-resizing", "true");
     resizeStateRef.current = {
-      pointerId: event.pointerId,
+      pointerId,
       startY: event.clientY,
       startHeight: drawerHeight,
       height: drawerHeight,
-      drawer: event.currentTarget.parentElement,
+      drawer: handle.parentElement,
+      handle,
+      releaseCursor,
+      onBlur,
     };
   };
 
@@ -1754,17 +1806,7 @@ export default function ThreadTerminalDrawer({
   };
 
   const handleResizePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const resizeState = resizeStateRef.current;
-    if (!resizeState || resizeState.pointerId !== event.pointerId) return;
-    resizeStateRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    resizeState.drawer?.style.removeProperty(DRAG_HEIGHT_PROPERTY);
-    // A drag that ends where it started keeps the stored preference, which may
-    // be taller than the capped height the drag started from.
-    if (resizeState.height === resizeState.startHeight || resizeState.height === height) return;
-    onHeightChange(resizeState.height);
+    finishDrawerResize(true, event.pointerId);
   };
 
   const drawerLayoutRef = useRef(drawerLayout);
@@ -1819,13 +1861,20 @@ export default function ThreadTerminalDrawer({
 
   const resizeHandle = isPanel ? null : (
     <div
-      className="absolute inset-x-0 top-0 z-20 h-1.5 cursor-row-resize touch-none any-pointer-coarse:h-4"
+      role="separator"
+      aria-orientation="horizontal"
+      className="group/resize absolute inset-x-0 top-0 z-20 h-2 cursor-row-resize touch-none select-none any-pointer-coarse:h-4"
       onPointerDown={handleResizePointerDown}
       onPointerMove={handleResizePointerMove}
       onPointerUp={handleResizePointerEnd}
       onPointerCancel={handleResizePointerEnd}
       onLostPointerCapture={handleResizePointerEnd}
-    />
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-transparent transition-colors duration-150 group-hover/resize:bg-primary/40 group-active/resize:bg-primary/65 group-data-[resizing=true]/resize:bg-primary/65"
+      />
+    </div>
   );
 
   if (normalizedTerminalIds.length === 0) {

@@ -1191,7 +1191,6 @@ export function BotsTabScreen(
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
-  const sessionCenterModel = useMobileSessionCenter();
   const shortcutLabels = sessionCenterLabels(t);
   const effectiveSessionCenterMode = resolveSessionCenterDisplayMode({
     sessionCenterMode: syncedAppearance.sessionCenterMode,
@@ -1199,6 +1198,10 @@ export function BotsTabScreen(
   });
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
   const homeVisible = useHomeRouteVisible();
+  const sessionCenterModel = useMobileSessionCenter({
+    active: homeVisible,
+    enabled: effectiveSessionCenterMode !== "hidden",
+  });
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,
     homeVisible,
@@ -1349,7 +1352,7 @@ export function BotsTabScreen(
       const latestConversation = conversations[0] ?? null;
       const runningCount = bot.running;
       const waitingCount = bot.waiting;
-      const needsActionCount = bot.needsAction + bot.approvals;
+      const needsActionCount = bot.needsAction + bot.approvals + (bot.pendingConfirmations ?? 0);
       const completionUnread = isBotCompletionUnread(bot, localReadState[bot.id]);
       const rowStatus = resolveBotRowStatus(bot, undefined, completionUnread);
       const isUnread = rowStatus.kind === "unread";
@@ -1419,6 +1422,14 @@ export function BotsTabScreen(
   );
   const totalUnreadCount = useMemo(
     () => botEntries.filter((entry) => entry.isUnread).length,
+    [botEntries],
+  );
+  const totalAttentionCount = useMemo(
+    () =>
+      botEntries.reduce(
+        (sum, entry) => (entry.rowStatus.kind === "attention" ? sum + entry.rowStatus.count : sum),
+        0,
+      ),
     [botEntries],
   );
 
@@ -1896,19 +1907,24 @@ export function BotsTabScreen(
                         )}
                       </Text>
                       <Text textRole="caption" className="text-foreground-tertiary">
-                        {totalRunningCount > 0
-                          ? t("Running {count}", "处理中 {count}").replace(
+                        {totalAttentionCount > 0
+                          ? t("{count} pending", "待确认 {count}").replace(
                               "{count}",
-                              String(totalRunningCount),
+                              String(totalAttentionCount),
                             )
-                          : totalUnreadCount === 0
-                            ? t("All read", "全部已读")
-                            : unreadFilterOnly
-                              ? t("Unread only", "仅看未读")
-                              : t("{count} unread", "未读 {count}").replace(
-                                  "{count}",
-                                  String(totalUnreadCount),
-                                )}
+                          : totalRunningCount > 0
+                            ? t("Running {count}", "处理中 {count}").replace(
+                                "{count}",
+                                String(totalRunningCount),
+                              )
+                            : totalUnreadCount === 0
+                              ? t("All read", "全部已读")
+                              : unreadFilterOnly
+                                ? t("Unread only", "仅看未读")
+                                : t("{count} unread", "未读 {count}").replace(
+                                    "{count}",
+                                    String(totalUnreadCount),
+                                  )}
                       </Text>
                     </View>
                     <View className="flex-row flex-wrap items-center gap-1.5">

@@ -40,7 +40,8 @@ export function matchComposerRecipients<R extends NamedRecipient>(
 ): R[] {
   const needle = fold(query.trim());
   const seenIds = new Set<string>();
-  const scored: Array<{ readonly recipient: R; readonly score: number; readonly index: number }> = [];
+  const scored: Array<{ readonly recipient: R; readonly score: number; readonly index: number }> =
+    [];
 
   for (let index = 0; index < recipients.length; index += 1) {
     const recipient = recipients[index]!;
@@ -54,7 +55,9 @@ export function matchComposerRecipients<R extends NamedRecipient>(
     }
   }
 
-  const sorted = scored.toSorted((left, right) => left.score - right.score || left.index - right.index);
+  const sorted = scored.toSorted(
+    (left, right) => left.score - right.score || left.index - right.index,
+  );
   const hasGroups = sorted.some((entry) => Boolean(entry.recipient.group));
   if (!hasGroups) {
     return sorted.slice(0, MAX_MENU_RECIPIENTS).map(({ recipient }) => recipient);

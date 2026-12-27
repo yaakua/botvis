@@ -1,9 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
+  ALL_SESSIONS_DEFAULT_PAGE_SIZE,
+  buildLatestBotConversationIdMap,
   computeSessionCenterCounts,
-  type SessionCenterGroupingMode,
+  isSessionCenterBotConversationUnread,
   resolveSessionIdentity,
+  type AllSessionsArchiveMode,
+  type AllSessionsOwnerFilter,
+  type AllSessionsSortBy,
+  type AllSessionsStatusFilter,
+  type AllSessionsTimeRange,
+  type SessionCenterGroupingMode,
   type SessionCenterItem,
   type SessionCenterParentTaskMeta,
   type SessionCenterProjectLike,
@@ -11,24 +19,44 @@ import {
   type SessionCenterStatusFilter,
   type SessionCenterStatusKind,
 } from "@t3tools/client-runtime/state/session-center";
-import { isTaskRunSilenced, isTaskRunUnread } from "@t3tools/client-runtime/state/task-run-badges";
+import {
+  getTaskRunActivityAt,
+  isTaskRunSilenced,
+  isTaskRunUnread,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import {
   buildProjectLookup,
   isBotvisInternalThread,
   isListedThread,
+  isScheduleChildConversationId,
+  isScheduledTaskExecutionThread,
   isThreadPendingApprovalOrInput,
   resolveProjectThreadBadge,
 } from "@t3tools/client-runtime/state/workspace-badges";
-import { useNavigationThreadShells, useProjects } from "../../state/entities";
+import { useProjects } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useWorkspaceEnvironments } from "../../state/workspace";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
+import { useThreadListNow } from "../threads/use-thread-list-now";
 import { botvisMobileApi } from "./api";
-import { isBotCompletionUnread, isThreadStatusRunning } from "./botsList.logic";
+import {
+  isBotCompletionUnread,
+  isThreadStatusRunning,
+  isThreadStatusWaiting,
+} from "./botsList.logic";
 import { isInternalBotvisChatProject, normalizeProjectRootPath } from "./projectIdentity";
+import {
+  collectMobileScheduleRuns,
+  toUnifiedBotScheduleItem,
+  toUnifiedProjectScheduleItem,
+} from "./schedules.logic";
 import {
   useAllMobileThreadLastVisitedAt,
   useBotvisMobileLocalReadState,
   useBotvisMobileSidebarPreferences,
-  useBotvisWorkspaceSnapshot,
+  useBotvisWorkspaceSnapshotView,
   useMobileScheduleRunReadState,
   usePrimaryBotvisEnvironment,
 } from "./state";
@@ -97,7 +125,15 @@ export interface MobileSessionCenterFilterState {
   readonly expandedRead: boolean;
   readonly includeArchived: boolean;
   readonly historyMode: boolean;
-  readonly historyTimeRange: "1d" | "3d" | "7d" | "all";
+  readonly historyStatusFilter: AllSessionsStatusFilter;
+  readonly historyOwnerFilter: AllSessionsOwnerFilter;
+  readonly historyProjectKey: string;
+  readonly historyBotId: string;
+  readonly historyTimeRange: AllSessionsTimeRange;
+  readonly historyArchiveMode: AllSessionsArchiveMode;
+  readonly historySortBy: AllSessionsSortBy;
+  readonly historyPage: number;
+  readonly historyPageSize: number;
   readonly scrollOffset: number;
 }
 
@@ -112,7 +148,15 @@ const DEFAULT_FILTER_STATE: MobileSessionCenterFilterState = {
   expandedRead: false,
   includeArchived: false,
   historyMode: false,
+  historyStatusFilter: "all",
+  historyOwnerFilter: "all",
+  historyProjectKey: "",
+  historyBotId: "",
   historyTimeRange: "all",
+  historyArchiveMode: "active",
+  historySortBy: "activity_desc",
+  historyPage: 1,
+  historyPageSize: ALL_SESSIONS_DEFAULT_PAGE_SIZE,
   scrollOffset: 0,
 };
 
@@ -126,39 +170,80 @@ export function setPersistedMobileSessionCenterState(next: MobileSessionCenterFi
   persistedSessionCenterState = next;
 }
 
-export function useMobileSessionCenter() {
+export function setPersistedMobileSessionCenterScrollOffset(scrollOffset: number): void {
+  persistedSessionCenterState = { ...persistedSessionCenterState, scrollOffset };
+}
+
+const INBOX_TASKS_CACHE_TTL_MS = 30_000;
+const inboxTasksCacheByEnv = new Map<
+  string,
+  { readonly tasks: ReadonlyArray<BotInboxTask>; readonly fetchedAt: number }
+>();
+
+const EMPTY_SESSION_CENTER_COUNTS = computeSessionCenterCounts([]);
+
+export function useMobileSessionCenter(options?: {
+  readonly active?: boolean | undefined;
+  readonly enabled?: boolean | undefined;
+}) {
+  const enabled = options?.enabled !== false;
+  const active = enabled && options?.active !== false;
   const primaryEnv = usePrimaryBotvisEnvironment();
-  const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(enabled ? primaryEnv.environmentId : null, {
+    deferInitialFetch: !active,
+  });
   const rawProjects = useProjects();
-  const threads = useNavigationThreadShells();
+  const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, active);
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
-  const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
-  const localRunReadState = useMobileScheduleRunReadState(primaryEnv.environmentId);
-  const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
+  const localReadState = useBotvisMobileLocalReadState(enabled ? primaryEnv.environmentId : null);
+  const localRunReadState = useMobileScheduleRunReadState(
+    enabled ? primaryEnv.environmentId : null,
+  );
+  const sidebarPreferences = useBotvisMobileSidebarPreferences(
+    enabled ? primaryEnv.environmentId : null,
+  );
   const workspaceEnvs = useWorkspaceEnvironments();
+  const hostTasks = useEnvironmentQuery(
+    enabled && primaryEnv.environmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
+      : null,
+  ).data?.tasks;
+  const nowIso = useThreadListNow(threads);
+  const snapshotNowMs = Date.parse(nowIso);
 
   const [inboxTasksByEnv, setInboxTasksByEnv] = useState<{
     readonly envId: string | null;
     readonly tasks: ReadonlyArray<BotInboxTask>;
-  }>({ envId: null, tasks: [] });
+  }>(() => {
+    const envId = primaryEnv.environmentId;
+    const cached = envId ? inboxTasksCacheByEnv.get(envId) : undefined;
+    return cached ? { envId, tasks: cached.tasks } : { envId: null, tasks: [] };
+  });
+  const cachedInboxTasks = primaryEnv.environmentId
+    ? inboxTasksCacheByEnv.get(primaryEnv.environmentId)?.tasks
+    : undefined;
   const inboxTasks =
-    primaryEnv.environmentId &&
-    primaryEnv.isConnected &&
-    inboxTasksByEnv.envId === primaryEnv.environmentId
-      ? inboxTasksByEnv.tasks
+    enabled && primaryEnv.environmentId && primaryEnv.isConnected
+      ? inboxTasksByEnv.envId === primaryEnv.environmentId
+        ? inboxTasksByEnv.tasks
+        : (cachedInboxTasks ?? [])
       : [];
-  const [snapshotNowMs] = useState(() => Date.now());
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Botvis inbox tasks when environment connects or refreshes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Botvis inbox tasks when environment connects or refreshes (with short TTL cache to avoid tab-switch churn)
   useEffect(() => {
     const envId = primaryEnv.environmentId;
-    if (!envId || !primaryEnv.isConnected) {
+    if (!active || !envId || !primaryEnv.isConnected) {
+      return;
+    }
+    const cached = inboxTasksCacheByEnv.get(envId);
+    if (cached && Date.now() - cached.fetchedAt < INBOX_TASKS_CACHE_TTL_MS) {
       return;
     }
     let cancelled = false;
     void botvisMobileApi
       .listInboxTasks(envId)
       .then((tasks) => {
+        inboxTasksCacheByEnv.set(envId, { tasks, fetchedAt: Date.now() });
         if (!cancelled) setInboxTasksByEnv({ envId, tasks });
       })
       .catch(() => {
@@ -167,7 +252,7 @@ export function useMobileSessionCenter() {
     return () => {
       cancelled = true;
     };
-  }, [primaryEnv.environmentId, primaryEnv.isConnected]);
+  }, [active, primaryEnv.environmentId, primaryEnv.isConnected]);
 
   const envLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -257,8 +342,19 @@ export function useMobileSessionCenter() {
   }, [normalizedProjects]);
 
   const { items, itemsById, identityFor, parentTaskMetaById } = useMemo(() => {
+    if (!enabled) {
+      const emptyBotMap = new Map<string, (typeof snapshot.bots)[number]>();
+      return {
+        identityFor: (item: SessionCenterItem) =>
+          resolveSessionIdentity(item, emptyBotMap, projectByKey),
+        items: [] as SessionCenterItem[],
+        itemsById: new Map<string, SessionCenterItem>(),
+        parentTaskMetaById: new Map<string, SessionCenterParentTaskMeta>(),
+      };
+    }
     const nowMs = snapshotNowMs;
     const botById = new Map(snapshot.bots.map((bot) => [bot.id, bot] as const));
+    const conversationIdSet = new Set(snapshot.conversations.map((conv) => conv.id));
     const lookupProjects = buildProjectLookup(rawProjects);
 
     const bestThreadByConvId = new Map<string, (typeof threads)[number]>();
@@ -274,11 +370,50 @@ export function useMobileSessionCenter() {
       }
     }
 
-    const activeRunConvIds = new Set<string>();
-    for (const occ of snapshot.occurrences) {
-      if (occ.status === "running" || occ.status === "pending") {
-        if (occ.rootTaskId) activeRunConvIds.add(`conv_sched_${occ.rootTaskId}`);
-        activeRunConvIds.add(`conv_sched_occ_${occ.id}`);
+    const envThreads = primaryEnv.environmentId
+      ? threads.filter((thread) => thread.environmentId === primaryEnv.environmentId)
+      : threads;
+    const unifiedSchedules = primaryEnv.environmentId
+      ? [
+          ...snapshot.schedules.map((schedule) =>
+            toUnifiedBotScheduleItem({
+              environmentId: primaryEnv.environmentId!,
+              schedule,
+              botName: botById.get(schedule.botId)?.name ?? schedule.botId,
+            }),
+          ),
+          ...(hostTasks ?? []).map((task) => {
+            const proj = projectByKey.get(`${primaryEnv.environmentId}:${task.projectId}`);
+            return toUnifiedProjectScheduleItem({
+              environmentId: primaryEnv.environmentId!,
+              task,
+              projectName: proj?.name ?? task.projectId,
+              timezone: null,
+            });
+          }),
+        ]
+      : [];
+    const scheduleRuns = primaryEnv.environmentId
+      ? collectMobileScheduleRuns({
+          environmentId: primaryEnv.environmentId,
+          schedules: unifiedSchedules,
+          occurrences: snapshot.occurrences,
+          conversationIds: conversationIdSet,
+          threads: envThreads,
+          now: new Date(nowMs),
+        })
+      : [];
+    const scheduledTaskThreadKeys = new Set<string>();
+    for (const run of scheduleRuns) {
+      if (run.threadId && run.environmentId) {
+        scheduledTaskThreadKeys.add(`${run.environmentId}:${run.threadId}`);
+      }
+    }
+    if (primaryEnv.environmentId && hostTasks) {
+      for (const task of hostTasks) {
+        if (task.threadId) {
+          scheduledTaskThreadKeys.add(`${primaryEnv.environmentId}:${task.threadId}`);
+        }
       }
     }
 
@@ -310,13 +445,16 @@ export function useMobileSessionCenter() {
     const built: SessionCenterItem[] = [];
     const consumedTaskIds = new Set<string>();
     const silentConvSet = new Set(snapshot.silentConversationIds);
+    const latestBotConvIdByBotId = buildLatestBotConversationIdMap(snapshot.conversations, {
+      silentConversationIds: silentConvSet,
+    });
 
-    // 1. Bot conversations.
+    // 1. Bot conversations (schedule child conversations are owned exclusively by step 4).
     for (const conv of snapshot.conversations) {
       if (!conv.botId) continue;
       const bot = botById.get(conv.botId);
       if (!bot || bot.enabled === false) continue;
-      if (conv.id.startsWith("conv_sched_") && activeRunConvIds.has(conv.id)) continue;
+      if (isScheduleChildConversationId(conv.id)) continue;
 
       const thread = bestThreadByConvId.get(conv.id) ?? null;
       const threadKey = thread ? `${thread.environmentId}:${thread.id}` : null;
@@ -331,26 +469,39 @@ export function useMobileSessionCenter() {
         (hasPendingConfirm ? Math.max(1, bot.pendingConfirmations ?? 1) : 0) +
         (thread?.hasPendingApprovals ? 1 : 0) +
         (thread?.hasPendingUserInput ? 1 : 0) +
+        (thread?.pendingSubagentRequest != null ? 1 : 0) +
         (linkedTask?.pendingApprovalCount ?? 0);
 
       let status: SessionCenterStatusKind = "idle";
       if (pendingActionCount > 0) {
         status = "attention";
-      } else if (thread && isThreadStatusRunning(thread.runtime?.status)) {
+      } else if (
+        thread &&
+        isThreadStatusRunning(thread.runtime?.status) &&
+        thread.blockedOnThreadWait !== true
+      ) {
         status = "running";
+      } else if (
+        thread &&
+        (isThreadStatusWaiting(thread.runtime?.status) ||
+          (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true))
+      ) {
+        status = "waiting";
       } else if (!isSilent) {
-        const completedAt = thread?.latestRun?.completedAt ?? null;
-        const completedMs = parseMs(completedAt);
-        const visitedMs = parseMs(visitedIso);
         const override = localReadState[bot.id];
-        if (completedAt && Number.isFinite(completedMs)) {
-          if (override?.mode === "unread" && override.targetCompletedAt === completedAt) {
-            status = "unread";
-          } else if (Number.isFinite(visitedMs)) {
-            if (completedMs > visitedMs) status = "unread";
-          } else if (isBotCompletionUnread(bot, override)) {
-            status = "unread";
-          }
+        if (
+          isSessionCenterBotConversationUnread({
+            completedAt: thread?.latestRun?.completedAt ?? null,
+            completedStatus: thread?.latestRun?.status ?? null,
+            threadLastVisitedAt: thread?.lastVisitedAt ?? null,
+            localThreadVisitedAt: localVisitedAt ?? null,
+            botLastReadAt: bot.lastReadAt ?? null,
+            botLocalReadOverride: override,
+            botCompletionUnread: isBotCompletionUnread(bot, override),
+            isLatestBotConversation: latestBotConvIdByBotId.get(bot.id) === conv.id,
+          })
+        ) {
+          status = "unread";
         }
       }
 
@@ -421,6 +572,7 @@ export function useMobileSessionCenter() {
       }
       if (String(thread.id).startsWith("bot-chat:")) continue;
       if (isBotvisInternalThread(thread)) continue;
+      if (isScheduledTaskExecutionThread(thread, scheduledTaskThreadKeys)) continue;
 
       const rawProject = lookupProjects.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
       if (
@@ -448,10 +600,22 @@ export function useMobileSessionCenter() {
       let status: SessionCenterStatusKind = "idle";
       if (isThreadPendingApprovalOrInput(thread) || pendingActionCount > 0) {
         status = "attention";
-      } else if (isThreadStatusRunning(thread.runtime?.status)) {
+      } else if (
+        isThreadStatusRunning(thread.runtime?.status) &&
+        thread.blockedOnThreadWait !== true
+      ) {
         status = "running";
+      } else if (
+        isThreadStatusWaiting(thread.runtime?.status) ||
+        (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true)
+      ) {
+        status = "waiting";
       } else {
-        const badge = resolveProjectThreadBadge(thread, nowMs, localLastVisitedAt);
+        const effectiveThread =
+          visitedIso && visitedIso !== thread.lastVisitedAt
+            ? { ...thread, lastVisitedAt: visitedIso }
+            : thread;
+        const badge = resolveProjectThreadBadge(effectiveThread, nowMs, localLastVisitedAt);
         if (badge === "pending_approval") status = "attention";
         else if (badge === "running") status = "running";
         else if (badge === "unread") {
@@ -599,37 +763,31 @@ export function useMobileSessionCenter() {
       });
     }
 
-    // 4. Scheduled task runs (keeping concurrent runs distinct via occurrenceId).
+    // 4. Scheduled task runs (keeping concurrent runs distinct via occurrenceId, using host thread visit watermarks and retention window matching PC).
     const scheduleById = new Map(snapshot.schedules.map((s) => [s.id, s] as const));
-    for (const occ of snapshot.occurrences) {
-      const schedule = scheduleById.get(occ.scheduleId);
-      const botId = occ.botId ?? schedule?.botId ?? null;
-      const bot = botId ? botById.get(botId) : undefined;
-      const silent = Boolean(occ.silent) && occ.status !== "failed";
-      const runKey = `occ:${occ.id}`;
-      const runLike = {
-        key: runKey,
-        status: occ.status,
-        needsApproval: false,
-        needsInput: false,
-        silent,
-        scheduledAt: occ.scheduledAt,
-        startedAt: occ.startedAt ?? null,
-        completedAt: occ.completedAt ?? null,
-        threadLastVisitedAt: null,
-        threadLatestRunCompletedAt: null,
-        threadUpdatedAt: null,
-      };
+    for (const run of scheduleRuns) {
+      const schedule = run.kind === "bot" ? scheduleById.get(run.scheduleId) : undefined;
+      const bot = run.botId ? botById.get(run.botId) : undefined;
+      const silent = isTaskRunSilenced(run) || run.status === "skipped";
       let status: SessionCenterStatusKind = "idle";
-      if (occ.status === "running") {
+      if (run.needsApproval || run.needsInput) {
+        status = "attention";
+      } else if (run.status === "running") {
         status = "running";
-      } else if (occ.status === "pending") {
+      } else if (run.status === "pending") {
         status = "waiting";
-      } else if (!isTaskRunSilenced(runLike) && occ.status !== "skipped") {
-        const unread = isTaskRunUnread(runLike, {
-          localOverride: localRunReadState[runKey] ?? null,
+      } else if (!silent) {
+        const runThreadKey =
+          run.threadId && run.environmentId ? `${run.environmentId}:${run.threadId}` : null;
+        const unread = isTaskRunUnread(run, {
+          localOverride: localRunReadState[run.key] ?? null,
+          localThreadLastVisitedAt: runThreadKey
+            ? (localVisitedAtByKey[runThreadKey] ?? null)
+            : null,
         });
-        if (unread) status = occ.status === "failed" ? "attention" : "unread";
+        if (unread) {
+          status = run.status === "failed" ? "attention" : "unread";
+        }
       }
       if (silent && status === "idle") continue;
 
@@ -639,21 +797,20 @@ export function useMobileSessionCenter() {
       const isCrossProject = linkedKeys.length > 1;
       const singleProject =
         !isCrossProject && linkedKeys[0] ? (projectByKey.get(linkedKeys[0]) ?? null) : null;
-      const envId = primaryEnv.environmentId;
-      const expectedConvId = occ.rootTaskId
-        ? `conv_sched_${occ.rootTaskId}`
-        : `conv_sched_occ_${occ.id}`;
-      const hasConv = snapshot.conversations.some((c) => c.id === expectedConvId);
+      const envId = run.environmentId ? String(run.environmentId) : primaryEnv.environmentId;
+      const occurrenceKey = run.occurrenceId ?? run.key;
+      const activityAt = getTaskRunActivityAt(run);
 
       built.push({
-        id: `sched:${envId ?? "local"}:${occ.id}`,
+        id: `sched:${envId ?? "local"}:${occurrenceKey}`,
         sourceKind: "schedule",
         ownerKind: "schedule",
-        title: schedule?.name ?? occ.scheduleId,
-        subtitle: bot?.name ?? null,
+        title: run.scheduleTitle,
+        subtitle: bot?.name ?? (run.ownerName || null),
         status,
-        pendingActionCount: status === "attention" ? 1 : 0,
-        hasChatSession: hasConv,
+        pendingActionCount:
+          run.needsApproval || run.needsInput ? 1 : status === "attention" ? 1 : 0,
+        hasChatSession: Boolean(run.conversationId || run.threadId),
         environmentId: envId,
         environmentLabel: envId ? (envLabelById.get(envId) ?? null) : null,
         projectId: singleProject?.id ?? null,
@@ -665,25 +822,25 @@ export function useMobileSessionCenter() {
           .map((k) => projectByKey.get(k)?.name)
           .filter((n): n is string => Boolean(n)),
         isCrossProject,
-        botId: bot?.id ?? null,
-        botName: bot?.name ?? null,
-        conversationId: hasConv ? expectedConvId : null,
-        threadId: null,
-        taskId: occ.rootTaskId ?? null,
+        botId: bot?.id ?? run.botId,
+        botName: bot?.name ?? (run.kind === "bot" ? run.ownerName || null : null),
+        conversationId: run.conversationId,
+        threadId: run.threadId ? String(run.threadId) : null,
+        taskId: run.rootTaskId,
         parentTaskId: null,
-        scheduleId: occ.scheduleId,
-        scheduleName: schedule?.name ?? occ.scheduleId,
-        occurrenceId: occ.id,
-        startedAt: occ.startedAt ?? occ.scheduledAt,
-        scheduledAt: occ.scheduledAt,
-        lastActivityAt: occ.completedAt ?? occ.startedAt ?? occ.scheduledAt,
-        lastVisitedAt: null,
+        scheduleId: run.scheduleId,
+        scheduleName: run.scheduleTitle,
+        occurrenceId: run.occurrenceId,
+        startedAt: run.startedAt ?? run.scheduledAt,
+        scheduledAt: run.scheduledAt,
+        lastActivityAt: activityAt,
+        lastVisitedAt: run.threadLastVisitedAt,
         isCurrent: false,
         isSilent: silent,
         isArchived: false,
         isOffline: !primaryEnv.isConnected,
-        previewText: occ.error ?? occ.contextSummary ?? null,
-        errorText: occ.error ?? null,
+        previewText: run.error ?? run.summary ?? null,
+        errorText: run.error ?? null,
       });
     }
 
@@ -694,7 +851,9 @@ export function useMobileSessionCenter() {
       parentTaskMetaById: parentMeta,
     };
   }, [
+    enabled,
     envLabelById,
+    hostTasks,
     inboxTasks,
     localReadState,
     localRunReadState,
@@ -713,7 +872,10 @@ export function useMobileSessionCenter() {
     threads,
   ]);
 
-  const counts = useMemo(() => computeSessionCenterCounts(items), [items]);
+  const counts = useMemo(
+    () => (enabled ? computeSessionCenterCounts(items) : EMPTY_SESSION_CENTER_COUNTS),
+    [enabled, items],
+  );
 
   return {
     primaryEnv,

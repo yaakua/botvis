@@ -2,6 +2,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -17,9 +18,10 @@ import {
 
 import { expandCompactSidebar, SidebarCompactTooltip } from "~/adaptiveSidebar/adaptiveSidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 import { cn } from "~/lib/utils";
 
-import { openBotvisAllSessionsDialog } from "../context/BotvisContext.tsx";
+import { openBotvisAllSessionsPage } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import {
   resolveAllSessionsPinnedStatus,
@@ -196,7 +198,7 @@ export function RecentSessions({
                 data-bot-interactive=""
                 data-botvis-recent-sessions-view-history=""
                 aria-label={t("View session history", "查看会话历史")}
-                onClick={openBotvisAllSessionsDialog}
+                onClick={() => openBotvisAllSessionsPage()}
                 className={cn(
                   "pointer-events-none relative z-10 -ml-1.5 inline-flex h-5 w-0 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md text-sidebar-muted-foreground opacity-0 transition-[width,margin,opacity,background-color,color] duration-150",
                   "group-hover/recent-sessions:pointer-events-auto group-hover/recent-sessions:ml-0 group-hover/recent-sessions:w-5 group-hover/recent-sessions:overflow-visible group-hover/recent-sessions:opacity-100",
@@ -240,6 +242,8 @@ interface ResizeDragState {
   readonly startY: number;
   readonly startHeight: number;
   readonly maxHeight: number;
+  readonly releaseCursor: () => void;
+  readonly onBlur: () => void;
   currentHeight: number;
   moved: boolean;
 }
@@ -325,16 +329,26 @@ function RecentSessionsPanel({
     if (!drag) return;
     if (pointerId !== undefined && drag.pointerId !== pointerId) return;
     dragStateRef.current = null;
+    window.removeEventListener("blur", drag.onBlur);
+    drag.releaseCursor();
     setResizing(false);
     if (drag.moved) {
       writeStoredRecentSessionsHeight(drag.currentHeight);
     }
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases active resize cursor lock and blur listener on unmount
+  useEffect(() => {
+    return () => {
+      finishResize();
+    };
+  }, [finishResize]);
+
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0 || rows.length === 0) return;
       event.preventDefault();
+      finishResize();
       const freshMax = measureMaxHeight();
       setMaxListHeight(freshMax);
       const renderedHeight =
@@ -342,22 +356,28 @@ function RecentSessionsPanel({
         effectiveCustomHeight ??
         MIN_RECENT_SESSIONS_HEIGHT;
       const startHeight = clampRecentSessionsHeight(renderedHeight, freshMax);
+      const pointerId = event.pointerId;
+      const onBlur = () => finishResize(pointerId);
+      window.addEventListener("blur", onBlur);
+      const releaseCursor = lockResizeCursor("row-resize");
       dragStateRef.current = {
-        pointerId: event.pointerId,
+        pointerId,
         startY: event.clientY,
         startHeight,
         maxHeight: freshMax,
+        releaseCursor,
+        onBlur,
         currentHeight: startHeight,
         moved: false,
       };
       setResizing(true);
       try {
-        event.currentTarget.setPointerCapture(event.pointerId);
+        event.currentTarget.setPointerCapture(pointerId);
       } catch {
         // Synthetic pointer events in tests may not support capture.
       }
     },
-    [effectiveCustomHeight, measureMaxHeight, rows.length],
+    [effectiveCustomHeight, finishResize, measureMaxHeight, rows.length],
   );
 
   const handleResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
@@ -388,7 +408,12 @@ function RecentSessionsPanel({
   );
 
   const resetHeight = useCallback(() => {
-    dragStateRef.current = null;
+    const drag = dragStateRef.current;
+    if (drag) {
+      dragStateRef.current = null;
+      window.removeEventListener("blur", drag.onBlur);
+      drag.releaseCursor();
+    }
     setResizing(false);
     setCustomHeight(null);
     writeStoredRecentSessionsHeight(null);
@@ -436,7 +461,7 @@ function RecentSessionsPanel({
               type="button"
               data-bot-interactive=""
               data-botvis-recent-sessions-empty-history=""
-              onClick={openBotvisAllSessionsDialog}
+              onClick={() => openBotvisAllSessionsPage()}
               className="mt-1 inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             >
               <span className="truncate">{t("View session history", "查看会话历史")}</span>

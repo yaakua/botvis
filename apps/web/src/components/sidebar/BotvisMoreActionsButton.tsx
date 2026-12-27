@@ -1,5 +1,5 @@
 import {
-  openBotvisAllSessionsDialog,
+  openBotvisAllSessionsPage,
   openBotvisSessionCenter,
   openBotvisWelcomeOnboarding,
 } from "@botvis/web";
@@ -100,7 +100,7 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
 
   const handleOpenRecentSessions = () => {
     closeMobileSidebar();
-    openBotvisAllSessionsDialog();
+    openBotvisAllSessionsPage();
   };
 
   const handleOpenSessionCenter = () => {

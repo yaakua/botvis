@@ -130,9 +130,7 @@ export function AutoAddAccountComputers({
       type: "error",
       title: gt("Could not add {label}", { label }),
       description:
-        cause instanceof Error
-          ? cause.message
-          : gt("Could not connect through Botvis Connect."),
+        cause instanceof Error ? cause.message : gt("Could not connect through Botvis Connect."),
     });
   });
   const addNewComputers = useEffectEvent(

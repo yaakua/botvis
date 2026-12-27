@@ -499,9 +499,7 @@ export const connectCommand = Command.make("connect", {
   ...projectLocationFlags,
   headless: headlessFlag,
 }).pipe(
-  Command.withDescription(
-    "Set up Botvis Connect for this machine. Same as `up remote --connect`.",
-  ),
+  Command.withDescription("Set up Botvis Connect for this machine. Same as `up remote --connect`."),
   Command.withHandler((flags) =>
     runCloudCommand(
       flags,

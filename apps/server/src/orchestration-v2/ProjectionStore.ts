@@ -9896,10 +9896,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
           AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           AND json_extract(t.payload_json, '$.sidebarHidden') IS NOT 1
+          AND t.thread_id NOT GLOB 'botvis:conv:conv_sched_*'
+          AND json_extract(t.payload_json, '$.scheduledTaskId') IS NULL
           AND NOT (
             t.thread_id GLOB 'botvis:*'
             AND t.thread_id NOT GLOB 'botvis:conv:?*'
             AND NOT (t.thread_id GLOB 'botvis:task:?*' AND t.project_id != 'botvis-chat-project')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM projection_projects p
+            WHERE p.project_id = t.project_id
+              AND (p.archived_at IS NOT NULL OR p.deleted_at IS NOT NULL)
           )
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_threads parent
@@ -9956,6 +9963,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         const updatedMs = parseMs(row.updated_at);
         const createdMs = parseMs(row.created_at);
         const snoozedUntilMs = parseMs(row.snoozed_until);
+        const isSnoozed = snoozedUntilMs !== null && snoozedUntilMs > nowMs;
         const wokeMs =
           !isSettled &&
           snoozedUntilMs !== null &&
@@ -9971,23 +9979,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         }
 
         const hasUnseenFailure =
+          !isSnoozed &&
           row.latest_run_status === "failed" &&
           completedMs !== null &&
           (lastVisitedMs === null || completedMs > lastVisitedMs);
         const hasUnseenCompletion =
+          !isSnoozed &&
           completedMs !== null &&
-          row.latest_run_status !== "interrupted" &&
-          row.latest_run_status !== "cancelled" &&
+          row.latest_run_status === "completed" &&
           lastVisitedMs !== null &&
           completedMs > lastVisitedMs;
         const isAbnormal =
           !isSettled &&
-          (row.has_pending_approval === 1 ||
-            row.has_pending_user_input === 1 ||
-            row.has_pending_guest_message === 1 ||
-            hasUnseenFailure ||
-            row.is_usage_limit === 1);
-        const isUnread = !isSettled && (hasUnseenCompletion || wokeMs !== null);
+          ((!isSnoozed &&
+            (row.has_pending_approval === 1 ||
+              row.has_pending_user_input === 1 ||
+              hasUnseenFailure ||
+              row.is_usage_limit === 1)) ||
+            row.has_pending_guest_message === 1);
+        const isUnread = !isSettled && !isSnoozed && (hasUnseenCompletion || wokeMs !== null);
 
         const category: "running" | "abnormal" | "unread" | "idle" = isAbnormal
           ? "abnormal"

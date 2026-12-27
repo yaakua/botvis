@@ -12,6 +12,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
@@ -92,13 +93,21 @@ export function classifyProjectSession(
   thread: EnvironmentThreadShell,
   options?: { readonly now?: string },
 ): ProjectSessionCategory {
-  if (isProjectThreadAbnormal(thread)) {
+  const now = options?.now ?? new Date().toISOString();
+  const snoozed = effectiveSnoozed(thread, { now });
+  if (!snoozed && isProjectThreadAbnormal(thread)) {
+    return "abnormal";
+  }
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return "abnormal";
   }
   if (isProjectThreadActive(thread)) {
     return "running";
   }
-  if (isProjectThreadUnread(thread, options)) {
+  if (snoozed) {
+    return "idle";
+  }
+  if (isProjectThreadUnread(thread, { now })) {
     return "unread";
   }
   return "idle";
@@ -449,6 +458,7 @@ function isListedSessionThread(thread: EnvironmentThreadShell): boolean {
   return (
     thread.archivedAt === null &&
     thread.deletedAt === null &&
+    thread.sidebarHidden !== true &&
     (!thread.lineage || isListedThreadLineage(thread.lineage))
   );
 }
@@ -798,6 +808,13 @@ export function resolveThreadBotBadge(input: {
   readonly conversations: ReadonlyArray<
     Pick<Conversation, "id" | "botId"> & { readonly title?: string | null | undefined }
   >;
+  readonly botById?: ReadonlyMap<string, BotRosterItem> | undefined;
+  readonly conversationById?:
+    | ReadonlyMap<
+        string,
+        Pick<Conversation, "id" | "botId"> & { readonly title?: string | null | undefined }
+      >
+    | undefined;
 }): ThreadBotBadgeInfo | null {
   const isBotThread =
     isBotConversationThread(input.thread, input.project) ||
@@ -811,10 +828,14 @@ export function resolveThreadBotBadge(input: {
   }
   const convId = extractBotConversationIdFromThread(input.thread, input.project);
   if (convId) {
-    const conv = input.conversations.find((item) => item.id === convId);
+    const conv = input.conversationById
+      ? input.conversationById.get(convId)
+      : input.conversations.find((item) => item.id === convId);
     const conversationTitle = normalizeCleanBotSessionTitle(conv?.title);
     if (conv?.botId) {
-      const bot = input.bots.find((item) => item.id === conv.botId);
+      const bot = input.botById
+        ? input.botById.get(conv.botId)
+        : input.bots.find((item) => item.id === conv.botId);
       if (bot) {
         return {
           id: bot.id,

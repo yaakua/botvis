@@ -304,35 +304,37 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
       }),
     );
 
-    it.effect("discovers monorepo, public/icon, nested assets, and Tauri icons via discovery fallback", () =>
-      Effect.gen(function* () {
-        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
-        const path = yield* Path.Path;
+    it.effect(
+      "discovers monorepo, public/icon, nested assets, and Tauri icons via discovery fallback",
+      () =>
+        Effect.gen(function* () {
+          const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+          const path = yield* Path.Path;
 
-        const monorepo = yield* makeTempDir;
-        yield* writeTextFile(monorepo, "apps/web/public/favicon.svg", "<svg>mono</svg>");
-        expect(yield* resolver.resolvePath(monorepo)).toBe(
-          path.join(monorepo, "apps", "web", "public", "favicon.svg"),
-        );
+          const monorepo = yield* makeTempDir;
+          yield* writeTextFile(monorepo, "apps/web/public/favicon.svg", "<svg>mono</svg>");
+          expect(yield* resolver.resolvePath(monorepo)).toBe(
+            path.join(monorepo, "apps", "web", "public", "favicon.svg"),
+          );
 
-        const publicIcon = yield* makeTempDir;
-        yield* writeTextFile(publicIcon, "public/icon.svg", "<svg>icon</svg>");
-        expect(yield* resolver.resolvePath(publicIcon)).toBe(
-          path.join(publicIcon, "public", "icon.svg"),
-        );
+          const publicIcon = yield* makeTempDir;
+          yield* writeTextFile(publicIcon, "public/icon.svg", "<svg>icon</svg>");
+          expect(yield* resolver.resolvePath(publicIcon)).toBe(
+            path.join(publicIcon, "public", "icon.svg"),
+          );
 
-        const nestedAssets = yield* makeTempDir;
-        yield* writeTextFile(nestedAssets, "public/assets/apple-touch-icon.png", "png");
-        expect(yield* resolver.resolvePath(nestedAssets)).toBe(
-          path.join(nestedAssets, "public", "assets", "apple-touch-icon.png"),
-        );
+          const nestedAssets = yield* makeTempDir;
+          yield* writeTextFile(nestedAssets, "public/assets/apple-touch-icon.png", "png");
+          expect(yield* resolver.resolvePath(nestedAssets)).toBe(
+            path.join(nestedAssets, "public", "assets", "apple-touch-icon.png"),
+          );
 
-        const tauri = yield* makeTempDir;
-        yield* writeTextFile(tauri, "src-tauri/icons/icon.png", "png");
-        expect(yield* resolver.resolvePath(tauri)).toBe(
-          path.join(tauri, "src-tauri", "icons", "icon.png"),
-        );
-      }),
+          const tauri = yield* makeTempDir;
+          yield* writeTextFile(tauri, "src-tauri/icons/icon.png", "png");
+          expect(yield* resolver.resolvePath(tauri)).toBe(
+            path.join(tauri, "src-tauri", "icons", "icon.png"),
+          );
+        }),
     );
   });
 });

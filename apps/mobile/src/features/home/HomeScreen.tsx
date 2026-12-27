@@ -154,8 +154,9 @@ import {
 } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import {
-  buildGroupedSessionList,
   groupedSessionListItemsAreEqual,
+  materializeGroupedSessionList,
+  prepareGroupedSessionModel,
   type GroupedSessionListItem,
 } from "./groupedSessionList.logic";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
@@ -253,10 +254,9 @@ function homeListItemsAreEqual(previous: HomeListItem, item: HomeListItem): bool
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
-// Rows away from the viewport skip their swipe actions (see
-// swipe-row-activation), so render further ahead: a fast fling then reaches
-// rows that are already built instead of rows still being rebuilt.
-const THREAD_LIST_V2_DRAW_DISTANCE = 1_000;
+const THREAD_LIST_V2_DRAW_DISTANCE = 450;
+const EMPTY_THREADS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const EMPTY_PENDING_TASKS: ReadonlyArray<PendingNewTask> = Object.freeze([]);
 
 function timeRangeShortLabel(
   range: SessionTimeRange,
@@ -584,6 +584,7 @@ export function HomeScreen(props: HomeScreenProps) {
     });
   };
   const handleStartNewBotSession = () => {
+    if (botOpener.openingBotId !== null) return;
     const defaultBot =
       botSnapshot.bots.find((bot) => bot.id === DEFAULT_BOT_ID) ?? botSnapshot.bots[0] ?? null;
     if (defaultBot) {
@@ -762,7 +763,11 @@ export function HomeScreen(props: HomeScreenProps) {
         disabledConversationIds: unifiedSync.disabledConversationIds,
         scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
       },
-    );
+    ).filter((thread) => {
+      if (thread.sidebarHidden === true) return false;
+      const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
+      return project?.archivedAt == null;
+    });
     if (!isBotScopeSelected) {
       return unified;
     }
@@ -793,18 +798,25 @@ export function HomeScreen(props: HomeScreenProps) {
             ),
           );
     return effectiveThreads.filter((thread) => {
-      if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+      if (
+        thread.archivedAt !== null ||
+        thread.deletedAt !== null ||
+        thread.sidebarHidden === true
+      ) {
+        return false;
+      }
       if (
         props.selectedEnvironmentId !== null &&
         thread.environmentId !== props.selectedEnvironmentId
       ) {
         return false;
       }
+      const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
+      if (project?.archivedAt != null) {
+        return false;
+      }
       if (isBotScopeSelected) {
-        return isBotConversationThread(
-          thread,
-          projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null,
-        );
+        return isBotConversationThread(thread, project ?? null);
       }
       if (
         projectRefKeys !== null &&
@@ -924,15 +936,17 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     return combined;
   }, [effectiveThreads, serverUnifiedThreads, useServerSessions]);
-  const threadBotByKey = useBotvisThreadBotMap(threadsForBotMap, projectByKey);
+  const threadBotByKey = useBotvisThreadBotMap(threadsForBotMap, projectByKey, {
+    deferInitialFetch: !props.visible,
+  });
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys: v2ContentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: statusFilteredThreads,
-    pendingTasks: props.pendingTasks,
+    threads: isGroupedMode ? EMPTY_THREADS : statusFilteredThreads,
+    pendingTasks: isGroupedMode ? EMPTY_PENDING_TASKS : props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
     searchQuery: props.searchQuery,
@@ -951,12 +965,13 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
-    suppressOlderSettledShelf: statusFilter !== null || timeRange !== "all" || isBotScopeSelected,
+    suppressOlderSettledShelf:
+      isGroupedMode || statusFilter !== null || timeRange !== "all" || isBotScopeSelected,
   });
-  const groupedListResult = useMemo(
+  const groupedModel = useMemo(
     () =>
       isGroupedMode
-        ? buildGroupedSessionList({
+        ? prepareGroupedSessionModel({
             threads: statusFilteredThreads,
             pendingTasks: props.pendingTasks,
             projectScopes: pickableProjectGroups(projectScopes),
@@ -968,14 +983,7 @@ export function HomeScreen(props: HomeScreenProps) {
             statusFilterActive: statusFilter !== null,
             now,
             settlementEnvironmentIds,
-            snoozeEnvironmentIds,
-            queuedThreadKeys,
-            expandedGroupKeys,
-            expandedMoreGroupKeys,
-            showEmptyProjects,
-            selectedThreadKey,
             botGroupTitle: t("Bot Sessions", "Bot 会话"),
-            resolve: m,
           })
         : null,
     [
@@ -991,13 +999,32 @@ export function HomeScreen(props: HomeScreenProps) {
       statusFilter,
       now,
       settlementEnvironmentIds,
+      t,
+    ],
+  );
+  const groupedListResult = useMemo(
+    () =>
+      groupedModel !== null
+        ? materializeGroupedSessionList(groupedModel, {
+            settlementEnvironmentIds,
+            snoozeEnvironmentIds,
+            queuedThreadKeys,
+            expandedGroupKeys,
+            expandedMoreGroupKeys,
+            showEmptyProjects,
+            selectedThreadKey,
+            resolve: m,
+          })
+        : null,
+    [
+      groupedModel,
+      settlementEnvironmentIds,
       snoozeEnvironmentIds,
       queuedThreadKeys,
       expandedGroupKeys,
       expandedMoreGroupKeys,
       showEmptyProjects,
       selectedThreadKey,
-      t,
       m,
     ],
   );
@@ -1007,9 +1034,17 @@ export function HomeScreen(props: HomeScreenProps) {
     isGroupedMode && groupedListResult !== null
       ? groupedListResult.contentOnlyThreadKeys
       : v2ContentOnlyThreadKeys;
-  // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
-  // props object, which is new on every render of Home's parent.
-  const { onSelectThread } = props;
+  // Destructure callback props so renderV2Item does not invalidate on unrelated parent renders.
+  const {
+    onSelectThread,
+    onNewThreadInProject,
+    onNewThreadOnBranch,
+    onArchiveThread,
+    onSelectPendingTask,
+    onDeletePendingTask,
+    savedConnectionsById,
+  } = props;
+  const creatingBotSession = botOpener.openingBotId !== null;
   // A row listed for a message match opens the thread at that message, by
   // tap or by shortcut.
   const selectThread = (thread: EnvironmentThreadShell) => {
@@ -1067,7 +1102,7 @@ export function HomeScreen(props: HomeScreenProps) {
         group.kind === "bots"
           ? handleStartNewBotSession
           : group.representative && !group.isScratch
-            ? () => props.onNewThreadInProject(group.representative!)
+            ? () => onNewThreadInProject(group.representative!)
             : undefined;
       return (
         <SessionProjectGroupHeader
@@ -1076,6 +1111,7 @@ export function HomeScreen(props: HomeScreenProps) {
           pane={sidebarSurface ? "sidebar" : "screen"}
           onToggleExpand={handleToggleGroupExpand}
           onCreateSession={onCreateSession}
+          creatingSession={group.kind === "bots" ? creatingBotSession : false}
         />
       );
     }
@@ -1115,16 +1151,15 @@ export function HomeScreen(props: HomeScreenProps) {
           }
           project={isGroupedMode ? null : (projectByKey.get(pendingScopeKey) ?? null)}
           environmentLabel={
-            Object.keys(props.savedConnectionsById).length > 1
-              ? (props.savedConnectionsById[item.pendingTask.environmentId]?.environmentLabel ??
-                null)
+            Object.keys(savedConnectionsById).length > 1
+              ? (savedConnectionsById[item.pendingTask.environmentId]?.environmentLabel ?? null)
               : null
           }
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
           showPendingDivider={item.showPendingDivider}
           showTrailingDivider={item.showTrailingDivider}
-          onSelectPendingTask={props.onSelectPendingTask}
-          onDeletePendingTask={props.onDeletePendingTask}
+          onSelectPendingTask={onSelectPendingTask}
+          onDeletePendingTask={onDeletePendingTask}
           fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : fullSwipeWidth}
           onSwipeableClose={handleSwipeableClose}
           onSwipeableWillOpen={handleSwipeableWillOpen}
@@ -1171,7 +1206,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pane={sidebarSurface ? "sidebar" : "screen"}
         selected={scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey}
         fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : fullSwipeWidth}
-        onNewThreadOnBranch={props.onNewThreadOnBranch}
+        onNewThreadOnBranch={onNewThreadOnBranch}
         thread={thread}
         variant={item.item.variant}
         hasQueuedMessages={item.hasQueuedMessages}
@@ -1191,8 +1226,8 @@ export function HomeScreen(props: HomeScreenProps) {
         providerInstance={resolveProviderInstance(thread)}
         providers={providersByEnvironmentId.get(thread.environmentId)}
         environmentLabel={
-          Object.keys(props.savedConnectionsById).length > 1
-            ? (props.savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
+          Object.keys(savedConnectionsById).length > 1
+            ? (savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
             : null
         }
         environmentMachine={machineByEnvironmentId.get(thread.environmentId)}
@@ -1210,7 +1245,7 @@ export function HomeScreen(props: HomeScreenProps) {
         onSelectThread={selectThread}
         onOpenThreadPullRequests={handleOpenThreadPullRequests}
         onDeleteThread={handleDeleteThread}
-        onArchiveThread={props.onArchiveThread}
+        onArchiveThread={onArchiveThread}
         onRenameThread={handleRenameThread}
         onRegenerateThreadTitle={handleRegenerateThreadTitle}
         titleRegenerationSupported={titleRegenerationEnvironmentIds.has(thread.environmentId)}
@@ -1258,6 +1293,7 @@ export function HomeScreen(props: HomeScreenProps) {
     threadSearchMatchByKey,
     workingShelfEnabled,
     viewMode,
+    creatingBotSession,
   };
 
   const hasAnyThreads =
@@ -1289,23 +1325,14 @@ export function HomeScreen(props: HomeScreenProps) {
       }),
     [scopedThreadsForSummary, now, settlementEnvironmentIds],
   );
-  const sessionStatusSummary =
-    useServerSessions && dynamicSessionQuery.hasLoaded
-      ? {
-          activeCount: localSessionStatusSummary.activeCount,
-          abnormalCount: dynamicSessionQuery.hasMore
-            ? Math.max(
-                localSessionStatusSummary.abnormalCount,
-                dynamicSessionQuery.counts.abnormalCount,
-              )
-            : localSessionStatusSummary.abnormalCount,
-          unreadCount: optimisticUnreadCleared
-            ? 0
-            : dynamicSessionQuery.hasMore
-              ? dynamicSessionQuery.counts.unreadCount
-              : localSessionStatusSummary.unreadCount,
-        }
-      : localSessionStatusSummary;
+  // Every non-settled (active, abnormal, and unread) thread is already present in
+  // `scopedThreadsForSummary` with Bot read watermarks, silent schedules, disabled Bots,
+  // archived projects, and local visits applied; never overwrite with unfiltered server SQL totals.
+  const sessionStatusSummary = {
+    activeCount: localSessionStatusSummary.activeCount,
+    abnormalCount: localSessionStatusSummary.abnormalCount,
+    unreadCount: optimisticUnreadCleared ? 0 : localSessionStatusSummary.unreadCount,
+  };
   const droppedByUnifiedFilter = Math.max(
     0,
     dynamicSessionQuery.threads.length - serverUnifiedThreads.length,
@@ -2156,7 +2183,7 @@ export function HomeScreen(props: HomeScreenProps) {
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
                 key={viewMode}
-                itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
+                itemLayoutAnimation={isGroupedMode ? undefined : THREAD_LIST_ROW_LAYOUT}
                 ref={listRef}
                 onLoad={() => {
                   settleLaunchSplashHomeRows();

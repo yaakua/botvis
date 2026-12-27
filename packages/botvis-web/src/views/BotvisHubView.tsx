@@ -22,6 +22,7 @@ import {
   BrainIcon,
   CalendarClockIcon,
   FolderGit2Icon,
+  HistoryIcon,
   ImageIcon,
   ListTodoIcon,
   NetworkIcon,
@@ -1363,6 +1364,20 @@ function BotvisHubViewContent() {
           >
             <BotIcon className="size-3.5" />
             <span className="max-w-[8rem] truncate">{activeBot ? activeBot.name : gt("Bot")}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={false}
+            data-testid="workspace-tab-sessions"
+            onClick={() => {
+              rememberCurrentBotChat();
+              void navigate({ to: "/$", params: { _splat: "sessions" } });
+            }}
+            className="relative z-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <HistoryIcon className="size-3.5" />
+            <span>{t("All Sessions", "全部会话")}</span>
           </button>
           <button
             type="button"

@@ -69,6 +69,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 
 import {
+  ArrowUpRightIcon,
   CheckIcon,
   ChevronDownIcon,
   FolderIcon,
@@ -214,6 +215,7 @@ import {
   filterSidebarThreadsBySettledEnvironment,
   describeWorkspaceWaiting,
   SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT,
+  SIDEBAR_PROJECT_THREAD_MAX_LIMIT,
   partitionSidebarProjectFolders,
   partitionSidebarProjectThreads,
   resolveSidebarListVisibility,
@@ -727,15 +729,37 @@ function useSidebarThreads(input: {
                 selectedThreadKeys,
                 alwaysVisible: isPriorityThread,
               });
-          const partitionedThreads =
+          const expandedPartition =
             collapsed || collapsedPartition === null
               ? null
+              : partitionSidebarProjectThreads({
+                  threads: sortedThreads,
+                  showAll: true,
+                  maxLimit: SIDEBAR_PROJECT_THREAD_MAX_LIMIT,
+                  routeThreadKey: routeRowThreadKey,
+                  selectedThreadKeys,
+                  alwaysVisible: isPriorityThread,
+                });
+          const partitionedThreads =
+            collapsed || collapsedPartition === null || expandedPartition === null
+              ? null
               : allThreadsExpanded || isActiveStatusFilter
-                ? { visibleThreads: sortedThreads, hiddenCount: 0 }
+                ? expandedPartition
                 : collapsedPartition;
+          const expandableInPlaceCount =
+            collapsedPartition !== null && expandedPartition !== null && !allThreadsExpanded
+              ? Math.max(
+                  0,
+                  expandedPartition.visibleThreads.length -
+                    collapsedPartition.visibleThreads.length,
+                )
+              : 0;
+          const overflowThreadCount =
+            collapsed || expandedPartition === null ? 0 : expandedPartition.hiddenCount;
           return {
             group: folder.group,
             collapsed,
+            totalThreadCount: sortedThreads.length,
             // A closed folder still shows the open thread, and hints at the rest.
             threads: collapsed
               ? routeThreadOnly(sortedThreads, routeRowThreadKey)
@@ -743,7 +767,8 @@ function useSidebarThreads(input: {
             hiddenThreads: collapsed
               ? sortedThreads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
               : EMPTY_THREADS,
-            hiddenThreadCount: collapsed ? 0 : partitionedThreads!.hiddenCount,
+            hiddenThreadCount: collapsed ? 0 : expandableInPlaceCount,
+            overflowThreadCount,
             canCollapseThreads:
               !collapsed &&
               !isActiveStatusFilter &&
@@ -4567,6 +4592,35 @@ export default function Sidebar({
                                       ) : (
                                         <T>Show fewer threads</T>
                                       )}
+                                    </button>
+                                  </li>,
+                                );
+                              }
+                              if (folder.overflowThreadCount > 0 && hasBotvisFeature) {
+                                items.push(
+                                  <li
+                                    key={`project-folder-threads:${folder.group.projectKey}:all-sessions`}
+                                    className="list-none pb-0.5"
+                                  >
+                                    <button
+                                      type="button"
+                                      data-sidebar-row={`project-folder-threads:${folder.group.projectKey}:all-sessions`}
+                                      data-sidebar-parent={sidebarFolderRowId(
+                                        folder.group.projectKey,
+                                      )}
+                                      onClick={() => {
+                                        void router.navigate({
+                                          to: "/$",
+                                          params: { _splat: "sessions" },
+                                          search: { projectKey: folder.group.projectKey } as never,
+                                        });
+                                      }}
+                                      className="flex h-7.5 w-full cursor-pointer items-center gap-1.5 rounded-(--control-radius) ps-6 pe-2 text-left text-xs font-medium text-primary outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                    >
+                                      <span className="truncate">
+                                        <T>All Sessions</T> ({folder.totalThreadCount})
+                                      </span>
+                                      <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
                                     </button>
                                   </li>,
                                 );

@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -158,6 +157,7 @@ import {
   BotQuickCommandProposalCardMobile,
 } from "../botvis/BotThreadMessageCards";
 import { BotThreadPendingBanner } from "../botvis/BotThreadPendingBanner";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
 import {
@@ -1962,6 +1962,7 @@ function ThreadRouteContent(
               <SessionQuickSwitchPillHost
                 environmentId={selectedThread.environmentId}
                 currentThreadId={selectedThread.id}
+                ready={threadReadyForBackgroundWorkspaceRefresh}
                 onJumpNext={handleQuickSwitchToGlobalSession}
                 onOpenAllSessions={handleOpenGlobalSessionsDrawer}
               />
@@ -2253,16 +2254,29 @@ function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspe
   return panes.auxiliaryPaneVisible ? <ThreadInspectorPreview {...props} /> : null;
 }
 
-/** Isolates workspace-wide thread subscriptions so background unread changes only update the floating quick-switch pill. */
+/** Isolates workspace-wide thread subscriptions so background unread changes only update the floating quick-switch pill, and defers activation until after the thread transition settles. */
 function SessionQuickSwitchPillHost(props: {
   readonly environmentId: EnvironmentId;
   readonly currentThreadId: ThreadId;
+  readonly ready: boolean;
   readonly onJumpNext: (item: MobileQuickSwitchItem) => void;
   readonly onOpenAllSessions: () => void;
 }) {
+  const targetKey = `${props.environmentId}:${props.currentThreadId}`;
+  const [activatedKey, setActivatedKey] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- defers quick-switch queue calculation until after thread navigation transition and initial paint settle
+  useEffect(() => {
+    if (!props.ready) return;
+    const timer = setTimeout(() => {
+      setActivatedKey(targetKey);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [props.ready, targetKey]);
+
   const quickSwitch = useMobileSessionQuickSwitch({
     environmentId: props.environmentId,
     currentThreadId: props.currentThreadId,
+    enabled: props.ready && activatedKey === targetKey,
   });
   if (quickSwitch.nextAttention === null || quickSwitch.remainingAttentionCount <= 0) {
     return null;
@@ -2278,7 +2292,7 @@ function SessionQuickSwitchPillHost(props: {
   );
 }
 
-/** Isolates the workspace-wide thread shell subscription so Bot and idle Project threads don't re-render on unrelated thread updates. */
+/** Isolates the workspace-wide thread shell subscription so Bot and idle Project threads don't re-render on unrelated thread updates or while the drawer is closed. */
 function ProjectSessionsDrawerHost(props: {
   readonly visible: boolean;
   readonly dismissImmediately: boolean;
@@ -2291,19 +2305,21 @@ function ProjectSessionsDrawerHost(props: {
   readonly onSelectGlobalSession?: ((item: MobileQuickSwitchItem) => void) | undefined;
   readonly onStartNewSession: (project: EnvironmentProject) => void;
 }) {
-  const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);
+  const allThreadShells = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, props.visible);
   const projectThreads = useMemo(
     () =>
-      allThreadShells.filter(
-        (thread) =>
-          thread.deletedAt === null &&
-          thread.archivedAt === null &&
-          !isBotConversationThread(thread) &&
-          thread.environmentId === props.project.environmentId &&
-          (thread.projectId === props.project.id ||
-            (thread.linkedProjectIds?.includes(props.project.id) ?? false)),
-      ),
-    [allThreadShells, props.project.environmentId, props.project.id],
+      props.visible
+        ? allThreadShells.filter(
+            (thread) =>
+              thread.deletedAt === null &&
+              thread.archivedAt === null &&
+              !isBotConversationThread(thread) &&
+              thread.environmentId === props.project.environmentId &&
+              (thread.projectId === props.project.id ||
+                (thread.linkedProjectIds?.includes(props.project.id) ?? false)),
+          )
+        : [],
+    [allThreadShells, props.project.environmentId, props.project.id, props.visible],
   );
   return <ProjectSessionsDrawer {...props} threads={projectThreads} />;
 }

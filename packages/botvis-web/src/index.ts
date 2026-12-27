@@ -48,6 +48,7 @@ export {
   closeBotvisConnectorsModal,
   closeBotvisQuickCommandLogDrawer,
   openBotvisAllSessionsDialog,
+  openBotvisAllSessionsPage,
   openBotvisAppDiagnosticModal,
   openBotvisConnectorsModal,
   openBotvisCreditTopupModal,
@@ -64,6 +65,7 @@ export {
   type BotvisCreditTopupModalOptions,
   type BotvisQuickCommandLogTarget,
 } from "./context/BotvisContext.tsx";
+export { type BotvisAllSessionsPreset } from "./views/allSessionsRoute.ts";
 export {
   closeSessionCenter as closeBotvisSessionCenter,
   locateProjectInSessionCenter as locateProjectInBotvisSessionCenter,

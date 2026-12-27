@@ -159,6 +159,7 @@ function ProjectSessionsDrawerContent(
   const globalQuickSwitch = useMobileSessionQuickSwitch({
     environmentId: hasGlobalSwitcher ? project.environmentId : null,
     currentThreadId: props.currentThreadId,
+    enabled: props.visible && hasGlobalSwitcher,
   });
   const currentThreadKey =
     props.currentThreadId !== null ? `${project.environmentId}:${props.currentThreadId}` : null;

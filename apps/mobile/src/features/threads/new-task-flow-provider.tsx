@@ -223,10 +223,96 @@ type NewTaskFlowContextValue = {
 
 const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(null);
 
+const EMPTY_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
+const IDLE_NEW_TASK_FLOW_VALUE: NewTaskFlowContextValue = {
+  activeNewTask: null,
+  projectScopes: [],
+  selectedEnvironmentId: null,
+  selectedProjectKey: null,
+  selectedModelKey: null,
+  workspaceMode: "local",
+  isGitRepo: true,
+  isGitRepoKnown: false,
+  canChooseWorkspace: false,
+  selectedBranchName: null,
+  selectedWorktreePath: null,
+  workspaceCwd: null,
+  resolveWorkspaceSelection: (selection) => ({
+    mode: selection?.mode ?? "local",
+    branch: selection?.branch ?? null,
+    worktreePath: selection?.worktreePath ?? null,
+    startFromOrigin: selection?.startFromOrigin,
+    followsCurrentCheckout: selection?.followsCurrentCheckout,
+    pullRequestReference: selection?.pullRequestReference,
+  }),
+  startFromOrigin: false,
+  pullRequestReference: undefined,
+  draftKey: null,
+  prompt: "",
+  attachments: [],
+  submitting: false,
+  branchesLoading: false,
+  availableBranches: [],
+  currentCheckoutBranchName: null,
+  runtimeMode: "full-access",
+  expandedProvider: null,
+  environments: [],
+  selectedProject: null,
+  linkedEnvironments: EMPTY_LINKED_ENVIRONMENTS,
+  isScratchDraft: false,
+  modelOptions: [],
+  selectedModel: null,
+  selectedModelOption: null,
+  selectedProviderStatus: null,
+  providerGroups: [],
+  setProject: () => {},
+  getSelectedProjectKey: () => null,
+  unopenableRouteDraft: null,
+  selectEnvironment: () => {},
+  switchEnvironment: async () => false,
+  switchingToEnvironmentId: null,
+  setSelectedModelKey: () => {},
+  setWorkspaceMode: () => {},
+  selectBranch: () => {},
+  setStartFromOrigin: () => {},
+  buildPendingTaskMessage: () => null,
+  setPrompt: () => {},
+  replaceAttachments: () => {},
+  appendAttachments: () => 0,
+  removeAttachment: () => {},
+  clearAttachments: () => {},
+  setSubmitting: () => {},
+  loadBranches: () => {},
+  setRuntimeMode: () => {},
+  setSelectedModelOptions: () => {},
+  setExpandedProvider: () => {},
+};
+
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
+    /** When false, no draft or new-task picker route is on the stack, so skip root thread/git subscriptions. */
+    mounted?: boolean;
     /** Identifies the draft route this flow serves; a new key starts a fresh flow. */
+    flowKey?: string;
+    routeDraftId?: string;
+  }>,
+) {
+  if (props.mounted === false) {
+    return (
+      <ActiveNewTaskContext value={null}>
+        <NewTaskFlowContext.Provider value={IDLE_NEW_TASK_FLOW_VALUE}>
+          {props.children}
+        </NewTaskFlowContext.Provider>
+      </ActiveNewTaskContext>
+    );
+  }
+  return <ActiveNewTaskFlowProvider {...props} />;
+}
+
+function ActiveNewTaskFlowProvider(
+  props: React.PropsWithChildren<{
+    active?: boolean;
     flowKey?: string;
     routeDraftId?: string;
   }>,

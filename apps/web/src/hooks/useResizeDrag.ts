@@ -1,4 +1,5 @@
 import { type PointerEvent, useState } from "react";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 
 export interface ResizeBounds {
   readonly min: number;
@@ -29,6 +30,7 @@ interface ActiveDrag<T extends HTMLElement> {
   moved: boolean;
   frame: number | null;
   onBlur: () => void;
+  releaseCursor: () => void;
 }
 
 function createResizeDrag<T extends HTMLElement>() {
@@ -57,8 +59,8 @@ function createResizeDrag<T extends HTMLElement>() {
         active.target.releasePointerCapture(active.pointerId);
       }
     } catch {}
-    document.body.style.removeProperty("cursor");
-    document.body.style.removeProperty("user-select");
+    active.target.removeAttribute("data-resizing");
+    active.releaseCursor();
     active.session.cleanup?.(commit);
     if (commit) active.session.finish(active.width, active.moved);
   };
@@ -94,6 +96,8 @@ function createResizeDrag<T extends HTMLElement>() {
       // Leaving the window mid-drag commits where the pointer was.
       const onBlur = () => finish(true);
       window.addEventListener("blur", onBlur);
+      const releaseCursor = lockResizeCursor("col-resize");
+      event.currentTarget.setAttribute("data-resizing", "true");
       drag = {
         session,
         target: event.currentTarget,
@@ -104,9 +108,8 @@ function createResizeDrag<T extends HTMLElement>() {
         moved: false,
         frame: null,
         onBlur,
+        releaseCursor,
       };
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
     },
     onPointerMove(event: PointerEvent<T>) {
       const active = drag;

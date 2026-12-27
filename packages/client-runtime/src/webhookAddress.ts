@@ -30,9 +30,7 @@ export function webhookAddress(
     copyable: true,
     note: isLocalLoopbackHost(url.hostname)
       ? resolve(
-          msg(
-            "Only this computer can call this address. Link Botvis Connect for a public URL.",
-          ),
+          msg("Only this computer can call this address. Link Botvis Connect for a public URL."),
         )
       : resolve(
           msg(

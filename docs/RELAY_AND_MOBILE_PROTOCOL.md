@@ -34,19 +34,22 @@
 
 ### 2.1 Token Types & Storage
 
-| Credential Kind | Format | Lifetime | Storage at Desktop | Allowed Surfaces |
-| --- | --- | --- | --- | --- |
-| Desktop Bootstrap Token | Lowercase hex HMAC-SHA256 | 12h window (`±1` window tolerance) | Derived in memory from `bootstrapSecret` | Local desktop WebView / Wails shell |
-| Loopback Local Secret | `X-Botvis-Local-Secret` | Process lifetime | In-memory `bootstrapSecret` | Loopback only (`127.0.0.1`/`::1`), rejected if `X-Botvis-Relay-Forwarded` or `X-Forwarded-For` present |
-| One-Time Pairing Code | `XXXX-XXXX-XXXX-XXXX` (32-char unambiguous alphabet) | 10 minutes (`DefaultPairingTTL`) | SHA-256 hex digest in `pairing_tokens.code_hash` | Exchanged once via `POST /api/botvis/v1/auth/pair/exchange` |
-| Device Bearer Token | `bv_dev_<base64url>` | 30 days (`DefaultSessionTTL`) | SHA-256 hex digest in `device_sessions.token_hash` | Remote mobile / CLI / relay-forwarded clients |
+| Credential Kind         | Format                                               | Lifetime                           | Storage at Desktop                                 | Allowed Surfaces                                                                                       |
+| ----------------------- | ---------------------------------------------------- | ---------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Desktop Bootstrap Token | Lowercase hex HMAC-SHA256                            | 12h window (`±1` window tolerance) | Derived in memory from `bootstrapSecret`           | Local desktop WebView / Wails shell                                                                    |
+| Loopback Local Secret   | `X-Botvis-Local-Secret`                              | Process lifetime                   | In-memory `bootstrapSecret`                        | Loopback only (`127.0.0.1`/`::1`), rejected if `X-Botvis-Relay-Forwarded` or `X-Forwarded-For` present |
+| One-Time Pairing Code   | `XXXX-XXXX-XXXX-XXXX` (32-char unambiguous alphabet) | 10 minutes (`DefaultPairingTTL`)   | SHA-256 hex digest in `pairing_tokens.code_hash`   | Exchanged once via `POST /api/botvis/v1/auth/pair/exchange`                                            |
+| Device Bearer Token     | `bv_dev_<base64url>`                                 | 30 days (`DefaultSessionTTL`)      | SHA-256 hex digest in `device_sessions.token_hash` | Remote mobile / CLI / relay-forwarded clients                                                          |
 
 #### Desktop Bootstrap HMAC Derivation
+
 Matches `packages/shared/src/desktopBootstrapToken.ts` verbatim:
+
 ```text
 window = floor(unixMilli / 43_200_000)   // 12 * 60 * 60 * 1000 ms
 token  = lowercase_hex(HMAC_SHA256(secret_utf8, "t3-desktop-bootstrap:" + window))
 ```
+
 Validation checks `[window - 1, window, window + 1]` with `subtle.ConstantTimeCompare`.
 
 ### 2.2 Pairing & Exchange Sequence
@@ -72,7 +75,8 @@ Desktop UI / CLI                  Desktop Gateway                    Mobile Clie
 ```
 
 #### Endpoints
-1. **`POST /api/botvis/v1/auth/pair/create`** *(Requires `desktop:admin`)*
+
+1. **`POST /api/botvis/v1/auth/pair/create`** _(Requires `desktop:admin`)_
    - Request:
      ```json
      {
@@ -84,7 +88,7 @@ Desktop UI / CLI                  Desktop Gateway                    Mobile Clie
      }
      ```
    - Response (`201 Created`): `domain.PairingCode` including one-time `code` (`XXXX-XXXX-XXXX-XXXX`) and masked `credentialHint` (`XXXX...XXXX`).
-2. **`POST /api/botvis/v1/auth/pair/exchange`** *(Public / Unauthenticated)*
+2. **`POST /api/botvis/v1/auth/pair/exchange`** _(Public / Unauthenticated)_
    - Request:
      ```json
      {
@@ -116,9 +120,9 @@ Desktop UI / CLI                  Desktop Gateway                    Mobile Clie
        "token": "bv_dev_..."
      }
      ```
-3. **`GET /api/botvis/v1/auth/devices`** *(Requires `desktop:admin`)*
+3. **`GET /api/botvis/v1/auth/devices`** _(Requires `desktop:admin`)_
    - Returns `{"devices": [...], "sessions": [...], "pairingCodes": [...]}` without `tokenHash` or plaintext codes.
-4. **`DELETE /api/botvis/v1/auth/devices/{id}`** *(Requires `desktop:admin`)*
+4. **`DELETE /api/botvis/v1/auth/devices/{id}`** _(Requires `desktop:admin`)_
    - Sets `revoked_at` on matching `session_id` or `id`. Subsequent requests with that token fail immediately with `401 TOKEN_REVOKED`.
 
 ---
@@ -127,13 +131,14 @@ Desktop UI / CLI                  Desktop Gateway                    Mobile Clie
 
 Three canonical scopes govern all HTTP and tunneled access:
 
-| Scope | Read `/api/extensions/botvis.core/*` & `/api/botvis/v1/remote/status` | Mutate `/api/extensions/botvis.core/*` (Tasks, Runs, Approvals, Chat, Schedules) | Backup Restore (`/backup/restore`) | Pairing, Device Revocation, Relay Config (`/api/botvis/v1/auth/*`, `/remote/relay`) |
-| --- | --- | --- | --- | --- |
-| `mobile:readonly` | **Allow** (`GET`/`HEAD`) | **403 Forbidden** | **403 Forbidden** | **403 Forbidden** |
-| `mobile:control` | **Allow** | **Allow** | **403 Forbidden** | **403 Forbidden** |
-| `desktop:admin` | **Allow** | **Allow** | **Allow** | **Allow** |
+| Scope             | Read `/api/extensions/botvis.core/*` & `/api/botvis/v1/remote/status` | Mutate `/api/extensions/botvis.core/*` (Tasks, Runs, Approvals, Chat, Schedules) | Backup Restore (`/backup/restore`) | Pairing, Device Revocation, Relay Config (`/api/botvis/v1/auth/*`, `/remote/relay`) |
+| ----------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `mobile:readonly` | **Allow** (`GET`/`HEAD`)                                              | **403 Forbidden**                                                                | **403 Forbidden**                  | **403 Forbidden**                                                                   |
+| `mobile:control`  | **Allow**                                                             | **Allow**                                                                        | **403 Forbidden**                  | **403 Forbidden**                                                                   |
+| `desktop:admin`   | **Allow**                                                             | **Allow**                                                                        | **Allow**                          | **Allow**                                                                           |
 
 Public unauthenticated routes:
+
 - `GET /healthz`
 - `GET /.well-known/t3/environment`
 - `POST /api/botvis/v1/auth/pair/exchange`
@@ -179,6 +184,7 @@ All tunnel traffic between the desktop `RelayManager` and the Relay Server uses 
 ### 4.2 Frame Types & Payloads
 
 #### 1. `auth_hello` (Desktop -> Relay)
+
 ```json
 {
   "v": 1,
@@ -196,6 +202,7 @@ All tunnel traffic between the desktop `RelayManager` and the Relay Server uses 
 ```
 
 #### 2. `auth_ack` (Relay -> Desktop)
+
 ```json
 {
   "v": 1,
@@ -210,10 +217,13 @@ All tunnel traffic between the desktop `RelayManager` and the Relay Server uses 
   }
 }
 ```
+
 If `accepted == false`, `error` explains the rejection reason and `RelayManager` transitions to `error` -> `backoff`.
 
 #### 3. `http_request` (Relay -> Desktop) & `http_response` (Desktop -> Relay)
+
 `http_request`:
+
 ```json
 {
   "v": 1,
@@ -233,7 +243,9 @@ If `accepted == false`, `error` explains the rejection reason and `RelayManager`
   }
 }
 ```
+
 `http_response`:
+
 ```json
 {
   "v": 1,
@@ -249,12 +261,15 @@ If `accepted == false`, `error` explains the rejection reason and `RelayManager`
   }
 }
 ```
+
 Note: `body` is base64-encoded (`[]byte` in Go `encoding/json`).
 
 #### 4. `stream_open`, `stream_chunk`, `stream_close` (Bidirectional Multiplexing)
+
 Used for live SSE (`/api/extensions/botvis.core/events/stream`) and WebSocket (`/ws`) streams.
 
 1. Relay opens stream (`direction: "request"`):
+
 ```json
 {
   "v": 1,
@@ -274,7 +289,9 @@ Used for live SSE (`/api/extensions/botvis.core/events/stream`) and WebSocket (`
   }
 }
 ```
+
 2. Desktop gateway responds with response headers (`direction: "response"`):
+
 ```json
 {
   "v": 1,
@@ -291,7 +308,9 @@ Used for live SSE (`/api/extensions/botvis.core/events/stream`) and WebSocket (`
   }
 }
 ```
+
 3. Each `Write()` / `Flush()` emits an ordered `stream_chunk`:
+
 ```json
 {
   "v": 1,
@@ -304,7 +323,9 @@ Used for live SSE (`/api/extensions/botvis.core/events/stream`) and WebSocket (`
   }
 }
 ```
+
 4. Either side closes the stream via `stream_close`:
+
 ```json
 {
   "v": 1,
@@ -316,9 +337,11 @@ Used for live SSE (`/api/extensions/botvis.core/events/stream`) and WebSocket (`
   }
 }
 ```
+
 When the Relay sends `stream_close`, `RelayManager` cancels the stream's `context.Context`, immediately unsubscribing the SSE client from `store.EventBus`.
 
 #### 5. `heartbeat` (Bidirectional)
+
 ```json
 {
   "v": 1,
@@ -330,6 +353,7 @@ When the Relay sends `stream_close`, `RelayManager` cancels the stream's `contex
   }
 }
 ```
+
 The receiving peer echoes with `"ack": true` and current `activeClientCount`.
 
 ### 4.3 `RelayManager` State Machine
@@ -387,6 +411,7 @@ Endpoint: `GET /api/extensions/botvis.core/events/stream`
 ## 6. Idempotent Mobile Retries
 
 Mobile networks drop connections between request completion and response receipt. All mutating `/api/extensions/botvis.core/*` endpoints (`POST`, `PATCH`, `DELETE`) honor `Idempotency-Key` (or fallback `X-Request-Id`):
+
 - Scope: `<METHOD>:<PATH>` paired with `<Idempotency-Key>` in SQLite `idempotency_keys` (`TTL = 24h`).
 - Replayed responses return the persisted HTTP status code, raw JSON body, and header `X-Idempotent-Replayed: true` without re-invoking `ControlPlane`.
 - Failed operations (4xx/5xx) are **not** cached as idempotent successes, allowing safe client retries after fixing validation or transient errors.
@@ -395,12 +420,12 @@ Mobile networks drop connections between request completion and response receipt
 
 ## 7. Relay Configuration & Health APIs
 
-| Method & Path | Scope | Description |
-| --- | --- | --- |
-| `GET /api/botvis/v1/remote/relay` | `desktop:admin` | Read persisted `RelayConfig` from `relay_profiles` |
-| `PUT /api/botvis/v1/remote/relay` | `desktop:admin` | Validate `credentialRef`, persist `RelayConfig`, and reconfigure `RelayManager` |
-| `GET /api/botvis/v1/remote/status` | `mobile:readonly`+ | Live `RelayStatus` (`linked`, `connected`, `status`, `relayUrl`, `publicUrl`, `lastHeartbeatAt`, `lastError`, `activeClientCount`) |
-| `GET /healthz` | Public | Control plane status, standalone/upstream status, relay status, Go `runtime.MemStats` (`allocBytes`, `heapInuseBytes`, `sysBytes`, `rssBytes`, `numGoroutine`) |
+| Method & Path                      | Scope              | Description                                                                                                                                                    |
+| ---------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/botvis/v1/remote/relay`  | `desktop:admin`    | Read persisted `RelayConfig` from `relay_profiles`                                                                                                             |
+| `PUT /api/botvis/v1/remote/relay`  | `desktop:admin`    | Validate `credentialRef`, persist `RelayConfig`, and reconfigure `RelayManager`                                                                                |
+| `GET /api/botvis/v1/remote/status` | `mobile:readonly`+ | Live `RelayStatus` (`linked`, `connected`, `status`, `relayUrl`, `publicUrl`, `lastHeartbeatAt`, `lastError`, `activeClientCount`)                             |
+| `GET /healthz`                     | Public             | Control plane status, standalone/upstream status, relay status, Go `runtime.MemStats` (`allocBytes`, `heapInuseBytes`, `sysBytes`, `rssBytes`, `numGoroutine`) |
 
 ---
 

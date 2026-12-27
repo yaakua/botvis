@@ -15,11 +15,15 @@ import {
 import {
   applyStickyReadRetention,
   buildRecentSessionCenterSections,
+  capSessionCenterBucketItems,
   compressBreadcrumbPath,
   filterSessionCenterItems,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  SESSION_CENTER_GROUP_MAX_LIMIT,
+  SESSION_CENTER_RECENT_READ_MAX_LIMIT,
+  SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   type SessionCenterBotBucket,
   type SessionCenterBotGroupNode,
   sessionCenterGroups,
@@ -29,6 +33,7 @@ import {
 } from "@t3tools/client-runtime/state/session-center";
 import {
   ArrowLeftIcon,
+  ArrowUpRightIcon,
   CalendarClockIcon,
   CheckCheckIcon,
   ChevronDownIcon,
@@ -56,12 +61,14 @@ import { useSidebar } from "~/components/ui/sidebar";
 import { toastManager } from "~/components/ui/toast";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 import { cn } from "~/lib/utils";
 import { registerSessionCenterProjectLocateHandler } from "~/sidebarViewMode/sidebarViewMode";
 import { useClientSettings } from "~/hooks/useSettings";
 import { resolveSidebarViewModePlacement } from "~/sidebarViewMode/sidebarViewVisibility";
 
-import { openBotvisAllSessionsDialog } from "../context/BotvisContext.tsx";
+import { openBotvisAllSessionsPage } from "../context/BotvisContext.tsx";
+import type { BotvisAllSessionsPreset } from "../views/allSessionsRoute.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { formatLocalizedRelativeTime } from "../sorting.ts";
 import {
@@ -276,6 +283,9 @@ interface ResizeDrag {
   readonly pointerId: number;
   readonly startX: number;
   readonly startWidth: number;
+  readonly target: HTMLDivElement;
+  readonly releaseCursor: () => void;
+  readonly onBlur: () => void;
 }
 
 export function SessionCenterSidebar() {
@@ -307,6 +317,18 @@ export function SessionCenterSidebar() {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<ResizeDrag | null>(null);
   const [resizing, setResizing] = useState(false);
+  const [expandedBucketKeys, setExpandedBucketKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  const toggleBucketExpanded = useCallback((bucketKey: string) => {
+    setExpandedBucketKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(bucketKey)) next.delete(bucketKey);
+      else next.add(bucketKey);
+      return next;
+    });
+  }, []);
 
   // Register smart project locate so locating a project opens Session Center when Projects tab is hidden.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a global project-locate interceptor while the secondary sidebar is mounted
@@ -427,7 +449,8 @@ export function SessionCenterSidebar() {
   const recentSections = useMemo(
     () =>
       buildRecentSessionCenterSections(filteredItems, {
-        readLimit: 7,
+        readLimit: SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
+        maxReadLimit: SESSION_CENTER_RECENT_READ_MAX_LIMIT,
         expandedRead: state.expandedRead,
       }),
     [filteredItems, state.expandedRead],
@@ -467,23 +490,61 @@ export function SessionCenterSidebar() {
     ],
   );
 
+  const stopResize = useCallback((pointerId?: number) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (pointerId !== undefined && drag.pointerId !== pointerId) return;
+    dragRef.current = null;
+    window.removeEventListener("blur", drag.onBlur);
+    drag.releaseCursor();
+    setResizing(false);
+    try {
+      if (drag.target.hasPointerCapture(drag.pointerId)) {
+        drag.target.releasePointerCapture(drag.pointerId);
+      }
+    } catch {
+      // Ignore release errors.
+    }
+  }, []);
+
+  // Release any active resize drag if the panel closes or unmounts mid-drag.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up window blur listener and global cursor lock when closing or unmounting
+  useEffect(() => {
+    if (!state.open) {
+      stopResize();
+    }
+    return () => {
+      stopResize();
+    };
+  }, [state.open, stopResize]);
+
   const handleResizePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
       event.preventDefault();
+      event.stopPropagation();
+      stopResize();
+      const target = event.currentTarget;
+      const pointerId = event.pointerId;
+      const onBlur = () => stopResize(pointerId);
+      window.addEventListener("blur", onBlur);
+      const releaseCursor = lockResizeCursor("col-resize");
       dragRef.current = {
-        pointerId: event.pointerId,
+        pointerId,
         startX: event.clientX,
         startWidth: state.width,
+        target,
+        releaseCursor,
+        onBlur,
       };
       setResizing(true);
       try {
-        event.currentTarget.setPointerCapture(event.pointerId);
+        target.setPointerCapture(pointerId);
       } catch {
         // Synthetic events may lack pointer capture support.
       }
     },
-    [state.width],
+    [state.width, stopResize],
   );
 
   const handleResizePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
@@ -492,17 +553,12 @@ export function SessionCenterSidebar() {
     setSessionCenterWidth(drag.startWidth + (event.clientX - drag.startX));
   }, []);
 
-  const handleResizePointerEnd = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    setResizing(false);
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {
-      // Ignore release errors.
-    }
-  }, []);
+  const handleResizePointerEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      stopResize(event.pointerId);
+    },
+    [stopResize],
+  );
 
   const handleResizeKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -525,6 +581,15 @@ export function SessionCenterSidebar() {
   }
 
   const isOverlayMode = isMobile || viewportWidth < 260 + state.width + 460;
+  const openAllSessions = useCallback(
+    (preset?: BotvisAllSessionsPreset) => {
+      if (isOverlayMode || !state.pinned) {
+        closeSessionCenter();
+      }
+      openBotvisAllSessionsPage(preset);
+    },
+    [isOverlayMode, state.pinned],
+  );
   const activeBotName = model.selectedBotId
     ? (model.bots.find((b) => b.id === model.selectedBotId)?.name ?? null)
     : null;
@@ -541,12 +606,22 @@ export function SessionCenterSidebar() {
       readonly compactPath?: boolean;
     },
   ) => {
+    const bucketKey = `${options?.ownerBotId ?? "all"}:${project.projectKey}`;
     const expanded =
       hasActiveFilter ||
       expandedProjectSet.has(project.projectKey) ||
       projectItems.some((item) => item.isCurrent);
+    const capped = capSessionCenterBucketItems(projectItems, {
+      expanded: expandedBucketKeys.has(bucketKey),
+    });
     const showAllLink =
-      options?.ownerBotId != null && (options.totalProjectSessionCount ?? 0) > projectItems.length;
+      capped.hiddenCount > 0 ||
+      (options?.ownerBotId != null &&
+        (options.totalProjectSessionCount ?? 0) > projectItems.length);
+    const allCountForLink =
+      options?.ownerBotId != null
+        ? Math.max(projectItems.length, options.totalProjectSessionCount ?? 0)
+        : projectItems.length;
     const sublabelParts: string[] = [];
     if (options?.isDuplicateTitle) {
       if (project.environmentLabel) sublabelParts.push(project.environmentLabel);
@@ -557,11 +632,7 @@ export function SessionCenterSidebar() {
     const sublabel = sublabelParts.join(" · ");
 
     return (
-      <div
-        key={`${options?.ownerBotId ?? "all"}:${project.projectKey}`}
-        data-session-center-project={project.projectKey}
-        className="rounded-lg"
-      >
+      <div key={bucketKey} data-session-center-project={project.projectKey} className="rounded-lg">
         <div className="group/sc-proj flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-sidebar-row-hover">
           <button
             type="button"
@@ -674,7 +745,7 @@ export function SessionCenterSidebar() {
                 {t("No matching sessions yet", "暂无匹配会话")}
               </div>
             ) : (
-              projectItems.map((item) => (
+              capped.visibleItems.map((item) => (
                 <SessionRowItem
                   identityFor={model.identityFor}
                   key={item.id}
@@ -686,18 +757,41 @@ export function SessionCenterSidebar() {
                 />
               ))
             )}
+            {capped.canExpandMoreInPlace ? (
+              <button
+                type="button"
+                onClick={() => toggleBucketExpanded(bucketKey)}
+                className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+              >
+                <span>
+                  {t(
+                    `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                    `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                  )}
+                </span>
+              </button>
+            ) : null}
             {showAllLink ? (
               <button
                 type="button"
-                onClick={() => locateProjectInSessionCenter(project.projectKey)}
+                onClick={() =>
+                  openAllSessions({
+                    projectKey: project.projectKey,
+                    ...(options?.ownerBotId &&
+                    (options.totalProjectSessionCount ?? 0) <= projectItems.length
+                      ? { botId: options.ownerBotId }
+                      : {}),
+                  })
+                }
                 className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
               >
                 <span>
                   {t(
-                    `View all ${options?.totalProjectSessionCount} sessions in this project`,
-                    `查看该项目全部 ${options?.totalProjectSessionCount} 条`,
+                    `View all ${allCountForLink} sessions in this project`,
+                    `查看该项目全部 ${allCountForLink} 条会话`,
                   )}
                 </span>
+                <ArrowUpRightIcon className="size-3 shrink-0" />
               </button>
             ) : null}
           </div>
@@ -774,43 +868,117 @@ export function SessionCenterSidebar() {
 
         {expanded ? (
           <div className="ml-3.5 space-y-1 border-l border-sidebar-border/60 pl-2">
-            {bucket.directItems.length > 0 ? (
-              <div className="space-y-0.5">
-                <div className="px-2 pt-0.5 text-[10px] font-medium text-sidebar-muted-foreground">
-                  {t("Direct sessions", "直接会话")}
-                </div>
-                {bucket.directItems.map((item) => (
-                  <SessionRowItem
-                    identityFor={model.identityFor}
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    compact
-                    onSelect={(target) => void model.selectItem(target)}
-                  />
-                ))}
-              </div>
-            ) : null}
+            {bucket.directItems.length > 0
+              ? (() => {
+                  const directKey = `bot-direct:${bucket.botId}`;
+                  const cappedDirect = capSessionCenterBucketItems(bucket.directItems, {
+                    expanded: expandedBucketKeys.has(directKey),
+                  });
+                  return (
+                    <div className="space-y-0.5">
+                      <div className="px-2 pt-0.5 text-[10px] font-medium text-sidebar-muted-foreground">
+                        {t("Direct sessions", "直接会话")}
+                      </div>
+                      {cappedDirect.visibleItems.map((item) => (
+                        <SessionRowItem
+                          identityFor={model.identityFor}
+                          key={item.id}
+                          item={item}
+                          locale={locale}
+                          t={t}
+                          compact
+                          onSelect={(target) => void model.selectItem(target)}
+                        />
+                      ))}
+                      {cappedDirect.canExpandMoreInPlace ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleBucketExpanded(directKey)}
+                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                        >
+                          <span>
+                            {t(
+                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                            )}
+                          </span>
+                        </button>
+                      ) : null}
+                      {cappedDirect.hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => openAllSessions({ botId: bucket.botId })}
+                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                        >
+                          <span>
+                            {t(
+                              `View all ${cappedDirect.totalCount} sessions`,
+                              `查看全部 ${cappedDirect.totalCount} 条会话`,
+                            )}
+                          </span>
+                          <ArrowUpRightIcon className="size-3 shrink-0" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })()
+              : null}
 
-            {bucket.crossProjectItems.length > 0 ? (
-              <div className="space-y-0.5">
-                <div className="px-2 pt-0.5 text-[10px] font-medium text-sidebar-muted-foreground">
-                  {t("Cross-project", "跨项目")}
-                </div>
-                {bucket.crossProjectItems.map((item) => (
-                  <SessionRowItem
-                    identityFor={model.identityFor}
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    compact
-                    onSelect={(target) => void model.selectItem(target)}
-                  />
-                ))}
-              </div>
-            ) : null}
+            {bucket.crossProjectItems.length > 0
+              ? (() => {
+                  const crossKey = `bot-cross:${bucket.botId}`;
+                  const cappedCross = capSessionCenterBucketItems(bucket.crossProjectItems, {
+                    expanded: expandedBucketKeys.has(crossKey),
+                  });
+                  return (
+                    <div className="space-y-0.5">
+                      <div className="px-2 pt-0.5 text-[10px] font-medium text-sidebar-muted-foreground">
+                        {t("Cross-project", "跨项目")}
+                      </div>
+                      {cappedCross.visibleItems.map((item) => (
+                        <SessionRowItem
+                          identityFor={model.identityFor}
+                          key={item.id}
+                          item={item}
+                          locale={locale}
+                          t={t}
+                          compact
+                          onSelect={(target) => void model.selectItem(target)}
+                        />
+                      ))}
+                      {cappedCross.canExpandMoreInPlace ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleBucketExpanded(crossKey)}
+                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                        >
+                          <span>
+                            {t(
+                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                            )}
+                          </span>
+                        </button>
+                      ) : null}
+                      {cappedCross.hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => openAllSessions({ botId: bucket.botId })}
+                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                        >
+                          <span>
+                            {t(
+                              `View all ${cappedCross.totalCount} sessions`,
+                              `查看全部 ${cappedCross.totalCount} 条会话`,
+                            )}
+                          </span>
+                          <ArrowUpRightIcon className="size-3 shrink-0" />
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })()
+              : null}
 
             {bucket.scopedProjects.map((scoped) =>
               renderProjectRow(scoped.project, scoped.items, {
@@ -849,6 +1017,7 @@ export function SessionCenterSidebar() {
     dotClassName: string,
     groupItems: ReadonlyArray<SessionCenterItem>,
     extraFooter?: React.ReactNode,
+    countLabel?: string,
   ) => {
     if (groupItems.length === 0) return null;
     const grouped = groupActiveTasksWithParents(groupItems, model.parentTaskMetaById);
@@ -857,7 +1026,9 @@ export function SessionCenterSidebar() {
         <div className="flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground">
           <span aria-hidden="true" className={cn("size-1.5 rounded-full", dotClassName)} />
           <span>{title}</span>
-          <span className="font-mono text-[10px] tabular-nums opacity-75">{groupItems.length}</span>
+          <span className="font-mono text-[10px] tabular-nums opacity-75">
+            {countLabel ?? groupItems.length}
+          </span>
         </div>
         <div className="space-y-0.5">
           {grouped.map((entry) => {
@@ -936,7 +1107,8 @@ export function SessionCenterSidebar() {
       aria-label={t("Session Center", "会话中心")}
       style={isOverlayMode ? undefined : { width: `${state.width}px` }}
       className={cn(
-        "relative flex h-dvh shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground motion-safe:transition-[width,transform] motion-safe:duration-150",
+        "relative flex h-dvh shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
+        !resizing && "motion-safe:transition-[width,transform] motion-safe:duration-150",
         isOverlayMode && "fixed inset-y-0 left-0 z-40 w-[min(100vw,340px)] shadow-2xl",
       )}
     >
@@ -1264,17 +1436,38 @@ export function SessionCenterSidebar() {
                   "bg-muted-foreground/50",
                   recentSections.recentRead,
                   recentSections.hiddenReadCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setSessionCenterExpandedRead(true)}
-                      className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                    >
-                      {t(
-                        `Show ${recentSections.hiddenReadCount} more`,
-                        `展开其余 ${recentSections.hiddenReadCount} 条`,
-                      )}
-                    </button>
+                    <div className="space-y-0.5 pt-0.5">
+                      {recentSections.canExpandMoreInPlace ? (
+                        <button
+                          type="button"
+                          onClick={() => setSessionCenterExpandedRead(true)}
+                          className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                        >
+                          {t(
+                            `Show more (up to ${SESSION_CENTER_RECENT_READ_MAX_LIMIT})`,
+                            `展开更多（最多 ${SESSION_CENTER_RECENT_READ_MAX_LIMIT} 条）`,
+                          )}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        data-testid="session-center-recent-view-all"
+                        onClick={() => openAllSessions()}
+                        className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                      >
+                        <span>
+                          {t(
+                            `View all ${recentSections.totalReadCount} historical sessions`,
+                            `查看全部 ${recentSections.totalReadCount} 条历史会话`,
+                          )}
+                        </span>
+                        <ArrowUpRightIcon className="size-3 shrink-0" />
+                      </button>
+                    </div>
                   ) : null,
+                  recentSections.totalReadCount > recentSections.recentRead.length
+                    ? `${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
+                    : String(recentSections.recentRead.length),
                 )}
                 {filteredItems.length === 0 ? (
                   <div className="space-y-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
@@ -1311,41 +1504,112 @@ export function SessionCenterSidebar() {
                   }),
                 )}
 
-                {projectGrouping.crossProjectItems.length > 0 ? (
-                  <div className="space-y-0.5 pt-1">
-                    <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                      {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
-                    </div>
-                    {projectGrouping.crossProjectItems.map((item) => (
-                      <SessionRowItem
-                        identityFor={model.identityFor}
-                        key={item.id}
-                        item={item}
-                        locale={locale}
-                        t={t}
-                        onSelect={(target) => void model.selectItem(target)}
-                      />
-                    ))}
-                  </div>
-                ) : null}
+                {projectGrouping.crossProjectItems.length > 0
+                  ? (() => {
+                      const cappedCross = capSessionCenterBucketItems(
+                        projectGrouping.crossProjectItems,
+                        { expanded: expandedBucketKeys.has("proj-cross") },
+                      );
+                      return (
+                        <div className="space-y-0.5 pt-1">
+                          <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
+                            {t("Cross-project", "跨项目")} ·{" "}
+                            {projectGrouping.crossProjectItems.length}
+                          </div>
+                          {cappedCross.visibleItems.map((item) => (
+                            <SessionRowItem
+                              identityFor={model.identityFor}
+                              key={item.id}
+                              item={item}
+                              locale={locale}
+                              t={t}
+                              onSelect={(target) => void model.selectItem(target)}
+                            />
+                          ))}
+                          {cappedCross.canExpandMoreInPlace ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleBucketExpanded("proj-cross")}
+                              className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                            >
+                              {t(
+                                `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                                `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                              )}
+                            </button>
+                          ) : null}
+                          {cappedCross.hiddenCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => openAllSessions()}
+                              className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                            >
+                              <span>
+                                {t(
+                                  `View all ${cappedCross.totalCount} sessions`,
+                                  `查看全部 ${cappedCross.totalCount} 条会话`,
+                                )}
+                              </span>
+                              <ArrowUpRightIcon className="size-3 shrink-0" />
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })()
+                  : null}
 
-                {projectGrouping.noProjectItems.length > 0 ? (
-                  <div className="space-y-0.5 pt-1">
-                    <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                      {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
-                    </div>
-                    {projectGrouping.noProjectItems.map((item) => (
-                      <SessionRowItem
-                        identityFor={model.identityFor}
-                        key={item.id}
-                        item={item}
-                        locale={locale}
-                        t={t}
-                        onSelect={(target) => void model.selectItem(target)}
-                      />
-                    ))}
-                  </div>
-                ) : null}
+                {projectGrouping.noProjectItems.length > 0
+                  ? (() => {
+                      const cappedNoProj = capSessionCenterBucketItems(
+                        projectGrouping.noProjectItems,
+                        { expanded: expandedBucketKeys.has("proj-none") },
+                      );
+                      return (
+                        <div className="space-y-0.5 pt-1">
+                          <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
+                            {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
+                          </div>
+                          {cappedNoProj.visibleItems.map((item) => (
+                            <SessionRowItem
+                              identityFor={model.identityFor}
+                              key={item.id}
+                              item={item}
+                              locale={locale}
+                              t={t}
+                              onSelect={(target) => void model.selectItem(target)}
+                            />
+                          ))}
+                          {cappedNoProj.canExpandMoreInPlace ? (
+                            <button
+                              type="button"
+                              onClick={() => toggleBucketExpanded("proj-none")}
+                              className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                            >
+                              {t(
+                                `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                                `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                              )}
+                            </button>
+                          ) : null}
+                          {cappedNoProj.hiddenCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => openAllSessions()}
+                              className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                            >
+                              <span>
+                                {t(
+                                  `View all ${cappedNoProj.totalCount} sessions`,
+                                  `查看全部 ${cappedNoProj.totalCount} 条会话`,
+                                )}
+                              </span>
+                              <ArrowUpRightIcon className="size-3 shrink-0" />
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })()
+                  : null}
 
                 {projectGrouping.emptyProjects.length > 0 ? (
                   <div className="pt-1">
@@ -1412,24 +1676,44 @@ export function SessionCenterSidebar() {
                       {t("Direct project sessions", "直接项目会话")}
                     </div>
                     {botGrouping.directProjectGroups.map((group) =>
-                      group.project ? (
-                        renderProjectRow(group.project, group.items, {
-                          isDuplicateTitle: group.isDuplicateTitle,
-                        })
-                      ) : (
-                        <div key="direct:no-project" className="space-y-0.5">
-                          {group.items.map((item) => (
-                            <SessionRowItem
-                              identityFor={model.identityFor}
-                              key={item.id}
-                              item={item}
-                              locale={locale}
-                              t={t}
-                              onSelect={(target) => void model.selectItem(target)}
-                            />
-                          ))}
-                        </div>
-                      ),
+                      group.project
+                        ? renderProjectRow(group.project, group.items, {
+                            isDuplicateTitle: group.isDuplicateTitle,
+                          })
+                        : (() => {
+                            const cappedDirectNoProj = capSessionCenterBucketItems(group.items, {
+                              expanded: expandedBucketKeys.has("bot-direct-no-proj"),
+                            });
+                            return (
+                              <div key="direct:no-project" className="space-y-0.5">
+                                {cappedDirectNoProj.visibleItems.map((item) => (
+                                  <SessionRowItem
+                                    identityFor={model.identityFor}
+                                    key={item.id}
+                                    item={item}
+                                    locale={locale}
+                                    t={t}
+                                    onSelect={(target) => void model.selectItem(target)}
+                                  />
+                                ))}
+                                {cappedDirectNoProj.hiddenCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAllSessions({ owner: "project" })}
+                                    className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+                                  >
+                                    <span>
+                                      {t(
+                                        `View all ${cappedDirectNoProj.totalCount} sessions`,
+                                        `查看全部 ${cappedDirectNoProj.totalCount} 条会话`,
+                                      )}
+                                    </span>
+                                    <ArrowUpRightIcon className="size-3 shrink-0" />
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })(),
                     )}
                   </div>
                 ) : null}
@@ -1443,7 +1727,7 @@ export function SessionCenterSidebar() {
           <button
             type="button"
             data-testid="session-center-all-sessions"
-            onClick={openBotvisAllSessionsDialog}
+            onClick={() => openAllSessions()}
             className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
           >
             <HistoryIcon className="size-3.5" />
@@ -1471,17 +1755,26 @@ export function SessionCenterSidebar() {
           aria-valuenow={state.width}
           tabIndex={0}
           data-session-center-resize=""
+          data-resizing={resizing ? "true" : undefined}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handleResizePointerMove}
           onPointerUp={handleResizePointerEnd}
           onPointerCancel={handleResizePointerEnd}
+          onLostPointerCapture={handleResizePointerEnd}
           onDoubleClick={() => setSessionCenterWidth(DEFAULT_SESSION_CENTER_WIDTH)}
           onKeyDown={handleResizeKeyDown}
-          className={cn(
-            "absolute top-0 right-0 bottom-0 z-20 w-1.5 cursor-col-resize touch-none select-none outline-none focus-visible:bg-primary/50",
-            resizing ? "bg-primary/45" : "hover:bg-primary/25",
-          )}
-        />
+          className="group/sc-resize absolute inset-y-0 -right-1.5 z-30 w-3 cursor-col-resize touch-none select-none outline-none [-webkit-app-region:no-drag]"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors duration-150",
+              resizing
+                ? "bg-primary/65"
+                : "bg-transparent group-hover/sc-resize:bg-primary/40 group-focus-visible/sc-resize:bg-primary/65",
+            )}
+          />
+        </div>
       ) : null}
     </aside>
   );

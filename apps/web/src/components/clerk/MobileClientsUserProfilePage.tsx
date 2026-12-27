@@ -107,8 +107,8 @@ function EmptyMobileClients() {
         </EmptyTitle>
         <EmptyDescription>
           <T>
-            Install Botvis on your phone and sign in to Botvis Connect to get push
-            notifications and Live Activities.
+            Install Botvis on your phone and sign in to Botvis Connect to get push notifications and
+            Live Activities.
           </T>
         </EmptyDescription>
       </EmptyHeader>

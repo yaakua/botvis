@@ -35,6 +35,7 @@ import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWorkspaceLayout";
+import { useHomeRouteVisible } from "../../home/home-route-visibility";
 import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
@@ -163,9 +164,12 @@ export function WorkspaceNativeTabs(props: {
   const m = useMessages();
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
-  const tabBadges = useWorkspaceTabStatusBadges();
+  const homeVisible = useHomeRouteVisible();
   const syncedAppearance = useBotvisMobileAppearance();
   const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
+  const tabBadges = useWorkspaceTabStatusBadges({
+    enabled: viewPlacement.showBottomBar && !props.hidden && homeVisible,
+  });
   const order = useEnabledNavigationTabs();
   const allMobileTabs: readonly NavigationTab[] = order
     .filter((tab) => tab !== "projects")

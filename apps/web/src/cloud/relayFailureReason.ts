@@ -20,8 +20,7 @@ export function relayFailureReason(cause: unknown): string | null {
           : relayRequestFailureDetail(current);
       }
       if (current.status === 504) return m(msg("Botvis Connect timed out. Try again."));
-      if ((current.status ?? 0) >= 500)
-        return m(msg("Botvis Connect is unavailable. Try again."));
+      if ((current.status ?? 0) >= 500) return m(msg("Botvis Connect is unavailable. Try again."));
       return relayRequestFailureDetail(current);
     }
     current = current.cause;

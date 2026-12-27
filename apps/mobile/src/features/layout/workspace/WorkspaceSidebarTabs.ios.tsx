@@ -12,6 +12,7 @@ import {
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
+import { useHomeRouteVisible } from "../../home/home-route-visibility";
 import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
@@ -42,9 +43,12 @@ export function WorkspaceSidebarTabs(props: {
   const m = useMessages();
   const t = useBotvisMobileText();
   const workspace = useWorkspaceTabs()!;
-  const tabBadges = useWorkspaceTabStatusBadges();
+  const homeVisible = useHomeRouteVisible();
   const syncedAppearance = useBotvisMobileAppearance();
   const viewPlacement = resolveMobileSidebarViewPlacement(syncedAppearance);
+  const tabBadges = useWorkspaceTabStatusBadges({
+    enabled: viewPlacement.showBottomBar && homeVisible,
+  });
   const { layout } = useAdaptiveWorkspaceLayout();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();

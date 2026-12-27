@@ -2,7 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyStickyReadRetention,
+  buildLatestBotConversationIdMap,
+  buildPaginationRange,
   buildRecentSessionCenterSections,
+  capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
   filterSessionCenterItems,
@@ -10,9 +13,13 @@ import {
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  isSessionCenterBotConversationUnread,
+  queryAllSessionsPage,
   resolveBotScopedProjects,
   resolveSessionCenterDisplayMode,
   resolveSessionIdentity,
+  SESSION_CENTER_GROUP_MAX_LIMIT,
+  SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   type SessionCenterBotLike,
   type SessionCenterItem,
   type SessionCenterProjectLike,
@@ -509,6 +516,192 @@ describe("sessionCenter", () => {
     expect(sections.recentRead[0]?.id).toBe("conv:r0");
   });
 
+  it("sorts sessions inside project and bot groups by status priority before recency", () => {
+    const projectItems: SessionCenterItem[] = [
+      makeItem({
+        id: "thread:env-mac:idle-newest",
+        status: "idle",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:50:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:silent-unread",
+        status: "unread",
+        isSilent: true,
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:45:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:waiting",
+        status: "waiting",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:40:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:unread",
+        status: "unread",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:30:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:running-older",
+        status: "running",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:10:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:running-newer",
+        status: "running",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:20:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:attention-oldest",
+        status: "attention",
+        pendingActionCount: 1,
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:00:00.000Z",
+      }),
+      makeItem({
+        id: "conv:bot-idle",
+        ownerKind: "bot",
+        status: "idle",
+        botId: "bot-rd",
+        botName: "产品研发",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:55:00.000Z",
+      }),
+      makeItem({
+        id: "conv:bot-running",
+        ownerKind: "bot",
+        status: "running",
+        botId: "bot-rd",
+        botName: "产品研发",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        linkedProjectKeys: ["env-mac:p-web"],
+        lastActivityAt: "2026-12-27T12:05:00.000Z",
+      }),
+      makeItem({
+        id: "conv:cross-idle",
+        ownerKind: "bot",
+        status: "idle",
+        botId: "bot-ops",
+        botName: "统一站点运维",
+        isCrossProject: true,
+        linkedProjectKeys: ["env-mac:p-web", "env-mac:p-sub"],
+        lastActivityAt: "2026-12-27T12:55:00.000Z",
+      }),
+      makeItem({
+        id: "conv:cross-running",
+        ownerKind: "bot",
+        status: "running",
+        botId: "bot-ops",
+        botName: "统一站点运维",
+        isCrossProject: true,
+        linkedProjectKeys: ["env-mac:p-web", "env-mac:p-sub"],
+        lastActivityAt: "2026-12-27T12:05:00.000Z",
+      }),
+      makeItem({
+        id: "conv:direct-idle",
+        ownerKind: "bot",
+        status: "idle",
+        botId: "bot-video",
+        botName: "视频制作",
+        lastActivityAt: "2026-12-27T12:55:00.000Z",
+      }),
+      makeItem({
+        id: "conv:direct-attention",
+        ownerKind: "bot",
+        status: "attention",
+        pendingActionCount: 1,
+        botId: "bot-video",
+        botName: "视频制作",
+        lastActivityAt: "2026-12-27T12:05:00.000Z",
+      }),
+    ];
+
+    const byProject = groupSessionCenterByProject({
+      items: projectItems,
+      projects: PROJECTS,
+    });
+    expect(byProject.projectBuckets[0]?.items.map((item) => item.id)).toEqual([
+      "thread:env-mac:attention-oldest",
+      "thread:env-mac:running-newer",
+      "thread:env-mac:running-older",
+      "conv:bot-running",
+      "thread:env-mac:unread",
+      "thread:env-mac:waiting",
+      "conv:bot-idle",
+      "thread:env-mac:idle-newest",
+      "thread:env-mac:silent-unread",
+    ]);
+    expect(byProject.crossProjectItems.map((item) => item.id)).toEqual([
+      "conv:cross-running",
+      "conv:cross-idle",
+    ]);
+    expect(byProject.noProjectItems.map((item) => item.id)).toEqual([
+      "conv:direct-attention",
+      "conv:direct-idle",
+    ]);
+
+    const byBot = groupSessionCenterByBot({
+      items: projectItems,
+      bots: BOTS,
+      projects: PROJECTS,
+    });
+    const rdBucket = byBot.ungroupedBots.find((b) => b.botId === "bot-rd")!;
+    const opsBucket = byBot.ungroupedBots.find((b) => b.botId === "bot-ops")!;
+    const videoBucket = byBot.ungroupedBots.find((b) => b.botId === "bot-video")!;
+    expect(
+      rdBucket.scopedProjects
+        .find((p) => p.projectKey === "env-mac:p-web")
+        ?.items.map((item) => item.id),
+    ).toEqual(["conv:bot-running", "conv:bot-idle"]);
+    expect(opsBucket.crossProjectItems.map((item) => item.id)).toEqual([
+      "conv:cross-running",
+      "conv:cross-idle",
+    ]);
+    expect(videoBucket.directItems.map((item) => item.id)).toEqual([
+      "conv:direct-attention",
+      "conv:direct-idle",
+    ]);
+    expect(byBot.directProjectGroups[0]?.items.map((item) => item.id)).toEqual([
+      "thread:env-mac:attention-oldest",
+      "thread:env-mac:running-newer",
+      "thread:env-mac:running-older",
+      "thread:env-mac:unread",
+      "thread:env-mac:waiting",
+      "thread:env-mac:idle-newest",
+      "thread:env-mac:silent-unread",
+    ]);
+  });
+
   it("resolves Bot scoped projects and compresses deep breadcrumb paths", () => {
     expect(resolveBotScopedProjects(BOTS[1]!, PROJECTS).map((p) => p.id)).toEqual([
       "p-web",
@@ -527,5 +720,254 @@ describe("sessionCenter", () => {
     expect(compressBreadcrumbPath("/Users/dev/org/team/repo/app", 3)).toBe(
       "Users / … / repo / app",
     );
+  });
+
+  it("caps recentRead even when expanded so large histories never flood the sidebar", () => {
+    const isoMinuteOffset = (minutesAgo: number) => {
+      const totalMinutes = 12 * 60 - minutesAgo;
+      const hours = Math.floor(totalMinutes / 60);
+      const mins = totalMinutes % 60;
+      return `2026-12-27T${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:00.000Z`;
+    };
+    const manyRead = Array.from({ length: 120 }, (_, i) =>
+      makeItem({
+        id: `conv:r-${i}`,
+        status: "idle",
+        lastActivityAt: isoMinuteOffset(i),
+        lastVisitedAt: isoMinuteOffset(i),
+      }),
+    );
+
+    const preview = buildRecentSessionCenterSections(manyRead);
+    expect(preview.recentRead).toHaveLength(7);
+    expect(preview.totalReadCount).toBe(120);
+    expect(preview.hiddenReadCount).toBe(113);
+    expect(preview.cappedReadCount).toBe(120 - SESSION_CENTER_RECENT_READ_MAX_LIMIT);
+    expect(preview.canExpandMoreInPlace).toBe(true);
+
+    const expanded = buildRecentSessionCenterSections(manyRead, { expandedRead: true });
+    expect(expanded.recentRead).toHaveLength(SESSION_CENTER_RECENT_READ_MAX_LIMIT);
+    expect(expanded.totalReadCount).toBe(120);
+    expect(expanded.hiddenReadCount).toBe(120 - SESSION_CENTER_RECENT_READ_MAX_LIMIT);
+    expect(expanded.canExpandMoreInPlace).toBe(false);
+  });
+
+  it("caps project/Bot bucket lists while retaining priority items", () => {
+    const items = Array.from({ length: 40 }, (_, i) =>
+      makeItem({
+        id: `thread:env-mac:t-${i}`,
+        status: i === 25 ? "running" : "idle",
+        isCurrent: i === 30,
+        lastActivityAt: `2026-12-27T11:${String(59 - i).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+
+    const preview = capSessionCenterBucketItems(items);
+    expect(preview.visibleItems.map((item) => item.id)).toContain("thread:env-mac:t-25");
+    expect(preview.visibleItems.map((item) => item.id)).toContain("thread:env-mac:t-30");
+    expect(preview.visibleItems).toHaveLength(7);
+    expect(preview.canExpandMoreInPlace).toBe(true);
+
+    const expanded = capSessionCenterBucketItems(items, { expanded: true });
+    expect(expanded.visibleItems).toHaveLength(SESSION_CENTER_GROUP_MAX_LIMIT + 2);
+    expect(expanded.cappedCount).toBe(40 - (SESSION_CENTER_GROUP_MAX_LIMIT + 2));
+    expect(expanded.canExpandMoreInPlace).toBe(false);
+  });
+
+  it("filters, aggregates counts, sorts, and paginates All Sessions across multiple dimensions", () => {
+    const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
+    const items: SessionCenterItem[] = [
+      makeItem({
+        id: "conv:1",
+        title: "Alpha Bot Chat",
+        sourceKind: "chat",
+        ownerKind: "bot",
+        status: "running",
+        environmentId: "env-mac",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        botId: "bot-rd",
+        botName: "研发助手",
+        lastActivityAt: "2026-12-27T11:50:00.000Z",
+      }),
+      makeItem({
+        id: "thread:2",
+        title: "Beta Project Fix",
+        sourceKind: "chat",
+        ownerKind: "project",
+        status: "unread",
+        environmentId: "env-mac",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        lastActivityAt: "2026-12-26T10:00:00.000Z",
+      }),
+      makeItem({
+        id: "sched:3",
+        title: "Gamma Nightly Job",
+        sourceKind: "schedule",
+        ownerKind: "schedule",
+        status: "attention",
+        environmentId: "env-vps",
+        projectId: "p-sub",
+        projectKey: "env-vps:p-sub",
+        projectName: "botvis-sub2api",
+        botId: "bot-ops",
+        botName: "统一站点运维",
+        lastActivityAt: "2026-12-20T08:00:00.000Z",
+      }),
+      makeItem({
+        id: "conv:archived",
+        title: "Delta Archived Thread",
+        sourceKind: "chat",
+        ownerKind: "bot",
+        status: "idle",
+        environmentId: "env-mac",
+        projectId: "p-web",
+        projectKey: "env-mac:p-web",
+        projectName: "botvis.dev",
+        botId: "bot-rd",
+        botName: "研发助手",
+        isArchived: true,
+        lastActivityAt: "2026-12-27T09:00:00.000Z",
+      }),
+    ];
+
+    const activePage = queryAllSessionsPage(
+      items,
+      { archiveMode: "active", nowMs },
+      { page: 1, pageSize: 2 },
+    );
+    expect(activePage.totalItems).toBe(3);
+    expect(activePage.totalPages).toBe(2);
+    expect(activePage.items.map((i) => i.id)).toEqual(["conv:1", "thread:2"]);
+    expect(activePage.startIndex).toBe(1);
+    expect(activePage.endIndex).toBe(2);
+    expect(activePage.hasPrevPage).toBe(false);
+    expect(activePage.hasNextPage).toBe(true);
+    expect(activePage.counts).toEqual({
+      all: 3,
+      attention: 1,
+      running: 1,
+      unread: 1,
+      waiting: 0,
+      idle: 0,
+    });
+
+    const filteredProject = queryAllSessionsPage(
+      items,
+      {
+        projectId: "p-web",
+        archiveMode: "all",
+        timeRange: "3d",
+        sortBy: "title_asc",
+        nowMs,
+      },
+      { page: 1, pageSize: 10 },
+    );
+    expect(filteredProject.items.map((i) => i.id)).toEqual(["conv:1", "thread:2", "conv:archived"]);
+
+    const archivedOnly = queryAllSessionsPage(
+      items,
+      { archiveMode: "archived", botId: "bot-rd", nowMs },
+      { page: 1, pageSize: 10 },
+    );
+    expect(archivedOnly.items.map((i) => i.id)).toEqual(["conv:archived"]);
+
+    const pageOutOfRange = queryAllSessionsPage(
+      items,
+      { archiveMode: "active", nowMs },
+      { page: 99, pageSize: 2 },
+    );
+    expect(pageOutOfRange.page).toBe(2);
+    expect(pageOutOfRange.items.map((i) => i.id)).toEqual(["sched:3"]);
+
+    expect(buildPaginationRange(5, 20)).toEqual([
+      1,
+      "ellipsis-left",
+      4,
+      5,
+      6,
+      "ellipsis-right",
+      20,
+    ]);
+    expect(buildPaginationRange(1, 5)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("honors Bot-level read watermarks and never inflates unread across historical Bot conversations", () => {
+    const latestMap = buildLatestBotConversationIdMap(
+      [
+        { id: "c-old", botId: "b1", updatedAt: "2026-12-25T10:00:00.000Z" },
+        { id: "c-latest", botId: "b1", updatedAt: "2026-12-27T10:00:00.000Z" },
+        { id: "conv_sched_1", botId: "b1", updatedAt: "2026-12-27T12:00:00.000Z" },
+        { id: "c-silent", botId: "b1", silent: true, updatedAt: "2026-12-27T13:00:00.000Z" },
+        {
+          id: "c-archived",
+          botId: "b1",
+          archivedAt: "2026-12-27T14:00:00.000Z",
+          updatedAt: "2026-12-27T14:00:00.000Z",
+        },
+      ],
+      { silentConversationIds: new Set(["c-silent"]) },
+    );
+    expect(latestMap.get("b1")).toBe("c-latest");
+
+    // Bot-level lastReadAt newer than completedAt clears unread even when thread.lastVisitedAt is older.
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-27T10:05:00.000Z",
+        completedStatus: "completed",
+        threadLastVisitedAt: "2026-12-27T10:00:00.000Z",
+        botLastReadAt: "2026-12-27T10:06:00.000Z",
+        botCompletionUnread: false,
+        isLatestBotConversation: true,
+      }),
+    ).toBe(false);
+
+    // Local Bot read override also clears unread immediately before server refresh.
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-27T10:05:00.000Z",
+        completedStatus: "completed",
+        threadLastVisitedAt: "2026-12-27T10:00:00.000Z",
+        botLocalReadOverride: { mode: "read", readAt: "2026-12-27T10:06:00.000Z" },
+        botCompletionUnread: true,
+        isLatestBotConversation: true,
+      }),
+    ).toBe(false);
+
+    // Never-read Bot only marks its latest conversation unread, not older history.
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-25T10:05:00.000Z",
+        completedStatus: "completed",
+        threadLastVisitedAt: null,
+        botLastReadAt: null,
+        botCompletionUnread: true,
+        isLatestBotConversation: false,
+      }),
+    ).toBe(false);
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-27T10:05:00.000Z",
+        completedStatus: "completed",
+        threadLastVisitedAt: null,
+        botLastReadAt: null,
+        botCompletionUnread: true,
+        isLatestBotConversation: true,
+      }),
+    ).toBe(true);
+
+    // Interrupted / cancelled / failed completions are never counted as unread completions.
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-27T10:05:00.000Z",
+        completedStatus: "interrupted",
+        threadLastVisitedAt: "2026-12-27T10:00:00.000Z",
+        botCompletionUnread: true,
+        isLatestBotConversation: true,
+      }),
+    ).toBe(false);
   });
 });

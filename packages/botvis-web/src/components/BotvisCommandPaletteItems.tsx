@@ -39,7 +39,7 @@ import { createBotvisApiClient, type BotRosterItem } from "../api.ts";
 import {
   getBotvisStoreSnapshot,
   markBotvisBotReadOptimistic,
-  openBotvisAllSessionsDialog,
+  openBotvisAllSessionsPage,
   openBotvisBotSettings,
   openBotvisCreateDialog,
   openBotvisCreditTopupModal,
@@ -398,7 +398,7 @@ export function buildBotvisCommandPaletteItems(
       ],
       icon: <MessagesSquareIcon className={ICON_CLASS} />,
       run: () => {
-        openBotvisAllSessionsDialog();
+        openBotvisAllSessionsPage();
       },
     },
     {

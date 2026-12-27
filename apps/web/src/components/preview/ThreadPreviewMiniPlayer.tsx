@@ -41,6 +41,7 @@ import { useBrowserLayoutZoomFactor } from "~/browser/useBrowserLayoutZoomFactor
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { lockResizeCursor, type ResizeCursorKind } from "~/lib/resizeCursor";
 import { cn } from "~/lib/utils";
 import { useThreadPreviewState } from "~/previewStateStore";
 import {
@@ -489,6 +490,7 @@ function MiniPlayerShell({
   const canvas = useChatCanvas();
   const gestureRef = useRef<PreviewMiniPlayerGesture | null>(null);
   const captureRef = useRef<HTMLElement | null>(null);
+  const releaseCursorRef = useRef<(() => void) | null>(null);
   // Touch toggles the pill after the tap's click so that click cannot land on the newly opened pill.
   const [pillOpen, setPillOpen] = useState(false);
   const handleTappedRef = useRef(false);
@@ -521,6 +523,8 @@ function MiniPlayerShell({
     if (!gesture) return null;
     gestureRef.current = null;
     handleTappedRef.current = false;
+    releaseCursorRef.current?.();
+    releaseCursorRef.current = null;
     const handle = captureRef.current;
     captureRef.current = null;
     if (handle?.hasPointerCapture(gesture.pointerId)) {
@@ -553,9 +557,32 @@ function MiniPlayerShell({
     window.addEventListener("blur", endInterruptedGesture);
     return () => {
       window.removeEventListener("blur", endInterruptedGesture);
+      releaseCursorRef.current?.();
+      releaseCursorRef.current = null;
       useHeldSourceSize.setState((state) => (state?.key === heldSourceKey ? null : state), true);
     };
   }, [heldSourceKey]);
+
+  const cursorForMiniPlayerGesture = (
+    direction: BrowserViewportResizeDirection | null,
+  ): ResizeCursorKind => {
+    switch (direction) {
+      case null:
+        return "grabbing";
+      case "north":
+      case "south":
+        return "ns-resize";
+      case "west":
+      case "east":
+        return "ew-resize";
+      case "northwest":
+      case "southeast":
+        return "nwse-resize";
+      case "northeast":
+      case "southwest":
+        return "nesw-resize";
+    }
+  };
 
   const beginGesture = (
     event: ReactPointerEvent<HTMLElement>,
@@ -574,6 +601,7 @@ function MiniPlayerShell({
       moved: false,
     };
     captureRef.current = event.currentTarget;
+    releaseCursorRef.current = lockResizeCursor(cursorForMiniPlayerGesture(direction));
     if (direction !== null) {
       useHeldSourceSize.setState({ key: heldSourceKey, source: sourceSize }, true);
     }

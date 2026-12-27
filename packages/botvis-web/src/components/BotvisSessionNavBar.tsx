@@ -36,7 +36,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import type { TaskDetailResponse } from "../api.ts";
 import {
   markBotvisBotReadOptimistic,
-  openBotvisAllSessionsDialog,
+  openBotvisAllSessionsPage,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisWorkspaceMode,
@@ -667,7 +667,7 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
                 render={
                   <button
                     type="button"
-                    onClick={() => openBotvisAllSessionsDialog()}
+                    onClick={() => openBotvisAllSessionsPage()}
                     className={
                       nextAttentionIsApproval
                         ? "inline-flex cursor-pointer items-center gap-1 border-r border-border/70 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"

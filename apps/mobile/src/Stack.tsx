@@ -509,6 +509,18 @@ function RootStackLayout(props: {
   const draftRouteOnTop =
     draftRoute !== undefined &&
     props.state.routes.findLast((route) => route.name === "Thread") === draftRoute;
+  const hasNewTaskFlowRoute =
+    draftRoute !== undefined ||
+    props.state.routes.some(
+      (route) =>
+        route.name === "NewTaskProject" ||
+        route.name === "NewTaskEnvironment" ||
+        route.name === "NewTaskBranch" ||
+        route.name === "NewTaskThreadSettings" ||
+        route.name === "NewTaskFiles" ||
+        route.name === "NewTaskFile" ||
+        route.name === "NewTaskAttachment",
+    );
   const draftParams = (
     draftRoute?.params as { draft?: { draftId?: string | string[] } } | undefined
   )?.draft;
@@ -519,6 +531,7 @@ function RootStackLayout(props: {
   return (
     <NewTaskFlowProvider
       active={draftRouteOnTop}
+      mounted={hasNewTaskFlowRoute}
       flowKey={draftRoute === undefined ? undefined : newTaskFlowKey(draftRoute)}
       routeDraftId={routeDraftId}
     >

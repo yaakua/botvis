@@ -1386,6 +1386,7 @@ export function searchSidebarThreads<
 
 export const SIDEBAR_PROJECT_FOLDER_PREVIEW_LIMIT = 8;
 export const SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT = 6;
+export const SIDEBAR_PROJECT_THREAD_MAX_LIMIT = 15;
 
 export function partitionSidebarProjectThreads<
   TThread extends {
@@ -1399,14 +1400,20 @@ export function partitionSidebarProjectThreads<
   readonly selectedThreadKeys?: ReadonlySet<string> | undefined;
   readonly alwaysVisible?: ((thread: TThread) => boolean) | undefined;
   readonly limit?: number;
+  readonly maxLimit?: number;
 }): {
   readonly visibleThreads: readonly TThread[];
   readonly hiddenCount: number;
 } {
+  const effectiveShowAll = input.showAll && input.maxLimit === undefined;
+  const effectiveLimit =
+    input.showAll && input.maxLimit !== undefined
+      ? input.maxLimit
+      : (input.limit ?? SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT);
   return partitionProjectPreviewThreads({
     threads: input.threads,
-    showAll: input.showAll,
-    previewLimit: input.limit ?? SIDEBAR_PROJECT_THREAD_PREVIEW_LIMIT,
+    showAll: effectiveShowAll,
+    previewLimit: effectiveLimit,
     alwaysVisible: (thread) => {
       if (input.alwaysVisible?.(thread)) {
         return true;

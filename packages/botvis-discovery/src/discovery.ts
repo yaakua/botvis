@@ -1586,11 +1586,11 @@ async function detect(
   const logos =
     hasSignals || options.forceLogoDiscovery
       ? await discoverLogos(path, metadata, {
-        userLogoRef: options.userLogoRef,
-        configIconCandidates,
-        maxMetadataBytes: maxBytes,
-      })
-    : [];
+          userLogoRef: options.userLogoRef,
+          configIconCandidates,
+          maxMetadataBytes: maxBytes,
+        })
+      : [];
 
   return { evidence, kind, tags, isMonorepo, fingerprint, git, logos, packageName };
 }

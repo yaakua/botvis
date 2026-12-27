@@ -435,6 +435,8 @@ export interface MobileScheduleRunItem {
   readonly needsInput: boolean;
   readonly silent?: boolean | undefined;
   readonly threadLastVisitedAt: string | null;
+  readonly threadUpdatedAt?: string | null | undefined;
+  readonly threadLatestRunCompletedAt?: string | null | undefined;
   readonly key: string;
   readonly kind: "bot" | "project";
   readonly occurrenceId: string | null;
@@ -586,6 +588,8 @@ function scheduleRunAttention(thread?: MobileScheduleRunThreadLike) {
       !needsApproval &&
       Boolean(thread?.hasPendingUserInput || thread?.pendingSubagentRequest === "user_input"),
     threadLastVisitedAt: thread?.lastVisitedAt ?? null,
+    threadUpdatedAt: thread?.updatedAt ?? null,
+    threadLatestRunCompletedAt: thread?.latestRun?.completedAt ?? null,
   };
 }
 
@@ -650,12 +654,16 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
     const rootTaskId = occ.rootTaskId?.trim() || null;
     const rootConvId = rootTaskId ? buildScheduleChildConversationId(rootTaskId) : null;
     const fallbackId = buildScheduleChildConversationId(`occ_${occ.id}`);
-    const expectedConvId =
-      rootConvId && conversationIds?.has(rootConvId)
+    const fallbackThreadId = `botvis:conv:${fallbackId}`;
+    const expectedConvId = rootConvId
+      ? conversationIds?.has(rootConvId)
         ? rootConvId
-        : conversationIds?.has(fallbackId)
+        : conversationIds?.has(fallbackId) || threadById.has(fallbackThreadId)
           ? fallbackId
-          : rootConvId;
+          : rootConvId
+      : conversationIds?.has(fallbackId) || threadById.has(fallbackThreadId)
+        ? fallbackId
+        : null;
     const hasConversation = Boolean(expectedConvId && conversationIds?.has(expectedConvId));
     const expectedThreadId = expectedConvId ? (`botvis:conv:${expectedConvId}` as ThreadId) : null;
     const hostThread = expectedThreadId ? threadById.get(String(expectedThreadId)) : undefined;

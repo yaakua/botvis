@@ -278,8 +278,7 @@ export function parsePairingUrlFields(
     if (!pairingCode) return null;
 
     const normalizedPathname = url.pathname.replace(/\/+$/u, "");
-    const preservePathPrefix =
-      normalizedPathname.length > 0 && normalizedPathname !== "/pair";
+    const preservePathPrefix = normalizedPathname.length > 0 && normalizedPathname !== "/pair";
     return {
       host: preservePathPrefix ? `${url.origin}${normalizedPathname}` : url.origin,
       pairingCode,

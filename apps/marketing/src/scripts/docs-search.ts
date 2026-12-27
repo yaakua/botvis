@@ -40,9 +40,7 @@ document.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement | null;
   const isTyping =
     target &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.isContentEditable);
+    (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
   if (isTyping) return;
 
   if (event.key === "/" || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k")) {

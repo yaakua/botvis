@@ -737,9 +737,7 @@ function ConfiguredCloudLinkRow({
                     )
                   : managedTunnelActive
                     ? reachability?.status === "unreachable"
-                      ? gt(
-                          "Botvis Connect is on, but other devices cannot reach this environment.",
-                        )
+                      ? gt("Botvis Connect is on, but other devices cannot reach this environment.")
                       : reachability?.status === "reachable"
                         ? gt(
                             "This environment is available to your other devices through Botvis Connect.",

@@ -1,6 +1,7 @@
 import * as Haptics from "expo-haptics";
 import { Pressable, View } from "react-native";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -14,6 +15,7 @@ export function SessionProjectGroupHeader(props: {
   readonly pane?: "screen" | "sidebar";
   readonly onToggleExpand: (groupKey: string, nextExpanded: boolean) => void;
   readonly onCreateSession?: (() => void) | undefined;
+  readonly creatingSession?: boolean | undefined;
 }) {
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
@@ -154,14 +156,27 @@ export function SessionProjectGroupHeader(props: {
               ? t("New Bot conversation", "发起新的 Bot 对话")
               : t(`New session in ${group.title}`, `在 ${group.title} 中新建会话`)
           }
+          accessibilityState={{
+            disabled: props.creatingSession === true,
+            busy: props.creatingSession === true,
+          }}
+          disabled={props.creatingSession === true}
           hitSlop={6}
           onPress={() => {
+            if (props.creatingSession) return;
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             props.onCreateSession?.();
           }}
-          className="size-7 shrink-0 items-center justify-center rounded-full bg-subtle active:opacity-70"
+          className={cn(
+            "size-7 shrink-0 items-center justify-center rounded-full bg-subtle active:opacity-70",
+            props.creatingSession && "opacity-60",
+          )}
         >
-          <SymbolView name="plus" size={12} tintColorClassName="accent-icon" />
+          {props.creatingSession ? (
+            <AppActivityIndicator size="small" colorClassName="accent-icon" />
+          ) : (
+            <SymbolView name="plus" size={12} tintColorClassName="accent-icon" />
+          )}
         </Pressable>
       ) : null}
     </View>

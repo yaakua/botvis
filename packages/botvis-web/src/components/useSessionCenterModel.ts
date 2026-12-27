@@ -14,7 +14,9 @@ import {
   resolveProjectThreadBadge,
 } from "@t3tools/client-runtime/state/workspace-badges";
 import {
+  buildLatestBotConversationIdMap,
   computeSessionCenterCounts,
+  isSessionCenterBotConversationUnread,
   resolveSessionIdentity,
   type SessionCenterItem,
   type SessionCenterParentTaskMeta,
@@ -429,16 +431,17 @@ export function useSessionCenterModel() {
 
     const built: SessionCenterItem[] = [];
     const consumedTaskIds = new Set<string>();
+    const latestBotConvIdByBotId = buildLatestBotConversationIdMap(conversations);
 
-    // 1. Bot conversations (excluding schedule child conversations superseded by explicit occurrences).
+    // 1. Bot conversations (excluding schedule child conversations owned by step 4).
     for (const conv of conversations) {
       if (!conv.botId) continue;
       const bot = botById.get(conv.botId);
       if (!bot || bot.enabled === false) continue;
 
       const isSchedChild = isScheduleChildConversationId(conv.id);
-      if (isSchedChild && activeRunConvIds.has(conv.id)) {
-        // Active schedule runs appear via step 4 with distinct occurrenceIds.
+      if (isSchedChild) {
+        // Schedule runs (active, unread, and recent) are owned exclusively by step 4.
         continue;
       }
 
@@ -474,32 +477,20 @@ export function useSessionCenterModel() {
       ) {
         status = "waiting";
       } else if (!isCurrent && !conv.silent) {
-        const completedAt = thread?.latestRun?.completedAt ?? null;
-        const completedStatus = thread?.latestRun?.status ?? null;
-        const completedMs = parseMs(completedAt);
-        const visitedMs = parseMs(visitedIso);
         const localBotOverride = localBotReadState[bot.id];
         if (
-          completedAt &&
-          completedStatus !== "interrupted" &&
-          completedStatus !== "cancelled" &&
-          Number.isFinite(completedMs)
+          isSessionCenterBotConversationUnread({
+            completedAt: thread?.latestRun?.completedAt ?? null,
+            completedStatus: thread?.latestRun?.status ?? null,
+            threadLastVisitedAt: thread?.lastVisitedAt ?? null,
+            localThreadVisitedAt: localVisitedAt ?? null,
+            botLastReadAt: bot.lastReadAt ?? null,
+            botLocalReadOverride: localBotOverride,
+            botCompletionUnread: isBotCompletionUnread(bot, localBotOverride),
+            isLatestBotConversation: latestBotConvIdByBotId.get(bot.id) === conv.id,
+          })
         ) {
-          if (
-            localBotOverride?.mode === "unread" &&
-            localBotOverride.targetCompletedAt === completedAt
-          ) {
-            status = "unread";
-          } else if (Number.isFinite(visitedMs)) {
-            if (completedMs > visitedMs) status = "unread";
-          } else if (isBotCompletionUnread(bot, localBotOverride)) {
-            const botReadMs = parseMs(
-              localBotOverride?.mode === "read" ? localBotOverride.readAt : bot.lastReadAt,
-            );
-            if (!Number.isFinite(botReadMs) || completedMs > botReadMs) {
-              status = "unread";
-            }
-          }
+          status = "unread";
         }
       }
 
@@ -637,7 +628,11 @@ export function useSessionCenterModel() {
       ) {
         status = "waiting";
       } else if (!isCurrent) {
-        const badge = resolveProjectThreadBadge(thread, currentNowMs, localLastVisitedAt);
+        const effectiveThread =
+          visitedIso && visitedIso !== thread.lastVisitedAt
+            ? { ...thread, lastVisitedAt: visitedIso }
+            : thread;
+        const badge = resolveProjectThreadBadge(effectiveThread, currentNowMs, localLastVisitedAt);
         if (badge === "pending_approval") status = "attention";
         else if (badge === "running") status = "running";
         else if (badge === "unread") {
@@ -1041,7 +1036,7 @@ export function useSessionCenterModel() {
       if (item.threadId && item.environmentId) {
         const scopedKey = `${item.environmentId}:${item.threadId}`;
         uiState.markThreadVisited(scopedKey, readAt);
-        if (!item.threadId.startsWith("botvis:conv:")) {
+        if (!item.threadId.startsWith("botvis:conv:") || item.occurrenceId !== null) {
           void visitThreadMutation({
             environmentId: item.environmentId as EnvironmentId,
             input: {

@@ -8,6 +8,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildGroupedSessionList,
   groupedSessionListItemsAreEqual,
+  materializeGroupedSessionList,
+  prepareGroupedSessionModel,
   type GroupedSessionGroupHeaderItem,
 } from "./groupedSessionList.logic";
 import type { HomeProjectScope } from "./homeThreadList";
@@ -324,5 +326,36 @@ describe("groupedSessionList.logic", () => {
 
     const first = expandedIdle.items[0]!;
     expect(groupedSessionListItemsAreEqual(first, first)).toBe(true);
+
+    // Two-phase prepare + materialize yields identical rows across expand/collapse toggles.
+    const prepared = prepareGroupedSessionModel({
+      threads,
+      pendingTasks: [],
+      projectScopes: scopes,
+      projectByKey,
+      environmentId: null,
+      searchQuery: "",
+      statusFilterActive: false,
+      now: NOW,
+    });
+    const collapsed = materializeGroupedSessionList(prepared, {
+      expandedGroupKeys: new Map([["env-1:p-idle", false]]),
+      expandedMoreGroupKeys: new Set(),
+      showEmptyProjects: false,
+      selectedThreadKey: null,
+    });
+    expect(collapsed.items.map((item) => item.type)).toEqual([
+      "group-header",
+      "empty-projects-toggle",
+    ]);
+    const reExpanded = materializeGroupedSessionList(prepared, {
+      expandedGroupKeys: new Map([["env-1:p-idle", true]]),
+      expandedMoreGroupKeys: new Set(),
+      showEmptyProjects: true,
+      selectedThreadKey: null,
+    });
+    expect(reExpanded.items.map((item) => item.key)).toEqual(
+      expandedIdle.items.map((item) => item.key),
+    );
   });
 });

@@ -177,7 +177,8 @@ const make = Effect.gen(function* () {
       const profileDirectories = new Set<string>();
       if (Option.isSome(serverSettings)) {
         const settings = yield* serverSettings.value.getSettings;
-        const instanceEntry = settings.providerInstances[antigravityProviderThread.providerInstanceId];
+        const instanceEntry =
+          settings.providerInstances[antigravityProviderThread.providerInstanceId];
         const rawConfig = instanceEntry?.config;
         const rawHomePath =
           rawConfig && typeof rawConfig === "object" && "homePath" in rawConfig

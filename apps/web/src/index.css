@@ -1912,6 +1912,54 @@ code {
   --wails-draggable: drag;
 }
 
+/* Lock cursor and prevent text selection across all descendants while dragging
+   a panel divider or resize handle (including over buttons/inputs in WKWebView). */
+html[data-resize-cursor],
+html[data-resize-cursor] * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+html[data-resize-cursor="col-resize"],
+html[data-resize-cursor="col-resize"] * {
+  cursor: col-resize !important;
+}
+
+html[data-resize-cursor="row-resize"],
+html[data-resize-cursor="row-resize"] * {
+  cursor: row-resize !important;
+}
+
+html[data-resize-cursor="ew-resize"],
+html[data-resize-cursor="ew-resize"] * {
+  cursor: ew-resize !important;
+}
+
+html[data-resize-cursor="ns-resize"],
+html[data-resize-cursor="ns-resize"] * {
+  cursor: ns-resize !important;
+}
+
+html[data-resize-cursor="nwse-resize"],
+html[data-resize-cursor="nwse-resize"] * {
+  cursor: nwse-resize !important;
+}
+
+html[data-resize-cursor="nesw-resize"],
+html[data-resize-cursor="nesw-resize"] * {
+  cursor: nesw-resize !important;
+}
+
+html[data-resize-cursor="se-resize"],
+html[data-resize-cursor="se-resize"] * {
+  cursor: se-resize !important;
+}
+
+html[data-resize-cursor="grabbing"],
+html[data-resize-cursor="grabbing"] * {
+  cursor: grabbing !important;
+}
+
 /* Keep parent scrollbar styles off iframe owners to avoid WebKit resize loops: https://webkit.org/b/324485 */
 :where(:not(iframe))::-webkit-scrollbar {
   width: var(--app-scrollbar-width);

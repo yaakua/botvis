@@ -73,9 +73,7 @@ export function RelayClientInstallDialog() {
           </DialogTitle>
           <DialogDescription>
             {isInstalling
-              ? gt(
-                  "Botvis is preparing this environment for secure access through Botvis Connect.",
-                )
+              ? gt("Botvis is preparing this environment for secure access through Botvis Connect.")
               : gt(
                   "Botvis needs the relay client to make this environment available through Botvis Connect.",
                 )}

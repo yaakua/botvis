@@ -935,9 +935,7 @@ export class Launcher {
       const lock = await tryAcquireSqliteLock(lockPath);
       if (lock !== undefined) return lock;
       if (attempt >= LOCK_ATTEMPTS) {
-        throw new Error(
-          "Another Botvis service launcher still runs for this Botvis home.",
-        );
+        throw new Error("Another Botvis service launcher still runs for this Botvis home.");
       }
       await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
     }

@@ -71,7 +71,8 @@ export const DOC_UI: Record<
       },
       workflows: {
         title: "Workflows & Automation",
-        blurb: "Multi-provider handoffs, account quotas, Bot schedules, and no-install SSH servers.",
+        blurb:
+          "Multi-provider handoffs, account quotas, Bot schedules, and no-install SSH servers.",
       },
       "mobile-remote": {
         title: "Mobile & Remote",

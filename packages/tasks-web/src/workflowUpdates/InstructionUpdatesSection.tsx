@@ -193,13 +193,10 @@ function UpdateRow({
                         release: entry.release,
                       })
                   : mode === "auto" && waitsFor !== undefined
-                    ? gt(
-                        "Botvis {release} · Applies automatically once “{update}” is applied",
-                        {
-                          release: entry.release,
-                          update: instructionUpdateCopy(gt, waitsFor).title,
-                        },
-                      )
+                    ? gt("Botvis {release} · Applies automatically once “{update}” is applied", {
+                        release: entry.release,
+                        update: instructionUpdateCopy(gt, waitsFor).title,
+                      })
                     : gt(
                         "Botvis {release} · {count, plural, one {{count} change} other {{count} changes}} · Not applied",
                         { release: entry.release, count: entry.changes.length },

@@ -542,9 +542,22 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
       <Animated.View style={dismissStyle}>
         <View
           onLayout={({ nativeEvent: { layout } }) => {
-            rowHeight.set(layout.height);
-            setMeasuredRowHeight(layout.height);
+            const nextHeight = layout.height;
+            rowHeight.set(nextHeight);
             rowWidth.set(layout.width);
+            if (!dormant) {
+              setMeasuredRowHeight((prev) => {
+                const prevCompact = prev > 0 && prev < fullActionsHeight;
+                const nextCompact = nextHeight > 0 && nextHeight < fullActionsHeight;
+                if (
+                  prevCompact === nextCompact &&
+                  (!nextCompact || Math.abs(prev - nextHeight) <= 1)
+                ) {
+                  return prev;
+                }
+                return nextHeight;
+              });
+            }
           }}
         >
           <ReanimatedSwipeable

@@ -9,12 +9,14 @@ export type { SessionsViewMode };
 export { resolveSessionsViewMode };
 
 export function useSessionsViewMode() {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const rawState = useAtomValue(mobilePreferencesAtom, (preferencesResult) =>
+    AsyncResult.isSuccess(preferencesResult)
+      ? resolveSessionsViewMode(preferencesResult.value.sessionsViewMode)
+      : "loading",
+  );
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const loaded = AsyncResult.isSuccess(preferencesResult);
-  const viewMode: SessionsViewMode = loaded
-    ? resolveSessionsViewMode(preferencesResult.value.sessionsViewMode)
-    : "sessions";
+  const loaded = rawState !== "loading";
+  const viewMode: SessionsViewMode = rawState === "loading" ? "sessions" : rawState;
 
   const setViewMode = (nextMode: SessionsViewMode) => {
     void savePreferences({

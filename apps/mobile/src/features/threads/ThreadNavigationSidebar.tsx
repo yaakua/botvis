@@ -83,8 +83,9 @@ import {
 import { useSessionsTimeRange } from "../botvis/use-sessions-time-range";
 import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
 import {
-  buildGroupedSessionList,
   groupedSessionListItemsAreEqual,
+  materializeGroupedSessionList,
+  prepareGroupedSessionModel,
   type GroupedSessionListItem,
 } from "../home/groupedSessionList.logic";
 import { useHomeListOptions } from "../home/home-list-options";
@@ -129,6 +130,9 @@ import {
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+
+const EMPTY_SIDEBAR_THREADS: ReadonlyArray<EnvironmentThreadShell> = Object.freeze([]);
+const EMPTY_SIDEBAR_PENDING_TASKS: ReadonlyArray<PendingNewTask> = Object.freeze([]);
 
 type SidebarListItem =
   | ThreadListV2ListItem
@@ -311,6 +315,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     });
   };
   const handleStartNewBotSession = () => {
+    if (botOpener.openingBotId !== null) return;
     const defaultBot =
       botSnapshot.bots.find((bot) => bot.id === DEFAULT_BOT_ID) ?? botSnapshot.bots[0] ?? null;
     if (defaultBot) {
@@ -497,15 +502,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       }),
     [timeRangeResult.threads, statusFilter, now, settlementEnvironmentIds],
   );
-  const threadBotByKey = useBotvisThreadBotMap(effectiveThreads, projectByKey);
+  const threadBotByKey = useBotvisThreadBotMap(effectiveThreads, projectByKey, {
+    deferInitialFetch: !props.visible,
+  });
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys: v2ContentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: statusFilteredThreads,
-    pendingTasks,
+    threads: isGroupedMode ? EMPTY_SIDEBAR_THREADS : statusFilteredThreads,
+    pendingTasks: isGroupedMode ? EMPTY_SIDEBAR_PENDING_TASKS : pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs:
       selectedProjectScope === null || isGroupedMode ? null : selectedProjectScope.projectRefs,
@@ -525,12 +532,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
-    suppressOlderSettledShelf: statusFilter !== null || timeRange !== "all",
+    suppressOlderSettledShelf: isGroupedMode || statusFilter !== null || timeRange !== "all",
   });
-  const groupedListResult = useMemo(
+  const groupedModel = useMemo(
     () =>
       isGroupedMode
-        ? buildGroupedSessionList({
+        ? prepareGroupedSessionModel({
             threads: statusFilteredThreads,
             pendingTasks,
             projectScopes: pickableProjectGroups(projectScopes),
@@ -542,14 +549,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             statusFilterActive: statusFilter !== null,
             now,
             settlementEnvironmentIds,
-            snoozeEnvironmentIds,
-            queuedThreadKeys,
-            expandedGroupKeys,
-            expandedMoreGroupKeys,
-            showEmptyProjects,
-            selectedThreadKey,
             botGroupTitle: t("Bot Sessions", "Bot 会话"),
-            resolve: messages,
           })
         : null,
     [
@@ -565,13 +565,32 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       statusFilter,
       now,
       settlementEnvironmentIds,
+      t,
+    ],
+  );
+  const groupedListResult = useMemo(
+    () =>
+      groupedModel !== null
+        ? materializeGroupedSessionList(groupedModel, {
+            settlementEnvironmentIds,
+            snoozeEnvironmentIds,
+            queuedThreadKeys,
+            expandedGroupKeys,
+            expandedMoreGroupKeys,
+            showEmptyProjects,
+            selectedThreadKey,
+            resolve: messages,
+          })
+        : null,
+    [
+      groupedModel,
+      settlementEnvironmentIds,
       snoozeEnvironmentIds,
       queuedThreadKeys,
       expandedGroupKeys,
       expandedMoreGroupKeys,
       showEmptyProjects,
       selectedThreadKey,
-      t,
       messages,
     ],
   );
@@ -669,6 +688,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     onScrollBeginDrag: handleScrollBeginDrag,
   });
   // Recycle equality needs project/search data for titles and favicons; keep the minute clock on items to limit updates.
+  const creatingBotSession = botOpener.openingBotId !== null;
   const listExtraData = {
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
@@ -680,6 +700,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     threadSearchMatchByKey,
     workingShelfEnabled,
     viewMode,
+    creatingBotSession,
   };
   useThreadJumpShortcuts(listItems, handleSelectThread);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
@@ -717,6 +738,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
             onToggleExpand={handleToggleGroupExpand}
             onCreateSession={onCreateSession}
+            creatingSession={group.kind === "bots" ? creatingBotSession : false}
           />
         );
       }
@@ -1081,7 +1103,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               <AnimatedLegendList
                 key={viewMode}
                 renderScrollComponent={NativeScrollView}
-                itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
+                itemLayoutAnimation={isGroupedMode ? undefined : THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
                 drawDistance={500}
                 estimatedItemSize={64}
@@ -1141,7 +1163,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The Android sidebar has no native header to register with. */}
               <AnimatedLegendList
                 key={viewMode}
-                itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
+                itemLayoutAnimation={isGroupedMode ? undefined : THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
                 drawDistance={500}
                 estimatedItemSize={64}

@@ -45,11 +45,15 @@ function formatReleaseTimestamp(date = new Date()) {
 }
 
 function readPublicExpoConfig() {
-  const raw = NodeChildProcess.execFileSync("npx", ["expo", "config", "--type", "public", "--json"], {
-    cwd: mobileDir,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const raw = NodeChildProcess.execFileSync(
+    "npx",
+    ["expo", "config", "--type", "public", "--json"],
+    {
+      cwd: mobileDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
   return JSON.parse(raw);
 }
 
@@ -79,7 +83,9 @@ function main() {
   NodeFS.mkdirSync(rvDir, { recursive: true });
   NodeFS.rmSync(stagingDir, { recursive: true, force: true });
 
-  console.log(`[ota] Exporting Expo bundle (platform=${opts.platform}, runtimeVersion=${runtimeVersion})...`);
+  console.log(
+    `[ota] Exporting Expo bundle (platform=${opts.platform}, runtimeVersion=${runtimeVersion})...`,
+  );
   NodeChildProcess.execFileSync(
     "npx",
     ["expo", "export", "--platform", opts.platform, "--output-dir", stagingDir],
@@ -104,7 +110,9 @@ function main() {
   console.log(`  Runtime Version: ${runtimeVersion}`);
   console.log(`  Release ID:      ${releaseId}`);
   console.log("\nRun local relay server with OTA enabled:");
-  console.log(`  cd ${NodePath.join(repoRoot, "apps/relay-server")} && RELAY_OTA_DIR="${opts.outDir}" go run ./cmd/botvis-relay`);
+  console.log(
+    `  cd ${NodePath.join(repoRoot, "apps/relay-server")} && RELAY_OTA_DIR="${opts.outDir}" go run ./cmd/botvis-relay`,
+  );
   console.log("\nVerify manifest locally:");
   console.log(
     `  curl -i -H "expo-platform: ios" -H "expo-runtime-version: ${runtimeVersion}" http://127.0.0.1:8080/v1/mobile/updates/manifest`,

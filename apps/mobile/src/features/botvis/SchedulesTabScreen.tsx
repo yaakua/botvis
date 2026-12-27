@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { SearchField } from "../../components/ui/SearchField";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -47,6 +46,7 @@ import {
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkspaceState } from "../../state/workspace";
+import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
 import {
@@ -243,9 +243,13 @@ export function SchedulesTabScreen(
 
   const { state: _catalogState } = useWorkspaceState();
   const primaryEnv = usePrimaryBotvisEnvironment();
+  const homeVisible = useHomeRouteVisible();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const workspaceProjects = useProjects();
-  const allThreads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const allThreads = useAtomValueWhileVisible(
+    steadyNavigationThreadShellsAtom,
+    props.embedded ? true : homeVisible,
+  );
   const hostTasksQuery = useEnvironmentQuery(
     primaryEnv.environmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })

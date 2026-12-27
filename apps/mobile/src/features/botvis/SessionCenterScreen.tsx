@@ -3,22 +3,32 @@ import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
+  ALL_SESSIONS_PAGE_SIZE_OPTIONS,
   applyStickyReadRetention,
   buildRecentSessionCenterSections,
+  capSessionCenterBucketItems,
   compressBreadcrumbPath,
   filterSessionCenterItems,
-  foldScheduleRunsForHistory,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  queryAllSessionsPage,
+  SESSION_CENTER_GROUP_MAX_LIMIT,
+  SESSION_CENTER_RECENT_READ_MAX_LIMIT,
+  SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   sessionCenterGroups,
   sessionCenterLabels,
+  type AllSessionsArchiveMode,
+  type AllSessionsOwnerFilter,
+  type AllSessionsSortBy,
+  type AllSessionsStatusFilter,
+  type AllSessionsTimeRange,
   type SessionCenterGroupingMode,
   type SessionCenterItem,
   type SessionCenterStatusFilter,
 } from "@t3tools/client-runtime/state/session-center";
 import * as Haptics from "expo-haptics";
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Modal,
@@ -39,9 +49,13 @@ import * as Dialog from "../../components/ui/Dialog";
 import { SearchField } from "../../components/ui/SearchField";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 import { SchedulesTabScreen } from "./SchedulesTabScreen";
 import { botvisMobileApi } from "./api";
+import { resolveMarkReadTimestamp } from "./botsList.logic";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
   markBotvisMobileBotReadOptimistic,
@@ -51,6 +65,7 @@ import {
 } from "./state";
 import {
   getPersistedMobileSessionCenterState,
+  setPersistedMobileSessionCenterScrollOffset,
   setPersistedMobileSessionCenterState,
   useMobileSessionCenter,
   type MobileSessionCenterFilterState,
@@ -174,7 +189,7 @@ function SessionProjectIcon({
   );
 }
 
-function SessionRow({
+const SessionRow = memo(function SessionRow({
   item,
   identityFor,
   locale,
@@ -267,7 +282,7 @@ function SessionRow({
       </View>
     </Pressable>
   );
-}
+});
 
 export function SessionCenterScreen(props: {
   readonly initialStatusFilter?: SessionCenterStatusFilter | undefined;
@@ -281,6 +296,7 @@ export function SessionCenterScreen(props: {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const searchInputRef = useRef<TextInputInstance>(null);
   const { openExistingConversation, startNewBotConversation } = useOpenBotConversation();
+  const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const model = useMobileSessionCenter();
 
   const [filterState, setFilterState] = useState<MobileSessionCenterFilterState>(() => {
@@ -304,9 +320,18 @@ export function SessionCenterScreen(props: {
     readonly project: MobileSessionCenterProjectEntry;
     readonly ownerBotId?: string | null;
   } | null>(null);
-  const [expandedScheduleGroupKeys, setExpandedScheduleGroupKeys] = useState<ReadonlySet<string>>(
+  const [expandedBucketKeys, setExpandedBucketKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+
+  const toggleBucketExpanded = (bucketKey: string) => {
+    setExpandedBucketKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(bucketKey)) next.delete(bucketKey);
+      else next.add(bucketKey);
+      return next;
+    });
+  };
 
   const updateFilter = (patch: Partial<MobileSessionCenterFilterState>) => {
     setFilterState((prev) => {
@@ -316,45 +341,51 @@ export function SessionCenterScreen(props: {
     });
   };
 
+  const openAllSessionsTab = (preset?: {
+    readonly projectKey?: string | undefined;
+    readonly botId?: string | undefined;
+    readonly owner?: AllSessionsOwnerFilter | undefined;
+  }) => {
+    setRetainedIds(new Set());
+    updateFilter({
+      historyMode: true,
+      historyPage: 1,
+      ...(preset?.projectKey !== undefined ? { historyProjectKey: preset.projectKey } : {}),
+      ...(preset?.botId !== undefined ? { historyBotId: preset.botId } : {}),
+      ...(preset?.owner !== undefined ? { historyOwnerFilter: preset.owner } : {}),
+    });
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+
   const hasActiveFilter =
     filterState.statusFilter !== "all" ||
     filterState.sourceFilter !== "all" ||
     filterState.searchQuery.trim().length > 0;
 
   const [historyAnchorMs] = useState(() => Date.now());
-  const historyWindowCutoffMs = useMemo(() => {
-    if (!filterState.historyMode || filterState.historyTimeRange === "all") return null;
-    const days =
-      filterState.historyTimeRange === "1d" ? 1 : filterState.historyTimeRange === "3d" ? 3 : 7;
-    return historyAnchorMs - days * 24 * 60 * 60 * 1000;
-  }, [filterState.historyMode, filterState.historyTimeRange, historyAnchorMs]);
 
   const filteredItems = useMemo(() => {
-    let base = filterSessionCenterItems(model.items, {
-      statusFilter: filterState.historyMode ? "all" : filterState.statusFilter,
+    if (filterState.historyMode || filterState.groupingMode === "tasks") {
+      return [] as SessionCenterItem[];
+    }
+    const base = filterSessionCenterItems(model.items, {
+      statusFilter: filterState.statusFilter,
       sourceFilter: filterState.sourceFilter,
       query: filterState.searchQuery,
-      includeArchived: filterState.historyMode ? filterState.includeArchived : false,
+      includeArchived: false,
     });
-    if (historyWindowCutoffMs !== null) {
-      base = base.filter((item) => {
-        const ms = Date.parse(item.lastActivityAt);
-        return !Number.isFinite(ms) || ms >= historyWindowCutoffMs;
-      });
-    }
     return applyStickyReadRetention({
       filteredItems: base,
       allItemsById: model.itemsById,
       retainedIds,
-      statusFilter: filterState.historyMode ? "all" : filterState.statusFilter,
+      statusFilter: filterState.statusFilter,
     });
   }, [
+    filterState.groupingMode,
     filterState.historyMode,
-    filterState.includeArchived,
     filterState.searchQuery,
     filterState.sourceFilter,
     filterState.statusFilter,
-    historyWindowCutoffMs,
     model.items,
     model.itemsById,
     retainedIds,
@@ -362,28 +393,98 @@ export function SessionCenterScreen(props: {
 
   const recentSections = useMemo(
     () =>
-      buildRecentSessionCenterSections(filteredItems, {
-        readLimit: filterState.historyMode ? Number.MAX_SAFE_INTEGER : 7,
-        expandedRead: filterState.expandedRead || filterState.historyMode,
-      }),
-    [filteredItems, filterState.expandedRead, filterState.historyMode],
+      !filterState.historyMode && filterState.groupingMode === "recent"
+        ? buildRecentSessionCenterSections(filteredItems, {
+            readLimit: SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
+            maxReadLimit: SESSION_CENTER_RECENT_READ_MAX_LIMIT,
+            expandedRead: filterState.expandedRead,
+          })
+        : {
+            attention: [],
+            running: [],
+            unread: [],
+            waiting: [],
+            recentRead: [],
+            totalReadCount: 0,
+            hiddenReadCount: 0,
+            canExpandMoreInPlace: false,
+          },
+    [filteredItems, filterState.expandedRead, filterState.groupingMode, filterState.historyMode],
   );
 
-  const foldedHistoryEntries = useMemo(
-    () => (filterState.historyMode ? foldScheduleRunsForHistory(filteredItems) : []),
-    [filteredItems, filterState.historyMode],
+  const allSessionsPage = useMemo(
+    () =>
+      filterState.historyMode
+        ? queryAllSessionsPage(
+            model.items,
+            {
+              query: filterState.searchQuery,
+              status: filterState.historyStatusFilter,
+              source: filterState.sourceFilter,
+              owner: filterState.historyOwnerFilter,
+              projectKey: filterState.historyProjectKey || null,
+              botId: filterState.historyBotId || null,
+              timeRange: filterState.historyTimeRange,
+              archiveMode: filterState.historyArchiveMode,
+              sortBy: filterState.historySortBy,
+              nowMs: historyAnchorMs,
+            },
+            {
+              page: filterState.historyPage,
+              pageSize: filterState.historyPageSize,
+            },
+          )
+        : {
+            items: [],
+            totalItems: 0,
+            totalPages: 1,
+            page: 1,
+            pageSize: filterState.historyPageSize,
+            startIndex: 0,
+            endIndex: 0,
+            hasPrevPage: false,
+            hasNextPage: false,
+            counts: { all: 0, attention: 0, running: 0, unread: 0, waiting: 0, idle: 0 },
+          },
+    [
+      filterState.historyArchiveMode,
+      filterState.historyBotId,
+      filterState.historyMode,
+      filterState.historyOwnerFilter,
+      filterState.historyPage,
+      filterState.historyPageSize,
+      filterState.historyProjectKey,
+      filterState.historySortBy,
+      filterState.historyStatusFilter,
+      filterState.historyTimeRange,
+      filterState.searchQuery,
+      filterState.sourceFilter,
+      historyAnchorMs,
+      model.items,
+    ],
   );
 
   const projectGrouping = useMemo(
     () =>
-      groupSessionCenterByProject({
-        items: filteredItems,
-        projects: model.projects,
-        hasActiveFilter: filterState.statusFilter !== "all" || filterState.sourceFilter !== "all",
-        query: filterState.searchQuery,
-      }),
+      !filterState.historyMode && filterState.groupingMode === "project"
+        ? groupSessionCenterByProject({
+            items: filteredItems,
+            projects: model.projects,
+            hasActiveFilter:
+              filterState.statusFilter !== "all" || filterState.sourceFilter !== "all",
+            query: filterState.searchQuery,
+          })
+        : {
+            projectBuckets: [],
+            crossProjectItems: [],
+            noProjectItems: [],
+            emptyProjects: [],
+            duplicateTitleKeys: new Set<string>(),
+          },
     [
       filteredItems,
+      filterState.groupingMode,
+      filterState.historyMode,
       filterState.searchQuery,
       filterState.sourceFilter,
       filterState.statusFilter,
@@ -393,17 +494,28 @@ export function SessionCenterScreen(props: {
 
   const botGrouping = useMemo(
     () =>
-      groupSessionCenterByBot({
-        items: filteredItems,
-        bots: model.bots,
-        botLayout: model.botLayout,
-        pinnedBotIds: model.pinnedBotIds,
-        projects: model.projects,
-        hasActiveFilter: filterState.statusFilter !== "all" || filterState.sourceFilter !== "all",
-        query: filterState.searchQuery,
-      }),
+      !filterState.historyMode && filterState.groupingMode === "bot"
+        ? groupSessionCenterByBot({
+            items: filteredItems,
+            bots: model.bots,
+            botLayout: model.botLayout,
+            pinnedBotIds: model.pinnedBotIds,
+            projects: model.projects,
+            hasActiveFilter:
+              filterState.statusFilter !== "all" || filterState.sourceFilter !== "all",
+            query: filterState.searchQuery,
+          })
+        : {
+            pinnedBots: [],
+            groupNodes: [],
+            ungroupedBots: [],
+            directProjectGroups: [],
+            duplicateTitleKeys: new Set<string>(),
+          },
     [
       filteredItems,
+      filterState.groupingMode,
+      filterState.historyMode,
       filterState.searchQuery,
       filterState.sourceFilter,
       filterState.statusFilter,
@@ -553,22 +665,57 @@ export function SessionCenterScreen(props: {
     if (unread.length === 0) return;
     void Haptics.selectionAsync().catch(() => {});
     setRetainedIds((prev) => new Set([...prev, ...unread.map((u) => u.id)]));
+    const botReads = new Map<string, string>();
+    const visitedThreads = new Map<
+      string,
+      {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly visitedAt: string;
+      }
+    >();
     for (const item of unread) {
+      const readAt = resolveMarkReadTimestamp(item.lastActivityAt);
       if (item.botId) {
-        markBotvisMobileBotReadOptimistic(envId, item.botId, item.lastActivityAt);
+        markBotvisMobileBotReadOptimistic(envId, item.botId, readAt);
+        const prev = botReads.get(item.botId);
+        if (!prev || readAt > prev) botReads.set(item.botId, readAt);
       }
       if (item.threadId && item.environmentId) {
-        markMobileThreadVisited(item.environmentId as any, item.threadId, item.lastActivityAt);
+        markMobileThreadVisited(item.environmentId as EnvironmentId, item.threadId, readAt);
+        if (!item.threadId.startsWith("botvis:conv:") || item.occurrenceId !== null) {
+          const scopedKey = `${item.environmentId}:${item.threadId}`;
+          const existing = visitedThreads.get(scopedKey);
+          if (!existing || readAt > existing.visitedAt) {
+            visitedThreads.set(scopedKey, {
+              environmentId: item.environmentId as EnvironmentId,
+              threadId: ThreadId.make(item.threadId),
+              visitedAt: readAt,
+            });
+          }
+        }
       }
       if (item.occurrenceId) {
         markMobileScheduleRunRead({
           environmentId: envId,
           key: `occ:${item.occurrenceId}`,
-          completedAt: item.lastActivityAt,
+          completedAt: readAt,
           startedAt: item.startedAt,
-          scheduledAt: item.scheduledAt ?? item.startedAt ?? item.lastActivityAt,
+          scheduledAt: item.scheduledAt ?? item.startedAt ?? readAt,
         });
       }
+    }
+    for (const [botId, readAt] of botReads) {
+      void botvisMobileApi.markBotRead(envId, botId, { readAt }).catch(() => undefined);
+    }
+    for (const target of visitedThreads.values()) {
+      void visitThreadCommand({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          visitedAt: target.visitedAt,
+        },
+      });
     }
   };
 
@@ -590,7 +737,6 @@ export function SessionCenterScreen(props: {
     });
   };
 
-  const [limits, setLimits] = useState<Record<string, number>>({});
   const renderProjectRow = (
     project: MobileSessionCenterProjectEntry,
     projectItems: ReadonlyArray<SessionCenterItem>,
@@ -600,19 +746,28 @@ export function SessionCenterScreen(props: {
       readonly totalProjectSessionCount?: number;
     },
   ) => {
+    const bucketKey = `${options?.ownerBotId ?? "all"}:${project.projectKey}`;
     const expanded =
       hasActiveFilter || filterState.expandedProjectKeys.includes(project.projectKey);
-    const limit = limits[project.projectKey] ?? 5;
+    const capped = capSessionCenterBucketItems(projectItems, {
+      expanded: expandedBucketKeys.has(bucketKey),
+    });
     const sublabel = options?.isDuplicateTitle
       ? [project.environmentLabel, compressBreadcrumbPath(project.path, 3)]
           .filter(Boolean)
           .join(" · ")
       : "";
     const showAllLink =
-      options?.ownerBotId != null && (options.totalProjectSessionCount ?? 0) > projectItems.length;
+      capped.hiddenCount > 0 ||
+      (options?.ownerBotId != null &&
+        (options.totalProjectSessionCount ?? 0) > projectItems.length);
+    const allCountForLink =
+      options?.ownerBotId != null
+        ? Math.max(projectItems.length, options.totalProjectSessionCount ?? 0)
+        : projectItems.length;
 
     return (
-      <View key={`${options?.ownerBotId ?? "all"}:${project.projectKey}`} className="gap-1.5">
+      <View key={bucketKey} className="gap-1.5">
         <View
           style={{ minHeight: MIN_TOUCH }}
           className="flex-row items-center rounded-xl border border-border-subtle bg-card px-2.5"
@@ -691,57 +846,52 @@ export function SessionCenterScreen(props: {
                 {t("No matching sessions yet", "暂无匹配会话")}
               </Text>
             ) : (
-              projectItems
-                .slice(0, limit)
-                .map((item) => (
-                  <SessionRow
-                    identityFor={model.identityFor}
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    compact
-                    onPress={(target) => void handleSelectItem(target)}
-                  />
-                ))
+              capped.visibleItems.map((item) => (
+                <SessionRow
+                  identityFor={model.identityFor}
+                  key={item.id}
+                  item={item}
+                  locale={locale}
+                  t={t}
+                  compact
+                  onPress={(target) => void handleSelectItem(target)}
+                />
+              ))
             )}
-            {projectItems.length > 5 ? (
+            {capped.canExpandMoreInPlace ? (
               <Pressable
                 accessibilityRole="button"
                 style={{ minHeight: MIN_TOUCH }}
                 className="justify-center px-2"
-                onPress={() =>
-                  setLimits((prev) => ({
-                    ...prev,
-                    [project.projectKey]: limit < projectItems.length ? limit + 20 : 5,
-                  }))
-                }
+                onPress={() => toggleBucketExpanded(bucketKey)}
               >
                 <Text textRole="caption" className="text-foreground-muted">
-                  {limit < projectItems.length
-                    ? t("Show more", "查看更多会话")
-                    : t("Collapse", "收起历史会话")}
+                  {t(
+                    `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                    `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                  )}
                 </Text>
               </Pressable>
             ) : null}
             {showAllLink ? (
               <Pressable
                 accessibilityRole="button"
-                onPress={() => {
-                  updateFilter({
-                    groupingMode: "project",
-                    expandedProjectKeys: Array.from(
-                      new Set([...filterState.expandedProjectKeys, project.projectKey]),
-                    ),
-                  });
-                }}
+                onPress={() =>
+                  openAllSessionsTab({
+                    projectKey: project.projectKey,
+                    ...(options?.ownerBotId &&
+                    (options.totalProjectSessionCount ?? 0) <= projectItems.length
+                      ? { botId: options.ownerBotId }
+                      : { botId: "" }),
+                  })
+                }
                 style={{ minHeight: MIN_TOUCH }}
                 className="justify-center px-2"
               >
                 <Text textRole="caption" className="font-t3-medium text-primary-text">
                   {t(
-                    `View all ${options?.totalProjectSessionCount} sessions in this project`,
-                    `查看该项目全部 ${options?.totalProjectSessionCount} 条`,
+                    `View all ${allCountForLink} sessions in this project`,
+                    `查看该项目全部 ${allCountForLink} 条会话`,
                   )}
                 </Text>
               </Pressable>
@@ -763,46 +913,63 @@ export function SessionCenterScreen(props: {
         }}
         hideBottomBorder
       />
-      {!filterState.historyMode ? (
-        <View className="px-3.5 pt-2">
-          <View className="flex-row rounded-xl bg-subtle p-1">
-            {sessionCenterGroups.map((id) => {
-              const active = filterState.groupingMode === id;
-              return (
-                <Pressable
-                  key={id}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                  onPress={() =>
-                    updateFilter({
-                      groupingMode: id,
-                      sourceFilter: "all",
-                      statusFilter: "all",
-                      searchQuery: "",
-                    })
-                  }
-                  style={{ minHeight: MIN_TOUCH }}
+      <View className="px-3.5 pt-2">
+        <View className="flex-row rounded-xl bg-subtle p-1">
+          {sessionCenterGroups.map((id) => {
+            const active = !filterState.historyMode && filterState.groupingMode === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                onPress={() =>
+                  updateFilter({
+                    historyMode: false,
+                    groupingMode: id,
+                    sourceFilter: "all",
+                    statusFilter: "all",
+                    searchQuery: "",
+                  })
+                }
+                style={{ minHeight: MIN_TOUCH }}
+                className={cn("flex-1 items-center justify-center rounded-lg", active && "bg-card")}
+              >
+                <Text
+                  textRole="caption"
                   className={cn(
-                    "flex-1 items-center justify-center rounded-lg",
-                    active && "bg-card",
+                    active
+                      ? "font-t3-bold text-foreground"
+                      : "font-t3-medium text-foreground-muted",
                   )}
                 >
-                  <Text
-                    textRole="caption"
-                    className={cn(
-                      active
-                        ? "font-t3-bold text-foreground"
-                        : "font-t3-medium text-foreground-muted",
-                    )}
-                  >
-                    {labels[id]}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+                  {labels[id]}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: filterState.historyMode }}
+            onPress={() => openAllSessionsTab()}
+            style={{ minHeight: MIN_TOUCH }}
+            className={cn(
+              "flex-1 items-center justify-center rounded-lg",
+              filterState.historyMode && "bg-card",
+            )}
+          >
+            <Text
+              textRole="caption"
+              className={cn(
+                filterState.historyMode
+                  ? "font-t3-bold text-foreground"
+                  : "font-t3-medium text-foreground-muted",
+              )}
+            >
+              {t("All", "全部")}
+            </Text>
+          </Pressable>
         </View>
-      ) : null}
+      </View>
     </>
   );
   if (!filterState.historyMode && filterState.groupingMode === "tasks")
@@ -825,7 +992,7 @@ export function SessionCenterScreen(props: {
               value={filterState.searchQuery}
               onChangeText={(text) => {
                 setRetainedIds(new Set());
-                updateFilter({ searchQuery: text });
+                updateFilter({ searchQuery: text, historyPage: 1 });
               }}
               placeholder={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
               accessibilityLabel={t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot")}
@@ -930,51 +1097,272 @@ export function SessionCenterScreen(props: {
             ) : null}
           </>
         ) : (
-          <View className="flex-row flex-wrap items-center gap-1.5">
-            {(["1d", "3d", "7d", "all"] as const).map((range) => {
-              const active = filterState.historyTimeRange === range;
-              return (
-                <Pressable
-                  key={range}
-                  accessibilityRole="button"
-                  onPress={() => updateFilter({ historyTimeRange: range })}
-                  style={{ minHeight: 36 }}
-                  className={cn(
-                    "justify-center rounded-full px-3",
-                    active ? "bg-foreground" : "bg-subtle",
-                  )}
-                >
-                  <Text
-                    textRole="caption"
-                    className={active ? "font-t3-bold text-background" : "text-foreground-muted"}
+          <View className="gap-2">
+            {/* Status tabs */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ flexGrow: 0 }}
+              contentContainerClassName="gap-1.5"
+            >
+              {(
+                [
+                  {
+                    id: "all",
+                    label: t(
+                      `All ${allSessionsPage.counts.all}`,
+                      `全部 ${allSessionsPage.counts.all}`,
+                    ),
+                  },
+                  {
+                    id: "attention",
+                    label: t(
+                      `Action ${allSessionsPage.counts.attention}`,
+                      `待处理 ${allSessionsPage.counts.attention}`,
+                    ),
+                  },
+                  {
+                    id: "running",
+                    label: t(
+                      `Running ${allSessionsPage.counts.running}`,
+                      `运行中 ${allSessionsPage.counts.running}`,
+                    ),
+                  },
+                  {
+                    id: "unread",
+                    label: t(
+                      `Unread ${allSessionsPage.counts.unread}`,
+                      `未读 ${allSessionsPage.counts.unread}`,
+                    ),
+                  },
+                  {
+                    id: "waiting",
+                    label: t(
+                      `Queued ${allSessionsPage.counts.waiting}`,
+                      `排队中 ${allSessionsPage.counts.waiting}`,
+                    ),
+                  },
+                  {
+                    id: "idle",
+                    label: t(
+                      `Read ${allSessionsPage.counts.idle}`,
+                      `已读 ${allSessionsPage.counts.idle}`,
+                    ),
+                  },
+                ] as ReadonlyArray<{ readonly id: AllSessionsStatusFilter; readonly label: string }>
+              ).map((pill) => {
+                const active = filterState.historyStatusFilter === pill.id;
+                return (
+                  <Pressable
+                    key={pill.id}
+                    accessibilityRole="button"
+                    onPress={() => updateFilter({ historyStatusFilter: pill.id, historyPage: 1 })}
+                    style={{ minHeight: 34 }}
+                    className={cn(
+                      "justify-center rounded-full px-3",
+                      active ? "bg-foreground" : "bg-subtle",
+                    )}
                   >
-                    {range === "all"
-                      ? t("All", "全部")
-                      : range === "1d"
-                        ? t("1d", "近 1 天")
-                        : range === "3d"
-                          ? t("3d", "近 3 天")
-                          : t("7d", "近 7 天")}
+                    <Text
+                      textRole="caption"
+                      className={cn(
+                        "tabular-nums",
+                        active ? "font-t3-bold text-background" : "text-foreground-muted",
+                      )}
+                    >
+                      {pill.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Time range + Owner + Archive + Sort */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ flexGrow: 0 }}
+              contentContainerClassName="gap-1.5"
+            >
+              {(["all", "1d", "3d", "7d", "30d"] as ReadonlyArray<AllSessionsTimeRange>).map(
+                (range) => {
+                  const active = filterState.historyTimeRange === range;
+                  return (
+                    <Pressable
+                      key={range}
+                      accessibilityRole="button"
+                      onPress={() => updateFilter({ historyTimeRange: range, historyPage: 1 })}
+                      style={{ minHeight: 34 }}
+                      className={cn(
+                        "justify-center rounded-full px-2.5",
+                        active ? "bg-foreground" : "bg-subtle",
+                      )}
+                    >
+                      <Text
+                        textRole="micro"
+                        className={
+                          active ? "font-t3-bold text-background" : "text-foreground-muted"
+                        }
+                      >
+                        {range === "all"
+                          ? t("All time", "全部时间")
+                          : range === "1d"
+                            ? t("1d", "近 1 天")
+                            : range === "3d"
+                              ? t("3d", "近 3 天")
+                              : range === "7d"
+                                ? t("7d", "近 7 天")
+                                : t("30d", "近 30 天")}
+                      </Text>
+                    </Pressable>
+                  );
+                },
+              )}
+              {(
+                [
+                  { id: "active", label: t("Active", "仅活跃") },
+                  { id: "all", label: t("With archived", "含归档") },
+                  { id: "archived", label: t("Archived", "仅归档") },
+                ] as ReadonlyArray<{ readonly id: AllSessionsArchiveMode; readonly label: string }>
+              ).map((opt) => {
+                const active = filterState.historyArchiveMode === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="button"
+                    onPress={() =>
+                      updateFilter({
+                        historyArchiveMode: opt.id,
+                        includeArchived: opt.id !== "active",
+                        historyPage: 1,
+                      })
+                    }
+                    style={{ minHeight: 34 }}
+                    className={cn(
+                      "justify-center rounded-full border px-2.5",
+                      active ? "border-primary/50 bg-primary/10" : "border-border-subtle bg-card",
+                    )}
+                  >
+                    <Text textRole="micro" className="text-foreground">
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  const order: ReadonlyArray<AllSessionsSortBy> = [
+                    "activity_desc",
+                    "activity_asc",
+                    "visited_desc",
+                    "title_asc",
+                  ];
+                  const nextSort =
+                    order[(order.indexOf(filterState.historySortBy) + 1) % order.length] ??
+                    "activity_desc";
+                  updateFilter({ historySortBy: nextSort, historyPage: 1 });
+                }}
+                style={{ minHeight: 34 }}
+                className="justify-center rounded-full border border-border-subtle bg-card px-2.5"
+              >
+                <Text textRole="micro" className="text-foreground">
+                  {filterState.historySortBy === "activity_desc"
+                    ? t("Sort: Latest", "排序：最近动态")
+                    : filterState.historySortBy === "activity_asc"
+                      ? t("Sort: Oldest", "排序：最早动态")
+                      : filterState.historySortBy === "visited_desc"
+                        ? t("Sort: Viewed", "排序：最近看过")
+                        : t("Sort: Title", "排序：标题")}
+                </Text>
+              </Pressable>
+            </ScrollView>
+
+            {/* Owner + Project + Bot filter chips */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ flexGrow: 0 }}
+              contentContainerClassName="gap-1.5"
+            >
+              {(
+                [
+                  { id: "all", label: t("All owners", "全部归属") },
+                  { id: "bot", label: t("Bot", "Bot 会话") },
+                  { id: "project", label: t("Project", "项目会话") },
+                  { id: "task", label: t("Task", "任务") },
+                  { id: "schedule", label: t("Schedule", "定时") },
+                ] as ReadonlyArray<{ readonly id: AllSessionsOwnerFilter; readonly label: string }>
+              ).map((owner) => {
+                const active = filterState.historyOwnerFilter === owner.id;
+                return (
+                  <Pressable
+                    key={owner.id}
+                    accessibilityRole="button"
+                    onPress={() => updateFilter({ historyOwnerFilter: owner.id, historyPage: 1 })}
+                    style={{ minHeight: 30 }}
+                    className={cn(
+                      "justify-center rounded-lg px-2.5",
+                      active ? "bg-primary/15" : "bg-subtle/70",
+                    )}
+                  >
+                    <Text
+                      textRole="micro"
+                      className={
+                        active ? "font-t3-bold text-primary-text" : "text-foreground-muted"
+                      }
+                    >
+                      {owner.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+
+              {filterState.historyProjectKey ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => updateFilter({ historyProjectKey: "", historyPage: 1 })}
+                  style={{ minHeight: 30 }}
+                  className="justify-center rounded-lg border border-primary/40 bg-primary/10 px-2.5"
+                >
+                  <Text textRole="micro" className="font-t3-medium text-primary-text">
+                    {`${t("Project", "项目")}: ${model.projects.find((p) => p.projectKey === filterState.historyProjectKey)?.name ?? filterState.historyProjectKey} ×`}
                   </Text>
                 </Pressable>
-              );
-            })}
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityState={{ checked: filterState.includeArchived }}
-              onPress={() => updateFilter({ includeArchived: !filterState.includeArchived })}
-              style={{ minHeight: 36 }}
-              className={cn(
-                "justify-center rounded-full border px-3",
-                filterState.includeArchived
-                  ? "border-primary/50 bg-primary/10"
-                  : "border-border-subtle bg-card",
-              )}
-            >
-              <Text textRole="caption" className="text-foreground">
-                {t("Include archived", "包含归档")}
-              </Text>
-            </Pressable>
+              ) : model.projects.length > 0 ? (
+                model.projects.slice(0, 6).map((proj) => (
+                  <Pressable
+                    key={proj.projectKey}
+                    accessibilityRole="button"
+                    onPress={() =>
+                      updateFilter({ historyProjectKey: proj.projectKey, historyPage: 1 })
+                    }
+                    style={{ minHeight: 30 }}
+                    className="justify-center rounded-lg border border-border-subtle bg-card px-2.5"
+                  >
+                    <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                      {proj.name}
+                    </Text>
+                  </Pressable>
+                ))
+              ) : null}
+
+              {filterState.historyBotId ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => updateFilter({ historyBotId: "", historyPage: 1 })}
+                  style={{ minHeight: 30 }}
+                  className="justify-center rounded-lg border border-primary/40 bg-primary/10 px-2.5"
+                >
+                  <Text textRole="micro" className="font-t3-medium text-primary-text">
+                    {t(
+                      `Bot: ${model.bots.find((b) => b.id === filterState.historyBotId)?.name ?? filterState.historyBotId} ×`,
+                      `Bot：${model.bots.find((b) => b.id === filterState.historyBotId)?.name ?? filterState.historyBotId} ×`,
+                    )}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
           </View>
         )}
 
@@ -1028,7 +1416,7 @@ export function SessionCenterScreen(props: {
         className="flex-1"
         contentContainerStyle={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12, flexGrow: 1 }}
         onScroll={(event) => {
-          updateFilter({ scrollOffset: event.nativeEvent.contentOffset.y });
+          setPersistedMobileSessionCenterScrollOffset(event.nativeEvent.contentOffset.y);
         }}
         scrollEventThrottle={120}
       >
@@ -1046,7 +1434,7 @@ export function SessionCenterScreen(props: {
         ) : null}
 
         {filterState.historyMode ? (
-          foldedHistoryEntries.length === 0 ? (
+          allSessionsPage.items.length === 0 ? (
             <View className="items-center gap-3 py-12">
               <Text textRole="footnote" className="text-foreground-muted">
                 {t("No matching sessions or records.", "未找到匹配的会话或执行记录。")}
@@ -1057,8 +1445,14 @@ export function SessionCenterScreen(props: {
                   updateFilter({
                     searchQuery: "",
                     sourceFilter: "all",
+                    historyStatusFilter: "all",
+                    historyOwnerFilter: "all",
+                    historyProjectKey: "",
+                    historyBotId: "",
                     historyTimeRange: "all",
+                    historyArchiveMode: "active",
                     includeArchived: false,
+                    historyPage: 1,
                   })
                 }
                 style={{ minHeight: MIN_TOUCH }}
@@ -1070,72 +1464,91 @@ export function SessionCenterScreen(props: {
               </Pressable>
             </View>
           ) : (
-            foldedHistoryEntries.map((entry) => {
-              if (entry.kind === "item") {
-                return (
-                  <SessionRow
-                    identityFor={model.identityFor}
-                    key={entry.item.id}
-                    item={entry.item}
-                    locale={locale}
-                    t={t}
-                    onPress={(target) => void handleSelectItem(target)}
-                  />
-                );
-              }
-              const expanded = expandedScheduleGroupKeys.has(entry.key);
-              return (
-                <View
-                  key={entry.key}
-                  className="overflow-hidden rounded-xl border border-border-subtle bg-card"
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between px-1">
+                <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                  {t(
+                    `${allSessionsPage.startIndex}–${allSessionsPage.endIndex} of ${allSessionsPage.totalItems}`,
+                    `第 ${allSessionsPage.startIndex}–${allSessionsPage.endIndex} 条，共 ${allSessionsPage.totalItems} 条`,
+                  )}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    const idx = ALL_SESSIONS_PAGE_SIZE_OPTIONS.indexOf(
+                      filterState.historyPageSize as (typeof ALL_SESSIONS_PAGE_SIZE_OPTIONS)[number],
+                    );
+                    const nextSize =
+                      ALL_SESSIONS_PAGE_SIZE_OPTIONS[
+                        (idx + 1) % ALL_SESSIONS_PAGE_SIZE_OPTIONS.length
+                      ] ?? 20;
+                    updateFilter({ historyPageSize: nextSize, historyPage: 1 });
+                  }}
+                  className="rounded-md bg-subtle px-2 py-1"
                 >
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() =>
-                      setExpandedScheduleGroupKeys((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(entry.key)) next.delete(entry.key);
-                        else next.add(entry.key);
-                        return next;
-                      })
-                    }
-                    style={{ minHeight: MIN_TOUCH }}
-                    className="flex-row items-center gap-2 px-3"
-                  >
-                    <SymbolView
-                      name={expanded ? "chevron.down" : "chevron.right"}
-                      size={12}
-                      tintColorClassName="accent-icon-muted"
-                    />
-                    <Text
-                      textRole="footnote"
-                      numberOfLines={1}
-                      className="min-w-0 flex-1 font-t3-semibold text-foreground"
-                    >
-                      {entry.scheduleName}
-                    </Text>
-                    <Text textRole="micro" className="tabular-nums text-foreground-muted">
-                      {t(`${entry.runCount} runs`, `${entry.runCount} 次执行`)}
-                    </Text>
-                  </Pressable>
-                  {expanded ? (
-                    <View className="gap-1.5 border-t border-border-subtle p-2">
-                      {entry.runs.map((run) => (
-                        <SessionRow
-                          identityFor={model.identityFor}
-                          key={run.id}
-                          item={run}
-                          locale={locale}
-                          t={t}
-                          compact
-                          onPress={(target) => void handleSelectItem(target)}
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })
+                  <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                    {t(
+                      `${filterState.historyPageSize}/page`,
+                      `${filterState.historyPageSize} 条/页`,
+                    )}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {allSessionsPage.items.map((item) => (
+                <SessionRow
+                  identityFor={model.identityFor}
+                  key={item.id}
+                  item={item}
+                  locale={locale}
+                  t={t}
+                  onPress={(target) => void handleSelectItem(target)}
+                />
+              ))}
+
+              {/* Pagination Controls */}
+              <View className="flex-row items-center justify-between gap-2 pt-2">
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!allSessionsPage.hasPrevPage}
+                  onPress={() => {
+                    updateFilter({ historyPage: Math.max(1, allSessionsPage.page - 1) });
+                    scrollRef.current?.scrollTo({ y: 0, animated: true });
+                  }}
+                  style={{ minHeight: MIN_TOUCH }}
+                  className={cn(
+                    "flex-1 items-center justify-center rounded-xl border border-border-subtle bg-card px-3",
+                    !allSessionsPage.hasPrevPage && "opacity-40",
+                  )}
+                >
+                  <Text textRole="caption" className="font-t3-medium text-foreground">
+                    {t("Previous", "上一页")}
+                  </Text>
+                </Pressable>
+                <Text textRole="caption" className="px-2 tabular-nums text-foreground-muted">
+                  {`${allSessionsPage.page} / ${allSessionsPage.totalPages}`}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!allSessionsPage.hasNextPage}
+                  onPress={() => {
+                    updateFilter({
+                      historyPage: Math.min(allSessionsPage.totalPages, allSessionsPage.page + 1),
+                    });
+                    scrollRef.current?.scrollTo({ y: 0, animated: true });
+                  }}
+                  style={{ minHeight: MIN_TOUCH }}
+                  className={cn(
+                    "flex-1 items-center justify-center rounded-xl border border-border-subtle bg-card px-3",
+                    !allSessionsPage.hasNextPage && "opacity-40",
+                  )}
+                >
+                  <Text textRole="caption" className="font-t3-medium text-foreground">
+                    {t("Next", "下一页")}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
           )
         ) : filterState.groupingMode === "recent" ? (
           <>
@@ -1161,7 +1574,10 @@ export function SessionCenterScreen(props: {
               return (
                 <View key={section.key} className="gap-1.5">
                   <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
-                    {section.title} · {section.items.length}
+                    {section.key === "read" &&
+                    recentSections.totalReadCount > recentSections.recentRead.length
+                      ? `${section.title} · ${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
+                      : `${section.title} · ${section.items.length}`}
                   </Text>
                   {grouped.map((entry) =>
                     entry.kind === "item" ? (
@@ -1204,19 +1620,36 @@ export function SessionCenterScreen(props: {
                     ),
                   )}
                   {section.key === "read" && recentSections.hiddenReadCount > 0 ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => updateFilter({ expandedRead: true })}
-                      style={{ minHeight: MIN_TOUCH }}
-                      className="items-center justify-center rounded-xl border border-border-subtle bg-card"
-                    >
-                      <Text textRole="caption" className="font-t3-medium text-primary-text">
-                        {t(
-                          `Show ${recentSections.hiddenReadCount} more`,
-                          `展开其余 ${recentSections.hiddenReadCount} 条`,
-                        )}
-                      </Text>
-                    </Pressable>
+                    <View className="gap-1.5">
+                      {recentSections.canExpandMoreInPlace ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => updateFilter({ expandedRead: true })}
+                          style={{ minHeight: MIN_TOUCH }}
+                          className="items-center justify-center rounded-xl border border-border-subtle bg-card"
+                        >
+                          <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                            {t(
+                              `Show more (up to ${SESSION_CENTER_RECENT_READ_MAX_LIMIT})`,
+                              `展开更多（最多 ${SESSION_CENTER_RECENT_READ_MAX_LIMIT} 条）`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => openAllSessionsTab()}
+                        style={{ minHeight: MIN_TOUCH }}
+                        className="items-center justify-center rounded-xl border border-primary/30 bg-primary/10"
+                      >
+                        <Text textRole="caption" className="font-t3-medium text-primary-text">
+                          {t(
+                            `View all ${recentSections.totalReadCount} historical sessions`,
+                            `查看全部 ${recentSections.totalReadCount} 条历史会话`,
+                          )}
+                        </Text>
+                      </Pressable>
+                    </View>
                   ) : null}
                 </View>
               );
@@ -1238,40 +1671,120 @@ export function SessionCenterScreen(props: {
                 isDuplicateTitle: bucket.isDuplicateTitle,
               }),
             )}
-            {projectGrouping.crossProjectItems.length > 0 ? (
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
-                  {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
-                </Text>
-                {projectGrouping.crossProjectItems.map((item) => (
-                  <SessionRow
-                    identityFor={model.identityFor}
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    onPress={(target) => void handleSelectItem(target)}
-                  />
-                ))}
-              </View>
-            ) : null}
-            {projectGrouping.noProjectItems.length > 0 ? (
-              <View className="gap-1.5">
-                <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
-                  {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
-                </Text>
-                {projectGrouping.noProjectItems.map((item) => (
-                  <SessionRow
-                    identityFor={model.identityFor}
-                    key={item.id}
-                    item={item}
-                    locale={locale}
-                    t={t}
-                    onPress={(target) => void handleSelectItem(target)}
-                  />
-                ))}
-              </View>
-            ) : null}
+            {projectGrouping.crossProjectItems.length > 0
+              ? (() => {
+                  const capped = capSessionCenterBucketItems(projectGrouping.crossProjectItems, {
+                    expanded: expandedBucketKeys.has("proj-cross"),
+                  });
+                  return (
+                    <View className="gap-1.5">
+                      <Text
+                        textRole="caption"
+                        className="px-1 font-t3-semibold text-foreground-muted"
+                      >
+                        {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
+                      </Text>
+                      {capped.visibleItems.map((item) => (
+                        <SessionRow
+                          identityFor={model.identityFor}
+                          key={item.id}
+                          item={item}
+                          locale={locale}
+                          t={t}
+                          onPress={(target) => void handleSelectItem(target)}
+                        />
+                      ))}
+                      {capped.canExpandMoreInPlace ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          style={{ minHeight: MIN_TOUCH }}
+                          className="justify-center px-2"
+                          onPress={() => toggleBucketExpanded("proj-cross")}
+                        >
+                          <Text textRole="caption" className="text-foreground-muted">
+                            {t(
+                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {capped.hiddenCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          style={{ minHeight: MIN_TOUCH }}
+                          className="justify-center px-2"
+                          onPress={() => openAllSessionsTab()}
+                        >
+                          <Text textRole="caption" className="font-t3-medium text-primary-text">
+                            {t(
+                              `View all ${capped.totalCount} sessions`,
+                              `查看全部 ${capped.totalCount} 条会话`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })()
+              : null}
+            {projectGrouping.noProjectItems.length > 0
+              ? (() => {
+                  const capped = capSessionCenterBucketItems(projectGrouping.noProjectItems, {
+                    expanded: expandedBucketKeys.has("proj-none"),
+                  });
+                  return (
+                    <View className="gap-1.5">
+                      <Text
+                        textRole="caption"
+                        className="px-1 font-t3-semibold text-foreground-muted"
+                      >
+                        {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
+                      </Text>
+                      {capped.visibleItems.map((item) => (
+                        <SessionRow
+                          identityFor={model.identityFor}
+                          key={item.id}
+                          item={item}
+                          locale={locale}
+                          t={t}
+                          onPress={(target) => void handleSelectItem(target)}
+                        />
+                      ))}
+                      {capped.canExpandMoreInPlace ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          style={{ minHeight: MIN_TOUCH }}
+                          className="justify-center px-2"
+                          onPress={() => toggleBucketExpanded("proj-none")}
+                        >
+                          <Text textRole="caption" className="text-foreground-muted">
+                            {t(
+                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {capped.hiddenCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          style={{ minHeight: MIN_TOUCH }}
+                          className="justify-center px-2"
+                          onPress={() => openAllSessionsTab()}
+                        >
+                          <Text textRole="caption" className="font-t3-medium text-primary-text">
+                            {t(
+                              `View all ${capped.totalCount} sessions`,
+                              `查看全部 ${capped.totalCount} 条会话`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })()
+              : null}
             {projectGrouping.emptyProjects.length > 0 ? (
               <View className="gap-2">
                 <Pressable
@@ -1392,28 +1905,103 @@ export function SessionCenterScreen(props: {
                   </View>
                   {expanded ? (
                     <View className="ml-3 gap-1.5 border-l border-border-subtle pl-2.5">
-                      {bucket.directItems.map((item) => (
-                        <SessionRow
-                          identityFor={model.identityFor}
-                          key={item.id}
-                          item={item}
-                          locale={locale}
-                          t={t}
-                          compact
-                          onPress={(target) => void handleSelectItem(target)}
-                        />
-                      ))}
-                      {bucket.crossProjectItems.map((item) => (
-                        <SessionRow
-                          identityFor={model.identityFor}
-                          key={item.id}
-                          item={item}
-                          locale={locale}
-                          t={t}
-                          compact
-                          onPress={(target) => void handleSelectItem(target)}
-                        />
-                      ))}
+                      {bucket.directItems.length > 0
+                        ? (() => {
+                            const directKey = `bot-direct:${bucket.botId}`;
+                            const capped = capSessionCenterBucketItems(bucket.directItems, {
+                              expanded: expandedBucketKeys.has(directKey),
+                            });
+                            return (
+                              <View className="gap-1.5">
+                                {capped.visibleItems.map((item) => (
+                                  <SessionRow
+                                    identityFor={model.identityFor}
+                                    key={item.id}
+                                    item={item}
+                                    locale={locale}
+                                    t={t}
+                                    compact
+                                    onPress={(target) => void handleSelectItem(target)}
+                                  />
+                                ))}
+                                {capped.canExpandMoreInPlace ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    style={{ minHeight: MIN_TOUCH }}
+                                    className="justify-center px-2"
+                                    onPress={() => toggleBucketExpanded(directKey)}
+                                  >
+                                    <Text textRole="caption" className="text-foreground-muted">
+                                      {t(
+                                        `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
+                                        `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
+                                      )}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                                {capped.hiddenCount > 0 ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    style={{ minHeight: MIN_TOUCH }}
+                                    className="justify-center px-2"
+                                    onPress={() => openAllSessionsTab({ botId: bucket.botId })}
+                                  >
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-medium text-primary-text"
+                                    >
+                                      {t(
+                                        `View all ${capped.totalCount} sessions`,
+                                        `查看全部 ${capped.totalCount} 条会话`,
+                                      )}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            );
+                          })()
+                        : null}
+                      {bucket.crossProjectItems.length > 0
+                        ? (() => {
+                            const crossKey = `bot-cross:${bucket.botId}`;
+                            const capped = capSessionCenterBucketItems(bucket.crossProjectItems, {
+                              expanded: expandedBucketKeys.has(crossKey),
+                            });
+                            return (
+                              <View className="gap-1.5">
+                                {capped.visibleItems.map((item) => (
+                                  <SessionRow
+                                    identityFor={model.identityFor}
+                                    key={item.id}
+                                    item={item}
+                                    locale={locale}
+                                    t={t}
+                                    compact
+                                    onPress={(target) => void handleSelectItem(target)}
+                                  />
+                                ))}
+                                {capped.hiddenCount > 0 ? (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    style={{ minHeight: MIN_TOUCH }}
+                                    className="justify-center px-2"
+                                    onPress={() => openAllSessionsTab({ botId: bucket.botId })}
+                                  >
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-medium text-primary-text"
+                                    >
+                                      {t(
+                                        `View all ${capped.totalCount} sessions`,
+                                        `查看全部 ${capped.totalCount} 条会话`,
+                                      )}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            );
+                          })()
+                        : null}
                       {bucket.scopedProjects.map((scoped) =>
                         renderProjectRow(scoped.project, scoped.items, {
                           isDuplicateTitle: scoped.isDuplicateTitle,
@@ -1432,24 +2020,47 @@ export function SessionCenterScreen(props: {
                   {t("Direct project sessions", "直接项目会话")}
                 </Text>
                 {botGrouping.directProjectGroups.map((group) =>
-                  group.project ? (
-                    renderProjectRow(group.project, group.items, {
-                      isDuplicateTitle: group.isDuplicateTitle,
-                    })
-                  ) : (
-                    <View key="direct:no-project" className="gap-1.5">
-                      {group.items.map((item) => (
-                        <SessionRow
-                          identityFor={model.identityFor}
-                          key={item.id}
-                          item={item}
-                          locale={locale}
-                          t={t}
-                          onPress={(target) => void handleSelectItem(target)}
-                        />
-                      ))}
-                    </View>
-                  ),
+                  group.project
+                    ? renderProjectRow(group.project, group.items, {
+                        isDuplicateTitle: group.isDuplicateTitle,
+                      })
+                    : (() => {
+                        const capped = capSessionCenterBucketItems(group.items, {
+                          expanded: expandedBucketKeys.has("bot-direct-no-proj"),
+                        });
+                        return (
+                          <View key="direct:no-project" className="gap-1.5">
+                            {capped.visibleItems.map((item) => (
+                              <SessionRow
+                                identityFor={model.identityFor}
+                                key={item.id}
+                                item={item}
+                                locale={locale}
+                                t={t}
+                                onPress={(target) => void handleSelectItem(target)}
+                              />
+                            ))}
+                            {capped.hiddenCount > 0 ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                style={{ minHeight: MIN_TOUCH }}
+                                className="justify-center px-2"
+                                onPress={() => openAllSessionsTab({ owner: "project" })}
+                              >
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-medium text-primary-text"
+                                >
+                                  {t(
+                                    `View all ${capped.totalCount} sessions`,
+                                    `查看全部 ${capped.totalCount} 条会话`,
+                                  )}
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        );
+                      })(),
                 )}
               </View>
             ) : null}
@@ -1547,13 +2158,7 @@ export function SessionCenterScreen(props: {
                     onPress={() => {
                       const project = projectActionTarget.project;
                       setProjectActionTarget(null);
-                      updateFilter({
-                        groupingMode: "project",
-                        historyMode: false,
-                        expandedProjectKeys: Array.from(
-                          new Set([...filterState.expandedProjectKeys, project.projectKey]),
-                        ),
-                      });
+                      openAllSessionsTab({ projectKey: project.projectKey, botId: "" });
                     }}
                     style={{ minHeight: MIN_TOUCH }}
                     className="justify-center rounded-xl border border-border-subtle bg-card px-4"

@@ -4,20 +4,20 @@
 
 Official Bot-first user guides (single source of truth for both repository docs and the `apps/marketing` `/docs` site):
 
-| Section | English | 简体中文 |
-| --- | --- | --- |
-| **Getting Started** | [What Is Botvis](./user/en/overview.md) | [什么是 Botvis](./user/zh-CN/overview.md) |
-| **Getting Started** | [Install & 5-Minute Quickstart](./user/en/quickstart.md) | [安装与 5 分钟快速上手](./user/zh-CN/quickstart.md) |
-| **Core Concepts** | [Bot Hub, Custom Bots & Cross-Project Dispatch](./user/en/bots-and-hub.md) | [Bot Hub、专属 Bot 与跨项目调度](./user/zh-CN/bots-and-hub.md) |
-| **Core Concepts** | [Automatic Project Discovery & Portfolio](./user/en/projects-and-portfolio.md) | [3 层自动项目发现与 Portfolio 管理](./user/zh-CN/projects-and-portfolio.md) |
-| **Core Concepts** | [5-Layer Memory & Knowledge Ontology](./user/en/memory-and-ontology.md) | [5 层记忆系统与知识本体图谱](./user/zh-CN/memory-and-ontology.md) |
-| **Workflows** | [Providers, Multi-Account Quotas & Handoff](./user/en/providers-and-handoff.md) | [多 Provider 接入、账号配额与无损 Handoff](./user/zh-CN/providers-and-handoff.md) |
-| **Workflows** | [Bot Schedules, Quick Commands & Global Inbox](./user/en/schedules-and-commands.md) | [Bot 定时任务、Quick Commands 与统一收件箱](./user/zh-CN/schedules-and-commands.md) |
-| **Workflows** | [Lightweight No-Install SSH Servers](./user/en/ssh-servers.md) | [轻量级无安装 SSH 服务器管理](./user/zh-CN/ssh-servers.md) |
-| **Mobile & Remote** | [Mobile Pairing, Relay & Remote Approvals](./user/en/mobile-and-relay.md) | [移动端配对、Relay 远程连接与随时审批](./user/zh-CN/mobile-and-relay.md) |
+| Section             | English                                                                                      | 简体中文                                                                                  |
+| ------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| **Getting Started** | [What Is Botvis](./user/en/overview.md)                                                      | [什么是 Botvis](./user/zh-CN/overview.md)                                                 |
+| **Getting Started** | [Install & 5-Minute Quickstart](./user/en/quickstart.md)                                     | [安装与 5 分钟快速上手](./user/zh-CN/quickstart.md)                                       |
+| **Core Concepts**   | [Bot Hub, Custom Bots & Cross-Project Dispatch](./user/en/bots-and-hub.md)                   | [Bot Hub、专属 Bot 与跨项目调度](./user/zh-CN/bots-and-hub.md)                            |
+| **Core Concepts**   | [Automatic Project Discovery & Portfolio](./user/en/projects-and-portfolio.md)               | [3 层自动项目发现与 Portfolio 管理](./user/zh-CN/projects-and-portfolio.md)               |
+| **Core Concepts**   | [5-Layer Memory & Knowledge Ontology](./user/en/memory-and-ontology.md)                      | [5 层记忆系统与知识本体图谱](./user/zh-CN/memory-and-ontology.md)                         |
+| **Workflows**       | [Providers, Multi-Account Quotas & Handoff](./user/en/providers-and-handoff.md)              | [多 Provider 接入、账号配额与无损 Handoff](./user/zh-CN/providers-and-handoff.md)         |
+| **Workflows**       | [Bot Schedules, Quick Commands & Global Inbox](./user/en/schedules-and-commands.md)          | [Bot 定时任务、Quick Commands 与统一收件箱](./user/zh-CN/schedules-and-commands.md)       |
+| **Workflows**       | [Lightweight No-Install SSH Servers](./user/en/ssh-servers.md)                               | [轻量级无安装 SSH 服务器管理](./user/zh-CN/ssh-servers.md)                                |
+| **Mobile & Remote** | [Mobile Pairing, Relay & Remote Approvals](./user/en/mobile-and-relay.md)                    | [移动端配对、Relay 远程连接与随时审批](./user/zh-CN/mobile-and-relay.md)                  |
 | **Security & Data** | [Encrypted Secret Vault, Approvals & Audit Trail](./user/en/security-vault-and-approvals.md) | [本地加密 Secret Vault、风险审批与审计日志](./user/zh-CN/security-vault-and-approvals.md) |
-| **Security & Data** | [Local-First Data, Minimal Telemetry & Backups](./user/en/data-privacy-and-backup.md) | [本地优先架构、极简遥测与数据备份迁移](./user/zh-CN/data-privacy-and-backup.md) |
-| **Reference** | [FAQ & Troubleshooting](./user/en/faq-and-troubleshooting.md) | [常见问题与故障排查（FAQ）](./user/zh-CN/faq-and-troubleshooting.md) |
+| **Security & Data** | [Local-First Data, Minimal Telemetry & Backups](./user/en/data-privacy-and-backup.md)        | [本地优先架构、极简遥测与数据备份迁移](./user/zh-CN/data-privacy-and-backup.md)           |
+| **Reference**       | [FAQ & Troubleshooting](./user/en/faq-and-troubleshooting.md)                                | [常见问题与故障排查（FAQ）](./user/zh-CN/faq-and-troubleshooting.md)                      |
 
 ## Botvis Core Architecture & Design
 

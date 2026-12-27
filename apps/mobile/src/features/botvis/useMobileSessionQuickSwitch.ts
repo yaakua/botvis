@@ -15,10 +15,11 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useNavigationThreadShells, useProjects } from "../../state/entities";
+import { useProjects } from "../../state/entities";
+import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
   useAllMobileThreadLastVisitedAt,
-  useBotvisThreadBotMap,
   useBotvisUnifiedSessionsSyncState,
   useBotvisWorkspaceSnapshotView,
 } from "./state";
@@ -62,10 +63,6 @@ function resolveDisplayItem(
     readonly botById: ReadonlyMap<string, BotRosterItem>;
     readonly conversationById: ReadonlyMap<string, Conversation>;
     readonly projectByKey: ReadonlyMap<string, EnvironmentProject>;
-    readonly threadBotByKey: ReadonlyMap<
-      string,
-      { readonly id: string; readonly name: string; readonly conversationTitle?: string | null }
-    >;
   },
 ): MobileQuickSwitchItem {
   const thread = entry.thread;
@@ -75,19 +72,13 @@ function resolveDisplayItem(
     entry.conversationId !== null
       ? (context.conversationById.get(entry.conversationId) ?? null)
       : null;
-  const badge = context.threadBotByKey.get(entry.key) ?? null;
-  const botId = conversation?.botId ?? badge?.id ?? null;
+  const botId = conversation?.botId ?? null;
   const bot = botId !== null ? (context.botById.get(botId) ?? null) : null;
 
   const ownerName =
-    entry.sourceKind === "bot"
-      ? (bot?.name ?? badge?.name ?? "Bot")
-      : (project?.title ?? "Project");
+    entry.sourceKind === "bot" ? (bot?.name ?? "Bot") : (project?.title ?? "Project");
 
-  const title = cleanSessionTitle(
-    conversation?.title ?? badge?.conversationTitle ?? thread.title,
-    ownerName,
-  );
+  const title = cleanSessionTitle(conversation?.title ?? thread.title, ownerName);
 
   const updatedAtIso =
     thread.latestRun?.completedAt ??
@@ -106,12 +97,38 @@ function resolveDisplayItem(
   };
 }
 
+const EMPTY_QUICK_SWITCH_QUEUE: QuickSwitchQueueModel = {
+  pendingApprovalItems: [],
+  unreadItems: [],
+  runningItems: [],
+  recentReadItems: [],
+  attentionItems: [],
+  allItems: [],
+  nextAttention: null,
+  remainingAttentionCount: 0,
+  activeOtherCount: 0,
+};
+
+const EMPTY_QUICK_SWITCH_MODEL: MobileQuickSwitchModel = {
+  queue: EMPTY_QUICK_SWITCH_QUEUE,
+  allItems: [],
+  pendingApprovalItems: [],
+  unreadItems: [],
+  runningItems: [],
+  recentReadItems: [],
+  nextAttention: null,
+  remainingAttentionCount: 0,
+  activeOtherCount: 0,
+};
+
 export function useMobileSessionQuickSwitch(input: {
   readonly environmentId: EnvironmentId | null;
   readonly currentThreadId: ThreadId | null;
   readonly skippedThreadKeys?: ReadonlySet<string> | undefined;
+  readonly enabled?: boolean | undefined;
 }): MobileQuickSwitchModel {
-  const threads = useNavigationThreadShells();
+  const enabled = input.enabled !== false && input.environmentId !== null;
+  const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, enabled);
   const projects = useProjects();
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
   const unifiedSync = useBotvisUnifiedSessionsSyncState();
@@ -120,7 +137,7 @@ export function useMobileSessionQuickSwitch(input: {
     getSkippedQuickSwitchActivityByKey,
     getSkippedQuickSwitchActivityByKey,
   );
-  const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId, {
+  const snapshot = useBotvisWorkspaceSnapshotView(enabled ? input.environmentId : null, {
     deferInitialFetch: true,
   });
   const minuteKey = useSyncExternalStore(
@@ -132,21 +149,21 @@ export function useMobileSessionQuickSwitch(input: {
 
   const projectByKey = useMemo(() => {
     const map = new Map<string, EnvironmentProject>();
+    if (!enabled) return map;
     for (const project of projects) {
       map.set(scopedProjectKey(project.environmentId, project.id), project);
     }
     return map;
-  }, [projects]);
-
-  const threadBotByKey = useBotvisThreadBotMap(threads, projectByKey);
+  }, [enabled, projects]);
 
   const botById = useMemo(
-    () => new Map(snapshot.bots.map((bot) => [bot.id, bot] as const)),
-    [snapshot.bots],
+    () => (enabled ? new Map(snapshot.bots.map((bot) => [bot.id, bot] as const)) : new Map()),
+    [enabled, snapshot.bots],
   );
   const conversationById = useMemo(
-    () => new Map(snapshot.conversations.map((conv) => [conv.id, conv] as const)),
-    [snapshot.conversations],
+    () =>
+      enabled ? new Map(snapshot.conversations.map((conv) => [conv.id, conv] as const)) : new Map(),
+    [enabled, snapshot.conversations],
   );
 
   const currentThreadKey =
@@ -156,23 +173,26 @@ export function useMobileSessionQuickSwitch(input: {
 
   const queue = useMemo(
     () =>
-      buildSessionQuickSwitchQueue({
-        environmentId: input.environmentId,
-        currentThreadKey,
-        projects,
-        threads,
-        threadLastVisitedAtById: localVisitedAtByKey,
-        botReadAtByConversationId: unifiedSync.botReadAtByConversationId,
-        botUnreadByConversationId: unifiedSync.botUnreadByConversationId,
-        silentConversationIds: unifiedSync.silentConversationIds,
-        disabledConversationIds: unifiedSync.disabledConversationIds,
-        scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
-        skippedThreadKeys: input.skippedThreadKeys,
-        skippedThreadActivityByKey,
-        nowMs,
-      }),
+      enabled
+        ? buildSessionQuickSwitchQueue({
+            environmentId: input.environmentId,
+            currentThreadKey,
+            projects,
+            threads,
+            threadLastVisitedAtById: localVisitedAtByKey,
+            botReadAtByConversationId: unifiedSync.botReadAtByConversationId,
+            botUnreadByConversationId: unifiedSync.botUnreadByConversationId,
+            silentConversationIds: unifiedSync.silentConversationIds,
+            disabledConversationIds: unifiedSync.disabledConversationIds,
+            scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
+            skippedThreadKeys: input.skippedThreadKeys,
+            skippedThreadActivityByKey,
+            nowMs,
+          })
+        : EMPTY_QUICK_SWITCH_QUEUE,
     [
       currentThreadKey,
+      enabled,
       input.environmentId,
       input.skippedThreadKeys,
       localVisitedAtByKey,
@@ -189,7 +209,8 @@ export function useMobileSessionQuickSwitch(input: {
   );
 
   return useMemo(() => {
-    const ctx = { botById, conversationById, projectByKey, threadBotByKey };
+    if (!enabled) return EMPTY_QUICK_SWITCH_MODEL;
+    const ctx = { botById, conversationById, projectByKey };
     const mapList = (entries: ReadonlyArray<QuickSwitchSessionEntry>) =>
       entries.map((entry) => resolveDisplayItem(entry, ctx));
 
@@ -212,7 +233,7 @@ export function useMobileSessionQuickSwitch(input: {
       remainingAttentionCount: queue.remainingAttentionCount,
       activeOtherCount: queue.activeOtherCount,
     };
-  }, [botById, conversationById, projectByKey, queue, threadBotByKey]);
+  }, [botById, conversationById, enabled, projectByKey, queue]);
 }
 
 export function resolveThreadMarkVisitedTimestamp(thread: EnvironmentThreadShell): string {

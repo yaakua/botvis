@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { observeResize } from "~/lib/observeResize";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 import { msg, useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
@@ -492,6 +493,11 @@ function SpreadsheetGrid(props: {
           } satisfies NonNullable<typeof resizing>;
       }
     };
+    let releaseResizeCursor: (() => void) | null = null;
+    const clearResizeCursor = () => {
+      releaseResizeCursor?.();
+      releaseResizeCursor = null;
+    };
     const pointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || resizingPending || resizing) return;
       const track = resizeHit(event);
@@ -500,6 +506,10 @@ function SpreadsheetGrid(props: {
         root.focus({ preventScroll: true });
         root.setPointerCapture(event.pointerId);
         resizing = track;
+        clearResizeCursor();
+        releaseResizeCursor = lockResizeCursor(
+          track.axis === "column" ? "col-resize" : "row-resize",
+        );
         pressed = undefined;
         schedule();
         return;
@@ -550,6 +560,7 @@ function SpreadsheetGrid(props: {
         if (event.pointerId !== resizing.pointerId) return;
         const track = resizing;
         resizing = undefined;
+        clearResizeCursor();
         root.style.cursor = "";
         root.releasePointerCapture(event.pointerId);
         schedule();
@@ -641,6 +652,7 @@ function SpreadsheetGrid(props: {
       if (event.key === "Escape" && resizing) {
         event.preventDefault();
         resizing = undefined;
+        clearResizeCursor();
         root.style.cursor = "";
         schedule();
         return;
@@ -673,6 +685,7 @@ function SpreadsheetGrid(props: {
       drag = false;
       pressed = undefined;
       resizing = undefined;
+      clearResizeCursor();
       root.style.cursor = "";
       schedule();
     };
@@ -698,6 +711,7 @@ function SpreadsheetGrid(props: {
     read();
     schedule();
     return () => {
+      clearResizeCursor();
       controller.abort();
       readController?.abort();
       cancelAnimationFrame(raf);

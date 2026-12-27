@@ -1,5 +1,7 @@
 import {
   memo,
+  useEffect,
+  useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -19,6 +21,7 @@ import {
 import type { TaskScheduleEntry } from "@t3tools/tasks-contracts/v1";
 
 import { COMPOSER_TASK_DRAG_OVERLAY_ATTRIBUTE } from "../../../../../apps/web/src/components/chat/composerTaskDrag.ts";
+import { lockResizeCursor } from "../../../../../apps/web/src/lib/resizeCursor.ts";
 import { cn } from "../../../../../apps/web/src/lib/utils.ts";
 import type { PlannerTask } from "../data/pendingOps.ts";
 import type { CalendarPosition } from "../logic/calendarLayout.ts";
@@ -288,34 +291,67 @@ export const CalendarEntryCard = memo(function CalendarEntryCard(props: {
     zIndex: 10 + position.laneIndex,
   };
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases active resize listeners and global cursor lock on unmount
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
   const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
     event.stopPropagation();
     event.preventDefault();
+    resizeCleanupRef.current?.();
     const target = event.currentTarget;
     const pointerId = event.pointerId;
-    target.setPointerCapture(pointerId);
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {}
     const startY = event.clientY;
     const startHeight = position.height;
     const startDuration = props.duration;
     let duration = startDuration;
+    const releaseCursor = lockResizeCursor("ns-resize");
+    let ended = false;
     setPreviewHeight(startHeight);
     const move = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
       duration = resizedDuration(startHeight, moveEvent.clientY - startY, preferences.slotHeight);
       setPreviewHeight(minutesToPixels(duration, preferences.slotHeight));
     };
-    const end = (endEvent: PointerEvent) => {
-      if (endEvent.pointerId !== pointerId) return;
+    const cleanup = (commit: boolean) => {
+      if (ended) return;
+      ended = true;
+      resizeCleanupRef.current = null;
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", end);
-      target.removeEventListener("pointercancel", end);
+      target.removeEventListener("pointercancel", cancel);
+      target.removeEventListener("lostpointercapture", cancel);
+      window.removeEventListener("blur", cancel);
+      releaseCursor();
+      try {
+        if (target.hasPointerCapture(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
+      } catch {}
       setPreviewHeight(null);
-      if (endEvent.type === "pointerup" && duration !== startDuration)
-        props.onResize(entry, duration);
+      if (commit && duration !== startDuration) props.onResize(entry, duration);
     };
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      cleanup(true);
+    };
+    const cancel = () => cleanup(false);
+    resizeCleanupRef.current = () => cleanup(false);
     target.addEventListener("pointermove", move);
     target.addEventListener("pointerup", end);
-    target.addEventListener("pointercancel", end);
+    target.addEventListener("pointercancel", cancel);
+    target.addEventListener("lostpointercapture", cancel);
+    window.addEventListener("blur", cancel);
   };
 
   return (
@@ -358,7 +394,7 @@ export const CalendarEntryCard = memo(function CalendarEntryCard(props: {
       />
       {props.selectMode ? null : (
         <div
-          className="absolute right-1 bottom-0 left-1 h-2 cursor-ns-resize touch-none"
+          className="absolute right-1 bottom-0 left-1 h-2 cursor-ns-resize touch-none select-none"
           role="separator"
           aria-label={gt("Drag to change the duration")}
           onPointerDown={startResize}

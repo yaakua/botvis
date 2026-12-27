@@ -2,6 +2,7 @@ import {
   countAllSessionBadges,
   countBotBadges,
   formatSidebarUnreadCount,
+  getSidebarCategoryBadgeTotal,
   isScheduleChildConversationId,
   normalizeCategoryCounts,
   resolveSidebarCategoryBadgeTone,
@@ -45,18 +46,10 @@ export function resolveWorkspaceTabStatusBadge(
 ): WorkspaceTabStatusBadge {
   const counts = normalizeCategoryCounts(input);
   const tone = resolveSidebarCategoryBadgeTone(counts);
-  // Mobile bottom tabs render a single tone-colored badge number (amber=pending, blue=running,
-  // green=unread). Showing the count of the displayed tone keeps the badge aligned with the
-  // same-colored status counter inside the tab (e.g. blue "3" matches "Running 3" rather than
-  // summing running + unread into a misleading blue "7").
-  const count =
-    tone === "pending_approval"
-      ? counts.pendingApproval
-      : tone === "running"
-        ? counts.running
-        : tone === "unread"
-          ? counts.unread
-          : 0;
+  // Sum pending approvals/confirmations, running sessions, and unread completions into the
+  // bottom tab badge while coloring the badge by the highest-priority active tone
+  // (amber=pending, blue=running, green=unread) so users never miss unread or running work.
+  const count = getSidebarCategoryBadgeTotal(counts);
   return {
     status: tone ?? "idle",
     count,

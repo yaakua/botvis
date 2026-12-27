@@ -210,9 +210,9 @@ function ReclaimRow({
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   <T>
-                    Botvis on <Var>{label}</Var> stops, rebuilds its database, and starts
-                    again. It will be offline for about <Var>{minutes}</Var> min. Running agents
-                    stop when it restarts.
+                    Botvis on <Var>{label}</Var> stops, rebuilds its database, and starts again. It
+                    will be offline for about <Var>{minutes}</Var> min. Running agents stop when it
+                    restarts.
                   </T>
                 </AlertDialogDescription>
               </AlertDialogHeader>

@@ -98,6 +98,35 @@ export interface GroupedSessionListResult {
   readonly contentOnlyThreadKeys: ReadonlySet<string>;
 }
 
+export interface PreparedGroupedSessionBucket {
+  readonly key: string;
+  readonly kind: "bots" | "project";
+  readonly title: string;
+  readonly representative: EnvironmentProject | null;
+  readonly isScratch: boolean;
+  readonly sortedThreads: ReadonlyArray<{
+    readonly thread: EnvironmentThreadShell;
+    readonly category: "abnormal" | "unread" | "running" | "idle";
+  }>;
+  readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+  readonly abnormalCount: number;
+  readonly unreadCount: number;
+  readonly runningCount: number;
+  readonly latestActivityMs: number;
+  readonly latestActivityIso: string | null;
+}
+
+export interface GroupedSessionPreparedModel {
+  readonly populatedBuckets: ReadonlyArray<PreparedGroupedSessionBucket>;
+  readonly emptyBuckets: ReadonlyArray<PreparedGroupedSessionBucket>;
+  readonly threadKeyToBucketKey: ReadonlyMap<string, string>;
+  readonly contentOnlyThreadKeys: ReadonlySet<string>;
+  readonly hasQuery: boolean;
+  readonly statusFilterActive: boolean;
+  readonly now: string;
+  readonly snoozeLabelNow: string;
+}
+
 function parseMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
@@ -206,7 +235,7 @@ function sortThreadsInGroup(
   return [...sortedPinned, ...sortedRest];
 }
 
-export function buildGroupedSessionList(input: {
+export function prepareGroupedSessionModel(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectScopes: ReadonlyArray<HomeProjectScope>;
@@ -218,24 +247,13 @@ export function buildGroupedSessionList(input: {
   readonly statusFilterActive: boolean;
   readonly now: string;
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
-  readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
-  readonly queuedThreadKeys?: ReadonlySet<string>;
-  readonly expandedGroupKeys: ReadonlyMap<string, boolean>;
-  readonly expandedMoreGroupKeys: ReadonlySet<string>;
-  readonly showEmptyProjects: boolean;
-  readonly selectedThreadKey: string | null;
-  readonly previewIdleLimit?: number;
   readonly botGroupTitle?: string;
-  readonly resolve?: MessageResolver;
-}): GroupedSessionListResult {
-  const resolve = input.resolve ?? m;
+}): GroupedSessionPreparedModel {
   const now = input.now;
   const nowMs = parseMs(now);
   const query = foldSearchQuery(input.searchQuery);
   const hasQuery = query.length > 0;
-  const previewIdleLimit = input.previewIdleLimit ?? DEFAULT_GROUPED_IDLE_PREVIEW_LIMIT;
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
-  const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
 
   const scopeByProjectKey = new Map<string, HomeProjectScope>();
   for (const scope of input.projectScopes) {
@@ -286,10 +304,11 @@ export function buildGroupedSessionList(input: {
     runningCount: number;
     latestActivityMs: number;
     latestActivityIso: string | null;
-    containsSelected: boolean;
   }
 
   const buckets = new Map<string, MutableGroupBucket>();
+  const threadKeyToBucketKey = new Map<string, string>();
+  const threadCategoryByKey = new Map<string, "abnormal" | "unread" | "running" | "idle">();
 
   const ensureProjectBucket = (scope: HomeProjectScope): MutableGroupBucket => {
     const existing = buckets.get(scope.key);
@@ -308,7 +327,6 @@ export function buildGroupedSessionList(input: {
       runningCount: 0,
       latestActivityMs: 0,
       latestActivityIso: null,
-      containsSelected: false,
     };
     buckets.set(scope.key, created);
     return created;
@@ -330,7 +348,6 @@ export function buildGroupedSessionList(input: {
       runningCount: 0,
       latestActivityMs: 0,
       latestActivityIso: null,
-      containsSelected: false,
     };
     buckets.set(BOT_SESSIONS_FILTER_KEY, created);
     return created;
@@ -401,24 +418,20 @@ export function buildGroupedSessionList(input: {
           runningCount: 0,
           latestActivityMs: 0,
           latestActivityIso: null,
-          containsSelected: false,
         };
         buckets.set(fallbackKey, bucket);
       }
     }
 
+    const threadKey = scopedThreadKey(thread.environmentId, thread.id);
     bucket.threads.push(thread);
-    if (
-      input.selectedThreadKey !== null &&
-      scopedThreadKey(thread.environmentId, thread.id) === input.selectedThreadKey
-    ) {
-      bucket.containsSelected = true;
-    }
+    threadKeyToBucketKey.set(threadKey, bucket.key);
 
     const supportsSettlement = input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
     const settled = supportsSettlement && thread.settledOverride === "settled";
     const category =
       settled && !isProjectThreadActive(thread) ? "idle" : classifyProjectSession(thread, { now });
+    threadCategoryByKey.set(threadKey, category);
 
     if (category === "abnormal") bucket.abnormalCount += 1;
     else if (category === "unread") bucket.unreadCount += 1;
@@ -505,39 +518,89 @@ export function buildGroupedSessionList(input: {
     return left.title.localeCompare(right.title, undefined, { sensitivity: "base" });
   });
 
+  const finalizeBucket = (bucket: MutableGroupBucket): PreparedGroupedSessionBucket => {
+    const sorted = sortThreadsInGroup(bucket.threads, now, input.settlementEnvironmentIds);
+    return {
+      key: bucket.key,
+      kind: bucket.kind,
+      title: bucket.title,
+      representative: bucket.representative,
+      isScratch: bucket.isScratch,
+      sortedThreads: sorted.map((thread) => ({
+        thread,
+        category:
+          threadCategoryByKey.get(scopedThreadKey(thread.environmentId, thread.id)) ?? "idle",
+      })),
+      pendingTasks: bucket.pendingTasks,
+      abnormalCount: bucket.abnormalCount,
+      unreadCount: bucket.unreadCount,
+      runningCount: bucket.runningCount,
+      latestActivityMs: bucket.latestActivityMs,
+      latestActivityIso: bucket.latestActivityIso,
+    };
+  };
+
+  return {
+    populatedBuckets: populatedBuckets.map(finalizeBucket),
+    emptyBuckets: emptyBuckets.map(finalizeBucket),
+    threadKeyToBucketKey,
+    contentOnlyThreadKeys,
+    hasQuery,
+    statusFilterActive: input.statusFilterActive,
+    now,
+    snoozeLabelNow,
+  };
+}
+
+export function materializeGroupedSessionList(
+  model: GroupedSessionPreparedModel,
+  input: {
+    readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+    readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
+    readonly queuedThreadKeys?: ReadonlySet<string>;
+    readonly expandedGroupKeys: ReadonlyMap<string, boolean>;
+    readonly expandedMoreGroupKeys: ReadonlySet<string>;
+    readonly showEmptyProjects: boolean;
+    readonly selectedThreadKey: string | null;
+    readonly previewIdleLimit?: number;
+    readonly resolve?: MessageResolver;
+  },
+): GroupedSessionListResult {
+  const resolve = input.resolve ?? m;
+  const previewIdleLimit = input.previewIdleLimit ?? DEFAULT_GROUPED_IDLE_PREVIEW_LIMIT;
+  const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const selectedBucketKey =
+    input.selectedThreadKey !== null
+      ? (model.threadKeyToBucketKey.get(input.selectedThreadKey) ?? null)
+      : null;
+
   const items: GroupedSessionListItem[] = [];
   const groups: GroupedSessionGroup[] = [];
 
-  const appendBucket = (bucket: MutableGroupBucket, isFirst: boolean) => {
-    const sortedThreads = sortThreadsInGroup(bucket.threads, now, input.settlementEnvironmentIds);
-    const totalCount = sortedThreads.length + bucket.pendingTasks.length;
+  const appendBucket = (bucket: PreparedGroupedSessionBucket, isFirst: boolean) => {
+    const totalCount = bucket.sortedThreads.length + bucket.pendingTasks.length;
     const hasPriority =
       bucket.abnormalCount > 0 ||
       bucket.unreadCount > 0 ||
       bucket.runningCount > 0 ||
       bucket.pendingTasks.length > 0;
+    const containsSelected = selectedBucketKey === bucket.key;
 
     const manualExpanded = input.expandedGroupKeys.get(bucket.key);
     const defaultExpanded =
       totalCount === 0
         ? false
-        : hasQuery || input.statusFilterActive || bucket.containsSelected || hasPriority;
+        : model.hasQuery || model.statusFilterActive || containsSelected || hasPriority;
     const expanded = manualExpanded !== undefined ? manualExpanded : defaultExpanded;
 
-    const showAllInGroup = hasQuery || input.expandedMoreGroupKeys.has(bucket.key);
+    const showAllInGroup = model.hasQuery || input.expandedMoreGroupKeys.has(bucket.key);
     const visibleThreads: EnvironmentThreadShell[] = [];
     let hiddenIdleCount = 0;
 
     if (expanded) {
       let shownIdleCount = 0;
-      for (const thread of sortedThreads) {
-        const supportsSettlement =
-          input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
-        const settled = supportsSettlement && thread.settledOverride === "settled";
-        const category =
-          settled && !isProjectThreadActive(thread)
-            ? "idle"
-            : classifyProjectSession(thread, { now });
+      for (const entry of bucket.sortedThreads) {
+        const { thread, category } = entry;
         const isSelected =
           input.selectedThreadKey !== null &&
           scopedThreadKey(thread.environmentId, thread.id) === input.selectedThreadKey;
@@ -598,14 +661,15 @@ export function buildGroupedSessionList(input: {
       const thread = visibleThreads[index]!;
       const supportsSettlement = input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
       const supportsSnooze = input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true;
-      const snoozed = supportsSnooze && effectiveSnoozed(thread, { now });
+      const snoozed = supportsSnooze && effectiveSnoozed(thread, { now: model.now });
       const settled =
         supportsSettlement &&
         thread.settledOverride === "settled" &&
         !isProjectThreadActive(thread) &&
         queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
       const variant: "card" | "slim" = snoozed || settled ? "slim" : "card";
-      const wokeAt = variant === "card" ? resolveThreadListV2WokeAt(thread, { now }) : null;
+      const wokeAt =
+        variant === "card" ? resolveThreadListV2WokeAt(thread, { now: model.now }) : null;
       const v2Item: ThreadListV2Item = {
         thread,
         variant,
@@ -616,11 +680,11 @@ export function buildGroupedSessionList(input: {
       };
       const snoozeWakeLabelText =
         snoozed && thread.snoozedUntil != null
-          ? snoozeWakeLabel(thread.snoozedUntil, { now: snoozeLabelNow }, resolve)
+          ? snoozeWakeLabel(thread.snoozedUntil, { now: model.snoozeLabelNow }, resolve)
           : undefined;
       const snoozePresetMinute =
-        !snoozed && supportsSnooze && canSnooze(thread, { now: snoozeLabelNow })
-          ? snoozeLabelNow
+        !snoozed && supportsSnooze && canSnooze(thread, { now: model.snoozeLabelNow })
+          ? model.snoozeLabelNow
           : undefined;
 
       rowEntries.push({
@@ -653,20 +717,23 @@ export function buildGroupedSessionList(input: {
     }
   };
 
-  for (let index = 0; index < populatedBuckets.length; index += 1) {
-    appendBucket(populatedBuckets[index]!, index === 0);
+  for (let index = 0; index < model.populatedBuckets.length; index += 1) {
+    appendBucket(model.populatedBuckets[index]!, index === 0);
   }
 
-  if (emptyBuckets.length > 0 && !hasQuery && !input.statusFilterActive) {
+  if (model.emptyBuckets.length > 0 && !model.hasQuery && !model.statusFilterActive) {
     items.push({
       type: "empty-projects-toggle",
       key: "empty-projects-toggle",
-      count: emptyBuckets.length,
+      count: model.emptyBuckets.length,
       expanded: input.showEmptyProjects,
     });
     if (input.showEmptyProjects) {
-      for (let index = 0; index < emptyBuckets.length; index += 1) {
-        appendBucket(emptyBuckets[index]!, populatedBuckets.length === 0 && index === 0);
+      for (let index = 0; index < model.emptyBuckets.length; index += 1) {
+        appendBucket(
+          model.emptyBuckets[index]!,
+          model.populatedBuckets.length === 0 && index === 0,
+        );
       }
     }
   }
@@ -674,9 +741,35 @@ export function buildGroupedSessionList(input: {
   return {
     items,
     groups,
-    emptyProjectCount: emptyBuckets.length,
-    contentOnlyThreadKeys,
+    emptyProjectCount: model.emptyBuckets.length,
+    contentOnlyThreadKeys: model.contentOnlyThreadKeys,
   };
+}
+
+export function buildGroupedSessionList(input: {
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+  readonly projectScopes: ReadonlyArray<HomeProjectScope>;
+  readonly projectByKey: ReadonlyMap<string, EnvironmentProject>;
+  readonly scratchRootsByEnv?: ReadonlyMap<string, string | undefined>;
+  readonly environmentId: EnvironmentId | null;
+  readonly searchQuery: string;
+  readonly matchedThreadKeys?: ReadonlySet<string>;
+  readonly statusFilterActive: boolean;
+  readonly now: string;
+  readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
+  readonly queuedThreadKeys?: ReadonlySet<string>;
+  readonly expandedGroupKeys: ReadonlyMap<string, boolean>;
+  readonly expandedMoreGroupKeys: ReadonlySet<string>;
+  readonly showEmptyProjects: boolean;
+  readonly selectedThreadKey: string | null;
+  readonly previewIdleLimit?: number;
+  readonly botGroupTitle?: string;
+  readonly resolve?: MessageResolver;
+}): GroupedSessionListResult {
+  const model = prepareGroupedSessionModel(input);
+  return materializeGroupedSessionList(model, input);
 }
 
 export function groupedSessionListItemsAreEqual(

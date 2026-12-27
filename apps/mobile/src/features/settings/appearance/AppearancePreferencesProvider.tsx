@@ -187,12 +187,65 @@ export function installAppearanceRuntime(): () => void {
 }
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  // Subscribe only to appearance-relevant primitive fields so shelf toggles, view mode, and lastThreadProject writes never re-render the app root.
+  const isReady = useAtomValue(mobilePreferencesAtom, (result) => AsyncResult.isSuccess(result));
+  const savedBaseFontSize = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.baseFontSize : undefined,
+  );
+  const savedCodeFontSize = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.codeFontSize : undefined,
+  );
+  const savedCodeWordBreak = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.codeWordBreak : undefined,
+  );
+  const savedTerminalFontSize = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.terminalFontSize : undefined,
+  );
+  const savedAndroidNavigationStyle = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.androidNavigationStyle : undefined,
+  );
+  const savedThemeMode = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.themeMode : undefined,
+  );
+  const savedThemeId = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.themeId : undefined,
+  );
+  const savedLightThemeId = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.lightThemeId : undefined,
+  );
+  const savedDarkThemeId = useAtomValue(mobilePreferencesAtom, (result) =>
+    AsyncResult.isSuccess(result) ? result.value.darkThemeId : undefined,
+  );
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
-  const storedPreferences = AsyncResult.isSuccess(preferencesResult)
-    ? preferencesResult.value
-    : null;
+  const storedPreferences = useMemo<Partial<Preferences> | null>(
+    () =>
+      isReady
+        ? {
+            baseFontSize: savedBaseFontSize,
+            codeFontSize: savedCodeFontSize,
+            codeWordBreak: savedCodeWordBreak,
+            terminalFontSize: savedTerminalFontSize,
+            androidNavigationStyle: savedAndroidNavigationStyle,
+            themeMode: savedThemeMode,
+            themeId: savedThemeId,
+            lightThemeId: savedLightThemeId,
+            darkThemeId: savedDarkThemeId,
+          }
+        : null,
+    [
+      isReady,
+      savedAndroidNavigationStyle,
+      savedBaseFontSize,
+      savedCodeFontSize,
+      savedCodeWordBreak,
+      savedDarkThemeId,
+      savedLightThemeId,
+      savedTerminalFontSize,
+      savedThemeId,
+      savedThemeMode,
+    ],
+  );
   const preferences = useMemo(
     () => resolveAppearancePreferences(storedPreferences),
     [storedPreferences],
@@ -223,7 +276,6 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     () => resolveAppearance({ baseFontSize, codeFontSize, codeWordBreak, terminalFontSize }),
     [baseFontSize, codeFontSize, codeWordBreak, terminalFontSize],
   );
-  const isReady = AsyncResult.isSuccess(preferencesResult);
   const updatePreferences = (patch: Partial<Preferences>) => {
     startTransition(() => {
       void savePreferences(patch);

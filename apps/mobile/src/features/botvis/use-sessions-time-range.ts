@@ -13,12 +13,15 @@ export type { SessionTimeRange };
 export { DEFAULT_SESSION_TIME_RANGE, resolveSessionTimeRange };
 
 export function useSessionsTimeRange() {
-  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const rawState = useAtomValue(mobilePreferencesAtom, (preferencesResult) =>
+    AsyncResult.isSuccess(preferencesResult)
+      ? resolveSessionTimeRange(preferencesResult.value.sessionsTimeRange)
+      : "loading",
+  );
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const loaded = AsyncResult.isSuccess(preferencesResult);
-  const timeRange: SessionTimeRange = loaded
-    ? resolveSessionTimeRange(preferencesResult.value.sessionsTimeRange)
-    : DEFAULT_SESSION_TIME_RANGE;
+  const loaded = rawState !== "loading";
+  const timeRange: SessionTimeRange =
+    rawState === "loading" ? DEFAULT_SESSION_TIME_RANGE : rawState;
 
   const setTimeRange = (nextRange: SessionTimeRange) => {
     void savePreferences({

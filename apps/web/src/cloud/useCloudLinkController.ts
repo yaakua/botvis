@@ -132,11 +132,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
       ) {
         reportUpdateFailure(
           new Error(
-            m(
-              msg(
-                "This connection needs permission to view and manage Botvis Connect settings.",
-              ),
-            ),
+            m(msg("This connection needs permission to view and manage Botvis Connect settings.")),
           ),
         );
         return false;
@@ -196,9 +192,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
       }
       const clerkToken = tokenResult.value;
       if (!clerkToken) {
-        reportUpdateFailure(
-          new Error(m(msg("Sign in to Botvis Connect before enabling this."))),
-        );
+        reportUpdateFailure(new Error(m(msg("Sign in to Botvis Connect before enabling this."))));
         return false;
       }
       if (

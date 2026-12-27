@@ -35,6 +35,7 @@ import type {
 } from "@botvis/contracts";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { lockResizeCursor } from "~/lib/resizeCursor";
 import { useBotvisText } from "../i18n.ts";
 import {
   availableSummaryOps,
@@ -840,15 +841,28 @@ export function DataGrid({
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
   const [inspectedCell, setInspectedCell] = useState<{ row: DataRow; field: DataField }>();
   const [inspectedRow, setInspectedRow] = useState<DataRow>();
-  const resizeStateRef = useRef<{ fieldId: string; startX: number; startWidth: number } | null>(
-    null,
-  );
+  const resizeStateRef = useRef<{
+    fieldId: string;
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    target: HTMLDivElement;
+    releaseCursor: () => void;
+    onBlur: () => void;
+  } | null>(null);
   const saveViewsTimerRef = useRef<number | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clean up debounced view save timer on unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clean up debounced view save timer and active resize cursor lock on unmount.
   useEffect(() => {
     return () => {
       if (saveViewsTimerRef.current !== null) window.clearTimeout(saveViewsTimerRef.current);
+      const active = resizeStateRef.current;
+      if (active) {
+        resizeStateRef.current = null;
+        window.removeEventListener("blur", active.onBlur);
+        active.target.removeAttribute("data-resizing");
+        active.releaseCursor();
+      }
     };
   }, []);
 
@@ -1147,17 +1161,54 @@ export function DataGrid({
     }
   }
 
+  function stopColumnResize(pointerId?: number) {
+    const active = resizeStateRef.current;
+    if (!active) return;
+    if (pointerId !== undefined && active.pointerId !== pointerId) return;
+    resizeStateRef.current = null;
+    window.removeEventListener("blur", active.onBlur);
+    active.target.removeAttribute("data-resizing");
+    active.releaseCursor();
+    try {
+      if (active.target.hasPointerCapture(active.pointerId)) {
+        active.target.releasePointerCapture(active.pointerId);
+      }
+    } catch {
+      // Ignore release errors when capture was already lost.
+    }
+  }
+
   function startColumnResize(event: React.PointerEvent<HTMLDivElement>, field: DataField) {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    stopColumnResize();
     const startWidth = prefs.widths[field.id] ?? defaultColumnWidth(field);
-    resizeStateRef.current = { fieldId: field.id, startX: event.clientX, startWidth };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const target = event.currentTarget;
+    const pointerId = event.pointerId;
+    const onBlur = () => stopColumnResize(pointerId);
+    window.addEventListener("blur", onBlur);
+    const releaseCursor = lockResizeCursor("col-resize");
+    target.setAttribute("data-resizing", "true");
+    resizeStateRef.current = {
+      fieldId: field.id,
+      pointerId,
+      startX: event.clientX,
+      startWidth,
+      target,
+      releaseCursor,
+      onBlur,
+    };
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic events without capture support.
+    }
   }
 
   function moveColumnResize(event: React.PointerEvent<HTMLDivElement>) {
     const state = resizeStateRef.current;
-    if (!state) return;
+    if (!state || state.pointerId !== event.pointerId) return;
     const nextWidth = clampColumnWidth(state.startWidth + (event.clientX - state.startX));
     updatePrefs({
       ...prefs,
@@ -1166,11 +1217,7 @@ export function DataGrid({
   }
 
   function endColumnResize(event: React.PointerEvent<HTMLDivElement>) {
-    if (!resizeStateRef.current) return;
-    resizeStateRef.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
+    stopColumnResize(event.pointerId);
   }
 
   function toggleRowSelection(rowId: string) {
@@ -1731,14 +1778,20 @@ export function DataGrid({
                           onPointerMove={moveColumnResize}
                           onPointerUp={endColumnResize}
                           onPointerCancel={endColumnResize}
+                          onLostPointerCapture={endColumnResize}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             const nextWidths = { ...prefs.widths };
                             delete nextWidths[field.id];
                             updatePrefs({ ...prefs, widths: nextWidths });
                           }}
-                          className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-primary/50 active:bg-primary"
-                        />
+                          className="group/col-resize absolute top-0 -right-1 z-10 h-full w-2.5 cursor-col-resize touch-none select-none"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-transparent transition-colors duration-150 group-hover/col-resize:bg-primary/45 group-active/col-resize:bg-primary group-data-[resizing=true]/col-resize:bg-primary"
+                          />
+                        </div>
                       </th>
                     );
                   })}

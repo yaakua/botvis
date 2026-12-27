@@ -37,6 +37,7 @@ import { setSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 
 import {
   bumpBotvisEventVersion,
+  consumeBotvisAllSessionsNavigationRequest,
   openBotvisHandoffModal,
   openBotvisTaskDrawer,
   selectBotvisBot,
@@ -50,8 +51,8 @@ import {
 } from "../context/BotvisContext.tsx";
 import { BOTVIS_V02_LABELS, useBotvisText } from "../i18n.ts";
 import { parseBotStoreInstallDeepLink } from "../botStoreDeepLink.ts";
+import { buildAllSessionsRouteSearch } from "../views/allSessionsRoute.ts";
 import { AppDiagnosticReportDialog } from "./AppDiagnosticReportDialog.tsx";
-import { BotAllSessionsDialogHost } from "./BotAllSessionsDialog.tsx";
 import { ChatGptDotForwardSection } from "./ChatGptDotSettings.tsx";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import { BotvisTrayUnreadCoordinator } from "./BotvisTrayUnreadCoordinator.tsx";
@@ -220,6 +221,22 @@ export function BotvisCoordinator() {
     aggregateTypes: ["asset", "asset_hub", "settings"],
   });
 
+  const { allSessionsNavigationRequest } = useBotvisStore();
+
+  // Route All Sessions requests to the real `/sessions` workspace tab (never a modal dialog).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles imperative navigation requests from non-router triggers into the real /sessions route
+  useEffect(() => {
+    if (!allSessionsNavigationRequest) return;
+    const req = consumeBotvisAllSessionsNavigationRequest();
+    if (!req) return;
+    const search = buildAllSessionsRouteSearch(req.preset);
+    void navigate({
+      to: "/$",
+      params: { _splat: "sessions" },
+      search: search as never,
+    });
+  }, [allSessionsNavigationRequest, navigate]);
+
   // B7: Handle Web query fallback (?botvisInstall=<slug> / ?install=<slug>) from any route
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs external URL deep-link query params with TanStack Router on mount
   useEffect(() => {
@@ -257,7 +274,6 @@ export function BotvisCoordinator() {
       <HandoffModal />
       <ScheduleDetailDrawer />
       <QuickCommandLogDrawer />
-      <BotAllSessionsDialogHost />
       <WelcomeOnboardingModal />
       <CreditTopupModal />
       <AppDiagnosticReportDialog />
