@@ -103,6 +103,30 @@
           "schemaNumber": "off"
         },
         "overrides": [
+          // Keep the same diagnostics when apps/server imports these packages from source.
+          {
+            "include": [
+              "**/packages/botvis-server/src/**/*",
+              "**/packages/tasks-server/src/**/*",
+              "**/packages/computer-use-server/src/**/*"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "anyUnknownInErrorContext": "suggestion",
+                "deterministicKeys": "suggestion",
+                "globalConsoleInEffect": "suggestion",
+                "globalDate": "suggestion",
+                "globalDateInEffect": "suggestion",
+                "globalErrorInEffectFailure": "suggestion",
+                "instanceOfSchema": "suggestion",
+                "missingReturnYieldStar": "suggestion",
+                "multipleEffectProvide": "suggestion",
+                "nodeBuiltinImport": "suggestion",
+                "globalJsonInEffect": "suggestion",
+                "unknownInEffectCatch": "suggestion"
+              }
+            }
+          },
           {
             "include": ["**/*.test.ts", "**/*.test.tsx"],
             "options": {
